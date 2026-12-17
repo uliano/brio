@@ -758,6 +758,10 @@ struct UsbOn {
      */
     template <Platform P, typename C>
     static bool init(C) {
+        static_assert(C::is_static,
+                      "brio Usb: a DynamicClock is refused - init() counts the erratum's wait, tSTARTUP and the "
+                      "drain of a transaction in core cycles of one rate, and the hand-over window "
+                      "(handover_window_ns) is a figure of one HCLK; run the device under a static Clock");
         static_assert(known, "brio Usb: the USB device is RM0481 ch. 61's; this part has no such block "
                              "(the H5Ex/H5Fx carry an OTG core) or its manual was not read (the H503)");
         static_assert(!known || kernel != UsbKernel::hsi48 || crs_known,

@@ -439,14 +439,14 @@ void tf_rates() {
                   PllMedium209::pll.p == 2u);
     rate_line<Pll250>("PLL1 from the crystal, 250 MHz (VOS0, 5 WS), the suite's own", crystal_ppm);
     rate_line<Pll100>("PLL1 from the crystal, 100 MHz (VOS3, 4 WS)", crystal_ppm);
-    rate_line<Hse>("the 8 MHz crystal undivided (VOS3, 0 WS)", crystal_ppm);
+    rate_line<Hse>("the 8 MHz crystal undivided (VOS3, 1 WS: the HSI's floor)", crystal_ppm);
     rate_line<PllHsi>("PLL1 from the HSI at 32 MHz, 200 MHz (VOS0, 4 WS)", hsi_ppm);
     rate_line<PllCsi>("PLL1 from the CSI, 100 MHz (VOS3, 4 WS)", csi_ppm);
     rate_line<Hsi64>("the HSI undivided, 64 MHz (VOS3, 3 WS)", hsi_ppm);
     rate_line<Hsi32>("the HSI at 32 MHz, the reset rate (VOS3, 1 WS)", hsi_ppm);
     rate_line<Hsi8>("the HSI at 8 MHz (VOS3, 0 WS)", hsi_ppm);
     rate_line<Hsi16>("the HSI at 16 MHz (VOS3)", hsi_ppm);
-    rate_line<Csi>("the CSI, 4 MHz (VOS3, 0 WS)", csi_ppm);
+    rate_line<Csi>("the CSI, 4 MHz (VOS3, 1 WS: the HSI's floor)", csi_ppm);
     rate_line<PllMedium30>("PLL1 from the crystal on the MEDIUM VCO, 30.1 MHz (M 8, N 301, P 10; VOS3)", crystal_ppm);
     const bool medium30 = (last_pll1cfgr & RCC_PLL1CFGR_PLL1VCOSEL) != 0u;
     rate_line<PllMedium209>("PLL1 from the crystal on the MEDIUM VCO, 209.6 MHz (M 5, N 262, P 2; VOS0)",

@@ -170,7 +170,9 @@ constexpr bool usart_kernel_clock_offered(UsartClock c) {
 }
 
 /// The rate a kernel-clock code is worth for a clock type: the bus clock
-/// is the clock's (every bus at HCLK under the clock task); the HSI's
+/// is the clock's (every bus at HCLK under the clock task), a constant of
+/// a static Clock and 0 under a DynamicClock, whose rate the task reads at
+/// each commit instead; the HSI's
 /// kernel clock is the HSI after HSIDIV (RM0481 11.8.1: "hsi_ck,
 /// hsi_ker_ck = 32 MHz" at the reset divider), so the clock type decides
 /// it - 8, 16, 32 or 64 MHz under an `hsi` clock, 32 MHz under every
@@ -180,7 +182,12 @@ constexpr bool usart_kernel_clock_offered(UsartClock c) {
 template <typename Clock>
 constexpr uint32_t usart_kernel_clock_hz(UsartClock c) {
     switch (c) {
-        case UsartClock::pclk: return Clock::hz;
+        case UsartClock::pclk:
+            if constexpr (Clock::is_static) {
+                return Clock::hz;
+            } else {
+                return 0u;   // moves with a DynamicClock's rate: the task follows it (follows_core)
+            }
         case UsartClock::hsi: return hsi_undivided_hz >> Clock::hsidiv;
         case UsartClock::csi: return csi_hz;
         case UsartClock::lse: return 32'768u;

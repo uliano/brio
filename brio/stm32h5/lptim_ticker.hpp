@@ -224,8 +224,14 @@ public:
      * main(), after the clock init, before interrupts are enabled; waits,
      * bounded, for the oscillator (3 s for a crystal, DS14258's tSU(LSE) at
      * its medium-high drive is about 2 s) and for each register write to
-     * land. False = no oscillator, or a step refused: no timebase.
+     * land. False = no oscillator, or a step refused: no timebase. Under a
+     * DynamicClock the oscillator's wait is counted at the pack's fastest
+     * rate, and the counter delay_us reads is SysTickCounter, a user the
+     * clock must list.
      */
+    // clock-lint: the rate bounds the oscillator's wait alone, counted at the
+    // fastest rate of a DynamicClock's pack (clock_fastest_hz); the LPTIM runs
+    // on the LSE or the LSI, and SysTickCounter::start() asserts its clock_follows
     template <typename C>
     static bool init(C clock) {
         if constexpr (on_crystal) {
@@ -386,9 +392,11 @@ private:
     template <typename F, typename C>
     static bool wait_oscillator(F ready, C) {
         // 3 s on the core clock, counted by the CPU's own loop: a few
-        // cycles a turn, so C::hz turns are at least a second.
+        // cycles a turn, so hz / 4 turns are at least a second at rate hz
+        // and longer at any slower one - a DynamicClock's count is its
+        // fastest rate's.
         for (uint32_t s = 0; s < 3u; ++s) {
-            for (uint32_t i = 0; i < C::hz / 4u; ++i) {
+            for (uint32_t i = 0; i < clock_fastest_hz<C>() / 4u; ++i) {
                 if (ready()) {
                     return true;
                 }

@@ -688,6 +688,10 @@ public:
     /// Remembers the configuration and its rate (adc_hz()).
     template <typename Clock>
     static bool clock(Clock, const AdcClockConfig& c) {
+        static_assert(Clock::is_static,
+                      "brio Adc: a DynamicClock is refused - the converter's clock is HCLK or SYSCLK divided "
+                      "(adc_hz()), and its sampling times and conversion rate are figures of one rate; "
+                      "the ADCs take a static clock");
         gate();
         if (!adc_clock_valid<Clock>(c) || !all_disabled()) {
             return false;
@@ -1097,7 +1101,10 @@ public:
      */
     template <typename Clock>
     static bool init(Clock clock, const AdcConfig& c, const AdcClockConfig& ck = {}) {
-        static_assert(Clock::is_static, "brio Adc: the H5 stratum's clock is static");
+        static_assert(Clock::is_static,
+                      "brio Adc: a DynamicClock is refused - the converter's clock is HCLK or SYSCLK divided "
+                      "(adc_hz()), and its sampling times and conversion rate are figures of one rate; "
+                      "the ADCs take a static clock");
         if (!adc_config_valid(c) || !adc_clock_valid<Clock>(ck)) {
             return false;
         }

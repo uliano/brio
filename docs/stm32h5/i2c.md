@@ -439,6 +439,30 @@ only above 94 pF. On the HSI the same excess sits inside the HSI's 1.6 %
 table), so the HSI's three speeds run at about 97, 377 and 866 kHz without
 the bus being read off them.
 
+**Under a dynamic clock.** The host and the client a `DynamicClock`
+drives are among its listed users, or their `init()` does not compile
+(the client's refusal: `neg/i2c_client_not_listed_by_the_dynamic_clock.cpp`). On the HSI, the CSI or PLL3's R the kernel does not
+move - the pack holds the HSI's divider and PLL3 still
+([clock.md](clock.md)) - so at a switch nothing is written and no PE
+cycle runs: the host records the core rate its setup delay counts, the
+client nothing. On the bus clock the kernel is the core's rate:
+
+- the host answers busy to `prepare()` while a tenure is in flight, and
+  at the commit solves the three speeds' TIMINGR again for the new rate
+  and writes the one in force, a PE cycle on an idle bus (53.9.5:
+  TIMINGR takes a write only with PE clear); a speed the new rate cannot
+  make is marked unreachable (`speed_ok()`) and refused per request;
+- the client answers `cannot` where the new rate has no TIMINGR for its
+  speed, and busy while it holds an event unread or a byte to send
+  waiting under NOSTRETCH; at the commit it writes TIMINGR within a PE
+  cycle, which clears no configuration register (53.4.6) and keeps the
+  NACK the program had asked for. A controller that addresses the client
+  during the cycle's few bus cycles is not acknowledged.
+
+A host or a client that does not hold its instance (never brought up,
+released, or a host on an instance configured as a target) answers ready
+and is left alone.
+
 ## The pads
 
 Open drain with no pull, at `I2cPins::speed` (medium by default, the class
@@ -694,4 +718,7 @@ Implemented, not bench-verified:
 - The wake from Stop on the CSI kernel, with ADDRACLR, or with a Stop
   entered while a tenure to this target is in flight: letter x wakes on
   the HSI with ADDR standing, from a bus idle at the Stop.
-- `commit()` under a dynamic clock (this stratum has no DynamicClock).
+- The client under a dynamic clock (`prepare()`, `commit()`,
+  `fail_over()`): compiled, in no suite. The host's TIMINGR on the bus
+  clock is read at each of four rates by `test_stm32h5_clock` letter c,
+  with no bus behind it: no tenure has run at a rate a round chose.

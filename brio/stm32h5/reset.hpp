@@ -102,7 +102,10 @@
  *    once in the IP stratum (brio/st_wwdg/wwdg.hpp, docs/st_wwdg/README.md)
  *    and this file supplies the H5's traits and the name `Wwdg`: its bus
  *    clock gate RCC_APB1LENR.WWDGEN (11.8.29), its line WWDG_IRQn, and
- *    DBGMCU_APB1LFZR.DBG_WWDG_STOP (66.12.4).
+ *    DBGMCU_APB1LFZR.DBG_WWDG_STOP (66.12.4). It counts PCLK1, which a
+ *    DynamicClock moves at every switch, and it neither follows nor
+ *    refuses one: its time-out and its window scale with the rate, so a
+ *    program that switches rate re-arms it for the new one.
  *
  * 7. THE BOOT CAUSE needs more than the flags. A power-on and a brown-out
  *    read the same (table 118 rows 1 and 3, BORRSTF with PINRSTF), and

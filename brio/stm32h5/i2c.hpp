@@ -1110,6 +1110,15 @@ struct I2c {
     }
     static uint32_t oar1() { return regs().OAR1; }
     static uint32_t oar2() { return regs().OAR2; }
+    /// Whether the block is configured as a target: an own address enabled
+    /// (OA1EN, OA2EN) or the general call answered (GCEN) - the three bits
+    /// a controller leaves at their reset value of zero (53.9.1, 53.9.3,
+    /// 53.9.4), so the one way a host and a client on one instance are told
+    /// apart.
+    static bool holds_target() {
+        return (regs().OAR1 & I2C_OAR1_OA1EN) != 0u || (regs().OAR2 & I2C_OAR2_OA2EN) != 0u ||
+               (regs().CR1 & I2C_CR1_GCEN) != 0u;
+    }
     static uint8_t own_address() { return static_cast<uint8_t>((regs().OAR1 >> 1) & 0x7Fu); }
 
     // ---- the controller's transfer (53.4.9, 53.9.2) ----------------------------------
@@ -1323,14 +1332,20 @@ inline constexpr uint8_t i2c_dma_fault = bus_engine_status + 4;
 /// The kernel clock's rate under the clock task of type C for instance n:
 /// the instance's PCLK, the HSI at the rate the task gives HSIDIV, the
 /// CSI's 4 MHz, or the PLL output code 01 names at the rate the type
-/// states for it (0 where the type does not run it).
+/// states for it (0 where the type does not run it). Under a DynamicClock
+/// the PCLK is no constant (0 here).
 template <typename C>
 constexpr uint32_t i2c_kernel_hz(uint8_t n, I2cClock k) {
     switch (k) {
         case I2cClock::hsi: return hsi_undivided_hz >> C::hsidiv;
         case I2cClock::csi: return csi_hz;
         case I2cClock::pll3_r: return pll_output_hz<C>(i2c_pll_output);
-        default: return i2c_bus_clock(n).bus == UsartBus::apb3 ? C::pclk3_hz : C::pclk1_hz;
+        default:
+            if constexpr (C::is_static) {
+                return i2c_bus_clock(n).bus == UsartBus::apb3 ? C::pclk3_hz : C::pclk1_hz;
+            } else {
+                return 0u;   // moves with a DynamicClock's rate: the task's commit() learns it
+            }
     }
 }
 
@@ -1597,7 +1612,7 @@ public:
         S::bus_clock(true);
         S::reset();
         (void)S::kernel_clock(kernel);
-        commit(apb_hz(clock, S::apb()));
+        resolve(apb_hz(clock, S::apb()));
         if (!st_.valid[static_cast<uint8_t>(I2cSpeed::standard_100k)]) {
             return false;   // Sm, every Request's default speed, not reachable here
         }
@@ -1626,23 +1641,30 @@ public:
         return true;
     }
 
-    /// The core clock changed (main context): the three speeds' TIMINGR
-    /// values re-solved against the kernel rate - `hz` on the PCLK (every
-    /// APB prescaler is 1, stm32h5/clock.hpp), the HSI re-read from HSIDIV,
-    /// the CSI constant. A speed the new rate cannot produce is marked
-    /// unreachable, Sm included (a new rate is not refused the way init()
-    /// refuses one; speed_ok(I2cSpeed::standard_100k) says). The bus must be idle: applying a new value is a PE
-    /// cycle, and a PE cycle mid-tenure releases both lines. Void, as
-    /// util/clock.hpp's ClockUser says; speed_ok() answers afterwards.
-    /// The ClockUser trio (util/clock.hpp): serves() is true for every
-    /// rate (a speed the new rate cannot make is refused per request
-    /// afterwards); prepare() answers busy while a transfer is in flight
-    /// on an engine and ready otherwise, never waiting, so a commit() that
-    /// follows a ready prepare() finds the bus idle; commit() is the body
-    /// below, after the switch, and fail_over() the forced commit after a
-    /// crystal's failure, which ends a transfer it finds.
+    /// The ClockUser verbs (util/clock.hpp), for a host a DynamicClock
+    /// lists. What a rate moves is the setup delay's rate and, on the PCLK
+    /// kernel alone, the kernel rate and with it the three speeds' TIMINGR
+    /// values. A host on the HSI, the CSI or PLL3's R keeps its kernel
+    /// through every switch - HSIDIV and PLL3 do not move under a
+    /// DynamicClock (stm32h5/clock.hpp, the pack's rules) - so its commit()
+    /// writes no register and cycles no PE.
+    ///
+    /// serves() is true for every rate: a speed the new rate cannot make
+    /// is marked unreachable and refused per request afterwards
+    /// (speed_ok()), Sm included - a new rate is not refused the way
+    /// init() refuses one. prepare() answers busy while a tenure is in
+    /// flight and ready otherwise, never waiting, so a commit() that
+    /// follows a ready prepare() finds the bus idle; ready also for a host
+    /// that does not hold the block (holds_block(): never brought up,
+    /// released, or the instance an I2cClient's), whose commit() and
+    /// fail_over() touch neither the block nor a figure.
     static constexpr bool serves(uint32_t) { return true; }
-    static ClockReady prepare(uint32_t) { return !idle() ? ClockReady::busy : ClockReady::ready; }
+    static ClockReady prepare(uint32_t) {
+        if (!holds_block()) {
+            return ClockReady::ready;
+        }
+        return !idle() ? ClockReady::busy : ClockReady::ready;
+    }
     /// The forced commit after a crystal's failure (util/clock.hpp's
     /// fail_over): a transfer in flight is claimed under the mask (its
     /// state set idle, so a completion racing the claim ends nothing),
@@ -1651,6 +1673,9 @@ public:
     /// clock_lost(); then commit(), which now finds the bus idle. Main
     /// context; recover()'s own bounded waits.
     static bool fail_over(uint32_t hz) {
+        if (!holds_block()) {
+            return true;   // not running: nothing to cut, nothing to follow
+        }
         bool cut = false;
         {
             // The decision under the mask, the work after it: a completion
@@ -1678,7 +1703,30 @@ public:
         return lost;
     }
     static inline bool clock_lost_ = false;
+    /// The clock has reached `hz` (every APB prescaler is 1, so the PCLK
+    /// is `hz`): on the PCLK kernel the three speeds re-solved and the one
+    /// in force applied again - a PE cycle, which is why the bus must be
+    /// idle (prepare()'s ready); on any other kernel the core rate alone
+    /// recorded. Void, as util/clock.hpp's ClockUser says; speed_ok()
+    /// answers afterwards. Main context.
     static void commit(uint32_t hz) {
+        if (!holds_block()) {
+            return;
+        }
+        if (st_.kernel != I2cClock::pclk) {
+            st_.pclk_hz = hz;
+            st_.cs_rate = delay_rate(hz);
+            return;
+        }
+        resolve(hz);
+    }
+
+    /// init()'s solver and commit()'s on the PCLK kernel: the three speeds'
+    /// TIMINGR values against the kernel rate - `hz` on the PCLK, the HSI
+    /// read from HSIDIV, the CSI constant, PLL3's R as init() read it from
+    /// the type - and the speed in force applied again when the block is
+    /// enabled and the speed still reachable.
+    static void resolve(uint32_t hz) {
         st_.pclk_hz = hz;
         if (st_.kernel != I2cClock::pll3_r) {   // a PLL output keeps the rate init() read from the type
             st_.ker_hz = st_.kernel == I2cClock::pclk ? hz : (st_.kernel == I2cClock::hsi ? Rcc::hsi_hz() : csi_hz);
@@ -2158,6 +2206,12 @@ public:
 private:
     enum class Phase : uint8_t { idle, writing, reading };
 
+    /// The block is this host's: brought up (a core rate recorded), its bus
+    /// clock open (init() opens it, release() closes it) and no target
+    /// configured in it (I2c<n>::holds_target(): OA1EN, OA2EN and GCEN
+    /// clear, which init() never sets).
+    static bool holds_block() { return st_.pclk_hz != 0u && S::bus_clock() && !S::holds_target(); }
+
     static constexpr PinConfig pad_config() { return {.pull = PinPull::none, .open_drain = true, .speed = pins.speed}; }
 
     static void spin_half_bit() { (void)delay_us(st_.cs_rate, 5); }
@@ -2507,10 +2561,17 @@ public:
      * falling edge (53.4.5's note). SCLL and SCLH are the controller's and
      * ignored here. So `speed` names the fastest bus the target expects to
      * sit on, the row the delays are solved against, not a rate.
+     *
+     * On the PCLK kernel under a DynamicClock the client must be one of
+     * the clock's Users (a compile error otherwise): its delays follow the
+     * rate (prepare(), commit() below).
      */
     template <typename Clock>
     static bool init(Clock clock, const I2cAddressConfig& addr, I2cSpeed speed = I2cSpeed::standard_100k,
                      I2cClock kernel = I2cClock::hsi, const I2cFilters& f = {}, bool no_stretch = false) {
+        static_assert(clock_follows<Clock, I2cClient>(),
+                      "this I2cClient is initialized with a DynamicClock that does not list it among its "
+                      "Users: on the PCLK its TIMINGR delays would go stale on a clock change");
         Nvic::disable(S::event_irq);
         Nvic::disable(S::error_irq);
         if (!i2c_clock_valid(kernel)) {
@@ -2543,6 +2604,10 @@ public:
         if (!S::configure(c) || !S::addresses(addr)) {
             return false;
         }
+        if constexpr (!Clock::is_static) {
+            speed_ = speed;
+            filters_ = f;
+        }
         S::enable();
         SclPin::function(pins.scl.function, pad_config());
         SdaPin::function(pins.sda.function, pad_config());
@@ -2551,8 +2616,96 @@ public:
         return true;
     }
 
-    /// The kernel rate init() solved the delays against.
+    /// The kernel rate the delays are solved against: init()'s, then each
+    /// commit()'s on the PCLK kernel.
     static uint32_t kernel_hz() { return ker_hz_; }
+
+    // ---- the clock round -------------------------------------------------------------
+
+    /// The ClockUser verbs (util/clock.hpp), for a client a DynamicClock
+    /// lists. What the rate decides is TIMINGR's SDADEL and SCLDEL, solved
+    /// by i2c_timing_for() - init()'s one solver - against the kernel
+    /// clock for the row and the filters init() was given. Only the PCLK
+    /// kernel moves with the rate (every APB prescaler is 1, so the PCLK is
+    /// the core's rate); a client on the HSI, the CSI or PLL3's R has
+    /// nothing to follow - HSIDIV and PLL3 do not move under a DynamicClock
+    /// (stm32h5/clock.hpp) - so prepare() is ready and commit() cycles
+    /// nothing.
+    ///
+    /// serves() is true for every rate: the row and the kernel are run-time
+    /// choices of init(), so whether a rate can make them is prepare()'s
+    /// question.
+    static constexpr bool serves(uint32_t) { return true; }
+    /// Whether the clock may move to `hz` now: `cannot` when the row has
+    /// no TIMINGR value at kernel rate `hz` (i2c_timing_for(), ES0565
+    /// 2.14.1's floors); `busy` while the bus is busy (BUSY), while an
+    /// event the program has not taken stands - the address match, a
+    /// received byte, a transmit request, a STOP, the controller's NACK, a
+    /// byte-control reload or an error - or, with NOSTRETCH set, while a
+    /// byte waits in TXDR (TXE clear: the byte 53.4.8 has a target load
+    /// before its tenure), because commit()'s PE cycle clears every one of
+    /// them (53.4.6's list, TXE with it); `ready` otherwise, and always for
+    /// a client not running or not on the PCLK. A `busy` lasts while the
+    /// program leaves an event unread or the bus held: a round then fails
+    /// at its deadline. One ISR read; never waits, writes nothing; main
+    /// context.
+    static ClockReady prepare(uint32_t hz) {
+        if (!follows_rate()) {
+            return ClockReady::ready;
+        }
+        if (!timing_at(hz)) {
+            return ClockReady::cannot;
+        }
+        const uint32_t f = S::flags();
+        const bool byte_waiting = S::no_stretch() && (f & I2cFlag::txe) == 0u;
+        return (f & unread_events) == 0u && !byte_waiting ? ClockReady::ready : ClockReady::busy;
+    }
+    /// The clock has reached `hz`: TIMINGR solved for it, then 53.4.6's
+    /// sequence around the write 53.9.5 allows only with PE clear - PE
+    /// written 0 and read back 0, TIMINGR, PE written 1 - and CR2's NACK,
+    /// which PE=0 clears, put back as found before the cycle: a client the
+    /// program told to refuse the next byte still refuses it. The rest of
+    /// CR1 (filters, NOSTRETCH, SBC, the interrupt enables, GCEN), the own
+    /// addresses and TIMEOUTR survive the cycle (53.4.6: "This reset does
+    /// not impact the configuration registers"); a byte waiting in TXDR
+    /// does not (TXE comes back set). kernel_hz() is the kernel's rate at
+    /// `hz` afterwards in every case. A client not running, or not on the
+    /// PCLK, is left as it is; at a rate whose row has no value (a forced
+    /// commit or a landing no prepare() asked about) TIMINGR is kept. While
+    /// PE is down the client does not answer its address: a START that
+    /// lands between prepare() and commit() - the outside party is not held
+    /// across the switch - is cut, the controller's to retry. Never waits
+    /// beyond disable()'s bounded read-back; masks nothing; main context.
+    static void commit(uint32_t hz) {
+        if (!follows_rate()) {
+            return;
+        }
+        ker_hz_ = hz;
+        const auto t = timing_at(hz);
+        if (!t) {
+            return;
+        }
+        const bool refusing = (S::cr2() & I2C_CR2_NACK) != 0u;
+        if (S::disable()) {
+            // PE reads clear, so timing() refuses only a value outside the
+            // fields, which the solver never returns.
+            (void)S::timing(*t);
+        }
+        S::enable();
+        if (refusing) {
+            S::nack_next(true);
+        }
+    }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): commit() with no prepare() - an event the program had
+    /// not read is lost to the PE cycle - and true when the client follows
+    /// `hz`; false, TIMINGR kept and kernel_hz() the kernel's rate at `hz`,
+    /// when the row has no value there (prepare()'s `cannot`). Main context.
+    static bool fail_over(uint32_t hz) {
+        const bool follows = !follows_rate() || timing_at(hz).has_value();
+        commit(hz);
+        return follows;
+    }
 
     /// The general call (GCEN), after init(): not PE-gated.
     static void general_call(bool on) { S::general_call(on); }
@@ -2654,7 +2807,27 @@ public:
 
 private:
     static constexpr PinConfig pad_config() { return {.pull = PinPull::none, .open_drain = true, .speed = pins.speed}; }
+
+    /// Whether this client's delays move with the rate: brought up (a
+    /// kernel rate recorded), the block gated, enabled and holding a target
+    /// configuration (I2c<n>::holds_target()), on the PCLK kernel.
+    static bool follows_rate() {
+        return ker_hz_ != 0u && S::bus_clock() && S::enabled() && S::holds_target() &&
+               S::kernel_clock() == static_cast<uint8_t>(I2cClock::pclk);
+    }
+    /// init()'s solver at kernel rate `hz`, for the row and filters init()
+    /// kept.
+    static std::optional<I2cTiming> timing_at(uint32_t hz) { return i2c_timing_for(hz, speed_, filters_); }
+
+    /// Every flag commit()'s PE cycle would clear while it still asks for
+    /// the program (53.4.6's list), BUSY with them.
+    static constexpr uint32_t unread_events = I2cFlag::txis | I2cFlag::rxne | I2cFlag::addr | I2cFlag::nack |
+                                              I2cFlag::stop | I2cFlag::transfer_complete |
+                                              I2cFlag::transfer_reload | I2cFlag::errors | I2cFlag::busy;
+
     static inline uint32_t ker_hz_ = 0;
+    static inline I2cSpeed speed_ = I2cSpeed::standard_100k;
+    static inline I2cFilters filters_{};
 };
 
 // =============================================================================

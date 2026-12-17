@@ -166,7 +166,10 @@ it at boot. There is no bus clock gate.
 facts and the comparison are [../st_wwdg/README.md](../st_wwdg/README.md).
 On this family it counts PCLK1 (the clock task keeps every bus at the
 core's rate), its gate is RCC_APB1LENR.WWDGEN, and it does not run in
-Stop (table 551).
+Stop (table 551). Under a `DynamicClock` PCLK1 moves at every switch and
+the WWDG neither follows nor refuses it: its time-out and its window
+scale with the rate, and a program that switches rate re-arms it for the
+new one ([clock.md](clock.md)).
 
 **The faults.** The three configurable faults are disabled at reset
 and escalate to HardFault with HFSR.FORCED; `Faults::enable()` gives

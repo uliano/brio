@@ -475,6 +475,37 @@ periods to within 14 core cycles (`test_stm32h5_pll` letter d, [clock.md](clock.
 letter w of this suite runs SPI1 on PLL2's P and SPI6 on PLL3's Q against
 the peer ("Bench findings").
 
+**Under a dynamic clock.** A host a `DynamicClock` drives is one of its
+listed users, or its `init()` does not compile
+(`neg/spi_host_not_listed_by_the_dynamic_clock.cpp`). What moves at a
+switch depends on the kernel:
+
+- on the HSI, the CSI, the HSE or a kernel PLL nothing moves: the pack
+  holds the HSI's divider and PLL2 and PLL3 still ([clock.md](clock.md),
+  "The switch is a sequence of its own"), so SCK keeps its
+  rate through every switch; `prepare()` answers busy only while a
+  request is on the engines, and `commit()` records the core rate (the
+  select's setup delay, the RDY wait's polls) and writes no register;
+- on the bus clock, the kernel is the core's rate: the ceiling at
+  `init()` is checked at the scale of every rate of the pack, so a pack
+  with a rate above 50 MHz at VOS3 or above 125 MHz at VOS0 does not
+  compile (`neg/spi_bus_clock_above_the_ceiling_at_a_rate.cpp`) - a
+  pack running at 250 MHz keeps its SPIs off the bus clock. Within that,
+  a rate at which even `/256` would exceed the host's own ceiling is
+  answered `cannot` by `prepare()` (the round refused, nothing moved),
+  and at the commit the host's ceiling code is solved again for the new
+  kernel, `/256` when none honours it.
+
+A host that does not hold its instance (never brought up, released, or
+the instance a client's) answers ready and is left alone. Nothing slows
+SCK to the core: at a slow rate of the pack a host on a fast kernel clock
+keeps its SCK while the bus and the DMA that feed it slow down. The
+polled loop keeps no more frames in flight than the receive FIFO holds,
+so it only runs slower; a request on the engines may fall behind, and it
+then answers `spi_overrun` - the receive FIFO overran because the bus,
+not the wire, fell behind. Choose the division for the slowest rate the
+request may run at.
+
 ## The pads
 
 The slew class of the pads an end drives - SCK and MOSI for a host, MISO
@@ -762,4 +793,8 @@ Implemented, not bench-verified:
 - An enabled idle host's current in Stop (the host leaves SPE set between
   requests): a meter. Its first request after the wake is measured on
   PLL3's P with no new `init()` (`test_stm32h5_pll` letter g).
-- `commit()` under a dynamic clock (this stratum has no DynamicClock).
+- A host on the bus clock under a dynamic clock: compiled, in no suite (the
+  pack the suite runs, up to 250 MHz, refuses one). A host on the HSI and
+  one on PLL2's Q are carried through four rates by `test_stm32h5_clock`
+  letter c. No transfer is in flight at a round in any letter, and
+  `fail_over()` wants the crystal stopped.

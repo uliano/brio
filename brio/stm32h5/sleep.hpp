@@ -304,11 +304,15 @@ struct Stm32h5SleepSite {
      * clock is the one `C` promises.
      */
     static bool resume_clock() {
-        if (Rcc::sysclk_status() == C::sysclk_source && Pwr::active_scale() == C::regime.scale &&
-            C::kernel_plls_running()) {
-            return Rcc::csi_restore();
+        if constexpr (C::is_static) {
+            if (Rcc::sysclk_status() == C::sysclk_source && Pwr::active_scale() == C::regime.scale &&
+                C::kernel_plls_running()) {
+                return Rcc::csi_restore();
+            }
+            return C::restore();
+        } else {
+            return C::restore();   // the same test, against the rate in force (stm32h5/clock.hpp)
         }
-        return C::restore();
     }
 
     /**
@@ -631,10 +635,11 @@ struct Stm32h5TimedSleepSite {
 private:
     template <typename F>
     static bool wait_oscillator(F ok) {
-        // 3 s on the core clock, a few cycles a turn: C::hz / 4 turns are
-        // at least a second.
+        // 3 s on the core clock, a few cycles a turn: hz / 4 turns are at
+        // least a second at rate hz, and longer at any slower one - so a
+        // DynamicClock's count is its fastest rate's.
         for (uint32_t s = 0; s < 3u; ++s) {
-            for (uint32_t i = 0; i < C::hz / 4u; ++i) {
+            for (uint32_t i = 0; i < clock_fastest_hz<C>() / 4u; ++i) {
                 if (ok()) {
                     return true;
                 }

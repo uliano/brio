@@ -424,14 +424,21 @@ constexpr bool spi_kernel_runs(SpiKernel k) {
 /// The kernel clock's rate on SPIn under the clock task of type C. The bus
 /// clock (SPIxSEL code 000, 11.8.42) is SPI4's and SPI6's PCLK2 and SPI5's
 /// PCLK3; SPI1..3 never take it here. A PLL output is the rate the type
-/// states for it (0 where it does not run).
+/// states for it (0 where it does not run). Under a DynamicClock the bus
+/// clock is no constant (0 here): a check on it is asked of each rate of
+/// the pack (clock_every_rate(), stm32h5/clock.hpp).
 template <typename C>
 constexpr uint32_t spi_kernel_hz(uint8_t n, SpiKernel k) {
     switch (k) {
         case SpiKernel::hsi: return hsi_undivided_hz >> C::hsidiv;
         case SpiKernel::csi: return csi_hz;
         case SpiKernel::hse: return C::hse_clock_hz;
-        case SpiKernel::pclk: return n == 5u ? C::pclk3_hz : C::pclk2_hz;
+        case SpiKernel::pclk:
+            if constexpr (C::is_static) {
+                return n == 5u ? C::pclk3_hz : C::pclk2_hz;
+            } else {
+                return 0u;   // moves with the rate: the host's commit() learns it
+            }
         default: return pll_output_hz<C>(*spi_kernel_pll(k));
     }
 }
@@ -1046,9 +1053,12 @@ public:
                       "brio SpiHost: the clock task does not run this kernel clock - the CSI or the HSE while "
                       "nothing in the Clock type uses it, or a PLL output the Clock type does not ask for "
                       "(name its rate in the Clock's PllOutputs, stm32h5/clock.hpp)");
-        static_assert(spi_kernel_hz<Clock>(n, kernel) <= spi_kernel_ceiling_hz(Clock::regime.scale),
+        static_assert(clock_every_rate<Clock>([]<typename R>() {
+                          return spi_kernel_hz<R>(n, kernel) <= spi_kernel_ceiling_hz(R::regime.scale);
+                      }),
                       "brio SpiHost: the kernel clock is above DS14258 table 21's ceiling at this voltage "
-                      "scale (125 MHz at VOS0, 50 MHz at VOS3)");
+                      "scale (125 MHz at VOS0, 50 MHz at VOS3) - under a DynamicClock, at the scale of "
+                      "some rate of the pack");
         if (cfg.frame_gap > 15u) {
             return false;
         }
@@ -1059,17 +1069,30 @@ public:
             ceiling = cfg.max_sck_hz;
         }
         ceiling_hz_ = ceiling;
-        commit(clock_hz(clock));
+        retune(clock_hz(clock));
         if (!ceiling_) {
             return false;
         }
         ready_extra_ = 0;
         if constexpr (has_ready) {
-            const uint64_t polls = static_cast<uint64_t>(cfg.ready_wait_min_us) * (core_hz_ / 1'000'000u);
-            if (polls > 0x7FFF'FFFFu) {
-                return false;
+            if constexpr (Clock::is_static) {
+                const uint64_t polls = static_cast<uint64_t>(cfg.ready_wait_min_us) * (core_hz_ / 1'000'000u);
+                if (polls > 0x7FFF'FFFFu) {
+                    return false;
+                }
+                ready_extra_ = static_cast<uint32_t>(polls);
+            } else {
+                // The wait is a time: kept in microseconds, its poll count
+                // re-derived by every commit(), refused here at the pack's
+                // fastest rate, where it is the largest.
+                const uint64_t top = static_cast<uint64_t>(cfg.ready_wait_min_us) *
+                                     (clock_fastest_hz<Clock>() / 1'000'000u);
+                if (top > 0x7FFF'FFFFu) {
+                    return false;
+                }
+                ready_us_ = cfg.ready_wait_min_us;
+                ready_extra_ = ready_polls(core_hz_);
             }
-            ready_extra_ = static_cast<uint32_t>(polls);
         }
 
         S::bus_clock(true);
@@ -1120,25 +1143,47 @@ public:
         return init(clock, Config{.max_sck_hz = max_sck_hz});
     }
 
-    /// The core clock changed (a DynamicClock's commit): the ceiling, the
-    /// setup delay's rate and the polled bounds re-derived. The kernel rate
-    /// follows only where it is the bus clock. The bus must be idle.
-    /// The ClockUser trio (util/clock.hpp): serves() is true for every
-    /// rate (a speed the new rate cannot make is refused per request
-    /// afterwards); prepare() answers busy while a transfer is in flight
-    /// on an engine and ready otherwise, never waiting, so a commit() that
-    /// follows a ready prepare() finds the bus idle; commit() is the body
-    /// below, after the switch, and fail_over() the forced commit after a
-    /// crystal's failure, which ends a transfer it finds.
+    /// The ClockUser verbs (util/clock.hpp), for a host a DynamicClock
+    /// lists. A Request's `clock` is a DIVISION of the kernel clock; what
+    /// follows the core's rate is the setup delay's rate, the polled
+    /// bounds (counted in core cycles) and the RDY wait's poll count - and,
+    /// on the bus-clock kernel (SpiKernel::pclk) alone, the kernel rate and
+    /// with it the ceiling's division. On any other kernel SCK does not
+    /// move: the HSI, the CSI, the HSE and PLL2 or PLL3 run through every
+    /// switch (stm32h5/clock.hpp, the pack's rules).
+    ///
+    /// serves() is true for every rate: the ceiling is a run-time figure of
+    /// init(), so whether a rate can honour it is prepare()'s question.
+    /// prepare(hz) answers, in this order: `busy` while a transfer of this
+    /// host is in flight on its engines; `ready` for a host that does not
+    /// hold the block (holds_block(): never initialized, released, or the
+    /// instance in a client's hands); `cannot` on the bus-clock kernel when
+    /// not even the slowest division (kernel / 256) stays under the
+    /// ceiling at `hz` - the one solver init() refuses on, spi_rate_for();
+    /// `ready` otherwise. A `busy` lasts while a request is on the engines:
+    /// one that never ends makes the round fail at its deadline. It never
+    /// waits and writes nothing, so a commit() that follows a ready
+    /// prepare() finds the bus idle. Main context.
     static constexpr bool serves(uint32_t) { return true; }
-    static ClockReady prepare(uint32_t) { return dma_active_ ? ClockReady::busy : ClockReady::ready; }
+    static ClockReady prepare(uint32_t hz) {
+        if (dma_active_) {
+            return ClockReady::busy;   // this host's own transfer, whatever the block reads
+        }
+        if (!holds_block()) {
+            return ClockReady::ready;
+        }
+        return ceiling_made_at(hz) ? ClockReady::ready : ClockReady::cannot;
+    }
     /// The forced commit after a crystal's failure (util/clock.hpp's
     /// fail_over): a transfer in flight is claimed under the mask (its
     /// state set idle, so a completion racing the claim ends nothing),
     /// then silenced by recover() outside it and owed
     /// its requester the answer clock_lost_status, told once by
-    /// clock_lost(); then commit(), which now finds the bus idle. Main
-    /// context; recover()'s own bounded waits.
+    /// clock_lost(); then commit(), which now finds the bus idle. False
+    /// when the ceiling cannot be honoured at `hz` (prepare()'s `cannot`):
+    /// commit() has then clamped every request to the slowest division,
+    /// and the clock's follow_failure() answers failed. Main context;
+    /// recover()'s own bounded waits.
     static bool fail_over(uint32_t hz) {
         bool cut = false;
         {
@@ -1156,8 +1201,9 @@ public:
             (void)recover();
             clock_lost_ = true;
         }
+        const bool made = !holds_block() || ceiling_made_at(hz);
         commit(hz);
-        return true;
+        return made;
     }
     /// True once after fail_over() ended a transfer: the program then posts
     /// TransferDone{clock_lost_status} to the bus object that waits for it.
@@ -1167,14 +1213,29 @@ public:
         return lost;
     }
     static inline bool clock_lost_ = false;
+    /// The clock has reached `hz`: the figures above re-derived for it,
+    /// no register written (the next request's apply writes the division),
+    /// so a host brought up once has them told the truth whether it holds
+    /// the block or not; a host never brought up has none and is skipped.
+    /// THE BUS MUST BE IDLE (prepare()'s ready). Never waits, masks
+    /// nothing. Two callers reach it with no prepare() before - the forced
+    /// commit through fail_over(), and the landing on the HSI after a
+    /// switch that failed (stm32h5/clock.hpp) - so a rate at which no
+    /// division honours the ceiling can arrive here: the clamp then holds
+    /// the SLOWEST division, kernel / 256, the closest to the ceiling this
+    /// rate has - never the old division, too fast once the clock has
+    /// risen, and never no ceiling at all. Main context.
     static void commit(uint32_t hz) {
-        core_hz_ = hz;
-        if constexpr (kernel == SpiKernel::pclk) {
-            kernel_hz_ = hz;
+        if (core_hz_ == 0u) {
+            return;
         }
-        ceiling_ = spi_rate_for(kernel_hz_, ceiling_hz_);
-        cs_rate_ = delay_rate(hz);
-        applied_key_ = invalid_key;   // the bounds follow at the next apply
+        retune(hz);
+        if (!ceiling_) {
+            ceiling_ = SpiClock::div256;
+        }
+        if constexpr (has_ready) {
+            ready_extra_ = ready_polls(hz);
+        }
     }
 
     /// The fastest code at or below `hz` from this host's kernel clock.
@@ -1186,6 +1247,9 @@ public:
     static std::optional<SpiClock> ceiling_clock() { return ceiling_; }
     /// The kernel clock the rates divide.
     static uint32_t reference_hz() { return kernel_hz_; }
+    /// The core rate the polled bounds and the select's delays count in:
+    /// init()'s, then each commit()'s under a DynamicClock. 0 before init().
+    static uint32_t core_hz() { return core_hz_; }
 
     /// Put the block at this mode, rate and frame size now, moving no data -
     /// for a caller that frames the select itself (a null `cs`): prime FIRST,
@@ -1363,6 +1427,47 @@ public:
     }
 
 private:
+    /// init()'s and commit()'s common part: the core and (on the bus-clock
+    /// kernel) the kernel rate, the ceiling's division, the setup delay's
+    /// rate; the bounds follow at the next apply.
+    static void retune(uint32_t hz) {
+        core_hz_ = hz;
+        if constexpr (kernel == SpiKernel::pclk) {
+            kernel_hz_ = hz;
+        }
+        ceiling_ = spi_rate_for(kernel_hz_, ceiling_hz_);
+        cs_rate_ = delay_rate(hz);
+        applied_key_ = invalid_key;   // the bounds follow at the next apply
+    }
+
+    /// Whether this host holds the instance now: brought up (a core rate
+    /// recorded), its bus clock gated on, and CFG2.MASTER set - what a
+    /// release() (gate closed) and a client brought up on the same
+    /// instance (MASTER clear) both take away.
+    static bool holds_block() {
+        return core_hz_ != 0u && S::bus_clock() && (S::regs().CFG2 & SPI_CFG2_MASTER) != 0u;
+    }
+
+    /// Whether some division honours the ceiling at core rate `hz`: on the
+    /// bus-clock kernel spi_rate_for(), the solver init() refuses on; on any
+    /// other kernel always, the kernel not moving with the rate.
+    static bool ceiling_made_at(uint32_t hz) {
+        if constexpr (kernel == SpiKernel::pclk) {
+            return spi_rate_for(hz, ceiling_hz_).has_value();
+        } else {
+            (void)hz;
+            return true;
+        }
+    }
+
+    /// The RDY wait's extra polls at core rate `hz`, from the microseconds
+    /// init() kept (a DynamicClock only; init() refused a wait whose count
+    /// passes 0x7FFF'FFFF at the pack's fastest rate).
+    static uint32_t ready_polls(uint32_t hz) {
+        return static_cast<uint32_t>(static_cast<uint64_t>(ready_us_) * (hz / 1'000'000u));
+    }
+    static inline uint32_t ready_us_ = 0;
+
     static_assert([] {
         if constexpr (TxEngine::present) {
             return sizeof(typename TxEngine::element) <= 4u && sizeof(typename RxEngine::element) <= 4u;
@@ -2098,9 +2203,12 @@ public:
         static_assert(spi_kernel_runs<Clock>(kernel),
                       "brio SpiClient: the clock task does not run this kernel clock - a PLL output the Clock "
                       "type does not ask for, or the CSI or the HSE nothing in it uses (stm32h5/clock.hpp)");
-        static_assert(spi_kernel_hz<Clock>(n, kernel) <= spi_kernel_ceiling_hz(Clock::regime.scale),
+        static_assert(clock_every_rate<Clock>([]<typename R>() {
+                          return spi_kernel_hz<R>(n, kernel) <= spi_kernel_ceiling_hz(R::regime.scale);
+                      }),
                       "brio SpiClient: the kernel clock is above DS14258 table 21's ceiling at this voltage "
-                      "scale (125 MHz at VOS0, 50 MHz at VOS3)");
+                      "scale (125 MHz at VOS0, 50 MHz at VOS3) - under a DynamicClock, at the scale of "
+                      "some rate of the pack");
         (void)clock;
         Nvic::disable(S::irq());
         S::bus_clock(true);

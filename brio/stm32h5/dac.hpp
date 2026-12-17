@@ -277,7 +277,9 @@ public:
     /// ADCs' too). A setup verb.
     template <typename Clock>
     static bool init(Clock) {
-        static_assert(Clock::is_static, "brio Dac: the H5 stratum's clock is static");
+        static_assert(Clock::is_static,
+                      "brio Dac: a DynamicClock is refused - HFSEL is chosen for one AHB rate (fact 3) and "
+                      "the DAC's kernel is HCLK or SYSCLK (ES0565 2.2.31); the DAC takes a static clock");
         if (Rcc::kernel_clock(5, RCC_CCIPR5_ADCDACSEL_Pos, 3) > 1u) {
             return false;
         }

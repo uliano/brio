@@ -416,14 +416,28 @@ public:
     /// program's clock type: PLL3's R output only where the type runs it
     /// (fact 7). Returns the rate the counter's kernel runs at - the type's
     /// for PLL3R and the bus clock, 0 for the oscillators, whose rate is
-    /// the board's or the LSI's (the caller's to know).
+    /// the board's or the LSI's (the caller's to know). The bus clock under
+    /// a DynamicClock is refused at compile time: the counter's rate would
+    /// move under a program that keeps no user of it in the clock's list;
+    /// PLL3's R is a constant of the pack (stm32h5/clock.hpp).
+    // clock-lint: refuses the bus clock under a DynamicClock by the static_assert
+    // below; PLL3's R and the oscillators do not move with a DynamicClock's rate
     template <LptimClock k, typename C>
     static uint32_t kernel_clock(C) {
         static_assert(k != LptimClock::pll3_r || C::pll3_r_hz != 0u,
                       "brio Lptim: the Clock type does not run PLL3's R output - name its rate in the Clock's "
                       "PllOutputs (stm32h5/clock.hpp)");
+        static_assert(k != LptimClock::pclk || C::is_static,
+                      "brio Lptim: the bus clock moves with a DynamicClock's rate, and an Lptim follows no "
+                      "rate - clock the counter from the LSE, the LSI, per_ck or PLL3's R");
         kernel_clock(k);
-        return k == LptimClock::pll3_r ? C::pll3_r_hz : (k == LptimClock::pclk ? C::hz : 0u);
+        if constexpr (k == LptimClock::pll3_r) {
+            return C::pll3_r_hz;
+        } else if constexpr (k == LptimClock::pclk) {
+            return C::hz;
+        } else {
+            return 0u;
+        }
     }
     static uint8_t kernel_clock_code() {
         return static_cast<uint8_t>(Rcc::kernel_clock(2, lptim_clock_select_pos(n), 3));

@@ -98,7 +98,10 @@ What decides correctness even there:
   registers past endpoint zero, a packet past 64 bytes, an isochronous
   endpoint, or the two directions of one number with two types
   (`usb_fit()`, `neg/usb_config_*.cpp`); `init<P>()` refuses an APB2 clock
-  under 12 MHz.
+  under 12 MHz, and a `DynamicClock` (`neg/usb_on_a_dynamic_clock.cpp`):
+  the erratum's wait, tSTARTUP and the drain of a transaction are counted
+  in core cycles of one rate, and the hand-over window is a figure of one
+  HCLK.
 - **The vector must be bound.** `init<P>()` enables the block's interrupt
   at the NVIC; unbound, the start-up file's weak `USB_DRD_FS_IRQHandler`
   is its `Default_Handler`, which spins for ever: the program stops at the

@@ -193,7 +193,16 @@ comes back at VOS3.
 The clock task's `restore()`, which `resume_clock()` calls, is what puts
 the tree back; a plain `C::init()` would too, and it is not the same thing:
 it asks for every driver to be set up again, and turns off a CSI the type
-does not use. Oscillator by oscillator, on the bench chips:
+does not use. Under a `DynamicClock`, `resume_clock()` is the clock's
+`restore()`, at every `disarm()`: nothing written when the rate's source,
+its scale and every kernel PLL are found as they were (a Sleep), the
+switch's own sequence for the rate in force otherwise (a Stop) - a kernel
+PLL that runs left alone, one the Stop stopped started again, no root a
+crystal's failure killed waited for, no user told; at once and true while a
+switch is in progress in thread mode, so a wake handler may call it
+([clock.md](clock.md), "A dynamic clock"). The table reads "the type" as the
+rate in force. Oscillator by oscillator, on the
+bench chips:
 
 | | at the wake | after `resume_clock()` | a program that wants more |
 |---|---|---|---|

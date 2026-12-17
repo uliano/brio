@@ -309,11 +309,15 @@ struct RngOn {
      * `source` RngClock::pll1_q, PLL1's Q output, which the clock task
      * already runs), the bus clock on, a block reset, `cfg` loaded (the
      * NIST configuration unless told otherwise), and the first words
-     * awaited. A static clock is checked at compile time against the ratio
+     * awaited. Every rate the clock runs at - a static Clock's, each of a
+     * DynamicClock's pack - is checked at compile time against the ratio
      * of fact 4, and PLL1's Q output against the Clock type: it runs, at
-     * 48 MHz or less. False when the HSI48 does not start, CONDRST does not
-     * fall, or no word comes.
+     * 48 MHz or less (never under a DynamicClock, whose switch stops PLL1).
+     * False when the HSI48 does not start, CONDRST does not fall, or no
+     * word comes.
      */
+    // clock-lint: reads the rates at compile time only, every rate of a
+    // DynamicClock's pack (clock_every_rate); the HSI48 does not move with it
     template <RngClock source = RngClock::hsi48, typename Clock>
     static bool init(Clock, RngConfig cfg = RngConfig::nist, uint32_t spins = default_spins) {
         static_assert(source == RngClock::hsi48 || source == RngClock::pll1_q,
@@ -327,15 +331,15 @@ struct RngOn {
                           "brio Rng: PLL1's Q output is above 48 MHz, and the noise source is sampled at 48 MHz or "
                           "less (RM0481 table 360 note 3): init() loads the vendor's configurations with CLKDIV 0 "
                           "and computes no divider - ask 48 MHz of PLL1's Q, the rate 36.6.2 validates");
-            static_assert(Clock::pll1_q_hz == 0u || rng_clock_ratio_ok(Clock::pll1_q_hz, Clock::hz),
+            static_assert(clock_every_rate<Clock>([]<typename R>() {
+                              return R::pll1_q_hz == 0u || rng_clock_ratio_ok(R::pll1_q_hz, R::hz);
+                          }),
                           "brio Rng: PLL1's Q output must run above HCLK / 32 for the clock check (RM0481 36.3.6)");
             (void)kernel_clock(RngClock::pll1_q);
         } else {
-            if constexpr (Clock::is_static) {
-                static_assert(rng_clock_ratio_ok(rng_hsi48_hz, Clock::hz),
-                              "brio Rng: the HSI48 must run above HCLK / 32 for the clock check "
-                              "(RM0481 36.3.6) - true at every rate this family reaches");
-            }
+            static_assert(clock_every_rate<Clock>([]<typename R>() { return rng_clock_ratio_ok(rng_hsi48_hz, R::hz); }),
+                          "brio Rng: the HSI48 must run above HCLK / 32 for the clock check "
+                          "(RM0481 36.3.6) - true at every rate this family reaches");
             Rcc::hsi48_enable(true);
             if (!Rcc::hsi48_wait_ready()) {
                 return false;

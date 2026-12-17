@@ -142,6 +142,16 @@ checking nothing against a clock type
 it does not know. The polled personalities (`SyncHost`, `IrdaLink`,
 `Smartcard`) always run on the bus clock, and `AutoBaud` selects none.
 
+**Under a dynamic clock** a port its `DynamicClock` drives is one of the
+listed users. On the bus clock it follows the rate: `prepare()` answers
+busy while a byte is on its way out, and the commit reloads BRR for the
+new rate. On the HSI, the CSI, the LSE or a Q output nothing moves - the
+pack holds the HSI's divider and PLL2 and PLL3 still ([clock.md](clock.md))
+- and the commit writes nothing. The rate-alone forms (`set_baud(hz,
+baud)`) take the rate in force, `SysClock::hz()`, for a port on the bus
+clock. The polled personalities, which have no commit, refuse a dynamic
+clock at their `init()` (`neg/usart_sync_on_a_dynamic_clock.cpp`).
+
 **The clock gates**: USART1 on APB2, LPUART1 on APB3, UART9 and UART12
 on APB1's high register (RCC_APB1HENR), the other nine on its low one.
 

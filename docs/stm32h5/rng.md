@@ -149,6 +149,15 @@ A program that wants ST's condition from the crystal asks 48 MHz of PLL1's
 Q, which a system clock of 240 MHz can share a VCO with
 ([clock.md](clock.md)).
 
+**Under a dynamic clock** the generator is no user of the clock: its
+kernel, the HSI48, does not move with the rate, and the one figure that
+does - HCLK against fact 4's ratio - is checked at compile time at every
+rate of the pack. PLL1's Q is not on offer there: no rate of a pack runs
+it, since every switch stops PLL1 ([clock.md](clock.md)), so the pack's
+`pll1_q_hz` is 0 and `init<RngClock::pll1_q>()` stops at the assert that
+refuses a type not running PLL1's Q
+(`neg/rng_pll1q_on_a_dynamic_clock.cpp`).
+
 **After a Stop.** A Stop turns the HSI48 off and nothing puts it back
 (11.4.9). The RNG then hands out the eight words it may still hold (four in
 the output buffer, a set in the conditioning register) and flags a clock

@@ -13,7 +13,10 @@ the HSE, the crystal's), the PLLs, the switch, the wait states lowered,
 the instruction cache. It is the one place the rates are stated: every
 driver takes the clock as an argument and derives its divisors from
 `Clock::hz`, or from the rate of the PLL output it runs on
-([../design/clock.md](../design/clock.md) is the model).
+([../design/clock.md](../design/clock.md) is the model). A static clock is
+a type; a dynamic one, `DynamicClock`, is a pack of such types the program
+switches between while it runs, with the drivers that depend on the rate
+listed so that each is told of a change ("A dynamic clock", below).
 
 The smallest use - the WeAct boards' line, which is their board file's
 `board::Clock`, then the tag and `init()` first thing in `main()`:
@@ -101,8 +104,8 @@ What decides correctness even there:
 ## Documents of record
 
 RM0481 Rev 6 ch. 11 (RCC: 11.4.2 the HSI and its divider, 11.4.5 the
-PLLs, 11.4.8 the SYSCLK switch, 11.4.9 the clocks in Stop, 11.4.16 the
-enable delay, 11.8.1 to 11.8.15 the registers, PLL2's and PLL3's among
+PLLs, 11.4.8 the SYSCLK switch, 11.4.9 the clocks in Stop, 11.4.10 the
+clock security system, 11.4.16 the enable delay, 11.8.1 to 11.8.15 the registers, PLL2's and PLL3's among
 them, 11.8.40 to 11.8.44 the kernel-clock multiplexers), 10.7.1 and
 10.11.5/10.11.6 (the regulator's Run
 voltage scales), 7.3.4 and 7.11.1 (the flash's read latency, table 48,
@@ -110,11 +113,11 @@ and the prefetch), 7.3.3 and 7.3.9 (the read-only and OTP areas, which
 must not be cached), ch. 8 (the instruction cache); DS14258 Rev 6
 tables 20 (the four scales' ceilings), 21 (each peripheral's kernel-clock
 ceiling by scale), 42 (the HSE), 45 and 46 (the HSI and the CSI), 48 and
-49 (the PLLs' windows and lock times); ES0565 Rev 9 2.2.1, 2.2.3, 2.2.17,
-2.2.18, 2.2.25, 2.2.27 and 2.11.5 (below); PM0264 Rev 8 4.5.9 to 4.5.19
+49 (the PLLs' windows and lock times); ES0565 Rev 9 2.2.1, 2.2.3, 2.2.9,
+2.2.17, 2.2.18, 2.2.25, 2.2.27 and 2.11.5 (below); PM0264 Rev 8 4.5.9 to 4.5.19
 (the MPU the cache's region needs). Drivers: `stm32h5/clock.hpp` (`Rcc`,
 `Clock<source, hz, hse_hz, hse_mode, plls>`, `PllOutputs`, `apb_hz`,
-`pll_output_hz`, `LseRuler`),
+`pll_output_hz`, `Rates`, `DynamicClock`, `LseRuler`),
 `stm32h5/pwr.hpp` (`Pwr`, `VoltageScale`), `stm32h5/flash.hpp`
 (`FlashLatency` and the device signature: `DeviceUid`,
 `flash_size_kbytes`, `package_register`, `DeviceIdcode`),
@@ -127,14 +130,29 @@ its window, an HSI rate the divider cannot make, PLL outputs with no
 exact ratio together, a PLL output outside its window, a PLL3 output on
 the H543/H553, a PLL on the HSE without the HSE's rate, another root for
 PLL1 while it runs the system clock and a PLL output on a class whose
-manual was not read (`neg/clock_*.cpp`). The reference suites are
+manual was not read (`neg/clock_*.cpp`); `test/family_stm32h5/clock_dynamic.cpp`
+compiles a `DynamicClock`'s verbs and its users' on every header whose
+manual was read (all but the H503 and the H5Ex/H5Fx, which refuse every
+rate above the reset state), `clock_dynamic_program.cpp` the complete
+program below on the same headers, and `power_round.cpp` a one-rate pack
+under the power manager on every header, beside the negatives that refuse
+an empty pack, one of seventeen rates, `F_CPU` defined, each pack rule
+below, a free switch, a forged key, a rate or a position the pack does not
+hold, a user the clock does not list and each driver that refuses a
+dynamic clock (`neg/clock_dynamic_*.cpp`,
+`neg/*_not_listed_by_the_dynamic_clock.cpp`, `neg/*_on_a_dynamic_clock.cpp`).
+The reference suites are
 `test_stm32h5_platform`, letters e (the tree as the registers hold it),
 f (every root's rate against the LSE crystal), i (the cache) and m (the
 cost of a change of voltage scale), and `test_stm32h5_pll`, letters a to
 i (the PLLs' outputs: their registers, each output's rate but PLL1's R's
 through a peripheral, their roots, a Stop and the way back, the cost, the
-first milliseconds). A suite is a test program driven over the console, a
-letter one of its tests ([README.md](README.md), "Build").
+first milliseconds), and for the dynamic clock `test_stm32h5_clock` (the
+ladder, PLL2 and PLL3 through the switches, the users at every rate, a
+refused round, a Stop at every rate, the cost, a kernel PLL brought back
+by a round and by `restore()`)
+and `test_stm32h5_round` (the clock round's cost and its races). A suite
+is a test program driven over the console, a letter one of its tests ([README.md](README.md), "Build").
 
 ## What the silicon does
 
@@ -197,7 +215,14 @@ to 250 - six flash clock cycles a read at the ceiling. WRHIGHFREQ, the
 programming delay, follows the latency in the same table (00 for 0 and
 1 wait state, 01 for 2 and 3, 10 for 4 and 5) and is written with it.
 The prefetch is on wherever there is a wait state, the one condition
-7.3.4 sets on it.
+7.3.4 sets on it. One floor sits over the table: a rate whose source is
+not the HSI keeps at least the wait states the HSI after the type's
+HSIDIV needs at VOS3 - 1 for 32 MHz - because a Stop's wake (11.4.9; the
+regulator back at VOS3, 10.5.2) and the clock security system (11.4.10)
+put the core on the HSI with FLASH_ACR as it was. So the 8 MHz crystal,
+the CSI's 4 MHz and any PLL rate of 20 MHz or less run with 1 wait state,
+not 0 (`Clock::wait_states`; `regime` keeps the table's figure). A wake on
+the CSI (STOPWUCK) needs less.
 
 **The three PLLs are one design** (11.4.5): the same windows, the same
 register layout (RCC_PLLxCFGR for the root, M, the ranges and the three
@@ -339,7 +364,13 @@ The silicon's offer, each item used or declined:
 | the cache's direct-mapped mode | offered (`Icache::two_way(false)`), not used | lower power, lower hit rate (8.5); a program's choice |
 | the cache's hit and miss monitors | used by the suite | `Icache::monitors_start()`, `hits()`, `misses()` |
 | the cache's address remapping | declined | it serves external memories (OCTOSPI, FMC), out of this stratum |
-| the clock security system on the HSE | offered | `Rcc::css_arm()` (HSECSSON clears only by a reset or a Standby, 11.4.10); `Clock::failure_isr<P>()`, the NMI handler's body, answers the fall to the HSI (or the CSI, by STOPWUCK) with a clock fault, `CrystalFaultPanic<P>` by default - a fixed clock cannot follow a new rate |
+| the clock security system on the HSE | offered | `Rcc::css_arm()` (HSECSSON clears only by a reset or a Standby, 11.4.10); `Clock::failure_isr<P>()`, the NMI handler's body, answers the fall to the HSI (or the CSI, by STOPWUCK) with a clock fault, `CrystalFaultPanic<P>` by default - a fixed clock cannot follow a new rate; `DynamicClock::failure_isr()` records the fall and `follow_failure()` moves every user to the pack's HSI rate ("A dynamic clock", below) |
+| the AHB prescaler as a ladder of rates | declined | every bus and timer would move with HCLK - a switch with all its users anyway - while the scale and the latency stayed SYSCLK's; each rate of a pack runs at its own |
+| parking on the HSE instead of the HSI | declined | the HSE may be the root that is dead or still starting; the HSI is on at every wake and at reset, and a park on it waits for nothing that can fail |
+| PLL1's P changed with the VCO running | declined | 11.4.5 forbids it: PLLxP is among the parameters that "cannot be changed once the PLL is enabled" |
+| FRACN changed on the fly | declined | the PLLs run in integer mode (the fractional mode is a gap, "Not covered yet"); a FRACN step moves a rate by parts per thousand at most, no ladder of rates |
+| the CSI as a low rate | offered | a `csi` or `pll_csi` rate may stand in a pack (compiled, `clock_dynamic.cpp`; no suite runs one); the switch starts and stops the CSI as it does the HSE |
+| the PLL-ready interrupt | declined | the switch runs whole in one dispatch of the power manager, and PLL1's lock takes 43 to 45 us (letter h of the PLL suite); an interrupt would split the switch over two dispatches for no core time saved worth the state, so the wait is polled and bounded. Its flags, set at each lock while the enable bits are set, are a suite's count of locks (`Rcc::lock_flags_watch()`, the RCC's line left off) |
 | MCO1/MCO2 | declined | an output for a scope; the suite measures against the LSE instead |
 | the LSE | used by `LseRuler` (the core clock counted against it, a suite's instrument) | `Rcc::lse_enable(LseDrive)`, never the lowest drive (ES0565 2.2.17); the RTC's clock is the RTC chapter's |
 | SysTick's external clock (HCLK/8, LSI, LSE) | used by `LseRuler` only | the instrument borrows SysTick; the kernel's SysTick counts HCLK |
@@ -353,8 +384,13 @@ HSE's ready wait); 2.2.17 (the lowest LSE drive is not functional:
 analog bypass may not work: no verb offers it); 2.2.27 (PLL1PEN is not
 protected while PLL1 is SYSCLK: PLL1's configuration is written only
 while PLL1 is off, and with PLL1PEN set whenever PLL1 is to run the
-system clock); 2.11.5 (an LPTIM on PLL2's P output receives no kernel
-clock: `LptimClock` has no such member); 2.2.1 (the LSE may be
+system clock; the switch writes it with SYSCLK parked on the HSI);
+2.2.9 (in VOS0 or VOS1 the flash's zero-wait-state ceiling falls to 32
+MHz during a read-while-write: no switch writes the flash, and the
+clock raises no wait state for a write a program makes to one bank while
+it runs from the other); 2.11.5 (an
+LPTIM on PLL2's P output receives no kernel clock: `LptimClock` has no
+such member); 2.2.1 (the LSE may be
 disturbed while PC13 toggles on the LQFP packages: the suite's rate
 letter is run with the boards' key untouched).
 
@@ -364,7 +400,8 @@ letter is run with the boards' key untouched).
   - `hz`, `hclk_hz`, `pclk1_hz`, `pclk2_hz`, `pclk3_hz` (all `hz`),
   `is_static`, `source`, `uses_hse`, `uses_csi`, `uses_pll`, `hsidiv`,
   `root_hz`, `pll` (PLL1's searched ratio), `pll_source`, `regime` (scale
-  and wait states), `sysclk_source`, `init(IcacheMode = on)`, `restore()`
+  and wait states, table 48's), `wait_states` (the ones written: the
+  regime's, never under the HSI's floor), `sysclk_source`, `init(IcacheMode = on)`, `restore()`
   (the same tree put back after a Stop: what `init()` does, with the
   instruction cache left alone and the CSI a program had started brought
   back instead of turned off); for the
@@ -379,6 +416,48 @@ letter is run with the boards' key untouched).
   it is not the system clock's - locked now: one load of RCC_CR).
   `ClockSource::hsi | csi | hse | pll_hsi | pll_csi | pll_hse`,
   `HseMode::crystal | bypass | bypass_digital`.
+- `Rates<R0, R1, ...>` - the pack of rates a `DynamicClock` may run at,
+  each a static `Clock`, R0 the boot rate.
+- `DynamicClock<Rates<...>, Users...>` - `is_static == false`.
+  - The pack's constants (rules a and b, "What the switch holds still
+    decides the pack", above): `hsidiv`, `hse_runs`, `csi_runs`,
+    `hse_clock_hz`, `pll2_runs`, `pll3_runs`, `pll1_p_hz` .. `pll1_r_hz`
+    (0: PLL1's outputs move or do not run), `pll2_p_hz` .. `pll3_r_hz`,
+    `pll2_config`, `pll3_config`, `pll1_root` .. `pll3_root`,
+    `pll_root(i)`, `pll1_idle_src` (the code PLL1SRC keeps),
+    `kernel_pll_ready_bits`, `kernel_plls_running()`, `lists<U>`.
+  - The rate in force: `hz()`, `hclk_hz()`, `pclk1_hz()` .. `pclk3_hz()`,
+    `regime()`, `rate_index()`.
+  - The rates by position, in the pack's order: `rate_count`,
+    `rate_hz(i)`, `rate_source(i)`, `rate_regime(i)`, `rate_wait_states(i)`,
+    `rate_from_crystal(i)`, `index_of(hz)` (of a crystal's rate and its HSI
+    twin, the crystal's: [the design's
+    rule](../design/clock.md#a-rate-named-by-its-frequency)),
+    `index_of<Rate>()`, `can_run_at(hz)`, `rates_named_by_hz()`.
+  - The boot: `init(IcacheMode)` (the boot rate, its own `init()`),
+    `init(hz)` and `init<hz>()` (another rate to start at).
+  - The switch: `state()`, `run_begins()`, the keyed `set(RateKey, hz)` and
+    `set_index(RateKey, i)` that the power manager's round calls (a
+    `RateChange`: `done`, `busy` with nothing moved, `refused`, `failed`
+    with the rate it left back), `switching()`.
+  - The failure: `fallback_index()` (the pack's first `hsi` rate),
+    `failure_isr()` (the NMI's body: the fall recorded, the tick reloaded)
+    and `follow_failure()` (the forced commit, main context).
+  - The sleep: `restore()` (nothing written after a Sleep, the rate in
+    force again after a Stop, no user told; true at once while a switch is
+    in progress) and `kernel_lost()` (a kernel PLL left stopped by a
+    crystal's failure, which `restore()` does not wait for).
+  - Refused at compile time: an empty pack or one of more than sixteen
+    rates, a rate that is not a static `Clock`, each rule of the pack, a
+    user whose `serves()` refuses a rate, a rate or a position the pack
+    does not name, `F_CPU` defined, and a `failure_isr()` bound where no
+    rate runs the HSE or no `hsi` rate is in the pack.
+- `clock_every_rate<C>(check)` - a compile-time check asked of every rate
+  of clock type C: the one rate of a static clock, each rate of a
+  `DynamicClock`'s pack (the drivers' ceilings use it);
+  `clock_fastest_hz<C>()` - `hz`, or the pack's fastest rate, what a wait
+  counted in core cycles takes when it must last at least a time at any
+  rate.
 - `PllOutputs{pll1_q, pll1_r, pll2_p, pll2_q, pll2_r, pll3_p, pll3_q,
   pll3_r, pll1_root, pll2_root, pll3_root}` - the rates in Hz (0: not
   run) and the roots, `PllRoot::system | hsi | csi | hse` (`system`: the
@@ -399,15 +478,20 @@ letter is run with the boards' key untouched).
   `hsi_hz`), the HSE
   (`hse_enable(HseMode)`, `hse_disable`, `hse_ready`, `hse_bypassed`),
   the CSI (`csi_enable`, the request remembered across a Stop,
-  `csi_ready`, `csi_restore`), PLL1 (`pll1_configure`, refused while it
+  `csi_asked`, `csi_ready`, `csi_restore`; `csi_start` and `csi_stop`,
+  CSION alone, the clock's own, remembering nothing), PLL1 (`pll1_configure`, refused while it
   runs; `pll1_config`, `pll1_source`, `pll1_enable`, `pll1_wait`), the
   three PLLs by number, every verb refusing one the part has not got
   (`pll_exists(i)`; `pll_configure(i, PllConfig, src)`, refused while PLL
   i runs;
-  `pll_unconfigure(i)`, `pll_config(i)`, `pll_source(i)`,
+  `pll_unconfigure(i)` and `pll_unconfigure(i, src)` (PLLxSRC left at
+  `src`), `pll_config(i)`, `pll_source(i)`,
   `pll_enable(i, on)`, `pll_ready(i)`, `pll_wait(i, ready)`,
   `pll_on_bit(i)`, `pll_ready_bit(i)`, `plls_start(bits)`,
-  `plls_wait(bits)`, `kernel_plls_off()`), SYSCLK (`sysclk_select`,
+  `plls_wait(bits)`, `kernel_plls_off()`), the PLLs' lock flags as a
+  count of locks (`pll_lock_flag(i)`, `lock_flags_watch(bits)` and its
+  readback `lock_flags_watched()`, `lock_flags()`, `clear_lock_flags(bits)`,
+  `irq()`: RCC_CIER, RCC_CIFR, RCC_CICR, 11.8.16 to 11.8.18), SYSCLK (`sysclk_select`,
   `sysclk_status`, `sysclk_wait`), `prescalers_undivided` and its
   readback, the bus enables (`ahb1_clock` .. `apb3_clock`, each with its
   readback) and resets (`apb1l_reset` .. `apb3_reset`), the kernel-clock
@@ -474,7 +558,7 @@ the HSI48 or takes a PLL on the crystal.
 
 A second `Clock` type's `init()` later moves the chip to that rate from
 whatever state it is in, but nothing commits the drivers set up for the
-first one; that is a dynamic clock's job ("Not covered yet").
+first one; that is a dynamic clock's job (below).
 
 **A kernel clock from a PLL.** The output's rate goes in the type, and
 the driver names the output; the driver's divisors follow from the rate.
@@ -556,7 +640,323 @@ its users do is [pwr.md](pwr.md)'s table, with the time the way back takes.
 Not run: a transfer in flight at the Stop (a frame on the wire when the
 clocks stop), the ADC on PLL2's R.
 
+**A dynamic clock.** A program whose core changes rate while it runs -
+fast while there is work, slow while it waits - names a pack of static
+`Clock` types, its *rates*, in a `DynamicClock`, and lists its *users*: the
+drivers whose figures are computed from the core's rate (a SysTick reload,
+a baud divisor, an I2C timing word, an SPI division on the bus clock). The
+first rate is the boot rate, and each rate carries its *regime*, the
+voltage scale and the flash's wait states its own frequency needs. A
+change of rate is a *clock round* of the power manager, the active object
+of `util/power.hpp` that also runs the sleep rounds
+([../design/power.md](../design/power.md)): a program posts it a
+`RateRequested`; the manager asks every user whether it can follow
+(`prepare()`, answered `ready`, `busy` while a byte or a frame is on its
+way, or `cannot` where the new rate is out of the driver's reach), and
+when all are ready runs the *switch* - the register sequence below - then
+gives each user the new rate (`commit()`) and answers the requester with a
+`RateOutcome`. The round is the one way the rate moves while the program
+runs, and a driver whose figures follow the rate does not compile when the
+list leaves it out.
+
+A complete program, compiled as `test/family_stm32h5/clock_dynamic_program.cpp`
+on every header whose manual was read: four rates - the crystal's 250 and
+100 MHz through PLL1, the HSI's 32 MHz and the bare crystal's 8 MHz - each
+with PLL2's P at 50 MHz on the crystal, the kernel clock of an SPI host
+whose SCK does not move with the core (a *kernel PLL*, defined at the top
+of this page); an active object that asks every 10 seconds for the other
+end of the ladder; and the crystal's failure taken by the NMI.
+
+```cpp
+#include <stdint.h>
+
+#include "kernel/event_queue.hpp"
+#include "kernel/fsm.hpp"
+#include "kernel/post.hpp"
+#include "kernel/tenuto.hpp"
+#include "kernel/time.hpp"
+#include "kernel/time_event.hpp"
+#include "stm32h5/clock.hpp"
+#include "stm32h5/platform.hpp"
+#include "stm32h5/spi.hpp"
+#include "stm32h5/ticker.hpp"
+#include "stm32h5/usart.hpp"
+#include "util/power.hpp"
+
+// The console, and an SPI host on PLL2's P output, whose SCK keeps its rate
+// through every switch.
+constexpr brio::UartPins console_pins{.tx = {'A', 9, brio::PinFunction::af7},
+                                      .rx = {'A', 10, brio::PinFunction::af7}};
+using Serial = brio::Uart<1, console_pins>;
+constexpr brio::SpiPins spi_pins{.sck = {'A', 5, brio::PinFunction::af5},
+                                 .miso = {'A', 6, brio::PinFunction::af5},
+                                 .mosi = {'A', 7, brio::PinFunction::af5}};
+using Bus = brio::SpiHost<1, spi_pins, brio::NoDmaEngine, brio::NoDmaEngine, brio::SpiKernel::pll2_p>;
+
+// The pack: four rates, PLL2's P at 50 MHz from the 8 MHz crystal in each.
+constexpr brio::PllOutputs kernels{.pll2_p = 50'000'000, .pll2_root = brio::PllRoot::hse};
+using Top = brio::Clock<brio::ClockSource::pll_hse, 250'000'000, 8'000'000, brio::HseMode::crystal, kernels>;
+using Mid = brio::Clock<brio::ClockSource::pll_hse, 100'000'000, 8'000'000, brio::HseMode::crystal, kernels>;
+using Low = brio::Clock<brio::ClockSource::hsi, 32'000'000, 8'000'000, brio::HseMode::crystal, kernels>;
+using Bare = brio::Clock<brio::ClockSource::hse, 8'000'000, 8'000'000, brio::HseMode::crystal, kernels>;
+
+// The users: every driver whose figures follow the core's rate.
+using SysClock = brio::DynamicClock<brio::Rates<Top, Mid, Low, Bare>, brio::Ticker, Serial, Bus>;
+constexpr SysClock clock;
+
+// The platform declares the clock; the power manager runs its rounds.
+using P = brio::Managed<brio::Stm32h5Platform<>, SysClock>;
+using Pm = brio::RateManager<P>;
+
+struct Turn {};
+
+// Every 10 s, a round to the other end of the ladder: 250 MHz or 32.
+struct Pacer : brio::Fsm<Pacer, Turn, brio::RateOutcome> {
+    static inline brio::EventQueue<Event, 2, P> queue;
+    static inline brio::TimeEvent<P, Pacer, Turn> every{Turn{}};
+    static inline bool at_low = false;
+
+    static void init() { start(&running); }
+
+    static Status running(const Event& e) {
+        return brio::match(e,
+            [](brio::Entry) {
+                every.arm_every(brio::ticks_from_secs<P>(10));
+                return handled();
+            },
+            [](Turn) {
+                const uint32_t hz = at_low ? Top::hz : Low::hz;
+                (void)brio::post<Pm>(brio::RateRequested{hz, brio::reply_to<Pacer, brio::RateOutcome>()});
+                return handled();
+            },
+            [](brio::RateOutcome o) {
+                // done: at the rate asked. busy, refused, deadline: nothing
+                // moved, asked again at the next turn. failed: the clock is
+                // at the rate SysClock::hz() names, every user with it.
+                if (o.result == brio::RateResult::done) {
+                    at_low = !at_low;
+                }
+                return handled();
+            },
+            [](auto) { return unhandled(); });
+    }
+};
+
+extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
+extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
+extern "C" void NMI_Handler() { (void)Pm::failure_isr(); }   // the crystal's failure
+
+int main() {
+    if (!SysClock::init()) {   // Top: the whole tree, PLL1 and PLL2, the cache
+        for (;;) {}
+    }
+    brio::Rcc::css_arm();   // a dead crystal raises the NMI and SYSCLK falls to the HSI
+    if (!brio::Ticker::init(clock) || !Serial::init(clock, 115200) || !Bus::init(clock, 5'000'000)) {
+        for (;;) {}
+    }
+    brio::enable_interrupts();
+    brio::Tenuto<P, Pacer, Pm>::run();   // never returns
+}
+```
+
+`RateRequested` names a rate by its frequency (`Low::hz`, 32 MHz). A pack
+that holds two rates at one frequency takes `RateIndexRequested` instead,
+with `SysClock::index_of<Low>()`, which names the rate by its type
+([../design/clock.md](../design/clock.md#a-rate-named-by-its-frequency)). The
+answer is `done` at the rate asked; `busy`, `refused` and `deadline` with
+nothing moved (a round already running; a user that cannot follow or a rate
+the pack does not hold; a user still busy when the round's deadline, 100 ms
+by default, ran out), so the program may ask again; or `failed`, the
+hardware did not reach the rate and the clock is at the one
+`SysClock::hz()` names, every user with it.
+
+What the users do at a switch:
+
+| driver | under a `DynamicClock` |
+|---|---|
+| `Ticker`, `SysTickCounter` | follow: a new reload, the tick in progress late, never early |
+| `Uart`, `LpUart` on the bus clock | follow: busy while a byte is on its way out, BRR reloaded at the commit; on the HSI, the CSI, the LSE or a kernel PLL nothing moves ([usart.md](usart.md)) |
+| `SyncHost`, `IrdaLink`, `Smartcard` | refuse at compile time |
+| `SpiHost` | follows: on the bus clock a rate whose slowest division still exceeds the host's ceiling is refused, `cannot`; on the HSI, the CSI or a kernel PLL SCK does not move ([spi.md](spi.md)) |
+| `I2cHost`, `I2cClient` | follow: on the bus clock TIMINGR is solved again at the commit, a PE cycle on an idle bus; on the HSI, the CSI or PLL3's R nothing moves and no PE cycle runs ([i2c.md](i2c.md)) |
+| `SpiClient`, `Rng`, `LptimTicker`, the sleep sites | not users: their rate checks are asked of every rate, their waits counted at the fastest |
+| `Lptim` | follows nothing: on the bus clock it is refused, on the LSE, the LSI, `per_ck` or PLL3's R its rate does not move ([lptim.md](lptim.md)) |
+| `Wwdg` | follows nothing and refuses nothing: it counts PCLK1, so a program that switches rate re-arms it ([reset.md](reset.md)) |
+| `Tim`, `Adc`, `Dac`, `Usb` | refuse at compile time ([usb.md](usb.md)) |
+
+**The switch is a sequence of its own.** A rate's `init()` stops every PLL,
+and under a running program PLL2 and PLL3 feed peripherals that must not
+lose their clock because the core changes rate. So `DynamicClock` boots
+through its first rate's `init()` - the whole tree, nothing set up yet -
+and switches by another sequence, which never writes PLL2 or PLL3 while
+they run, nor HSIDIV, the bus prescalers or the cache. In order, numbered
+as the header numbers them, each step's reason in the chapter:
+
+0. the flash latency raised to five wait states, enough for every rate
+   at every scale (7.3.4: the latency rises before the rate does);
+1. the HSI on and SYSCLK switched to it, SWS read back: "the hardware
+   prevents writing PLL1ON to 0 if the PLL1 is currently used to deliver
+   the system clock" (11.4.5), and the scale falls only after the rate
+   has (10.11.5); parked on the pack's HSI, 64 MHz at most, every scale
+   and every latency allow the machine;
+2. PLL1 off and its ready flag low: "the following PLL parameters cannot
+   be changed once the PLL is enabled: DIVNx, PLLxRGE, PLLxVCOSEL, PLLxP,
+   PLLxQ, PLLxR" (11.4.5) - even P alone moves with the VCO stopped;
+3. the voltage scale of the new rate, nothing done when it is the one in
+   force - the one part of a switch with interrupts masked
+   ([pwr.md](pwr.md));
+4. the roots the new rate needs, the HSE or the CSI, each waited for;
+5. PLL1 configured for the new rate (or cleared, M = 0, where the rate
+   does not run it), any kernel PLL of the pack found stopped configured
+   again, then started with one store and waited for together (11.4.5's
+   initialization flow);
+6. SYSCLK switched to the rate's source, SWS read back ("the switch from
+   one clock source to another occurs only if the target clock source is
+   ready", 11.4.8);
+7. the flash latency of the rate (7.3.4: it falls after the rate does),
+   never under the HSI's floor ("The wait states follow table 48", above);
+8. the oscillators the rate does not run turned off - never the CSI a
+   driver started for itself, nor the HSE where a kernel PLL runs on it.
+
+Every wait is bounded (`Rcc::ready_spins`). A wait that runs out makes the
+round `failed`: the clock enters the rate it left by the same sequence,
+waiting for no root that may be dead, and tells only the tick; when that
+fails as well, it lands on the pack's HSI rate and tells every user. ST's
+HAL (`HAL_RCC_ClockConfig()`, `HAL_RCC_OscConfig()`) takes the same order -
+the latency first when it rises, the PLL stopped and its ready flag
+awaited before any field is written, SWS awaited after the switch, the
+latency last when it falls - and refuses outright to reconfigure PLL1 while
+it is SYSCLK, where the switch above parks.
+
+**What the switch holds still decides the pack.** A pack is checked when
+the program is compiled, each rule a compile error naming its remedy:
+
+- (a) every rate runs the HSI through the same HSIDIV, because the HSI
+  after its divider is the SPIs' and the I2Cs' default kernel clock:
+  beside any other root an `hsi` rate runs at 32 MHz, the divider every
+  other source leaves (a pack of `hsi` rates alone may hold 8, 16 or
+  64 MHz);
+- (b) every rate runs PLL2 and PLL3 alike - outputs, rates and root. A
+  root left at `system` resolves to each rate's own source, so a pack
+  that mixes an `hsi` rate with crystal rates names it
+  (`.pll2_root = brio::PllRoot::hse`);
+- (c) no rate runs PLL1's Q or R: PLL1 stops in every switch;
+- (d) where PLL2 or PLL3 runs, every rate that runs PLL1 takes it from one
+  root. PLL1SRC "can be written only when all PLLs are disabled"
+  (11.8.7), and the kernel PLLs never are. Each PLL has a SRC field of
+  its own (11.8.7 to 11.8.9), so PLL1's root need not be theirs - it
+  must only never change: the switch writes the field with the code it
+  already holds, and a rate that does not run PLL1 leaves that code
+  beside M = 0. That a write of the same code while PLL2 or PLL3 runs is
+  inert is an assumption the chapter does not state ("Not covered yet");
+- (e) one HSE: one rate and one mode of its pins across the pack.
+
+Rules (a) and (b) let the pack state as constants what the drivers check a
+kernel choice against - `hsidiv`, `pll2_p_hz` .. `pll3_r_hz`,
+`pll_root(i)`, `hse_runs` and `csi_runs` (true where every rate runs the
+oscillator), `hse_clock_hz` - so a peripheral on the HSI or a kernel PLL
+is checked as under a static clock, and its kernel clock does not move.
+The checks that depend on the rate or the scale - an SPI kernel's ceiling,
+the RNG's ratio - are asked of every rate of the pack, through
+`clock_every_rate()`, by the same line that asks a static clock's one
+rate.
+
+**A kernel PLL found stopped is started again.** A crystal's failure stops
+the PLLs it fed (11.4.10), a Stop stops every PLL, and a program may stop
+one with `Rcc::pll_enable(i, false)`. A switch leaves a kernel PLL whose
+ready flag is up untouched; one found down is configured again once its
+root runs, started with PLL1 and waited for with the same bound, and a
+lock that does not come makes the round `failed`. A round to a rate whose
+root is the crystal, after the crystal has failed, waits for the crystal
+for its bound: when it starts, PLL1, PLL2 and PLL3 run and the answer is
+`done`; when it does not, the clock goes back to the HSI rate and the
+answer is `failed`. The way back, the landing and `follow_failure()` wait
+for nothing on a dead root.
+
+**After a Sleep and after a Stop**, `restore()`: the sleep site's
+`disarm()` calls it at the end of every sleep round ([pwr.md](pwr.md)).
+When SWS reads the rate's source, the regulator is at the rate's scale and
+every kernel PLL reads locked, nothing happened and nothing is written but
+the CSI a driver had started and a Stop took. Otherwise - a Stop turns
+every PLL and the HSE off and wakes on the HSI at VOS3 - it runs the
+switch's own sequence for the rate in force, no user told, because the
+users hold the figures of exactly that rate: a kernel PLL that runs is left
+alone, one the Stop stopped is started again. After a crystal's failure the
+PLLs it fed are known lost (`kernel_lost()`, also while a failure waits for
+`follow_failure()`): `restore()` then waits for no dead root and puts a
+Stop's wake back with them still stopped, and the next round to a crystal's
+rate tries the crystal again. A kernel PLL the program stopped is not known
+lost, and the next `restore()` starts it.
+
+**After a crystal's failure**, under the armed security system
+(`Rcc::css_arm()`) with the NMI's handler calling the manager's
+`failure_isr()`, as in the program above: the silicon moves SYSCLK to the
+HSI, 32 MHz, and stops the HSE and every PLL the crystal fed (11.4.10). The
+core runs on at the pack's `hsi` rate, the fallback a pack with a crystal
+rate must hold, its flash latency already enough (the HSI's floor). The
+manager runs `follow_failure()` in its next dispatch: the `hsi` rate
+entered without waiting for the dead crystal, every user told. The drivers
+on the HSI and on the bus clock follow; those on a PLL the crystal fed have
+no kernel clock. `follow_failure()` answers `failed` when a kernel PLL of
+the pack is left stopped (the crystal fed it) or a user cannot follow,
+`done` otherwise.
+
+**What a switch costs.** The round: the users' `prepare()` folds, the
+switch, the users' `commit()`s. Three parts weigh: a PLL1 lock, 43 to 45 us
+from the HSE (letter h of the PLL suite); the change of voltage scale where
+the two rates' scales differ, 35 to 36 us at 64 MHz (letter m of the
+platform suite), the one masked window of a switch; and the HSE's start
+where the pack does not keep it on, up to 1.3 ms. The rest is register
+stores and the ready-flag polls. The prepare fold of a clock listing the
+`Ticker` and the console is 57 instructions, one division and three loads
+in the release listing of `test_stm32h5_round` - at most 217 cycles, a
+bound derived from the listing (the suite's header comment counts it) that
+the suite's letter e judges against 240 cycles; 103 measured. The span of
+each switch between two rates of the program above is under "Bench
+findings".
+
 ## Bench findings
+
+`test_stm32h5_clock` and `test_stm32h5_round`, on both boards, each suite
+run twenty times on each board, every run green. The pack: 250 and 100 MHz
+from the crystal through PLL1, the HSI's 32 MHz, the bare crystal's 8 MHz,
+with PLL2's Q at 50 MHz and PLL3's R at 2 MHz on the crystal.
+
+- **PLL2 and PLL3 run through every switch** (letter b): over 80 switches,
+  their lock flags (PLL2RDYF and PLL3RDYF, set by the hardware at each
+  lock) stay clear, and PLL3's R, counted against the LSE across them all,
+  is 64 ppm from 2 MHz, the two crystals' difference. So a write of
+  PLL1SRC's own code while they run is inert. Turned off by hand, both come
+  back with the next round and both flags read set (letter g).
+- **The drivers follow with no new `init()`** (letter c), at each of the
+  four rates: 1000 ticks in a second of the LSE on the crystal's rates,
+  1002 or 1003 on one board's HSI and 1001 on the other's, the RC
+  oscillators' own error; `delay_us(clock, 500)` 48 to 56 cycles over the
+  500 us; the I2C host's TIMINGR on the PCLK the word its
+  solver gives; SPI1 on the HSI and SPI6 on PLL2's Q with their frame times
+  unmoved.
+- **A Stop at each rate** (letter e) ends with the rate in force and both
+  PLLs back, and a `disarm()` with nothing stopped writes no clock register
+  (letter h).
+- **What a switch takes** (letter f), from the last user's `prepare()` to
+  its `commit()`, the users' work included. The cycle counter runs at the
+  old rate, the HSI's and the new one in turn, so a span is a bracket: its
+  cycles at the faster of the two rates and at the slower. Core cycles,
+  both boards:
+
+  | from \ to | 250 MHz | 100 MHz | 32 MHz | 8 MHz |
+  |---|---|---|---|---|
+  | 250 MHz | - | 3441 to 3623 | 2103 to 2142 | 2052 to 2091 |
+  | 100 MHz | 3577 to 3605 | - | 974 | 942 |
+  | 32 MHz | 3602 to 3636 | 2270 to 2494 | - | 942 |
+  | 8 MHz | 3594 to 3622 | 2250 to 2458 | 973 | - |
+
+  In time, at most 37 us between 250 and 100 MHz, and at most 0.46 ms in
+  any pair, the slowest being the climb from 8 to 250 MHz. The masked
+  part, the change of scale alone, is 36 to 38 us at 32 MHz.
+- **A round through the power manager** (the round suite's letter e), from
+  250 to 32 MHz and back: 8 us from the post to the switch and 30 us from
+  it to the answer on the way down, 46 and 4 us on the way up.
 
 `test_stm32h5_platform` letters e, f, i and m, on both boards (the
 STM32H562RGT6 and the STM32H562VGT6, revision X), the whole suite run
@@ -755,11 +1155,6 @@ fifteen times on each board, every run green:
 
 Driver gaps:
 
-- **A dynamic clock** (`DynamicClock`, rates switched at run time with
-  the drivers that depend on the rate committed): the platform suite
-  switches rates with `Clock::init()` alone, re-initializing nothing
-  but what it measures. Born with the first program that changes rate
-  while it runs.
 - **The PLLs' fractional mode**: not built, and some boards would want it.
   The one rate a driver here demands exactly, the USB's 48 MHz, has an
   integer ratio from every crystal of a whole number of megahertz
@@ -771,14 +1166,22 @@ Driver gaps:
   (the VCO range is the wide one first, whatever its current; "The ratios
   are searched", above). Born with a meter on the desk and a program that
   counts microamperes.
-- **A kernel PLL's output that changes while it runs** (a dynamic clock
-  for the kernel clocks): a PLL's dividers take a write only while it is
-  off, so a new rate is a new `init()` with its users set up again; born
-  with a dynamic clock.
+- **A kernel PLL's output that changes while it runs**: a PLL's dividers
+  take a write only while it is off, and a `DynamicClock`'s pack holds
+  PLL2 and PLL3 still (rule b), so a new kernel rate is a new `init()`
+  with its users set up again; born with a program whose peripheral must
+  change its kernel rate under a running core.
 - **MCO1 and MCO2**: declined, the LSE ruler measures what a scope on
   MCO would.
 
 Implemented but not bench-verified:
+
+- **A `csi` or `pll_csi` rate in a pack**: compiled (`clock_dynamic.cpp`'s
+  two CSI packs), in no suite's pack.
+- **A crystal's failure under a `DynamicClock`** (`failure_isr()`,
+  `follow_failure()`, `restore()` with a kernel PLL lost, a kernel PLL
+  brought back after it): compiled; staging it wants the crystal stopped,
+  as below.
 
 - **The clock security system's fault** (`Rcc::css_arm()`,
   `Clock::failure_isr<P>()`): compiled on every header; firing it wants

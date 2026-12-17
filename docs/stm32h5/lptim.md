@@ -116,7 +116,14 @@ The inventory, each feature used or declined:
   cannot run PLL3. The LSE and the LSI run in Stop with no condition
   (11.4.9). Measured: LPTIM1 on PLL3's R at 30 MHz through PRESC / 128,
   counted across 250 ms of the LSE, reads the crystal's rate within one
-  count (`test_stm32h5_pll` letter b, [clock.md](clock.md)).
+  count (`test_stm32h5_pll` letter b, [clock.md](clock.md)). Under a
+  `DynamicClock` the checked form refuses PCLK at compile time - the bus
+  clock moves with the rate and a timer follows none
+  (`neg/lptim_bus_clock_on_a_dynamic_clock.cpp`) - and answers PLL3R's
+  rate from the pack, which holds PLL3 still through every switch. The
+  plain `kernel_clock(LptimClock::pclk)`, which knows no clock type,
+  refuses nothing: under a `DynamicClock` a counter it puts on the bus
+  clock counts at whatever rate the last switch left.
 - **Never clear ENABLE** (ES0565 2.11.1): `disable()` is an RCC reset
   pulse; no verb stores a zero into ENABLE.
 - **The write handshakes** (ARROK, CMP1OK, CMP2OK, REPOK, DIEROK): the
