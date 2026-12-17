@@ -17,6 +17,12 @@
 // The peer keeps both pads dark (inputs, no pull) until a frame checks out,
 // so the single-board letter walks them with its own pulls.
 //
+// THE PEER THE `y` SET NEEDS TODAY is an STM32H5 board on this family's
+// `usart_peer`, an STM32H562 or an STM32H523 one: the letters speak
+// usart_link_h5.hpp's additions, which another family's peer (the
+// STM32G0's `usart_peer` among them) does not serve. The letters against
+// another family's peer are not written yet.
+//
 // THE TIME BASE, BOTH ENDS: PLL1 at 250 MHz from each board's 8 MHz
 // crystal, USART2's kernel clock its bus clock at the same rate, every span
 // on the DWT cycle counter. Neither end runs a SysTick (no Ticker here,
@@ -87,7 +93,7 @@
 //      numbering behind a move of the skip epoch, the stream's end
 //      delivered
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>

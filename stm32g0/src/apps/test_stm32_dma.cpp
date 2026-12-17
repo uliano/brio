@@ -130,10 +130,11 @@
 // NoDmaEngine there (EngineIf), and a claim of this suite's is made only in
 // the image whose letters program the channel (claim_if).
 //
-// build: boards = g0b1re,g071rb,g031k8
+// build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: groups = abcdefghijklmnr,opquw,x
 // build: groups.g071rb = abcdefghijklmnr,opquw,x
 // build: groups.g0b1re = abcdefghijklmnr,opquw,x
+// build: groups.g0b1cb = abcdefghijklmnr,opquw,x
 // build: monitor_speed = 115200
 
 #include <stdint.h>

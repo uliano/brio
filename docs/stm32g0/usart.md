@@ -1470,6 +1470,21 @@ longer from SRAM - a program on a receive engine gains from `InRam` in
 the completion and the marks alone. `LpUart` takes the same parameter
 ([lpuart.md](lpuart.md)).
 
+## On the STM32G0B1CB
+
+`test_stm32_serial` and `usart_peer` build for WeAct's STM32G0B1CB
+board ([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md)); nothing
+has run there yet. The die is the G0B1RE's, so every instance, both
+classes and both LPUARTs are there. The LQFP48 bonds no PC0/PC1 (DS13560
+table 12), so LPUART1's own single wire is PB11 at AF1 (its RX pad PB10),
+and LPUART2's is PB6 at AF10 (RX PB7), PC6 carrying the board's LED
+(DS13560 tables 15 and 16); USART1's pads, PA9/PA10 and PB3/PB4, are
+the same as on the Nucleo-64s and are the pair's wires on this desk. The
+128 KB part does not hold the suite whole: it builds as two images, the
+single-board letters and the two-board set, as on the G071RB (its
+groups lines). The console is USART2 on PA2/PA3 through a standalone
+ST-LINK's virtual COM port.
+
 ## On the STM32G071RB
 
 `test_stm32_serial` runs on the Nucleo-G071RB (DEV_ID 0x460, REV_ID

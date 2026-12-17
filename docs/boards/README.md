@@ -28,6 +28,7 @@ architectural layer, and a target's stratum is its family's driver set
 | ST Nucleo-G0B1RE | STM32G0B1RE | `g0b1re` | [nucleo-g0b1re.md](nucleo-g0b1re.md) |
 | ST Nucleo-G071RB | STM32G071RB | `g071rb` | [nucleo-g071rb.md](nucleo-g071rb.md) |
 | ST Nucleo-G031K8 | STM32G031K8 | `g031k8` | [nucleo-g031k8.md](nucleo-g031k8.md) |
+| a WeAct STM32G0B1 core board V1.0 | STM32G0B1CBT6 | `g0b1cb` | [weact-g0b1cb.md](weact-g0b1cb.md) |
 | a CH32V006K8U6 module | CH32V006K8U6 | `v006k8` | [ch32v006k8.md](ch32v006k8.md) |
 | a WeAct CH32V00x core board fitted with a CH32V006F8U6 | CH32V006F8U6 | `v006f8` | [weact-ch32v006f8.md](weact-ch32v006f8.md) |
 | WCH's CH32V003F4P6 evaluation board | CH32V003F4P6 | `v003f4` | [ch32v003f4.md](ch32v003f4.md) |
@@ -46,6 +47,7 @@ architectural layer, and a target's stratum is its family's driver set
 | ST 32F469IDISCOVERY | STM32F469NIH6 | `f469ni` | [stm32f469i-discovery.md](stm32f469i-discovery.md) |
 | a WeAct STM32H5 64-pin core board V1.1 | STM32H562RGT6 | `h562rg` | [weact-h562rg.md](weact-h562rg.md) |
 | a WeAct STM32H5 100-pin core board V1.1 | STM32H562VGT6 | `h562vg` | [weact-h562vg.md](weact-h562vg.md) |
+| a WeAct STM32H5x3Cx core board V1.0 | STM32H523CET6 | `h523ce` | [weact-h523ce.md](weact-h523ce.md) |
 
 ## How a board joins the bench
 
@@ -149,6 +151,7 @@ Each type belongs to one project and one way of writing firmware:
 | `db28`, `db32`, `db48`, `da48`, `ea48` | `avrxt/` | avrdude over UPDI, through an EDBG-class probe |
 | `c21j` | `samc21/` | OpenOCD over SWD, through a CMSIS-DAP probe |
 | `g0b1re`, `g071rb`, `g031k8` | `stm32g0/` | OpenOCD through the Nucleo's own ST-LINK |
+| `g0b1cb` | `stm32g0/` | OpenOCD through a standalone ST-LINK |
 | `v006k8`, `v006f8`, `v003f4` | `ch32v00x/` | WCH's OpenOCD fork through a WCH-Link |
 | `v203c8`, `v303cb`, `v303vc` | `ch32vx03/` | WCH's OpenOCD fork through a WCH-Link |
 | `x035f8` | `ch32x035/` | the same fork through a WCH-LinkE |
@@ -182,6 +185,7 @@ A board page is the prose about an assembly, written for a person; a
 board file is the same assembly's facts written for the compiler. It is
 one C++ header, `boards/<type>/board.hpp` at the repository's root
 beside `brio/`, one directory per board type that has a board: today
+the STM32G0 project's `g0b1cb`,
 the CH32V00x project's `v006k8`, `v006f8` and `v003f4`, the AVR
 project's `db48`, `db64`, `da48` and `ea48`, the CH32V203/CH32V303
 project's `v203c8` and `v303cb`, the STM32H5 project's `h562rg` and
@@ -193,6 +197,7 @@ builds for. The AVR types with no board, `db28` and `db32`, whose
 presets exist to link the family's guard, have no directory, and neither
 have the CH32V203/CH32V303 project's eleven other types (the
 evaluation board's `v303vc` among them, its facts on its page alone).
+The STM32H5 project's `h523ce` has its directory too.
 
 **The build chooses the file; the program asks nothing.** A project
 puts `boards/<type>` on the include path of every app it configures for
@@ -233,7 +238,7 @@ only states that the part the build names is the one fitted, with a
 and `brio::device::package` on the CH32V00x, `brio::avr_die` and
 `brio::package_pins` on the AVR, `brio::package` on the RP2350 and on
 the STM32H5, whose board files also refuse any device header but the
-STM32H562's), so a board file compiled for another part is a compile
+part it names), so a board file compiled for another part is a compile
 error. Nor does the
 wiring between two boards go in: the plan of a pair (which pads of each
 end carry the SPI, I2C and serial links) belongs to the pair, and stays

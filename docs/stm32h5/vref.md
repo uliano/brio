@@ -58,7 +58,8 @@ in other words), figure 5 (the LQFP64's pin 13, VDDA/VREF+) and table
 108 (the levels' tolerances, the supply each needs, the start-up);
 ES0565 Rev 9 2.8.1 (the pull-down on VREFBUF's output missing, so the
 VREF+ capacitor discharges slowly after the buffer is switched off - on
-revision A only; the bench parts are revision X). The board's VREF+ wiring is the
+revision A only; the bench parts are revision X; ES0621, the
+STM32H523's, has no such item). The board's VREF+ wiring is the
 WeAct schematics' (the WeActStudio.STM32H5_64Pin_CoreBoard and
 _100Pin_CoreBoard repositories), stated in each board file
 (`boards/h562rg/board.hpp`, `boards/h562vg/board.hpp`, `vref_plus`).

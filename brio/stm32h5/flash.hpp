@@ -117,15 +117,16 @@ inline uint16_t flash_size_kbytes() {
     return *reinterpret_cast<const volatile uint16_t*>(FLASHSIZE_BASE);
 }
 
-/// PKG (67.3): the package code (0 the LQFP64, 2 the LQFP100;
-/// stm32h5/device_tables.hpp's package_code()).
+/// PKG (67.3): the package code (0 the LQFP64, 2 the LQFP100, 5 the
+/// LQFP48; stm32h5/device_tables.hpp's package_code()).
 inline uint8_t package_register() {
     return static_cast<uint8_t>(*reinterpret_cast<const volatile uint16_t*>(PACKAGE_BASE) & 0x3Fu);
 }
 
 /// DBGMCU_IDCODE (RM0481 66.12.4): DEV_ID names the die class (0x484 the
-/// H562/H563/H573), REV_ID the silicon revision ES0565 keys on (0x1007 =
-/// revision X).
+/// H562/H563/H573, 0x478 the H523/H533), REV_ID the silicon revision the
+/// errata sheet keys on (ES0565: 0x1007 = revision X; ES0621: 0x1000 =
+/// revision A).
 struct DeviceIdcode {
     uint16_t dev_id;
     uint16_t rev_id;

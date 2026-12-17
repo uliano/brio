@@ -81,7 +81,7 @@
 // The ident label is the 96-bit unique ID's first word in hex; ident.xtal
 // is 1 (the boards' 8 MHz crystal under PLL1).
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>

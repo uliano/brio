@@ -1487,6 +1487,20 @@ run reads a frame an access: at 22.5 MHz it is printed, not judged - its
 8-bit frames are 22.7 core cycles each, and it heard all sixteen in three
 runs of four.
 
+## On the STM32G0B1CB
+
+`test_stm32_spi` and `spi_peer` build for WeAct's STM32G0B1CB board
+([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md)); nothing has run
+there yet. The die is the G0B1RE's, so every instance, the I2S of SPI1
+and SPI2 and every refusal are the same; the package is the LQFP48,
+which bonds neither PC2 nor PD4 (DS13560 table 12). SPI2's MISO and MOSI
+therefore take the other pads table 15 gives them at AF0, PB14 and PB11,
+so the self-link reads SPI1 PB3/PB4/PB5/PA15 to SPI2 PB10/PB14/PB11/PB12,
+and the I2S letter's I2S2_MCK and I2S2_SD move with them; the suite
+chooses by the package the build names. SPI1's four pads are the pair's
+wires on this desk, as on the Nucleo-64s, so the self-link letters skip
+on the probe's answer there; `spi_peer` runs on the same four pads.
+
 ## On the STM32G071RB
 
 `test_stm32_spi` builds for the Nucleo-G071RB (DEV_ID 0x460, REV_ID
@@ -1512,11 +1526,14 @@ assumed from the other die.
 
 `test_stm32_spi` builds for the Nucleo-G031K8 (DEV_ID 0x466, REV_ID
 0x1003), and so does `spi_peer`; no board is paired with it on the desk,
-so its peer letters have no partner to run against (the gap list). What
-it cannot have at any wiring is a SELF-link: SPI2's four pads
+so its peer letters have no partner to run against (the gap list). The
+suite's SELF-link is not written for it: the self-link's SPI2 pads
 (PB10/PC2/PD4/PB12) are bonded to no pin of the LQFP32 (DS12992 table
 12), so those eleven letters are COMPILED OUT rather than skipped at run
-time - each printing its own reason and claiming nothing - and there is
+time - each printing its own reason and claiming nothing. SPI2 does have
+pads on this package, PA0 (SCK, AF0), PA9 (MISO, AF4), PA4 (MOSI, AF1)
+and PA8 (NSS, AF1) (DS12992 table 13), and a self-link over them is a
+gap (below), not an impossibility. There is
 no probe to run either, which keeps the image at 31104 bytes inside a
 64 KB part. THE PEER LETTERS ARE COMPILED EVERYWHERE, because SPI1's own
 four pads are bonded on every package this stratum has met: what settles
@@ -1553,6 +1570,10 @@ must reach the registers itself:
   means handing the resource that rate. A client's FIFO empties at its host's clock,
   which no budget here can know: the derived one covers a host no slower than this
   chip's slowest rung.
+- **no self-link on the LQFP32.** The suite's self-link letters are
+  compiled out on the STM32G031K8 because their SPI2 pads are not bonded
+  there; SPI2's pads of that package (PA0, PA9, PA4, PA8, DS12992 table
+  13) would carry one, and PA9 is a wire of the desk's USART link.
 - **no half-duplex or receive-only TASK.** `SpiDirection` and its verbs
   are on the resource and `spi_config_valid()` knows the rules, but
   `SpiHost`'s Request is full-duplex only: a bidirectional device wants
@@ -1572,8 +1593,9 @@ must reach the registers itself:
   FT_c pads take very low and low alone, and which pad is one is the
   data sheet's pin table, which no header of the pack carries (on the
   G0B1, PD0 - SPI2_NSS - and PD2): `claim_nss_pad()` on PD0 asks it for
-  very-high. Born with the device tables' pin-level bonding
-  (design/overview.md's open item).
+  very-high. The reserve knows which pads a package bonds
+  ([port.md](port.md)) and not each pad's I/O structure; the check is
+  born with that table.
 - **packed 8-bit DMA is a RESOURCE fact and not the task's.** LDMA_TX
   and LDMA_RX are verbs and the rule is measured, but the task never
   packs: packing needs the caller's own buffer layout.

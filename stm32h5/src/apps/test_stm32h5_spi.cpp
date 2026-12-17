@@ -19,6 +19,13 @@
 // (AF5) and, on the LQFP100, SPI4 on PE12..PE14 (AF5), pads no wire reaches
 // either; SPI5 has no SCK pad on either package.
 //
+// THE STM32H523 has SPI1 to SPI4 alone (DS14540), and its one instance of
+// the 16-bit class, SPI4, reaches no pad these letters may take: its SCK is
+// PA0 (the board's key), its MISO PB7 and its MOSI PA8 (the pair's I2C and
+// RDY wires; DS14540 tables 14 and 15). Letter a reads SPI4's registers,
+// which needs no pad; every SPI6 leg of the other letters is compiled out
+// with a printed line, and the hosts there are SPI1, SPI2 and SPI3.
+//
 // THE PEER LETTERS run on the pair's straight wires PA4 (the select, a
 // GPIO here), PA5 (SCK), PA6 (MISO), PA7 (MOSI) and PA8 (SPI1's RDY, or a
 // D/C line the host drives as a GPIO in letter v), with
@@ -26,6 +33,14 @@
 // this board hosts on SPI1 or SPI6, the peer serves on SPI1 or SPI6, so
 // both classes of table 645 serve both roles. The roles swap by flashing
 // the two images the other way round.
+//
+// THE PEER THE `y` SET NEEDS TODAY is an STM32H5 board on `spi_peer`, and
+// for every leg an STM32H562 one: letter p judges an STM32H5 ident, and the
+// letters past it speak spi_link_h5.hpp's additions, which only this
+// family's peer serves. On the STM32H523's build letter q asks the peer's
+// SPI6 client only when the ident names the STM32H5 peer; the ident names
+// no part, so an STM32H523 peer is asked and refuses those legs. The
+// letters against another family's peer are not written yet.
 //
 // The kernel clock of every host here but letter w's is the HSI at 32 MHz
 // (the driver's default): bypass 32 MHz, /2 16 MHz, /4 8 MHz, /8 4 MHz, /16
@@ -107,7 +122,7 @@
 //   j  exchanges on the engines under twelve copy engines (the worst DMA
 //      load the chip offers): every byte, every interrupt, every answer
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -249,9 +264,13 @@ volatile uint8_t nss_flip = 0;     ///< letter m: 1 pulls PA15 down at the next 
 
 void release_all() {
     Solo1::release();
+#if defined(SPI6_BASE)
     Solo6::release();
+#endif
     Link1::release();
+#if defined(SPI6_BASE)
     Link6::release();
+#endif
     Link1R::release();
     Solo3R::release();
     Solo2::release();
@@ -376,6 +395,7 @@ void class_bits(uint32_t& cfg1, uint32_t& poly, uint32_t& udrdr, uint32_t& cr2) 
 }
 
 void ta_registers() {
+#if defined(SPI6_BASE)
     const bool all = at_reset<1>() && at_reset<2>() && at_reset<3>() && at_reset<4>() && at_reset<5>() &&
                      at_reset<6>();
     bench.verdict("all six instances read 58.11's reset values after the RCC pulse (CFG1 0x00070007, SR 0x1002, "
@@ -388,13 +408,35 @@ void ta_registers() {
     print(serial, "  all ones written: SPI1 CFG1 ", hex(c1), " CRCPOLY ", hex(p1), " UDRDR ", hex(u1), " TSIZE ",
           hex(t1), crlf, "                    SPI6 CFG1 ", hex(c6), " CRCPOLY ", hex(p6), " UDRDR ", hex(u6),
           " TSIZE ", hex(t6), crlf);
+#else
+    // SPI1 to SPI4 on this part; SPI4 is its one instance of the 16-bit
+    // class (RM0481 table 645), read here in SPI6's place.
+    const bool all = at_reset<1>() && at_reset<2>() && at_reset<3>() && at_reset<4>();
+    bench.verdict("all four instances read 58.11's reset values after the RCC pulse (CFG1 0x00070007, SR 0x1002, "
+                  "CRCPOLY 0x107, the rest 0)",
+                  all);
+
+    uint32_t c1 = 0, p1 = 0, u1 = 0, t1 = 0, c6 = 0, p6 = 0, u6 = 0, t6 = 0;
+    class_bits<1>(c1, p1, u1, t1);
+    class_bits<4>(c6, p6, u6, t6);
+    print(serial, "  all ones written: SPI1 CFG1 ", hex(c1), " CRCPOLY ", hex(p1), " UDRDR ", hex(u1), " TSIZE ",
+          hex(t1), crlf, "                    SPI4 CFG1 ", hex(c6), " CRCPOLY ", hex(p6), " UDRDR ", hex(u6),
+          " TSIZE ", hex(t6), crlf);
+#endif
     bench.verdict("SPI1 (the 32-bit class) keeps DSIZE and CRCSIZE at 32 bits and every bit of CRCPOLY and UDRDR",
                   (c1 & SPI_CFG1_DSIZE_Msk) == 31u && ((c1 & SPI_CFG1_CRCSIZE_Msk) >> SPI_CFG1_CRCSIZE_Pos) == 31u &&
                       p1 == 0xFFFF'FFFFu && u1 == 0xFFFF'FFFFu);
+#if defined(SPI6_BASE)
     bench.verdict("SPI6 (the 16-bit class) drops DSIZE[4], CRCSIZE[4] and the top half of CRCPOLY and UDRDR "
                   "(58.11.3, 58.11.10, 58.11.13)",
                   (c6 & SPI_CFG1_DSIZE_Msk) == 15u && ((c6 & SPI_CFG1_CRCSIZE_Msk) >> SPI_CFG1_CRCSIZE_Pos) == 15u &&
                       p6 == 0xFFFFu && u6 == 0xFFFFu);
+#else
+    bench.verdict("SPI4 (the 16-bit class) drops DSIZE[4], CRCSIZE[4] and the top half of CRCPOLY and UDRDR "
+                  "(58.11.3, 58.11.10, 58.11.13)",
+                  (c6 & SPI_CFG1_DSIZE_Msk) == 15u && ((c6 & SPI_CFG1_CRCSIZE_Msk) >> SPI_CFG1_CRCSIZE_Pos) == 15u &&
+                      p6 == 0xFFFFu && u6 == 0xFFFFu);
+#endif
     bench.verdict("both classes take the whole 16-bit TSIZE and four FTHLV bits (no limited instance on the H5)",
                   t1 == 0xFFFFu && t6 == 0xFFFFu && (c1 & SPI_CFG1_FTHLV_Msk) == SPI_CFG1_FTHLV_Msk &&
                       (c6 & SPI_CFG1_FTHLV_Msk) == SPI_CFG1_FTHLV_Msk);
@@ -429,9 +471,16 @@ void ta_registers() {
     // The kernel-clock field: SPI1SEL and SPI6SEL written and read back.
     const uint8_t k1 = Spi<1>::kernel_clock();
     Spi<1>::kernel_clock(4);
+#if defined(SPI6_BASE)
     Spi<6>::kernel_clock(3);
     bench.verdict("SPI1SEL takes per_ck (100) and SPI6SEL the HSI (011) (11.8.42); per_ck is on the HSI (CKPERSEL 00)",
                   Spi<1>::kernel_clock() == 4u && Spi<6>::kernel_clock() == 3u && Spi<1>::per_ck() == 0u);
+#else
+    Spi<4>::kernel_clock(spi_kernel_code(4, SpiKernel::hsi));
+    bench.verdict("SPI1SEL takes per_ck (100) and SPI4SEL the HSI (11.8.42); per_ck is on the HSI (CKPERSEL 00)",
+                  Spi<1>::kernel_clock() == 4u && Spi<4>::kernel_clock() == spi_kernel_code(4, SpiKernel::hsi) &&
+                      Spi<1>::per_ck() == 0u);
+#endif
     print(serial, "  SPI1SEL as found ", k1, " (0, its reset value, selects pll1_q_ck, which the clock task leaves off)", crlf);
 }
 
@@ -444,6 +493,7 @@ void tb_refusals() {
                   !spi_config_valid(1, SpiConfig{.role = SpiRole::client, .keep_outputs = true}) &&
                       !spi_config_valid(1, SpiConfig{.role = SpiRole::client, .nss = SpiNss::hardware_output}) &&
                       !spi_config_valid(1, SpiConfig{.role = SpiRole::client, .receive_suspend = true}));
+#if defined(SPI6_BASE)
     bench.verdict("... 17..32-bit frames on SPI6, RDY below 8 bits, a packet past half the FIFO, SSOM without a "
                   "gap of two, MSSI without SSOE",
                   !spi_config_valid(6, SpiConfig{.bits = SpiDataSize::bits17}) &&
@@ -451,6 +501,15 @@ void tb_refusals() {
                       !spi_config_valid(6, SpiConfig{.fifo_threshold = 5}) &&
                       !spi_config_valid(1, SpiConfig{.nss = SpiNss::hardware_pulse, .frame_gap = 1}) &&
                       !spi_config_valid(1, SpiConfig{.select_lead = 3}));
+#else
+    bench.verdict("... 17..32-bit frames on SPI4, RDY below 8 bits, a packet past half the FIFO, SSOM without a "
+                  "gap of two, MSSI without SSOE",
+                  !spi_config_valid(4, SpiConfig{.bits = SpiDataSize::bits17}) &&
+                      !spi_config_valid(1, SpiConfig{.bits = SpiDataSize::bits7, .ready = true}) &&
+                      !spi_config_valid(4, SpiConfig{.fifo_threshold = 5}) &&
+                      !spi_config_valid(1, SpiConfig{.nss = SpiNss::hardware_pulse, .frame_gap = 1}) &&
+                      !spi_config_valid(1, SpiConfig{.select_lead = 3}));
+#endif
     bench.verdict("... a CRC polynomial no longer than the frame, a CRC not a multiple of the frame",
                   !spi_config_valid(1, SpiConfig{.bits = SpiDataSize::bits8, .crc = true, .crc_bits = 8,
                                                  .crc_polynomial = 0xD5u}) &&
@@ -458,42 +517,59 @@ void tb_refusals() {
                                                      .crc_polynomial = 0x180Fu}));
 
     // The host's refusals: nothing moves - the select stays high, the block
-    // is not enabled.
+    // is not enabled. On SPI6, or on SPI1 where there is no SPI6 (the
+    // STM32H523): the same pads, the same refusals but the host's refusal
+    // of a 24-bit frame, which SPI6's class alone makes (table 645; the
+    // configuration verdicts above judge that class's refusal on SPI4
+    // there).
+#if defined(SPI6_BASE)
+    using RBare = Solo6;
+    using REng = Solo6Dma;
+    constexpr Live refusal_live = Live::solo6;
+#else
+    using RBare = Solo1;
+    using REng = Solo1Dma;
+    constexpr Live refusal_live = Live::solo1;
+#endif
     release_all();
     SoloCs::output(true);
     const bool ok1 = Solo1::init(clock);
-    const bool ok6 = Solo6Dma::init(clock);
-    live = Live::solo6;
+    const bool ok6 = REng::init(clock);
+    live = refusal_live;
     tx_buf[0] = 0x55;
     // An engineless host refuses a request naming the engines.
-    (void)Solo6::init(clock);
+    (void)RBare::init(clock);
     const bool sel0 = SoloCs::read();
-    (void)run_request<Solo6, SoloCs>(tx_buf, rx_buf, 4, SpiClock::div8, SpiMode::mode0, SpiDataSize::bits8,
+    (void)run_request<RBare, SoloCs>(tx_buf, rx_buf, 4, SpiClock::div8, SpiMode::mode0, SpiDataSize::bits8,
                                      SpiEngine::dma);
     const bool r1 = host_status == spi_rejected && SoloCs::read() && sel0;
+#if defined(SPI6_BASE)
     // SPI6 refuses a 24-bit frame (table 645).
-    (void)run_request<Solo6, SoloCs>(tx_buf, rx_buf, 4, SpiClock::div8, SpiMode::mode0, SpiDataSize::bits24,
+    (void)run_request<RBare, SoloCs>(tx_buf, rx_buf, 4, SpiClock::div8, SpiMode::mode0, SpiDataSize::bits24,
                                      SpiEngine::polled);
     const bool r2 = host_status == spi_rejected && SoloCs::read();
+#endif
     // The engines refuse a 16-bit run off a half-word.
-    (void)Solo6Dma::init(clock);
-    (void)run_request<Solo6Dma, SoloCs>(tx_buf + 1, rx_buf, 4, SpiClock::div8, SpiMode::mode0,
+    (void)REng::init(clock);
+    (void)run_request<REng, SoloCs>(tx_buf + 1, rx_buf, 4, SpiClock::div8, SpiMode::mode0,
                                         SpiDataSize::bits16, SpiEngine::dma);
     const bool r3 = host_status == spi_rejected && SoloCs::read();
     // The engines refuse a block past BNDT's 65535 bytes (16.8.12): 32768
     // frames of 16 bits. Both buffers null (the held cells), so a request
     // that were not refused would write no memory; the next request runs.
-    live = Live::solo6;
-    (void)run_request<Solo6Dma, SoloCs>(nullptr, nullptr, 32768, SpiClock::div8, SpiMode::mode0,
+    live = refusal_live;
+    (void)run_request<REng, SoloCs>(nullptr, nullptr, 32768, SpiClock::div8, SpiMode::mode0,
                                         SpiDataSize::bits16, SpiEngine::dma);
     const bool r4 = host_status == spi_rejected && SoloCs::read();
-    const bool r4_next = run_request<Solo6Dma, SoloCs>(tx_buf, rx_buf, 4, SpiClock::div8, SpiMode::mode0,
+    const bool r4_next = run_request<REng, SoloCs>(tx_buf, rx_buf, 4, SpiClock::div8, SpiMode::mode0,
                                                        SpiDataSize::bits16, SpiEngine::dma, 0, 10'000) &&
                          host_status == spi_ok;
     // A RDY host refuses frames under 8 bits (58.11.4) - compiled, not run on
     // the link's PA8 here: the refusal comes before any pad moves.
     bench.verdict("an engineless host refuses a request on the engines, nothing moved (the select high)", ok1 && r1);
+#if defined(SPI6_BASE)
     bench.verdict("SPI6 refuses a 24-bit frame (spi_rejected)", r2);
+#endif
     bench.verdict("the engines refuse a 16-bit run off a half-word (spi_rejected)", ok6 && r3);
     bench.verdict("the engines refuse a block past 65535 bytes (32768 frames of 16 bits) before the select moves; "
                   "the next request runs",
@@ -504,7 +580,7 @@ void tb_refusals() {
     for (uint32_t i = 0; i < 512u; ++i) {
         tx_buf[i] = static_cast<uint8_t>(i);
     }
-    Solo6Dma::Request first{};
+    REng::Request first{};
     first.cs = SoloCs::ref();
     first.tx = lend<Lease::reply>(static_cast<const uint8_t*>(tx_buf));
     first.rx = lend<Lease::reply>(rx_buf);
@@ -512,12 +588,12 @@ void tb_refusals() {
     first.clock = SpiClock::div64;
     first.engine = SpiEngine::dma;
     host_done = false;
-    const bool async = !Solo6Dma::start(first);
-    Solo6Dma::Request second = first;
+    const bool async = !REng::start(first);
+    REng::Request second = first;
     second.cs = HwNss::ref();
     HwNss::output(true);
     // The refusal is start()'s returned value alone (util/spi_bus.hpp's SpiStart).
-    const SpiStart second_answer = Solo6Dma::start(second);
+    const SpiStart second_answer = REng::start(second);
     const bool refused = second_answer.ended && second_answer.status == spi_rejected && HwNss::read();
     const bool finished = brio::wait_until<Ruler>([] { return host_done; }, 100'000);
     if (!(async && refused && finished && host_status == spi_ok)) {
@@ -536,15 +612,15 @@ void tb_refusals() {
     // is met at least once every 64 rounds: the helper
     // sweeps the calls' phase (util/test_spi_refusal.hpp).
     {
-        Solo6Dma::Request lead = first;
+        REng::Request lead = first;
         lead.len = 8;
-        Solo6Dma::Request over = first;
+        REng::Request over = first;
         static uint8_t over_rx[2];
         over.rx = lend<Lease::reply>(static_cast<uint8_t*>(over_rx));
         over.len = 2;
         over.engine = SpiEngine::polled;
         const SpiRefusalTally t =
-            spi_refusal_stage<Solo6Dma, Ruler>(lead, over, host_done, over_rx, 2, 256);
+            spi_refusal_stage<REng, Ruler>(lead, over, host_done, over_rx, 2, 256);
         print(serial, "  256 leads: ", t.refusals, " refused, ", t.ran, " ran after the lead, ", t.lies,
               " answered spi_ok with nothing received, ", t.wrong, " other faults, leads ended spi_ok ", t.leads_ok, " of ", t.leads_seen, " read",
               "; the lead's end beside a refused call in ", t.staged, " rounds", crlf);
@@ -660,6 +736,8 @@ void solo4_matrix() {
         constexpr SpiPins pads = solo4_pads<P>();
         solo_matrix<SpiHost<4, pads>, 16, Pin<pads.sck.port, pads.sck.pin>, Pin<pads.miso.port, pads.miso.pin>>(
             " (SPI4)");
+    } else if constexpr (P == Package::lqfp48) {
+        print(serial, "  SPI4: its pads here are PA0 (the key), PB7 and PA8 (the pair's wires): not run", crlf);
     } else {
         print(serial, "  SPI4: its pads are all on port E, which this package does not bond", crlf);
     }
@@ -667,7 +745,11 @@ void solo4_matrix() {
 
 void tc_alone() {
     solo_matrix<Solo1, 32>(" (SPI1)");
+#if defined(SPI6_BASE)
     solo_matrix<Solo6, 16>(" (SPI6)");
+#else
+    print(serial, "  SPI6: compiled out, not on this part", crlf);
+#endif
     // SPI2 and SPI4 on pads of their own, the same matrix (the pads section);
     // SPI2's SCK on PB13, whose 3 MHz ceiling (DS14258 table 115) the host
     // clamps every faster rate to (/16 of the HSI, 2 MHz:
@@ -819,7 +901,11 @@ void packets(const char* name, PinFunction af) {
 
 void td_packets() {
     packets<1>(" (SPI1)", PinFunction::af5);
+#if defined(SPI6_BASE)
     packets<6>(" (SPI6)", PinFunction::af8);
+#else
+    print(serial, "  SPI6: compiled out, not on this part", crlf);
+#endif
 }
 
 // =============================================================================
@@ -873,7 +959,11 @@ void masrx(const char* name, PinFunction af) {
 
 void te_masrx() {
     masrx<1>(" (SPI1)", PinFunction::af5);
+#if defined(SPI6_BASE)
     masrx<6>(" (SPI6)", PinFunction::af8);
+#else
+    print(serial, "  SPI6: compiled out, not on this part", crlf);
+#endif
 }
 
 // =============================================================================
@@ -969,6 +1059,7 @@ void tf_crc() {
     bench.verdict("SPI1: TXCRC and RXCRC equal the computation over the frames sent and received, CRCE as "
                   "predicted, at 8, 16 and 32 bits (CRC33_17 for the 33-bit polynomial)",
                   c8 && c16 && c32);
+#if defined(SPI6_BASE)
     SoloSck::function(PinFunction::af8, {.speed = PinSpeed::medium});
     SoloMiso::function(PinFunction::af8, {.pull = PinPull::up});
     SoloMosi::function(PinFunction::af8, {.speed = PinSpeed::medium});
@@ -980,6 +1071,9 @@ void tf_crc() {
     bench.verdict("SPI6: the same at 8 bits, and at 16 with CRC33_17 for the 17-bit polynomial (58.5.3's "
                   "example)",
                   d8 && d16);
+#else
+    print(serial, "  SPI6: compiled out, not on this part", crlf);
+#endif
     // 58.5.3: with the CRC on, TSIZE cannot be 0xFFFF.
     raw_on<1>();
     const bool crc_on = Spi<1>::configure(SpiConfig{.crc = true, .crc_bits = 8, .crc_polynomial = 0x107u,
@@ -1710,9 +1804,11 @@ void to_starved() {
         {"SPI1, 8 bits", starve_once<Solo1Dma, 1, DmaChannel<1, 1>>(Live::solo1, SpiDataSize::bits8, by)},
         {"SPI1, 16 bits", starve_once<Solo1Dma, 1, DmaChannel<1, 1>>(Live::solo1, SpiDataSize::bits16, by)},
         {"SPI1, 32 bits", starve_once<Solo1Dma, 1, DmaChannel<1, 1>>(Live::solo1, SpiDataSize::bits32, by)},
+#if defined(SPI6_BASE)
         {"SPI6, 4 bits at /2", starve_once<Solo6Dma, 6, DmaChannel<1, 3>>(Live::solo6, SpiDataSize::bits4, half)},
         {"SPI6, 8 bits", starve_once<Solo6Dma, 6, DmaChannel<1, 3>>(Live::solo6, SpiDataSize::bits8, by)},
         {"SPI6, 16 bits", starve_once<Solo6Dma, 6, DmaChannel<1, 3>>(Live::solo6, SpiDataSize::bits16, by)},
+#endif
     };
     release_all();
     SoloMiso::pull(PinPull::none);
@@ -2070,6 +2166,7 @@ bool do_exchange(Exchange& e) {
         rx_buf[i] = 0xEE;
     }
     bool ok;
+#if defined(SPI6_BASE)
     if (e.pll) {
         live = e.host == 6 ? Live::link6pll : Live::link1pll;
         ok = e.host == 6 ? (e.engines ? clock_window<Link6PllDma>(e) : clock_window<Link6Pll>(e))
@@ -2078,6 +2175,12 @@ bool do_exchange(Exchange& e) {
         live = Live::link6;
         ok = e.engines ? clock_window<Link6Dma>(e) : clock_window<Link6>(e);
     } else if (e.ready) {
+#else
+    if (e.pll) {   // SPI1 alone: no SPI6 on this part
+        live = Live::link1pll;
+        ok = e.engines ? clock_window<Link1PllDma>(e) : clock_window<Link1Pll>(e);
+    } else if (e.ready) {
+#endif
         live = Live::link1r;
         ok = e.engines ? clock_window<Link1RDma>(e) : clock_window<Link1R>(e);
     } else {
@@ -2145,13 +2248,38 @@ void tp_peer() {
 // q - integrity both ways
 // =============================================================================
 
+#if !defined(SPI6_BASE)
+/// Whether the peer's SPI6 client is asked for (letter q): only of a peer
+/// whose ident names the STM32H5 implementation (kind 0x0A). The ident
+/// names no part, so an STM32H523 peer, which has no SPI6, is asked too
+/// and refuses (the file header).
+bool peer_is_stm32h5() {
+    spilink::Frame f;
+    const bool got = query(Op::ident, f) && f.op == Op::ident_data && f.len == spilink::ident_size;
+    return got && spilink::peer_kind(spilink::get_ident(f.data).version) == spilink::peer_stm32h5;
+}
+#endif
+
 void tq_integrity() {
     if (!need_peer()) {
         return;
     }
     uint32_t runs = 0, good = 0;
+#if defined(SPI6_BASE)
     for (uint8_t host : {1, 6}) {
+#else
+    const bool peer_spi6 = peer_is_stm32h5();
+    if (!peer_spi6) {
+        print(serial, "  the peer's ident is not the STM32H5's: its SPI6 client is not asked for", crlf);
+    }
+    for (uint8_t host : {1}) {   // no SPI6 host on this part; the peer's SPI6 client served where it has one
+#endif
         for (bool client6 : {false, true}) {
+#if !defined(SPI6_BASE)
+            if (client6 && !peer_spi6) {
+                continue;
+            }
+#endif
             for (bool engines : {false, true}) {
                 for (bool wide : {false, true}) {
                     for (uint8_t m = 0; m < 4u; ++m) {
@@ -2174,9 +2302,15 @@ void tq_integrity() {
         }
     }
     print(serial, "  64 frames at /8 (4 MHz): ", good, " of ", runs, " exchanges exact at both ends", crlf);
+#if defined(SPI6_BASE)
     bench.verdict("SPI1 and SPI6 hosts against SPI1 and SPI6 clients, four modes, 8 and 16 bits, polled and on "
                   "the engines: every frame both ways",
                   good == runs);
+#else
+    bench.verdict("SPI1 hosts against SPI1 and SPI6 clients, four modes, 8 and 16 bits, polled and on "
+                  "the engines: every frame both ways",
+                  good == runs);
+#endif
 
     // The rates, SPI1 host against SPI1 client: /32 to /8 judged, /4 printed.
     bool rates_ok = true;
@@ -2940,7 +3074,11 @@ void tw_pll_hosts() {
     // 16) - the moderate rates the flying wires are judged at.
     uint32_t runs = 0;
     uint32_t good = 0;
+#if defined(SPI6_BASE)
     for (uint8_t host : {1, 6}) {
+#else
+    for (uint8_t host : {1}) {   // no SPI6 on this part
+#endif
         for (bool engines : {false, true}) {
             for (bool wide : {false, true}) {
                 for (uint8_t m = 0; m < 4u; ++m) {
@@ -2964,11 +3102,22 @@ void tw_pll_hosts() {
         }
     }
     print(serial, "  64 frames at 2.5 MHz: ", good, " of ", runs, " exchanges exact at both ends", crlf);
+#if defined(SPI6_BASE)
     bench.verdict("SPI1 on PLL2's P and SPI6 on PLL3's Q against the peer's SPI1 and SPI6, four modes, 8 and 16 "
                   "bits, polled and on the engines: every frame both ways",
                   good == runs);
+#else
+    print(serial, "  SPI6 on PLL3's Q: compiled out, not on this part", crlf);
+    bench.verdict("SPI1 on PLL2's P against the peer's SPI1, four modes, 8 and 16 "
+                  "bits, polled and on the engines: every frame both ways",
+                  good == runs);
+#endif
     // A faster rung, printed: 5 MHz, 256 frames, polled and on the engines.
+#if defined(SPI6_BASE)
     for (uint8_t host : {1, 6}) {
+#else
+    for (uint8_t host : {1}) {
+#endif
         for (bool engines : {false, true}) {
             Exchange e{};
             e.pll = true;
@@ -2985,8 +3134,10 @@ void tw_pll_hosts() {
     }
     bench.verdict("SPI1's SCK on PLL2's P, timed by the peer, is 80 MHz / 256 within the crystals and the stamps",
                   pll_sck_line<Link1Pll>("SPI1 on PLL2 P"));
+#if defined(SPI6_BASE)
     bench.verdict("SPI6's SCK on PLL3's Q, timed by the peer, is 40 MHz / 256 within the same",
                   pll_sck_line<Link6Pll>("SPI6 on PLL3 Q"));
+#endif
     release_all();
 }
 
@@ -3103,12 +3254,18 @@ template <typename Fn>
         host_status = [] {
             switch (live) {
                 case Live::solo1: return Solo1Dma::status();
+#if defined(SPI6_BASE)
                 case Live::solo6: return Solo6Dma::status();
+#endif
                 case Live::link1: return Link1Dma::status();
+#if defined(SPI6_BASE)
                 case Live::link6: return Link6Dma::status();
+#endif
                 case Live::link1r: return Link1RDma::status();
                 case Live::link1pll: return Link1PllDma::status();
+#if defined(SPI6_BASE)
                 case Live::link6pll: return Link6PllDma::status();
+#endif
                 default: return uint8_t{0};
             }
         }();
@@ -3127,6 +3284,7 @@ template <typename Fn>
         default: return Link1Dma::dma_isr();
     }
 }
+#if defined(SPI6_BASE)
 /// SPI6's.
 [[gnu::always_inline]] inline bool spi6_dma_isr() {
     switch (live) {
@@ -3135,11 +3293,14 @@ template <typename Fn>
         default: return Link6Dma::dma_isr();
     }
 }
+#endif
 
 extern "C" void GPDMA1_Channel0_IRQHandler() { timed_vector(0, [] { return spi1_dma_isr(); }); }
 extern "C" void GPDMA1_Channel1_IRQHandler() { timed_vector(1, [] { return spi1_dma_isr(); }); }
+#if defined(SPI6_BASE)
 extern "C" void GPDMA1_Channel2_IRQHandler() { timed_vector(2, [] { return spi6_dma_isr(); }); }
 extern "C" void GPDMA1_Channel3_IRQHandler() { timed_vector(3, [] { return spi6_dma_isr(); }); }
+#endif
 extern "C" void SPI2_IRQHandler() {
     spare_in = brio::CycleCounter::now();
     spare_out = brio::CycleCounter::now();

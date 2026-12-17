@@ -66,14 +66,22 @@
 //   h  ExtInt inside a REAL KERNEL: an edge becomes an event an active
 //      object receives
 //   p  port D: PD4 walked and driven through line 4's multiplexer
-//      (skipped by name where the package bonds no port-D pad)
-//   u  the user button as a plain input
+//      (PD1 through line 1's on the LQFP48, which bonds PD0..PD3 alone;
+//      skipped by name where the package bonds no port-D pad)
+//   u  the user button as a plain input (the Nucleo-64's B1, held high
+//      by its board; the WeAct G0B1CB's key, which the board holds
+//      neither way)
 //
-// build: boards = g0b1re,g071rb,g031k8
+// ON THE STM32G0B1CB the letters that drive PB3 and PA8 drive wires of
+// the board's pair (SPI1's SCK, the MCO), as on the Nucleos: they run
+// with the far board dark (halted or held in reset, its pads analog).
+//
+// build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: monitor_speed = 115200
 
 #include <stdint.h>
 
+#include <type_traits>
 #include <variant>
 
 #include "kernel/event_queue.hpp"
@@ -117,32 +125,37 @@ using PadB0 = Pin<'B', 0>;
 using PadB3 = Pin<'B', 3>;
 using PadB7 = Pin<'B', 7>;
 using PadA8 = Pin<'A', 8>;
-using PadButton = Pin<'C', 13>;
-using PadD4 = Pin<'D', 4>;
-
 // THE USER BUTTON IS A BOARD-AND-PACKAGE FACT and not a part one: B1
-// sits on PC13 on the Nucleo-64s, while the LQFP32 does not bond PC13 at
-// all (DS12992 table 12) and the Nucleo-32 carries no user button.
-// Which device header is compiled is the one question only the
-// preprocessor can ask, and what package goes with it is this suite's
-// own knowledge - the reserve answers about the die, never about the
-// plastic.
-#if defined(STM32G031xx)
-constexpr bool button_bonded = false;
-#else
-constexpr bool button_bonded = true;
-#endif
+// sits on PC13 on the Nucleo-64s, held high by the board's own pull-up
+// and pulled low by a press, while the LQFP32 does not bond PC13 at all
+// (DS12992 table 12) and the Nucleo-32 carries no user button. The one
+// board with an LQFP48 here, WeAct's G0B1CB, has its key on PC13 too,
+// wired to 3.3 V through 330 Ohm and to nothing else: a press drives the
+// pad HIGH, and released it is held by whatever pull the pad is given.
+// The package the build names is the reserve's (stm32g0/device_tables.hpp)
+// and on this stratum each package is one board, so it is what tells the
+// three apart.
+constexpr bool button_bonded = pad_bonded('C', 13);
+constexpr bool button_pressed_high = package == Package::lqfp48;
+/// PC13 where it is a pin; PA0 stands in for the type on the LQFP32,
+/// where letter u is compiled out.
+using PadButton = std::conditional_t<button_bonded, Pin<'C', 13>, PadA0>;
 
-// PORT D's PD4 the same way: the G0B1RE's LQFP64 bonds PD0..PD6
-// (DS13560 figure 8) and the G031K8's LQFP32 bonds no port-D pad at all
-// (DS12992 table 12), while every one of the three device headers
-// declares the port. PD4 rather than PD0 or PD2, which carry UCPD1's
-// dead-battery pull-downs out of a power-on (port.md).
-#if defined(STM32G031xx)
-constexpr bool port_d_bonded = false;
-#else
-constexpr bool port_d_bonded = true;
-#endif
+// PORT D: PD4 where the package bonds it. The G0B1RE's LQFP64 bonds
+// PD0..PD6 (DS13560 table 12), the G0B1CB's LQFP48 PD0..PD3 alone, and
+// the G031K8's LQFP32 no port-D pad at all (DS12992 table 12), while
+// every one of the three device headers declares the port. PD4 rather
+// than PD0 or PD2, which carry UCPD2's dead-battery pull-downs out of a
+// power-on (port.md) - and on the LQFP48, PD1 for the same reason, on
+// line 1 and EXTI0_1 where PD4 is on line 4 and EXTI4_15. Where the
+// package bonds no port-D pad the letter is compiled out and PA0 stands
+// in for the type, so that nothing names a pad that is not there.
+constexpr bool port_d_bonded = package_port_pads('D') != 0u;
+constexpr bool port_d_low_only = package == Package::lqfp48;
+constexpr uint8_t d_line = port_d_low_only ? uint8_t{1} : uint8_t{4};
+/// The vector tag serve() records for that line (1 = EXTI0_1, 3 = EXTI4_15).
+constexpr uint8_t d_tag = port_d_low_only ? uint8_t{1} : uint8_t{3};
+using PadD4 = std::conditional_t<port_d_bonded, Pin<'D', d_line>, PadA0>;
 
 using IntA0 = ExtInt<PadA0>;
 using IntB0 = ExtInt<PadB0>;
@@ -1083,7 +1096,8 @@ void tp_port_d() {
         return;
     } else {
         quiet_everything();
-        bench.verdict("PD4 is electrically free (it follows its own pull)",
+        bench.verdict(port_d_low_only ? "PD1 is electrically free (it follows its own pull)"
+                                      : "PD4 is electrically free (it follows its own pull)",
                       pad_follows_pull<PadD4>());
 
         // Polled, both senses: the pull, then the port's own driver.
@@ -1091,10 +1105,13 @@ void tp_port_d() {
         const bool armed = poll_line<IntD4, PadD4>(ExtiSense::both);
         settle();
         (void)IntD4::clear();
-        print(serial, "  line 4's multiplexer reads port ", Exti::selected(4), crlf);
-        bench.verdict("line 4's multiplexer takes port D (EXTICR code 3) and "
-                      "reads it back",
-                      armed && IntD4::selected() && Exti::selected(4) == 'D');
+        print(serial, port_d_low_only ? "  line 1's multiplexer reads port "
+                                      : "  line 4's multiplexer reads port ", Exti::selected(d_line), crlf);
+        bench.verdict(port_d_low_only ? "line 1's multiplexer takes port D (EXTICR code 3) and "
+                                        "reads it back"
+                                      : "line 4's multiplexer takes port D (EXTICR code 3) and "
+                                        "reads it back",
+                      armed && IntD4::selected() && Exti::selected(d_line) == 'D');
         walk_to<PadD4>(true);
         const bool up_rising = IntD4::rising_pending() && !IntD4::falling_pending();
         (void)IntD4::clear();
@@ -1109,13 +1126,16 @@ void tp_port_d() {
         drive_to<PadD4>(false);
         const bool driven_falling = IntD4::falling_pending();
         (void)IntD4::clear();
-        bench.verdict("a pull-walked PD4 raises the rising and then the falling "
-                      "pending bit, each alone",
+        bench.verdict(port_d_low_only ? "a pull-walked PD1 raises the rising and then the falling "
+                                        "pending bit, each alone"
+                                      : "a pull-walked PD4 raises the rising and then the falling "
+                                        "pending bit, each alone",
                       up_rising && down_falling);
-        bench.verdict("and so does PD4 driven by its own port",
+        bench.verdict(port_d_low_only ? "and so does PD1 driven by its own port"
+                                      : "and so does PD4 driven by its own port",
                       driven_rising && driven_falling);
 
-        // Through the vector: line 4 is EXTI4_15's.
+        // Through the vector: line 4 is EXTI4_15's (line 1 EXTI0_1's).
         clear_counts();
         (void)IntD4::arm(true);
         Nvic::clear_pending(IntD4::irq());
@@ -1125,21 +1145,25 @@ void tp_port_d() {
             drive_to<PadD4>(false);
         }
         Nvic::disable(IntD4::irq());
-        print(serial, "  three driven pulses on PD4: ", line_rising[4], " rising, ",
-              line_falling[4], " falling, served by vector tag ", line_vector[4],
+        print(serial, port_d_low_only ? "  three driven pulses on PD1: " : "  three driven pulses on PD4: ",
+              line_rising[d_line], " rising, ", line_falling[d_line],
+              " falling, served by vector tag ", line_vector[d_line],
               crlf);
-        bench.verdict("three pulses on PD4 are three rising and three falling "
-                      "edges at EXTI4_15's vector",
-                      line_rising[4] == 3u && line_falling[4] == 3u &&
-                          line_vector[4] == 3u);
+        bench.verdict(port_d_low_only ? "three pulses on PD1 are three rising and three falling "
+                                        "edges at EXTI0_1's vector"
+                                      : "three pulses on PD4 are three rising and three falling "
+                                        "edges at EXTI4_15's vector",
+                      line_rising[d_line] == 3u && line_falling[d_line] == 3u &&
+                          line_vector[d_line] == d_tag);
 
         // The multiplexer moved off port D: the same pulses are silent.
-        (void)Exti::select(4, 'A');
+        (void)Exti::select(d_line, 'A');
         (void)IntD4::clear();
         drive_to<PadD4>(true);
         drive_to<PadD4>(false);
         const bool silent = !IntD4::pending();
-        bench.verdict("with line 4 pointed at port A, PD4's edges reach nothing",
+        bench.verdict(port_d_low_only ? "with line 1 pointed at port A, PD1's edges reach nothing"
+                                      : "with line 4 pointed at port A, PD4's edges reach nothing",
                       silent);
         quiet_everything();
     }
@@ -1161,46 +1185,84 @@ void tu_button() {
         bench.skip("the user button needs PC13, which this package does not bond "
                    "(DS12992 table 12), and its board has no user button");
         return;
+    } else if constexpr (button_pressed_high) {
+        // The G0B1CB's key: nothing on the board holds PC13 either way
+        // (the file's pad notes), so its two internal pulls are what a
+        // released key reads, and a press is a RISING edge. A floating
+        // pad's level is not a reading, so it is printed and not judged.
+        PadButton::input(PinPull::up);
+        settle();
+        const bool with_pullup = PadButton::read();
+        PadButton::input(PinPull::down);
+        settle();
+        const bool with_pulldown = PadButton::read();
+        print(serial, "  PC13 (the key) reads ", with_pulldown ? "HIGH" : "low",
+              " against an internal pull-down, ", with_pullup ? "HIGH" : "low",
+              " against a pull-up - hold the key and run u again to see it rise", crlf);
+        bench.verdict("the key's pad follows both internal pulls: the board holds "
+                      "it neither way, so a released key needs the pull-down and "
+                      "a press is a RISING edge",
+                      !with_pulldown && with_pullup);
+
+        // The line, armed on the edge a press would make, over the
+        // pull-down a released key needs.
+        bench.verdict("line 13 takes port C and a rising sense",
+                      ExtInt<PadButton>::select() && ExtInt<PadButton>::selected() &&
+                          ExtInt<PadButton>::configure(ExtiSense::rising) &&
+                          ExtInt<PadButton>::arm(true));
+        (void)ExtInt<PadButton>::clear();
+        brio::spin_us<Ruler>(50'000);
+        const bool spontaneous = ExtInt<PadButton>::pending();
+        print(serial, "  50 ms armed with nobody pressing: pending = ",
+              spontaneous ? "1" : "0", crlf);
+        bench.verdict("and an untouched key raises nothing by itself",
+                      !spontaneous);
+
+        (void)ExtInt<PadButton>::arm(false);
+        (void)Exti::release(13);
+        PadButton::input(PinPull::none);
+        quiet_everything();
+    } else {
+        PadButton::input(PinPull::down);
+        settle();
+        const bool with_pulldown = PadButton::read();
+        PadButton::input(PinPull::up);
+        settle();
+        const bool with_pullup = PadButton::read();
+        PadButton::input(PinPull::none);
+        settle();
+        const bool floating = PadButton::read();
+
+        print(serial, "  PC13 (B1) reads ", with_pulldown ? "HIGH" : "low",
+              " against an internal pull-down, ", with_pullup ? "HIGH" : "low",
+              " against a pull-up, ", floating ? "HIGH" : "low",
+              " with no pull - press B1 and run u again to see it fall", crlf);
+
+        bench.verdict("B1's pad is held HIGH by the BOARD: an internal "
+                      "pull-down does not move it, so the Nucleo's own pull-up "
+                      "is the stronger one and a press is a FALLING edge",
+                      with_pulldown && with_pullup && floating);
+
+        // The line itself, armed on the edge a press would make. No verdict
+        // depends on a press; what is judged is that the line takes the
+        // configuration and that nothing fires on its own.
+        bench.verdict("line 13 takes port C and a falling sense",
+                      ExtInt<PadButton>::select() && ExtInt<PadButton>::selected() &&
+                          ExtInt<PadButton>::configure(ExtiSense::falling) &&
+                          ExtInt<PadButton>::arm(true));
+        (void)ExtInt<PadButton>::clear();
+        brio::spin_us<Ruler>(50'000);
+        const bool spontaneous = ExtInt<PadButton>::pending();
+        print(serial, "  50 ms armed with nobody pressing: pending = ",
+              spontaneous ? "1" : "0", crlf);
+        bench.verdict("and an untouched button raises nothing by itself",
+                      !spontaneous);
+
+        (void)ExtInt<PadButton>::arm(false);
+        (void)Exti::release(13);
+        PadButton::input(PinPull::none);
+        quiet_everything();
     }
-    PadButton::input(PinPull::down);
-    settle();
-    const bool with_pulldown = PadButton::read();
-    PadButton::input(PinPull::up);
-    settle();
-    const bool with_pullup = PadButton::read();
-    PadButton::input(PinPull::none);
-    settle();
-    const bool floating = PadButton::read();
-
-    print(serial, "  PC13 (B1) reads ", with_pulldown ? "HIGH" : "low",
-          " against an internal pull-down, ", with_pullup ? "HIGH" : "low",
-          " against a pull-up, ", floating ? "HIGH" : "low",
-          " with no pull - press B1 and run u again to see it fall", crlf);
-
-    bench.verdict("B1's pad is held HIGH by the BOARD: an internal "
-                  "pull-down does not move it, so the Nucleo's own pull-up "
-                  "is the stronger one and a press is a FALLING edge",
-                  with_pulldown && with_pullup && floating);
-
-    // The line itself, armed on the edge a press would make. No verdict
-    // depends on a press; what is judged is that the line takes the
-    // configuration and that nothing fires on its own.
-    bench.verdict("line 13 takes port C and a falling sense",
-                  ExtInt<PadButton>::select() && ExtInt<PadButton>::selected() &&
-                      ExtInt<PadButton>::configure(ExtiSense::falling) &&
-                      ExtInt<PadButton>::arm(true));
-    (void)ExtInt<PadButton>::clear();
-    brio::spin_us<Ruler>(50'000);
-    const bool spontaneous = ExtInt<PadButton>::pending();
-    print(serial, "  50 ms armed with nobody pressing: pending = ",
-          spontaneous ? "1" : "0", crlf);
-    bench.verdict("and an untouched button raises nothing by itself",
-                  !spontaneous);
-
-    (void)ExtInt<PadButton>::arm(false);
-    (void)Exti::release(13);
-    PadButton::input(PinPull::none);
-    quiet_everything();
 }
 
 // =============================================================================

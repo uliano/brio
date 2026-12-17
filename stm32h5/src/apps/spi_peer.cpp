@@ -35,14 +35,16 @@
 // Link: SPI1 at AF5 (SPI6 at AF8 for flag_spi6) on the same pads as the
 // DUT, straight wires: PA4 NSS (input here, pulled up), PA5 SCK, PA6 MISO
 // (this end's output, driven only to answer), PA7 MOSI, PA8 RDY (SPI1's,
-// driven only under flag_ready; an input in a framed window). Console: USART1 PA9/PA10 at 115200 on the
+// driven only under flag_ready; an input in a framed window). On a part
+// with no SPI6 (the STM32H523) an exchange asked on SPI6 is answered
+// report_cfg_failed, and the boot line says so. Console: USART1 PA9/PA10 at 115200 on the
 // probe's virtual COM port, observability only:
 //   ? help | i status and counters | 0 back to the dark client | 3 trace
 //
 // The ident label is the 96-bit unique ID's first word in hex; ident.xtal
 // is 1 (the boards' 8 MHz crystal under PLL1).
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -97,15 +99,22 @@ constexpr SpiPins pins1r{
     .nss = {'A', 4, PinFunction::af5},
     .rdy = {'A', 8, PinFunction::af5},
 };
+using C1 = SpiClient<1, pins1>;
+using C1R = SpiClient<1, pins1r>;
+#if defined(SPI6_BASE)
 constexpr SpiPins pins6{
     .sck = {'A', 5, PinFunction::af8},
     .miso = {'A', 6, PinFunction::af8},
     .mosi = {'A', 7, PinFunction::af8},
     .nss = {'A', 4, PinFunction::af8},
 };
-using C1 = SpiClient<1, pins1>;
-using C1R = SpiClient<1, pins1r>;
 using C6 = SpiClient<6, pins6>;
+#else
+/// No SPI6 on this part: nothing to release, and no exchange is served on it.
+struct C6 {
+    static void release() {}
+};
+#endif
 using NssPin = Pin<'A', 4>;
 using SckPin = Pin<'A', 5>;
 using RdyPin = Pin<'A', 8>;
@@ -388,7 +397,13 @@ spilink::Report run_exchange(const spilink::Params& a) {
         return wide ? exchange_on<C1R, uint16_t>(a, n, wide) : exchange_on<C1R, uint8_t>(a, n, wide);
     }
     if (spi6) {
+#if defined(SPI6_BASE)
         return wide ? exchange_on<C6, uint16_t>(a, n, wide) : exchange_on<C6, uint8_t>(a, n, wide);
+#else
+        spilink::Report r{};
+        r.flags |= spilink::report_cfg_failed;   // no SPI6 on this part
+        return r;
+#endif
     }
     return wide ? exchange_on<C1, uint16_t>(a, n, wide) : exchange_on<C1, uint8_t>(a, n, wide);
 }
@@ -768,9 +783,15 @@ int main() {
 
     print(console, crlf, "spi_peer - SPI instrument client (STM32H5 board ", label8, ", fw ",
           hex(h5link::firmware_version), ")", crlf);
+#if defined(SPI6_BASE)
     print(console, "client SPI1 AF5 (SPI6 AF8 on request): NSS PA4 (pulled up), SCK PA5, MISO PA6, MOSI PA7, "
                    "RDY PA8 on request; command mode = SPI mode 0, MSb first",
           crlf);
+#else
+    print(console, "client SPI1 AF5 (no SPI6 on this part): NSS PA4 (pulled up), SCK PA5, MISO PA6, MOSI PA7, "
+                   "RDY PA8 on request; command mode = SPI mode 0, MSb first",
+          crlf);
+#endif
     print(console, "boot: clk=", clock_ok ? "PLL 250 MHz" : "FAILED", " tick=", tick_ok ? "SysTick" : "FAILED",
           " console=", console_ok ? "USART1" : "FAILED", crlf);
     go_dark();

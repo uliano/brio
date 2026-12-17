@@ -16,10 +16,12 @@
  *     journal.mount();
  *
  * Both media live in the part's second flash bank, and they exist on
- * the dual-bank parts alone: `geometry_matches_silicon()` asks the size
- * register and the linker's own end symbol at run time, and on any
- * other part or link both mounts refuse with bad_geometry, having
- * written nothing.
+ * the 512 KB dual-bank parts alone. A build that names a part of
+ * another size (the 128 KB STM32G0B1CB among them, whose device header
+ * is the 512 KB part's) does not compile this header; on any build,
+ * `geometry_matches_silicon()` asks the size register and the linker's
+ * own end symbol at run time, and on any other part or link both mounts
+ * refuse with bad_geometry, having written nothing.
  *
  * Which context does what. The services call program() and erase()
  * from the context they are driven from - setup in main() or an active
@@ -141,6 +143,19 @@ namespace brio {
  */
 struct MainFlashPartition {
     MainFlashPartition() = delete;
+
+    // The one part this partition is drawn for, refused at compile time
+    // on any other the build names (flash_part_kb, the part number's
+    // flash-size letter): the 128 KB G0B1 shares the 512 KB part's device
+    // header but has ONE bank (RM0444 3.3.2, table 12's note 3), so there
+    // is no bank to store in while the code runs from the other, and the
+    // 256 KB part's second bank is half the size drawn here. A build that
+    // names no part (the compile fixtures) keeps the run-time refusal of
+    // geometry_matches_silicon() below.
+    static_assert(flash_part_kb == 0u || flash_part_kb == 512u,
+                  "brio nvm_flash: the storage is bank 2 of a 512 KB STM32G0B1/G0C1 (RM0444 3.3.2), "
+                  "and the part this build names has a flash of another size - a part of 128 KB "
+                  "or less has one bank, nothing to store in while the code runs");
 
     /// Offsets, not addresses - see the file header.
     static constexpr uint32_t bank_bytes = 256u * 1024u;

@@ -341,15 +341,16 @@
 // ONE OWNER A CHANNEL (docs/design/dma.md, "The ownership rule"): the
 // engined SPI host, letter u's USART1 and letter i's I2C1 each take DMA1's
 // channels 2 and 3, so no image carries two of them, on any part - the
-// G071RB and the G0B1RE build three images (the skeleton with the DMA and
-// the SPI host, the serial transport, the I2C transport), and a slot whose
-// letter an image does not carry is the empty NoDmaEngine there
-// (EngineIf, below). The copy engine owns channel 1 and the paced
+// G071RB, the G0B1RE and the G0B1CB build three images (the skeleton
+// with the DMA and the SPI host, the serial transport, the I2C
+// transport), and a slot whose letter an image does not carry is the
+// empty NoDmaEngine there (EngineIf, below). The copy engine owns channel 1 and the paced
 // transfer, TIM3's update, channel 4, in every image.
-// build: boards = g0b1re,g071rb,g031k8
+// build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: groups.g031k8 = rmptfe,d,u,i
 // build: groups.g071rb = rmptfed,u,i
 // build: groups.g0b1re = rmptfed,u,i
+// build: groups.g0b1cb = rmptfed,u,i
 // build: monitor_speed = 115200
 
 #include <stdint.h>

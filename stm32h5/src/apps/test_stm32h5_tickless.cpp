@@ -56,7 +56,7 @@
 //      early; then one round of the power manager, the clock put back by
 //      its disarm
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>

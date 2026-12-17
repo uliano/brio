@@ -10,12 +10,14 @@
 // events, their queues and every kernel and util header below them.
 // Only the glue lines are this target's - the platform and the vector
 // binding - and the board's: the clock and the LED come from the board
-// file (boards/h562rg/board.hpp, boards/h562vg/board.hpp), PLL1 from the
-// 8 MHz crystal to 250 MHz and the blue LED on PB2.
+// file (boards/h562rg/board.hpp, boards/h562vg/board.hpp,
+// boards/h523ce/board.hpp), PLL1 from the 8 MHz crystal to 250 MHz and
+// the blue LED: on PB2 on the H562 boards, on PC13 (lit low) on the H523's.
+// The LED only toggles, so which level lights it does not matter here.
 //
 // Wiring: none - the user LED is on the board.
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 
 #include <stdint.h>
 

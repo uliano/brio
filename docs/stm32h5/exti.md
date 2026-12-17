@@ -59,7 +59,8 @@ be polled without being armed.
   18.4 (the configurable and direct inputs), 18.4.3 (the multiplexer),
   18.5 table 158 (the masks), 18.7 (the registers).
 - ES0565 Rev 9, revision X: nothing touches the EXTI itself; 2.2.32
-  (LPTIM2_CH1 on line 49) is acted on in `stm32h5/lptim.hpp`.
+  (LPTIM2_CH1 on line 49) is acted on in `stm32h5/lptim.hpp`. ES0621
+  Rev 3, the STM32H523's, carries it as 2.2.17, and PC13's as 2.2.1.
 - PM0264 Rev 8, 2.4.7.1 (exception entry: the stack frame pushed and the
   vector fetched) for what the latency contains; neither PM0264 nor the
   Cortex-M33 TRM prints the entry's cycle count.

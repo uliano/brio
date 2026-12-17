@@ -22,6 +22,26 @@
             }
         },
         {
+            "name": "stm32g0b1cb-release",
+            "displayName": "STM32G0B1CB (release, -Os)",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/../build-cmake/stm32g0b1cb-release",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "STM32G0_MCU": "stm32g0b1cb"
+            }
+        },
+        {
+            "name": "stm32g0b1cb-debug",
+            "displayName": "STM32G0B1CB (debug, -Og)",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/../build-cmake/stm32g0b1cb-debug",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "STM32G0_MCU": "stm32g0b1cb"
+            }
+        },
+        {
             "name": "stm32g071rb-release",
             "displayName": "STM32G071RB (release, -Os)",
             "generator": "Ninja",
@@ -70,6 +90,14 @@
         {
             "name": "stm32g0b1re-debug",
             "configurePreset": "stm32g0b1re-debug"
+        },
+        {
+            "name": "stm32g0b1cb-release",
+            "configurePreset": "stm32g0b1cb-release"
+        },
+        {
+            "name": "stm32g0b1cb-debug",
+            "configurePreset": "stm32g0b1cb-debug"
         },
         {
             "name": "stm32g071rb-release",

@@ -26,7 +26,7 @@ void use() {
     (void)Vref::select_scale(VrefScale::v1_8);
     Vref::disable();
 }
-#if !defined(BRIO_STM32H5_PACKAGE_PINS) || BRIO_STM32H5_PACKAGE_PINS != 64
+#if !defined(BRIO_STM32H5_PACKAGE_PINS) || (BRIO_STM32H5_PACKAGE_PINS != 64 && BRIO_STM32H5_PACKAGE_PINS != 48)
 // A board whose VREF+ is free: the buffer modes compile.
 void free_board() {
     (void)Vref::enable<VrefPlus::free>(VrefScale::v2_048);

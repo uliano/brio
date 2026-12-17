@@ -87,9 +87,9 @@ What decides correctness even there:
   and DS14258 table 21's ceiling, 125 MHz at VOS0 and 50 MHz at VOS3 ("The
   kernel clock").
 - **The pads**, named with the AF DS14258's tables give the signal there:
-  on the STM32H562 and H563 the driver checks each against those tables and
-  a wrong one does not compile; on other parts the number is the program's
-  word. Their slew class is the connection's: `SpiPins::speed`, medium by
+  on the STM32H562 and H563 the driver checks each against those tables,
+  on the STM32H523 against DS14540's tables 14 and 15, and a wrong
+  one does not compile; on other parts the number is the program's word. Their slew class is the connection's: `SpiPins::speed`, medium by
   default, the class for flying wires ("The pads").
 - **The select**, a GPIO the program configures as an output parked high
   before the first request; the block's hardware select is not used by the
@@ -126,6 +126,7 @@ What decides correctness for a client (`SpiClient`, "A client's window"):
 | RM0481 Rev 6, ch. 11, 13 and 16 | 11.8.42 (RCC_CCIPR3, SPIxSEL), 11.8.44 (RCC_CCIPR5, CKPERSEL, which the header spells CKERPSEL); 13.3.10 (a pad in its alternate function sampled into IDR); 16.8.12 (BNDT's 16 bits) and table 142's requests ([dma.md](dma.md)) |
 | DS14258 Rev 6 | tables 15 and 16 (the alternate functions, extracted cell by cell into `brio/stm32h5/device_tables.hpp`); table 21 (the kernel clock's ceiling by voltage scale); table 45 (the HSI's calibration and drift); table 115 (the SCK ceilings: a master 135 MHz with VDD from 2.7 V, 120 MHz from 1.71 V, 3 MHz on PB13; a slave transmitter 43 MHz from 2.7 V, 41 MHz from 1.71 V, 6 MHz on PB14) |
 | ES0565 Rev 9 | 2.18.1 (a client's RDY when SCK passes a multiple of its APB clock), 2.18.2 (outputs truncated by a disable right after EOT), 2.18.3 and 2.18.4 (TIFRE in the I2S/PCM slave modes) |
+| DS14540 Rev 3, ES0621 Rev 3 | the STM32H523 (ES0621 the H523/H533's): tables 14 and 15 (the alternate functions, extracted into `brio/stm32h5/device_tables.hpp` beside DS14258's), table 20 (the kernel ceilings) and table 109 (the SCK ceilings), DS14258's figures; ES0621 2.17.1 to 2.17.4 are ES0565's 2.18.1 to 2.18.4, the same text, 2.17.2 with a workaround as on the STM32H562 |
 | ST's HAL v1.7.0, `stm32h5xx_hal_spi.c` | read as the oracle of shape and cost, never copied (below, "The engine against the chapter") |
 
 ## What the silicon does
@@ -288,7 +289,10 @@ below 8 bits, SSOM without a gap of two, MSSI without SSOE).
 `SpiPins` names `sck`, `miso`, `mosi`, `nss` and `rdy` (each a `PinSel`,
 left default to leave it out) and `speed`, the class of the pads this end
 drives. `spi_pins_valid(n, p)` checks each named pad against the build's
-package and, on the H562/H563, DS14258's cell for that signal.
+package and, on the H562/H563, DS14258's cell for that signal, on the
+H523 DS14540's. The two sheets differ: SPI1's MOSI on PB15 at AF6
+is an STM32H523 cell and not an STM32H562 one, SPI2's RDY on PB11 the
+reverse, and each refusal is a negative fixture of `brio check stm32h5`.
 
 `SpiHost<n, pins, TxEngine = NoDmaEngine, RxEngine = NoDmaEngine, kernel =
 SpiKernel::hsi>`:
@@ -775,11 +779,16 @@ Driver gaps:
   under half the SCK, and the clock task keeps every bus at the core's rate;
   staging it needs a second clock configuration on the peer.
 - **The H503 and the H5Ex/H5Fx** are refused by name (manuals not read); the
-  pads of packages other than the LQFP64 and LQFP100 are checked for bonding
-  by the port alone.
+  pads of packages other than the LQFP48, LQFP64 and LQFP100 are checked
+  for bonding by the port alone.
 
 Implemented, not bench-verified:
 
+- Everything on the STM32H523: the suite and the peer build for its
+  board, none has run there. Its 16-bit class has one instance, SPI4,
+  whose pads on the LQFP48 are PA0 (the board's key), PB7 and PA8 (the
+  pair's wires): the suite reads SPI4's registers and compiles every SPI6
+  leg out, so no transfer of that class is planned on that board.
 - SPI2 and SPI4 beyond letter c's polled runs on the host's own pads (no
   pad of theirs is wired to the peer), SPI5 (compiled on every header, no
   SCK bonded on the two bench packages), and SPI3 beyond letter l's polled

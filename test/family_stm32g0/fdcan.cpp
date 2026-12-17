@@ -469,11 +469,20 @@ void exercise_resource() {
 // Every FDCAN pad of this part is AF3 (DS13560 tables 14, 15, 17, 18).
 using Rx1 = FdcanPad<PinSel{'B', 8, PinFunction::af3}>;    // FDCAN1_RX
 using Tx1 = FdcanPad<PinSel{'B', 9, PinFunction::af3}>;    // FDCAN1_TX
+// THE PACKAGED VARIANTS: the family sweep builds this TU for the packages
+// the bench carries too, and a `Pin` on a pad the build's package does
+// not bond is refused (stm32g0/device_tables.hpp, pad_bonded()). A pad
+// below that a package does not bond is replaced there by another of the
+// same signal's AF3 pads that it does bond: PD1 for FDCAN1_TX's PC5 and
+// PB0 for FDCAN2_RX's PC2 (DS13560 tables 15 and 18).
+constexpr PinSel bonded_or(PinSel s, PinSel other) {
+    return pad_bonded(s.port, s.pin) ? s : other;
+}
 using Rx1b = FdcanPad<PinSel{'A', 11, PinFunction::af3}>;
-using Tx1b = FdcanPad<PinSel{'C', 5, PinFunction::af3}>;
+using Tx1b = FdcanPad<bonded_or({'C', 5, PinFunction::af3}, {'D', 1, PinFunction::af3})>;
 using Rx2 = FdcanPad<PinSel{'B', 5, PinFunction::af3}>;    // FDCAN2_RX
 using Tx2 = FdcanPad<PinSel{'B', 6, PinFunction::af3}>;    // FDCAN2_TX
-using Rx2b = FdcanPad<PinSel{'C', 2, PinFunction::af3}>;
+using Rx2b = FdcanPad<bonded_or({'C', 2, PinFunction::af3}, {'B', 0, PinFunction::af3})>;
 using Tx2b = FdcanPad<PinSel{'B', 13, PinFunction::af3}>;
 
 void exercise_pads() {

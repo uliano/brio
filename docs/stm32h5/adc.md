@@ -90,7 +90,9 @@ differential input), table 96 (the minimum sampling times), table 97
 (the accuracy the suite's bounds come from), tables 100 and 101 (the
 temperature sensor and TS_CAL1/TS_CAL2), tables 103 and 104 (VDDCORE and
 VBAT), table 98 (the DAC's draw on VREF+). Errata: ES0565 Rev 9, 2.7.1
-to 2.7.6 and the system's 2.2.31, on the bench chips' revision X. The
+to 2.7.6 and the system's 2.2.31, on the bench chips' revision X;
+ES0621 Rev 3's 2.6.1 to 2.6.6 and 2.2.16, the same items, on the
+STM32H523. The
 vendor's library, read as the oracle of the sequences: STM32CubeH5's
 `stm32h5xx_hal_adc.c`, `stm32h5xx_hal_adc_ex.c` and
 `stm32h5xx_ll_adc.h`, as WeAct's examples carry them. Driver:
@@ -185,13 +187,15 @@ enables the cache together with an MPU region that excludes the area
 ([clock.md](clock.md)), with the cache off the words are readable as
 well, and `AdcFactory::readable()` answers which holds.
 
-**The pads (DS14258's map, the STM32H562 and H563).** PA0 channel 0
+**The pads (DS14258's map, the STM32H562 and H563; DS14540 table 13's
+for the STM32H523, the same to the last cell).** PA0 channel 0
 (and INN1), PA1 1, PA2 14, PA3 15, PA4 18, PA5 19 (and INN18), PA6 3,
 PA7 7 (and INN3), PB0 9 (INN5), PB1 5, PC0 10, PC1 11 (INN10), PC2 12
 (INN11), PC3 13 (INN12), PC4 4, PC5 8 (INN4) - on both converters, in
 both packages read. Channels 2 and 6 are PF11 and PF12 on ADC1 and PF13
 and PF14 on ADC2, which neither the LQFP64 nor the LQFP100 bonds: those
-two channels have no pad on the bench parts.
+two channels have no pad on the bench parts. The STM32H523's LQFP48
+bonds PA0 to PA7, PB0 and PB1 of the list.
 
 **Differential inputs (28.4.7).** A differential channel i converts INPi
 against INNi: 2048 x (1 + (VINP - VINN) / VREF+) at 12 bits, both inputs
@@ -659,7 +663,7 @@ Driver gaps, each with its reason:
 
 - **The H503 and the H5Ex/H5Fx**: their manuals were not read; every type
   here is refused there by name (`neg/adc_manual_unread.cpp`).
-- **The pad map of the H523/H533, H543/H553 and H573**: their data sheets
+- **The pad map of the H533, H543/H553 and H573**: their data sheets
   were not read; `AnalogIn` takes the channel from the caller there.
 - **The injected queue of contexts**: declined (ES0565 2.7.1, 2.7.2, no
   user).

@@ -14,12 +14,15 @@
 #  "// build:" header comment, the same grammar as the other two projects.
 #  One configure targets exactly ONE part (STM32G0_MCU cache var, one value
 #  per configurePreset): the G0B1RE (the Nucleo-G0B1RE), the G071RB and
-#  the G031K8 (the two other Nucleos) have presets; every other header of
-#  the pack is compile-checked by brio check stm32g0.
+#  the G031K8 (the two other Nucleos) and the G0B1CB (WeAct's 48-pin core
+#  board) have presets; every other header of the pack is compile-checked
+#  by brio check stm32g0. What the part decides - the device define, the
+#  crt, the linker script, the board type, the package, the flash size -
+#  is cmake/stm32g0-parts.cmake's table.
 #
 #  THE BOARD TYPE an app's "// build: boards =" line names is the part
-#  number's last six characters (g0b1re, g071rb, g031k8): one Nucleo per
-#  part on this desk, so the part IS the board.
+#  number's last six characters (g0b1re, g0b1cb, g071rb, g031k8): one
+#  board per part on this desk, so the part IS the board.
 # ============================================================================
 
 cmake_minimum_required(VERSION 3.21)
@@ -31,6 +34,11 @@ endif()
 project(brio_stm32g0 CXX C ASM)
 
 include(cmake/family.cmake)   # the recipe: flags, crt, link, stm32_add_app()
+
+# Its board file, ../boards/<board type>/board.hpp, where the board type
+# has one (the G0B1CB's; the Nucleos' facts are their pages'): the recipe
+# puts the directory on every image's include path when it exists.
+set(BRIO_BOARD_DIR "${BRIO_ROOT}/boards/${STM32G0_BOARD}")
 
 # --- App discovery: every stm32g0/src/apps/<app>.cpp - plus every
 #     ../experiments/*/stm32g0/<app>.cpp - becomes a target, gated by its
@@ -54,7 +62,6 @@ include(cmake/family.cmake)   # the recipe: flags, crt, link, stm32_add_app()
 #     THE SPLIT TIER is the family's smallest preset, the G031K8 (64 KB of
 #     flash, 8 KB of RAM): every other part of the twelve headers a preset
 #     builds has 128 KB or more.
-string(SUBSTRING "${STM32G0_MCU}" 5 6 STM32G0_BOARD)          # g0b1re
 set(STM32G0_SPLIT_BOARDS g031k8)
 
 file(GLOB APP_SOURCES CONFIGURE_DEPENDS

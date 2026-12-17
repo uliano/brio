@@ -46,7 +46,7 @@
 //      wander inside the margin the bounds took), the domain back on the
 //      LSE
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>

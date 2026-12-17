@@ -106,7 +106,8 @@
  *    `clock_ok()` asks the silicon whether that still holds.
  *
  * 6. The pad map is the data sheet's and nothing checks it. Which AF
- *    carries TIM2_CH1 on PA0 is DS14258 table 15 (AF1); the device header
+ *    carries TIM2_CH1 on PA0 is DS14258 table 15 and DS14540 table 14
+ *    (AF1); the device header
  *    has no symbol for it. A timer pad is a PinSel the caller writes,
  *    TimPad<sel> the claim, the bench the only check.
  *
@@ -148,6 +149,16 @@
  *    be properly synchronized": slave() refuses ITR12 on those two
  *    timers. The workaround is a wire from PA8 (USB SOF) to the ETR pad,
  *    and ETR is offered.
+ * ES0621 Rev 3, the STM32H523's (revision A): 2.9.1 and 2.9.3 are the two
+ * items above, word for word (2.9.3 lists the SOF item although RM0481
+ * table 480's footnote gives ITR12 the SOF on the H562/H563/H573 alone;
+ * slave() refuses ITR12 on TIM2/5 everywhere, so either reading is met).
+ * 2.9.2 is new: in the combined PWM mode 1 and the asymmetric PWM modes,
+ * ocref_clr may re-enable or disable the output unexpectedly, no
+ * workaround - output_channel() refuses clear_on_ocref_clr with those
+ * three modes on that class, and output_mode() refuses the three modes
+ * while the channel's OCyCE is set (device_tables.hpp's
+ * tim_ocref_clr_in_combined_modes).
  */
 
 #pragma once
@@ -989,6 +1000,14 @@ public:
         if (c.compare > (dithering() ? max_dithered : max_period)) return false;
         if (!output_mode_valid(ch, c.mode)) return false;
         if (c.complementary_enable && ch >= complementary_channels) return false;
+        if constexpr (!tim_ocref_clr_in_combined_modes) {
+            // ES0621 2.9.2 (device_tables.hpp's tim_ocref_clr_in_combined_modes).
+            if (c.clear_on_ocref_clr &&
+                (c.mode == TimOutputMode::combined_pwm1 || c.mode == TimOutputMode::asymmetric_pwm1 ||
+                 c.mode == TimOutputMode::asymmetric_pwm2)) {
+                return false;
+            }
+        }
         TIM_TypeDef& t = regs();
         // CCyS is writable only with CCyE clear (43.6.7's note): a channel
         // that was an input - an encoder's, a capture's - stays one if its
@@ -1027,6 +1046,15 @@ public:
         const uint8_t shift = static_cast<uint8_t>(8u * (ch & 1u));
         const uint32_t mode = static_cast<uint32_t>(m);
         volatile uint32_t& r = ccmr(ch);
+        if constexpr (!tim_ocref_clr_in_combined_modes) {
+            // ES0621 2.9.2, as output_channel(): not one of the three modes
+            // while the channel's OCyCE is set.
+            if ((m == TimOutputMode::combined_pwm1 || m == TimOutputMode::asymmetric_pwm1 ||
+                 m == TimOutputMode::asymmetric_pwm2) &&
+                (r & (1u << (shift + 7u))) != 0u) {
+                return false;
+            }
+        }
         const uint32_t clear = (0x7u << (shift + 4u)) | (1u << (16u + shift));
         r = (r & ~clear) | ((mode & 0x7u) << (shift + 4u)) | (((mode >> 3u) & 0x1u) << (16u + shift));
         return true;

@@ -41,6 +41,8 @@
 #      c21j             SAM C21, written by OpenOCD over SWD (CMSIS-DAP)
 #      g0b1re g071rb g031k8   STM32G0 Nucleos, written by OpenOCD over SWD
 #                       through the board's own ST-LINK
+#      g0b1cb           STM32G0B1CB core board (WeAct, 48 pins), written by
+#                       OpenOCD over SWD through a standalone ST-LINK
 #      v006k8 v003f4    CH32V006K8 / CH32V003F4, written by WCH's OpenOCD
 #                       fork through a WCH-Link (SDI, WCH's own debug transport)
 #      pico picow weact2040   RP2040 boards (a Raspberry Pi Pico / Pico H, a
@@ -53,6 +55,8 @@
 #                       written by the OpenOCD build that knows the STM32H5
 #                       (the entry's "openocd") over SWD through a CMSIS-DAP
 #                       probe
+#      h523ce           STM32H523 core board (WeAct, 48 pins), written by
+#                       the same OpenOCD build over SWD through an ST-LINK
 #      v203c8 v303cb v303vc   CH32V203C8 / CH32V303CB / CH32V303VC,
 #                       written by WCH's OpenOCD fork through a WCH-Link
 #                       over this family's two-wire debug port
@@ -199,6 +203,17 @@ BOARDS = {
         "console": "/dev/serial/by-id/usb-Arm_DAPLink_CMSIS-DAP_000000000000000000000000000000000000000000000000-if00",
         "programmer": {"type": "openocd_cmsisdap", "backend": "usb_bulk",
                        "serial": "000000000000000000000000000000000000000000000000",
+                       "openocd": "/sw/openocd-h5-0967bbd-nocache/bin/openocd"},
+    },
+    "h523": {
+        # WeAct's STM32H5 48-pin core board (an STM32H523CET6) on a
+        # standalone ST-LINK V3: SWD through the H5 build of OpenOCD, which
+        # the entry names; the console the V3's virtual COM port wired to
+        # the board's USART1 (PA9/PA10).
+        "board": "h523ce",
+        "id": None,
+        "console": "/dev/serial/by-id/usb-STMicroelectronics_STLINK-V3_444444444444444444444444-if02",
+        "programmer": {"type": "openocd_stlink", "serial": "444444444444444444444444",
                        "openocd": "/sw/openocd-h5-0967bbd-nocache/bin/openocd"},
     },
     "w006": {

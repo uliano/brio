@@ -67,7 +67,7 @@
 //          brio run <board> s --app test_stm32_sleep
 //                  --expect="pass," --timeout 200
 //
-// build: boards = g0b1re,g071rb,g031k8
+// build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: monitor_speed = 115200
 
 #include <stdint.h>

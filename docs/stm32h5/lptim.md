@@ -86,6 +86,11 @@ the registers itself owns both rules.
   11.8.41 (RCC_CCIPR2.LPTIMnSEL), 18.3.2 table 157 (the wake lines).
 - ES0565 Rev 9, revision X: 2.11.1, 2.11.2, 2.11.3, 2.11.5 and 2.2.32
   apply; 2.11.4 is marked for revision A only.
+- ES0621 Rev 3 (the STM32H523, revision A): 2.10.1 to 2.10.4 and 2.2.17
+  are the five items above, word for word, met the same way; no
+  overcapture item. The STM32H523 has LPTIM1 and LPTIM2 alone (DS14540),
+  so the suite's LPTIM3 to LPTIM6 legs are compiled out there with a
+  printed line.
 - DS14258 Rev 6: table 47 (the LSI, 29.76..33.6 kHz for a junction at
   -40..110 C, 29.4 kHz the floor to 130 C), table 110 (the LPTIM kernel
   clock, up to 250 MHz), tables 15/16 (the pads).

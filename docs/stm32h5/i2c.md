@@ -90,10 +90,11 @@ What decides correctness even there:
   both bodies must be bound: a lost arbitration arrives on the error line
   alone.
 - **The pads**, named with the AF DS14258's tables give the signal there.
-  On the STM32H562 and H563 the AF is checked against those tables, so a
-  wrong one does not compile; on other parts the AF is not checked and the
+  On the STM32H562 and H563 the AF is checked against those tables, on
+  the STM32H523 against DS14540's tables 14 and 15, so a wrong
+  one does not compile; on other parts the AF is not checked and the
   program is trusted. Whether the pin is bonded is checked by pin on the
-  LQFP64 and LQFP100 and by port on other packages. The pads are
+  LQFP48, LQFP64 and LQFP100 and by port on other packages. The pads are
   configured open drain with no pull; the pull-ups are the board's.
 - **The buffers are lent** until `I2cDone` arrives, and a bus with no
   timeout can be stopped for good by a device that holds a line during a
@@ -124,6 +125,7 @@ What decides correctness even there:
 | RM0481 Rev 6, ch. 10, 11, 14, 16 and 18 | 10.8.5 and table 108 (what wakes a Stop at which scale, [pwr.md](pwr.md)); 11.8.29 and 11.8.32 (the gates), 11.8.43 (RCC_CCIPR4, I2CnSEL); 14.5.9 (SBS_PMCR's PBx_FMP); the GPDMA and table 142's requests ([dma.md](dma.md)); table 157's wake-up lines ([exti.md](exti.md)) |
 | DS14258 Rev 6 | tables 15 and 16 (the alternate functions, 38 I2C cells extracted into `brio/stm32h5/device_tables.hpp`); the pin table's FT_f structures; table 21 (the kernel clock's ceiling); tables 45 and 46 (the HSI's and the CSI's accuracy); table 59 (a pad's VOL, with and without the Fm+ drive); 5.3.33 and table 111 (tAF, 50 to 160 ns) |
 | ES0565 Rev 9 | 2.14.1 (the setup-time sampling fault, its 4 / 10 / 20 MHz floor), 2.14.2 (a spurious bus error in controller mode), 2.14.3 (SDA held after an SMBus time-out in target mode) |
+| DS14540 Rev 3, ES0621 Rev 3 | the STM32H523 (ES0621 the H523/H533's): tables 14 and 15 (18 I2C cells extracted beside DS14258's) and the pin table's structures (FT_f on most I2C pads, FT_h on PB3, PB4 and PB12, FT_sh on PD6 and PD7); ES0621 2.13.1 to 2.13.3 are ES0565's 2.14.1 to 2.14.3 |
 | ST's HAL v1.7.0, `stm32h5xx_hal_i2c.c` | read as the oracle of shape and cost, never copied ("The engine against the chapter") |
 
 ## What the silicon does
@@ -179,7 +181,12 @@ What decides correctness even there:
 - **The Fm+ drive is the instance's** (I2C_CR1.FMP). SBS_PMCR's
   PB6_FMP..PB9_FMP are for a pad "not used by I2C peripheral ... to drive a
   LED" (14.5.9). Every SCL and SDA cell of DS14258's tables sits on an FT_f
-  pad, so every pad an I2C can take has the 20 mA drive. Table 59 holds a
+  pad, so every pad an I2C can take has the 20 mA drive. DS14540's do
+  not: on the STM32H523, PB3 (I2C2's SDA), PB4 (I2C3's SDA) and PB12
+  (I2C2's SDA) are FT_h and PD6 and PD7 FT_sh, pads with no Fm+ drive, so
+  a host's `fast_plus_drive(true)` leaves FMP clear when its SCL or SDA
+  is one of them (`fast_plus_drive_offered`, false there); the resource's
+  `I2cConfig::fast_plus` knows no pads and stays the program's word. Table 59 holds a
   pad's VOL at 0.4 V up to 8 mA from 2.7 V, and an FT_f pad's with the
   drive up to 20 mA, so a bus needs FMP when its pull-ups draw more than
   8 mA at 0.4 V: under about 360 Ohm at 3.3 V, the pull-ups a heavily
@@ -239,7 +246,8 @@ and `cycle()` wait (for PE to read back, bounded).
 `I2cPins` names `scl`, `sda` and, for the SMBus alert, `smba` (each a
 `PinSel`, [port.md](port.md)), and `speed`, the slew class of the pads,
 medium by default. `i2c_pins_valid(n, p)` checks each named pad's bonding
-and, on the H562/H563, DS14258's cell for the signal.
+and, on the H562/H563, DS14258's cell for the signal, on the H523
+DS14540's (I2C3's SDA on PB4 at AF9 is a cell of the latter alone).
 
 `I2cHost<n, pins, TxEngine = NoDmaEngine, RxEngine = NoDmaEngine>`:
 
@@ -691,11 +699,15 @@ Driver gaps:
   and a Stop at SVOS4 or SVOS5 with the wake armed (table 108 gives the I2C
   no wake there).
 - **The H503 and the H5Ex/H5Fx** are refused by name (manuals not read);
-  the pads of packages other than the LQFP64 and LQFP100 are checked for
-  bonding by the port alone.
+  the pads of packages other than the LQFP48, LQFP64 and LQFP100 are
+  checked for bonding by the port alone.
 
 Implemented, not bench-verified:
 
+- Everything on the STM32H523: the suite and the peer build for its
+  board, none has run there. It has no I2C4, so every I2C4 leg of the
+  suite is compiled out with a printed line; its I2C3 takes PB4 for SDA,
+  a pad with no Fm+ drive.
 - I2C2 as a target, at Fm and Fm+, and on the engines: letter d runs its
   host at Sm on the interrupt alone, the suite's image holding all sixteen
   GPDMA channels for other letters; an image of its own would.

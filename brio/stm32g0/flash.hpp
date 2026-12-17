@@ -469,9 +469,13 @@ struct Flash {
 
     /// 3.3.2 and table 12: a 512 KB part is ALWAYS dual-bank whatever the
     /// option bit says, a 128 KB part never is, and only the 256 KB one
-    /// is ruled by DUAL_BANK.
+    /// is ruled by DUAL_BANK. A build that names a part of 128 KB or less
+    /// (flash_part_kb, stm32g0/device_tables.hpp) has the answer at
+    /// compile time even on the G0B1 class, whose header declares the
+    /// bank-2 bits for its 128 KB member too; every other build asks the
+    /// size register.
     static uint8_t bank_count() {
-        if (!flash_dual_bank_capable) {
+        if (!flash_dual_bank_capable || flash_part_single_bank) {
             return 1;
         }
         const uint32_t kb = flash_size_kb();
@@ -1216,7 +1220,9 @@ struct FlashOptions {
     // ---- the protection areas ----------------------------------------------
 
     /// WRP area A or B of a bank, in page offsets. Area index 0 = A,
-    /// 1 = B. An absent bank answers an empty area.
+    /// 1 = B. An absent bank answers an empty area: a class without the
+    /// bank-2 registers, and a build naming a part of 128 KB or less
+    /// (flash_part_single_bank, stm32g0/device_tables.hpp).
     static FlashWrpArea wrp(FlashBank bank, uint8_t area) {
         const volatile uint32_t* reg = nullptr;
         if (bank == FlashBank::bank1) {
@@ -1242,7 +1248,7 @@ struct FlashOptions {
 
 #if defined(FLASH_PCROP_SUPPORT)
     /// PCROP area A or B of a bank, in 512-byte subpage offsets. An
-    /// absent bank answers an empty area.
+    /// absent bank answers an empty area, as wrp() says.
     static FlashPcropArea pcrop(FlashBank bank, uint8_t area) {
         const volatile uint32_t* start = nullptr;
         const volatile uint32_t* end = nullptr;

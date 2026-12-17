@@ -29,7 +29,7 @@
 // IN endpoint 3, so the controller double-buffers the OUT. Nothing on the
 // board is driven but PA11/PA12 (the USB-C connector) and the LED.
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -60,6 +60,14 @@ constexpr SysClock clock;
 namespace {
 
 using Led = board::Led;
+/// The LED lit or dark, whichever level lights it (board::led_active_high).
+void lit(bool on) {
+    if (on == board::led_active_high) {
+        Led::set();
+    } else {
+        Led::clear();
+    }
+}
 using Usb = brio::Usb;
 
 // interface 0, notification IN 1, bulk OUT 2, bulk IN 3
@@ -127,8 +135,8 @@ struct Lamp : brio::Fsm<Lamp, SetLed> {
 private:
     static void apply(SetLed s) {
         switch (s.mode) {
-            case SetLed::Mode::on:  Led::set(); break;
-            case SetLed::Mode::off: Led::clear(); break;
+            case SetLed::Mode::on:  lit(true); break;
+            case SetLed::Mode::off: lit(false); break;
             case SetLed::Mode::tog: Led::toggle(); break;
         }
     }

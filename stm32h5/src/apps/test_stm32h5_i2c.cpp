@@ -10,7 +10,8 @@
 // alone, `y` the letters that need the peer.
 //
 // THE BUS: PB6 (SCL) and PB7 (SDA), straight to the other board's same
-// pads, with 1.5 kOhm pull-ups to one board's 3.3 V: I2C1 at AF4, I2C4 at
+// pads, with pull-ups to one board's 3.3 V (board::i2c_pair_pullup_ohm,
+// 1.5 kOhm on every pair of this desk): I2C1 at AF4, I2C4 at
 // AF6, on both boards. The single-board letters put tenures on the same
 // wires, addressed to nobody (twi_link's deaf_addr, 0x5D), with the other
 // board on its console or on `twi_peer` in command mode, whose client
@@ -19,17 +20,29 @@
 // pads of their own (the pads section). A loop of two instances of
 // one board is not possible on this wiring: a pad takes one alternate
 // function at a time (RM0481 13.3.2's AFR), and no wire joins a second
-// pair of pads to PB6/PB7.
+// pair of pads to PB6/PB7. The STM32H523 has no I2C4: there every I2C4
+// host leg is compiled out with a printed line, and the verdicts name
+// I2C1's hosts alone.
 //
-// THE DERIVED BUS FACTS every rate bound below uses: 1.5 kOhm to 3.3 V
-// sinks (3.3 - 0.4) / 1.5 kOhm = 1.93 mA at VOL = 0.4 V; the bus
-// capacitance is estimated at most 100 pF (two boards' pads, about 10 pF,
-// and some 40 cm of flying wire and breadboard). What the SCL period sees
-// is the rise from 0 V to VIH = 0.7 VDD, R x C x ln(1/0.3) = 1.2 x R x C,
-// 180 ns at that estimate (the ceilings below charge it); the standard's
-// tr is the 30 % to 70 % transition, R x C x ln(0.7/0.3) = 0.85 x R x C,
-// within Fm+'s 120 ns below 94 pF. Letter c prints the bound its PCLK
-// periods put on the capacitance.
+// THE DERIVED BUS FACTS every rate bound below uses, from the pull-up R the
+// board file states (board::i2c_pair_pullup_ohm). 1.5 kOhm to 3.3 V sinks
+// (3.3 - 0.4) / 1.5 kOhm = 1.93 mA at VOL = 0.4 V; the
+// bus capacitance is estimated at most 100 pF (two boards' pads, about 10
+// pF, and some 40 cm of flying wire and breadboard). What the SCL period
+// sees is the rise from 0 V to VIH = 0.7 VDD, R x C x ln(1/0.3) = 1.2 x R x
+// C, 180 ns at that estimate under 1.5 kOhm
+// (rise_to_vih_ns, which the ceilings below charge); the standard's tr is
+// the 30 % to 70 % transition, R x C x ln(0.7/0.3) = 0.85 x R x C, within
+// Fm+'s 120 ns below 94 pF under 1.5 kOhm.
+// Letter c prints the bound its PCLK periods put on the capacitance.
+//
+// THE PEER THE `y` SET NEEDS TODAY is an STM32H5 board on `twi_peer`, and
+// for every leg an STM32H562 one: letter p judges an STM32H5 ident, and the
+// letters past it speak twi_link_h5.hpp's additions, which only this
+// family's peer serves. On the STM32H523's build letters q and v ask the
+// peer's I2C4 client only when the ident names the STM32H5 peer; the
+// ident names no part, so an STM32H523 peer is asked and refuses those
+// legs. The letters against another family's peer are not written yet.
 //
 // THE KERNEL CLOCKS' RATES: the PCLK is the core's own clock (PLL1 from the
 // board's 8 MHz crystal), exact against the cycle counter; the HSI is within
@@ -103,7 +116,7 @@
 //      STOP); SDA held until three SCL falls (unstick()); a tenure exact
 //      after each
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -159,20 +172,26 @@ void settle_ms(uint32_t ms) { spin_us<Ruler>(ms * 1000u); }
 // =============================================================================
 
 constexpr I2cPins pins1{.scl = {'B', 6, PinFunction::af4}, .sda = {'B', 7, PinFunction::af4}};
-constexpr I2cPins pins4{.scl = {'B', 6, PinFunction::af6}, .sda = {'B', 7, PinFunction::af6}};
 using Host1 = I2cHost<1, pins1>;
 using Host1D = I2cHost<1, pins1, DmaTxEngine<1, 0>, DmaRxEngine<1, 1>>;
+#if defined(I2C4_BASE)
+constexpr I2cPins pins4{.scl = {'B', 6, PinFunction::af6}, .sda = {'B', 7, PinFunction::af6}};
 using Host4 = I2cHost<4, pins4>;
 using Host4D = I2cHost<4, pins4, DmaTxEngine<1, 2>, DmaRxEngine<1, 3>>;
+#endif
 using Client1 = I2cClient<1, pins1>;
 using Raw1 = I2c<1>;
+#if defined(I2C4_BASE)
 using Raw4 = I2c<4>;
+#endif
 using SclPin = Pin<'B', 6>;
 using SdaPin = Pin<'B', 7>;
 
 // I2C2 and I2C3 for letter d, each on its own pads, pulled up by the pads'
 // own pull-ups (no resistor on any of them): I2C2 on PB10 (SCL) and PB12
 // (SDA), I2C3 on PA8 (SCL) and PC9 (SDA), all at AF4 (DS14258 table 15).
+// The STM32H523's LQFP48 bonds no PC9: I2C3's SDA is PB4 there, at AF9
+// (DS14540 table 15), a pad no wire reaches.
 // PB11, I2C2's other SDA, is not bonded on either package; PA8 is I2C3's
 // one SCL bonded on both. PB10 and PB12 reach no wire; PC9 also runs to the
 // board's microSD socket (SDMMC1_D1), which must hold no card (its trace is
@@ -180,7 +199,9 @@ using SdaPin = Pin<'B', 7>;
 // board must leave its PA8 undriven (twi_peer and console do: a pad out of
 // reset is analog).
 constexpr I2cPins pins2{.scl = {'B', 10, PinFunction::af4}, .sda = {'B', 12, PinFunction::af4}};
-constexpr I2cPins pins3{.scl = {'A', 8, PinFunction::af4}, .sda = {'C', 9, PinFunction::af4}};
+constexpr I2cPins pins3 = board::is("h523ce")
+                              ? I2cPins{.scl = {'A', 8, PinFunction::af4}, .sda = {'B', 4, PinFunction::af9}}
+                              : I2cPins{.scl = {'A', 8, PinFunction::af4}, .sda = {'C', 9, PinFunction::af4}};
 using Host2 = I2cHost<2, pins2>;
 using Host3 = I2cHost<3, pins3>;
 
@@ -217,8 +238,10 @@ constexpr Live live_of() {
         return Live::h1;
     } else if constexpr (std::is_same_v<H, Host1D>) {
         return Live::h1d;
+#if defined(I2C4_BASE)
     } else if constexpr (std::is_same_v<H, Host4>) {
         return Live::h4;
+#endif
     } else if constexpr (std::is_same_v<H, Host2>) {
         return Live::h2;
     } else if constexpr (std::is_same_v<H, Host3>) {
@@ -232,20 +255,25 @@ void release_all() {
     live = Live::none;
     Host1::release();
     Host1D::release();
+#if defined(I2C4_BASE)
     Host4::release();
     Host4D::release();
+#endif
     Host2::release();
     Host3::release();
     Client1::release();
 }
 
 /// The pair's bus as a program would state it to init() (I2cBusTiming):
-/// rise 100 ns, above the 30 % to 70 % rise of the bus letter c bounds
-/// (at most 67 pF on the PCLK's periods: 0.85 x 1.5 kOhm x 67 pF = 85 ns); fall 120 ns, Fm+'s tf(max), which
-/// only raises SDADEL; setup 250 ns, Sm's tSU;DAT(min), the strictest row,
-/// since one statement serves the three speeds. It makes Sm on the 250 MHz
-/// PCLK: 100 + 250 ns of tSCLDEL fit the field's 1024.
-constexpr I2cBusTiming pair_bus{.rise_ns = 100, .fall_ns = 120, .setup_ns = 250, .sync_ns = 0};
+/// rise pair_rise_ns, the 30 % to 70 % rise of the bus letter c bounds
+/// (at most 67 pF on the H562 pair's PCLK periods) rounded up to 25 ns:
+/// 0.85 x 1.5 kOhm x 67 pF = 85 ns, so 100; fall 120 ns, Fm+'s tf(max),
+/// which only raises SDADEL; setup 250 ns, Sm's tSU;DAT(min), the strictest
+/// row, since one statement serves the three speeds. It makes Sm on the 250
+/// MHz PCLK: 100 + 250 ns of tSCLDEL fit the field's 1024.
+constexpr uint32_t pair_rise_ns =
+    ((85u * board::i2c_pair_pullup_ohm * 67u / 100u + 999u) / 1000u + 24u) / 25u * 25u;
+constexpr I2cBusTiming pair_bus{.rise_ns = pair_rise_ns, .fall_ns = 120, .setup_ns = 250, .sync_ns = 0};
 
 /// Host H up on the pair's pads on kernel k (with the pair's stated bus when
 /// `stated`), every other user of them released first; nothing done when it
@@ -577,8 +605,12 @@ void tb_refusals() {
     bench.verdict("on the 250 MHz PCLK with the standard's worst edges init() is refused: Sm, a Request's default "
                   "speed, needs 313 kernel periods of tSCLDEL against SCLDEL's 256",
                   pclk_refused);
-    bench.verdict("... and with the pair's stated bus (rise 100 ns, setup 250 ns) init() takes it, Sm, Fm and Fm+ "
-                  "offered",
+    static_assert(pair_rise_ns == 100u || pair_rise_ns == 150u, "brio test: the verdict below names the rise");
+    bench.verdict(pair_rise_ns == 100u
+                      ? "... and with the pair's stated bus (rise 100 ns, setup 250 ns) init() takes it, Sm, Fm and "
+                        "Fm+ offered"
+                      : "... and with the pair's stated bus (rise 150 ns, setup 250 ns) init() takes it, Sm, Fm and "
+                        "Fm+ offered",
                   pclk_stated);
 
     const bool rules = !i2c_config_valid(I2cConfig{.no_stretch = true, .byte_control = true}) &&
@@ -663,10 +695,18 @@ constexpr uint32_t kernel_tolerance_permille(I2cClock k) {
 /// cycles: floor = (SCLL + 1 + SCLH + 1) x tPRESC + 53.4.9's tSYNC floor (two
 /// kernel periods and tAF(min) an edge, no slope), at the kernel's nominal
 /// rate and then shortened by its tolerance; ceiling = the same with three
-/// kernel periods and tAF(max) an edge, plus the rise to VIH (1.2 x 1.5 kOhm
-/// x 100 pF = 180 ns, the file header) and 30 ns of fall, lengthened by the
+/// kernel periods and tAF(max) an edge, plus the rise to VIH (1.2 x R x 100
+/// pF, rise_to_vih_ns, the file header) and 30 ns of fall, lengthened by the
 /// tolerance (the filters and the edges are not the kernel's, so the
 /// tolerance on them only widens the bound).
+/// The file header's rise from 0 V to VIH at the 100 pF estimate,
+/// 1.2 x R x C rounded up: 180 ns under 1.5 kOhm.
+constexpr uint32_t rise_to_vih_ns = (12u * board::i2c_pair_pullup_ohm * 100u / 10u + 999u) / 1000u;
+/// 1.2 x R in tenths of a nanosecond per picofarad, rounded down (so the
+/// capacitance judge_rate() prints from it is never understated): 18
+/// under 1.5 kOhm.
+constexpr uint32_t rise_tenth_ns_per_pf = 12u * board::i2c_pair_pullup_ohm / 1000u;
+
 template <typename H>
 Rate rate_bounds(I2cSpeed s) {
     Rate m{};
@@ -679,7 +719,7 @@ Rate rate_bounds(I2cSpeed s) {
     const uint32_t af_max = i2c_ns_cycles_up(SysClock::hz, i2c_analog_filter_max_ns);
     m.nominal = (body + 4u) * core_per_ker_x16 / 16u + 2u * af_min;
     m.low = m.nominal * (1000u - tol) / 1000u;
-    const uint32_t high = (body + 6u) * core_per_ker_x16 / 16u + 2u * af_max + i2c_ns_cycles_up(SysClock::hz, 180u + 30u);
+    const uint32_t high = (body + 6u) * core_per_ker_x16 / 16u + 2u * af_max + i2c_ns_cycles_up(SysClock::hz, rise_to_vih_ns + 30u);
     m.high = (high * (1000u + tol) + 999u) / 1000u;
     return m;
 }
@@ -714,7 +754,7 @@ Rate measure_rate(I2cSpeed s) {
 /// excess over the nominal floor bounds the bus: it holds SCL's rise to VIH
 /// (1.2 x R x C) with the falling edge, the filters' delay past tAF(min)
 /// and the synchronization's third kernel period, so charging it whole to
-/// the rise gives C <= excess / (1.2 x 1.5 kOhm), printed in pF.
+/// the rise gives C <= excess / (1.2 x R), printed in pF.
 bool judge_rate(const char* name, const Rate& m, bool exact_kernel) {
     const uint32_t ns = static_cast<uint32_t>(static_cast<uint64_t>(m.measured) * 1'000'000'000ULL / SysClock::hz);
     const uint32_t extra = m.measured > m.nominal ? m.measured - m.nominal : 0u;
@@ -723,7 +763,7 @@ bool judge_rate(const char* name, const Rate& m, bool exact_kernel) {
           m.measured == 0u ? 0u : SysClock::hz / m.measured, " Hz), nominal floor ", m.nominal, ", bounds ", m.low,
           "..", m.high, ", above the nominal floor ", extra, " cycles, stamp resolution ", m.res);
     if (exact_kernel) {
-        print(serial, "; the bus at most ", (extra_ns * 10u + 17u) / 18u, " pF");
+        print(serial, "; the bus at most ", (extra_ns * 10u + rise_tenth_ns_per_pf - 1u) / rise_tenth_ns_per_pf, " pF");
     }
     print(serial, crlf);
     return m.caught && m.measured + m.res >= m.low && m.measured <= m.high + m.res;
@@ -779,7 +819,11 @@ uint16_t nack_shapes(I2cEngine e, uint16_t& bad_entries, I2cSpeed speed = I2cSpe
         tally.clear();
         const uint8_t st = tenure<H>(nobody, sh.txn ? out : nullptr, sh.txn, sh.rxn ? in : nullptr, sh.rxn, speed, e);
         spin_us<Ruler>(settle_us);
-        const bool clean = !Raw1::busy() && !Raw4::busy() && !H::Resource::busy() &&
+        const bool clean = !Raw1::busy() &&
+#if defined(I2C4_BASE)
+                           !Raw4::busy() &&
+#endif
+                           !H::Resource::busy() &&
                            (H::Resource::flags() & I2cFlag::txe) != 0u;
         if (st != i2c_nack_addr || !clean) {
             ++wrong;
@@ -844,6 +888,7 @@ void td_nack_address() {
     (void)bring<Host1D>();
     wrong += nack_shapes<Host1D>(I2cEngine::interrupt, bad_entries);
     wrong += nack_shapes<Host1D>(I2cEngine::dma, bad_entries);
+#if defined(I2C4_BASE)
     (void)bring<Host4>();
     wrong += nack_shapes<Host4>(I2cEngine::interrupt, bad_entries);
     (void)bring<Host4D>();
@@ -853,6 +898,14 @@ void td_nack_address() {
     bench.verdict("an address nobody holds: every shape on I2C1 and I2C4, interrupt and dma, ends i2c_nack_addr, "
                   "the bus free and TXDR empty after",
                   wrong == 0u);
+#else
+    print(serial, "  I2C4's shapes: compiled out, no I2C4 on this part", crlf);
+    const bool tx_free = !DmaTxEngine<1, 0>::busy();
+    (void)bring<Host1>();
+    bench.verdict("an address nobody holds: every shape on I2C1, interrupt and dma, ends i2c_nack_addr, "
+                  "the bus free and TXDR empty after",
+                  wrong == 0u);
+#endif
     bench.verdict("... each in one interrupt, the STOPF entry (no NACK, error or channel entry)", bad_entries == 0u);
     bench.verdict("... and no transmit channel is left claimed", tx_free);
 
@@ -882,8 +935,13 @@ void td_nack_address() {
     // so the desk can name the net.
     own_pads_leg<Host2, pins2>(" (I2C2: PB10, PB12)",
                                "the instance's pads are not both high under their own pull-ups (above)");
-    own_pads_leg<Host3, pins3>(" (I2C3: PA8, PC9)",
-                               "the instance's pads are not both high under their own pull-ups (above)");
+    if constexpr (board::is("h523ce")) {
+        own_pads_leg<Host3, pins3>(" (I2C3: PA8, PB4)",
+                                   "the instance's pads are not both high under their own pull-ups (above)");
+    } else {
+        own_pads_leg<Host3, pins3>(" (I2C3: PA8, PC9)",
+                                   "the instance's pads are not both high under their own pull-ups (above)");
+    }
     release_all();
     (void)bring<Host1>();
 }
@@ -1010,10 +1068,28 @@ bool integrity_run(uint8_t client_opt, I2cSpeed s, I2cEngine e, uint8_t seed, bo
     return ok;
 }
 
+#if !defined(I2C4_BASE)
+/// Whether the peer's I2C4 client is asked for (letters q and v): only of
+/// a peer whose ident names the STM32H5 implementation (kind 0x0A). The
+/// ident names no part, so an STM32H523 peer, which has no I2C4, is asked
+/// too and refuses (the file header).
+bool peer_i2c4 = true;
+bool peer_is_stm32h5() {
+    twilink::Frame f;
+    const bool got = query(Op::ident, f) && f.op == Op::ident_data && f.len == twilink::ident_size;
+    return got && twilink::peer_kind(twilink::get_ident(f.data).version) == twilink::peer_stm32h5;
+}
+#endif
+
 template <typename H>
 uint16_t integrity_host(I2cEngine e, const char* name, uint8_t& seed, bool& entries_ok) {
     uint16_t bad = 0;
     for (uint8_t client : {uint8_t{0}, h5twi::opt_i2c4}) {
+#if !defined(I2C4_BASE)
+        if (client != 0u && !peer_i2c4) {
+            continue;
+        }
+#endif
         for (I2cSpeed s : {I2cSpeed::standard_100k, I2cSpeed::fast_400k, I2cSpeed::fast_plus_1m}) {
             seed = static_cast<uint8_t>(seed + 37u);
             if (!integrity_run<H>(client, s, e, seed, entries_ok)) {
@@ -1030,6 +1106,12 @@ void tq_integrity() {
     if (!need_peer()) {
         return;
     }
+#if !defined(I2C4_BASE)
+    peer_i2c4 = peer_is_stm32h5();
+    if (!peer_i2c4) {
+        print(serial, "  the peer's ident is not the STM32H5's: its I2C4 client is not asked for", crlf);
+    }
+#endif
     // Five host configurations (I2C1 on the interrupt, I2C1 on the engines,
     // I2C4 on the interrupt, I2C4 on the engines, I2C4's engined host on the
     // interrupt) x two clients x three speeds: thirty actions.
@@ -1038,6 +1120,7 @@ void tq_integrity() {
     bool entries_ok = true;
     bad += integrity_host<Host1>(I2cEngine::interrupt, "I2C1 interrupt", seed, entries_ok);
     bad += integrity_host<Host1D>(I2cEngine::dma, "I2C1 dma", seed, entries_ok);
+#if defined(I2C4_BASE)
     bad += integrity_host<Host4>(I2cEngine::interrupt, "I2C4 interrupt", seed, entries_ok);
     bad += integrity_host<Host4D>(I2cEngine::dma, "I2C4 dma", seed, entries_ok);
     bad += integrity_host<Host4D>(I2cEngine::interrupt, "I2C4 engined host on the interrupt", seed, entries_ok);
@@ -1045,6 +1128,16 @@ void tq_integrity() {
     bench.verdict("I2C1 and I2C4 hosts, interrupt and dma, against I2C1 and I2C4 clients at Sm, Fm and Fm+: every "
                   "write, read and write-then-read exact at both ends, one repeated START each",
                   bad == 0u);
+#else
+    // No I2C4 here: the two I2C1 hosts against both of the peer's clients
+    // (its I2C4 asked only of an STM32H5 peer, peer_i2c4).
+    print(serial, "  I2C4's three hosts: compiled out, no I2C4 on this part", crlf);
+    const uint16_t actions = peer_i2c4 ? 12u : 6u;
+    print(serial, "  ", actions - bad, " of ", actions, " actions exact (", 3u * actions, " tenures)", crlf);
+    bench.verdict("I2C1 hosts, interrupt and dma, against I2C1 and I2C4 clients at Sm, Fm and Fm+: every "
+                  "write, read and write-then-read exact at both ends, one repeated START each",
+                  bad == 0u);
+#endif
     bench.verdict("... each tenure in the interrupts counted: on the pump a write or a read of 16 in 16 and the write "
                   "of 2 then read of 16 in 18, on the engines 1, 1 and 2 (TC and STOPF)",
                   entries_ok);
@@ -1065,14 +1158,32 @@ void tv_pll_hosts() {
     uint16_t bad = 0;
     bool entries_ok = true;
     uint16_t runs = 0;
+#if !defined(I2C4_BASE)
+    peer_i2c4 = peer_is_stm32h5();
+    if (!peer_i2c4) {
+        print(serial, "  the peer's ident is not the STM32H5's: its I2C4 client is not asked for", crlf);
+    }
+#endif
     for (uint8_t client : {uint8_t{0}, h5twi::opt_i2c4}) {
+#if !defined(I2C4_BASE)
+        if (client != 0u && !peer_i2c4) {
+            continue;
+        }
+#endif
         for (I2cSpeed s : {I2cSpeed::standard_100k, I2cSpeed::fast_400k}) {
+#if defined(I2C4_BASE)
             for (uint8_t h = 0; h < 4u; ++h) {
                 seed = static_cast<uint8_t>(seed + 37u);
                 const bool ok = h == 0 ? integrity_run<Host1>(client, s, I2cEngine::interrupt, seed, entries_ok, I2cClock::pll3_r)
                                 : h == 1 ? integrity_run<Host1D>(client, s, I2cEngine::dma, seed, entries_ok, I2cClock::pll3_r)
                                 : h == 2 ? integrity_run<Host4>(client, s, I2cEngine::interrupt, seed, entries_ok, I2cClock::pll3_r)
                                          : integrity_run<Host4D>(client, s, I2cEngine::dma, seed, entries_ok, I2cClock::pll3_r);
+#else
+            for (uint8_t h = 0; h < 2u; ++h) {   // no I2C4 on this part: hosts 2 and 3 compiled out
+                seed = static_cast<uint8_t>(seed + 37u);
+                const bool ok = h == 0 ? integrity_run<Host1>(client, s, I2cEngine::interrupt, seed, entries_ok, I2cClock::pll3_r)
+                                       : integrity_run<Host1D>(client, s, I2cEngine::dma, seed, entries_ok, I2cClock::pll3_r);
+#endif
                 ++runs;
                 if (!ok) {
                     ++bad;
@@ -1083,15 +1194,28 @@ void tv_pll_hosts() {
         }
     }
     print(serial, "  ", runs - bad, " of ", runs, " actions exact on PLL3's R (", 3u * runs, " tenures)", crlf);
+#if defined(I2C4_BASE)
     bench.verdict("I2C1 and I2C4 hosts on PLL3's R, interrupt and dma, against I2C1 and I2C4 clients at Sm and Fm: "
                   "every write, read and write-then-read exact at both ends",
                   bad == 0u && entries_ok);
+#else
+    print(serial, "  I2C4's hosts: compiled out, no I2C4 on this part", crlf);
+    bench.verdict("I2C1 hosts on PLL3's R, interrupt and dma, against I2C1 and I2C4 clients at Sm and Fm: "
+                  "every write, read and write-then-read exact at both ends",
+                  bad == 0u && entries_ok);
+#endif
     bool plus = true;
     plus = integrity_run<Host1>(0, I2cSpeed::fast_plus_1m, I2cEngine::interrupt, seed, entries_ok, I2cClock::pll3_r);
     print(serial, "  Fm+ on PLL3's R, I2C1 to I2C1: ", plus ? "exact" : "NOT exact", " (printed, not judged)", crlf);
+#if defined(I2C4_BASE)
     bench.verdict("each host's kernel field reads code 01, PLL3's R (11.8.43), and its kernel rate is the type's",
                   bring<Host4>(I2cClock::pll3_r) && I2c<4>::kernel_clock() == 1u &&
                       Host4::kernel_hz() == SysClock::pll3_r_hz);
+#else
+    bench.verdict("each host's kernel field reads code 01, PLL3's R (11.8.43), and its kernel rate is the type's",
+                  bring<Host1>(I2cClock::pll3_r) && I2c<1>::kernel_clock() == 1u &&
+                      Host1::kernel_hz() == SysClock::pll3_r_hz);
+#endif
     (void)bring<Host1>();
 }
 
@@ -1152,11 +1276,19 @@ void tn_nack() {
     if (!need_peer()) {
         return;
     }
+#if defined(I2C4_BASE)
     const bool d1 = nack_data_run<Host1>(I2cEngine::interrupt) && nack_data_run<Host1D>(I2cEngine::dma) &&
                     nack_data_run<Host4>(I2cEngine::interrupt);
     bench.verdict("a data byte refused mid-write (the peer's byte control, byte 3 of 8) ends i2c_nack_data, the peer "
                   "having taken three, interrupt and dma, I2C1 and I2C4",
                   d1);
+#else
+    const bool d1 = nack_data_run<Host1>(I2cEngine::interrupt) && nack_data_run<Host1D>(I2cEngine::dma);
+    print(serial, "  I2C4's leg: compiled out, no I2C4 on this part", crlf);
+    bench.verdict("a data byte refused mid-write (the peer's byte control, byte 3 of 8) ends i2c_nack_data, the peer "
+                  "having taken three, interrupt and dma, I2C1",
+                  d1);
+#endif
     const bool c1 = clean_after<Host1D>(I2cEngine::dma);
     bench.verdict("the next tenure on the same engines runs exact (the transmit channel given back)", c1);
     const bool a1 = nack_addr_run<Host1>(I2cEngine::interrupt) && nack_addr_run<Host1D>(I2cEngine::dma);
@@ -2295,8 +2427,9 @@ bool bus_released() {
 
 /// One tenure on the engined I2C1 whose channel faults: a write whose bytes
 /// after the first (the one start() stores itself) are read from the first
-/// address past the SRAMs, 0x200A_0000 (RM0481 2.3's map: reserved up to the
-/// secure alias), so the transmit channel's first beat reports a bus error
+/// address past the SRAMs, SRAM3's end (stm32h5/device_tables.hpp; RM0481
+/// 2.3's map: reserved up to the secure alias), so the transmit channel's
+/// first beat reports a bus error
 /// (16.4.17); or a read whose bytes go to 0xE000_E000, on the core's private
 /// bus, which no GPDMA master reaches. The peer serves eight bytes at Fm.
 struct Faulted {
@@ -2329,7 +2462,7 @@ Faulted fault_once(bool write) {
     Host1D::Request r{};
     r.addr = peer_addr;
     if (write) {
-        r.tx = lend<Lease::reply>(reinterpret_cast<const uint8_t*>(0x2009'FFFFu));
+        r.tx = lend<Lease::reply>(reinterpret_cast<const uint8_t*>(sram3_base + sram3_bytes - 1u));
         r.tx_len = 8;
     } else {
         r.rx = lend<Lease::reply>(reinterpret_cast<uint8_t*>(0xE000'E000u));
@@ -2702,6 +2835,7 @@ extern "C" void I2C1_ER_IRQHandler() {
         er_glue<Host1>();
     }
 }
+#if defined(I2C4_BASE)
 extern "C" void I2C4_EV_IRQHandler() {
     if (live == Live::h4d) {
         ev_glue<Host4D>();
@@ -2716,14 +2850,17 @@ extern "C" void I2C4_ER_IRQHandler() {
         er_glue<Host4>();
     }
 }
+#endif
 extern "C" void I2C2_EV_IRQHandler() { ev_glue<Host2>(); }
 extern "C" void I2C2_ER_IRQHandler() { er_glue<Host2>(); }
 extern "C" void I2C3_EV_IRQHandler() { ev_glue<Host3>(); }
 extern "C" void I2C3_ER_IRQHandler() { er_glue<Host3>(); }
 extern "C" void GPDMA1_Channel0_IRQHandler() { dma_glue<Host1D>(); }
 extern "C" void GPDMA1_Channel1_IRQHandler() { dma_glue<Host1D>(); }
+#if defined(I2C4_BASE)
 extern "C" void GPDMA1_Channel2_IRQHandler() { dma_glue<Host4D>(); }
 extern "C" void GPDMA1_Channel3_IRQHandler() { dma_glue<Host4D>(); }
+#endif
 extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 

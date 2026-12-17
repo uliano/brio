@@ -40,12 +40,34 @@
                 "CMAKE_BUILD_TYPE": "Debug",
                 "STM32H5_MCU": "stm32h562vg"
             }
+        },
+        {
+            "name": "stm32h523ce-release",
+            "displayName": "STM32H523CE (release, -Os)",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/../build-cmake/stm32h523ce-release",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "STM32H5_MCU": "stm32h523ce"
+            }
+        },
+        {
+            "name": "stm32h523ce-debug",
+            "displayName": "STM32H523CE (debug, -Og)",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/../build-cmake/stm32h523ce-debug",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "STM32H5_MCU": "stm32h523ce"
+            }
         }
     ],
     "buildPresets": [
         { "name": "stm32h562rg-release", "configurePreset": "stm32h562rg-release" },
         { "name": "stm32h562rg-debug", "configurePreset": "stm32h562rg-debug" },
         { "name": "stm32h562vg-release", "configurePreset": "stm32h562vg-release" },
-        { "name": "stm32h562vg-debug", "configurePreset": "stm32h562vg-debug" }
+        { "name": "stm32h562vg-debug", "configurePreset": "stm32h562vg-debug" },
+        { "name": "stm32h523ce-release", "configurePreset": "stm32h523ce-release" },
+        { "name": "stm32h523ce-debug", "configurePreset": "stm32h523ce-debug" }
     ]
 }

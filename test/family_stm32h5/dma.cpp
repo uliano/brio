@@ -187,7 +187,12 @@ using Clk = Clock<ClockSource::pll_hse, 250'000'000, 8'000'000>;
 constexpr Clk clk;
 constexpr UartPins console_pins{.tx = {'A', 9, PinFunction::af7}, .rx = {'A', 10, PinFunction::af7}};
 using Console = Uart<1, console_pins, 256, 256, DmaTxEngine<1, 0>, DmaRxEngine<1, 1>>;
+#if defined(BRIO_STM32H5_PACKAGE_PINS) && BRIO_STM32H5_PACKAGE_PINS == 48
+// The STM32H523's LQFP48 bonds no PC4: USART3_RX on PB1 (DS14540 table 14).
+constexpr UartPins second_pins{.tx = {'B', 10, PinFunction::af7}, .rx = {'B', 1, PinFunction::af7}};
+#else
 constexpr UartPins second_pins{.tx = {'B', 10, PinFunction::af7}, .rx = {'C', 4, PinFunction::af7}};
+#endif
 using Second = Uart<3, second_pins, 64, 64, DmaTxEngine<2, 0>, DmaRxEngine<2, 1>,
                     UartOptions{.rx_priority = DmaPriority::low_weight_high}>;
 using TxOnly = Uart<2, UartPins{.tx = {'A', 2, PinFunction::af7}, .rx = {'A', 3, PinFunction::af7}}, 64, 64,
@@ -197,8 +202,13 @@ using LowPower = LpUart<1, UartPins{.tx = {'B', 6, PinFunction::af8}, .rx = {'B'
                         DmaTxEngine<2, 5>, DmaRxEngine<2, 6>>;
 static_assert(Stm32h5Usart::dma_rx_request<StUsartKind::lpuart, 1>() == 45u &&
               Stm32h5Usart::dma_tx_request<StUsartKind::lpuart, 1>() == 46u);
-using Sixth = Uart<6, UartPins{.tx = {'C', 6, PinFunction::af7}, .rx = {'C', 7, PinFunction::af7}}, 64, 64,
-                   DmaTxEngine<1, 3>, DmaRxEngine<2, 4>>;
+#if defined(BRIO_STM32H5_PACKAGE_PINS) && BRIO_STM32H5_PACKAGE_PINS == 48
+// No PC6/PC7 on the STM32H523's LQFP48: USART6 on PB5/PB6 at AF6 (DS14540 table 14).
+constexpr UartPins sixth_pins{.tx = {'B', 5, PinFunction::af6}, .rx = {'B', 6, PinFunction::af6}};
+#else
+constexpr UartPins sixth_pins{.tx = {'C', 6, PinFunction::af7}, .rx = {'C', 7, PinFunction::af7}};
+#endif
+using Sixth = Uart<6, sixth_pins, 64, 64, DmaTxEngine<1, 3>, DmaRxEngine<2, 4>>;
 static_assert(Stm32h5Usart::dma_rx_request<StUsartKind::usart, 6>() == 31u &&
               Stm32h5Usart::dma_tx_request<StUsartKind::usart, 6>() == 32u);
 #if defined(UART4_BASE)

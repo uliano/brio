@@ -58,7 +58,7 @@
 // wall (15.6 ns), the RTC's sub-second counter on the same crystal as
 // the wall a Stop cannot stop, the IWDG as the backstop of every sleep.
 //
-// build: boards = g0b1re,g071rb,g031k8
+// build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: monitor_speed = 115200
 
 #include <stdint.h>

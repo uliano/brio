@@ -6,7 +6,7 @@
 // says how the bounds take a clock whose rate no header knows); this file
 // only names the timebase.
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #define TICKLESS_SUITE_LSI 1

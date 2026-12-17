@@ -42,6 +42,20 @@ static_assert(spi_pad_function(3, SpiSignal::mosi, 'D', 6) == 5u);
 static_assert(spi_has_bonded_rdy(1));
 #endif
 
+#if defined(STM32H523xx)
+// DS14540's map: SPI4 on ports A to C, SPI1's MOSI on PB15 at AF6, no
+// SPI6; on the LQFP48 SPI2's RDY (PC0, PD5) is not bonded.
+static_assert(spi_pad_function(1, SpiSignal::sck, 'A', 5) == 5u);
+static_assert(spi_pad_function(4, SpiSignal::sck, 'A', 0) == 5u);
+static_assert(spi_pad_function(4, SpiSignal::miso, 'B', 7) == 5u);
+static_assert(spi_pad_function(4, SpiSignal::mosi, 'A', 8) == 6u);
+static_assert(spi_pad_function(1, SpiSignal::mosi, 'B', 15) == 6u);
+static_assert(spi_pad_function(3, SpiSignal::mosi, 'A', 4) == 4u);
+static_assert(spi_pad_function(6, SpiSignal::sck, 'A', 5) == 0xFFu);
+static_assert(spi_has_bonded_rdy(1) && spi_has_bonded_rdy(3));
+static_assert(package != Package::lqfp48 || !spi_has_bonded_rdy(2));
+#endif
+
 #if !defined(STM32H503xx) && !defined(STM32H5E4xx) && !defined(STM32H5E5xx) && !defined(STM32H5F4xx) && \
     !defined(STM32H5F5xx)
 static_assert(gpdma_spi_rx_request(1) == 6u && gpdma_spi_tx_request(1) == 7u && gpdma_spi_rx_request(3) == 10u);
@@ -75,6 +89,21 @@ constexpr SpiPins spi1_plain{
     .miso = {'A', 6, PinFunction::af5},
     .mosi = {'A', 7, PinFunction::af5},
 };
+#if defined(BRIO_STM32H5_PACKAGE_PINS) && BRIO_STM32H5_PACKAGE_PINS == 48
+// The STM32H523's LQFP48 bonds no port C pad but PC13..PC15: SPI2 and SPI3
+// on port B (DS14540 table 14).
+constexpr SpiPins spi2_pins{
+    .sck = {'B', 10, PinFunction::af5},
+    .miso = {'B', 14, PinFunction::af5},
+    .mosi = {'B', 15, PinFunction::af5},
+    .speed = PinSpeed::low,
+};
+constexpr SpiPins spi3_pins{
+    .sck = {'B', 3, PinFunction::af6},
+    .miso = {'B', 4, PinFunction::af6},
+    .mosi = {'B', 5, PinFunction::af7},
+};
+#else
 constexpr SpiPins spi2_pins{
     .sck = {'B', 10, PinFunction::af5},
     .miso = {'C', 2, PinFunction::af5},
@@ -86,6 +115,7 @@ constexpr SpiPins spi3_pins{
     .miso = {'C', 11, PinFunction::af6},
     .mosi = {'C', 12, PinFunction::af6},
 };
+#endif
 
 using Host = SpiHost<1, spi1_plain>;
 using ReadyHost = SpiHost<1, spi1_pins, DmaTxEngine<1, 0, uint32_t>, DmaRxEngine<1, 1, uint32_t>>;

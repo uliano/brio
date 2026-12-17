@@ -29,14 +29,15 @@
  * 0xC300017C, with SRAM2_RST 1 and both ECC bits 1, ECC off), and a part
  * provisioned otherwise loses the record across a reset and nothing else.
  *
- * Sections: the vector table at the start of flash (the boot address the
- * option bytes hold, 0x0800_0000 on the bench chips with TrustZone off,
- * RM0481 table 25); .data carries the code that MAY run from SRAM
- * (.fast_text, util/placement.hpp's InRam) and the code that MUST
- * (.ram_text - the clock's voltage-scale switch, stm32h5/pwr.hpp, which
- * ES0565 2.2.18 forbids from running out of the flash on the revisions it
- * concerns); .noinit NOLOAD for kernel/platform.hpp's PanicRecord; the
- * stack at the top of the region; no heap.
+ * What is placed in the two memories is the project's own layout,
+ * sections.ld, included below: the vector table at the start of flash
+ * (the boot address the option bytes hold, 0x0800_0000 on the bench chips
+ * with TrustZone off, RM0481 table 25); .data carries the code that MAY
+ * run from SRAM (.fast_text, util/placement.hpp's InRam) and the code that
+ * MUST (.ram_text - the clock's voltage-scale switch, stm32h5/pwr.hpp,
+ * which ES0565 2.2.18 forbids from running out of the flash on the
+ * revisions it concerns); .noinit NOLOAD for kernel/platform.hpp's
+ * PanicRecord; the stack at the top of the region; no heap.
  * ==========================================================================*/
 
 MEMORY
@@ -45,78 +46,4 @@ MEMORY
     ram (rwx) : ORIGIN = 0x20000000, LENGTH = 640K
 }
 
-ENTRY(Reset_Handler)
-
-SECTIONS
-{
-    .text :
-    {
-        KEEP(*(.vectors))
-        *(.text .text.*)
-        *(.rodata .rodata.*)
-
-        . = ALIGN(4);
-        __preinit_array_start = .;
-        KEEP(*(.preinit_array))
-        __preinit_array_end = .;
-        __init_array_start = .;
-        KEEP(*(SORT(.init_array.*)))
-        KEEP(*(.init_array))
-        __init_array_end = .;
-    } > rom
-
-    .ARM.exidx :
-    {
-        *(.ARM.exidx* .gnu.linkonce.armexidx.*)
-    } > rom
-
-    /* THE LANDING: SRAM1's first eight bytes, reserved and holding no
-       object (test_stm32h5_reset only reads and clears them at boot), so
-       that nothing that must survive a reset sits at SRAM1's base. A
-       PRECAUTION against a write across a watchdog reset that once landed
-       on SRAM1's first word (docs/stm32h5/reset.md, bench findings), its
-       cause not established; test_stm32h5_reset's letters l and m probe
-       it. Eight bytes: the bus matrix moves 32-bit beats (RM0481 2.1), and
-       the core's widest store, STRD, is two of them. */
-    .landing (NOLOAD) :
-    {
-        __brio_landing_start = .;
-        . = . + 8;
-        __brio_landing_end = .;
-    } > ram
-
-    /* Survives reset: the crt neither loads nor zeroes it (PanicRecord).
-       At the bottom of SRAM1, after the landing (the header above). */
-    .noinit (NOLOAD) :
-    {
-        . = ALIGN(4);
-        *(.noinit .noinit.*)
-        . = ALIGN(4);
-    } > ram
-
-    .data :
-    {
-        . = ALIGN(4);
-        __data_start = .;
-        *(.fast_text .fast_text.*)
-        *(.ram_text .ram_text.*)
-        *(.data .data.*)
-        . = ALIGN(4);
-        __data_end = .;
-    } > ram AT > rom
-    __data_load_start = LOADADDR(.data);
-
-    .bss (NOLOAD) :
-    {
-        . = ALIGN(4);
-        __bss_start = .;
-        *(.bss .bss.*)
-        *(COMMON)
-        . = ALIGN(4);
-        __bss_end = .;
-    } > ram
-
-    __stack_top = ORIGIN(ram) + LENGTH(ram);
-
-    __brio_rom_end = ORIGIN(rom) + LENGTH(rom);
-}
+INCLUDE sections.ld

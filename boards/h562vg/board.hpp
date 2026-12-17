@@ -93,4 +93,10 @@ inline constexpr bool has_boot0_key = true;
 inline constexpr bool has_microsd = true;
 inline constexpr bool has_usb_c = true;
 
+/// The pair's I2C wiring: PB6 (SCL) and PB7 (SDA) pulled up to one board's
+/// 3.3 V by 1.5 kOhm resistors on the bus - not on the board, a fact of the
+/// pair's wires, stated here so that every program on the pair (the I2C and
+/// power suites, `twi_peer`) derives its bus figures from one number.
+inline constexpr uint32_t i2c_pair_pullup_ohm = 1'500u;
+
 }  // namespace board

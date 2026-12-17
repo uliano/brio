@@ -17,10 +17,11 @@
 // bound on a rate is the two crystals' tolerances, 50 ppm each (the widest
 // a commodity crystal's data sheet states over its temperature range; the
 // WeAct schematic gives neither), plus the measurement's own ends, stated
-// letter by letter. Do not touch the user key: it is PC13, and on these
-// packages a toggling PC13 disturbs the LSE (ES0565 2.2.1). Letter o
-// drives the board's LED pad (PB2) with the calibration output for a few
-// seconds and leaves it dark.
+// letter by letter. Do not touch PC13 - the user key on the H562 boards,
+// the LED on the H523's: on these packages a toggling PC13 disturbs the
+// LSE (ES0565 2.2.1, ES0621 2.2.1), and no letter drives the LED. Letter o
+// drives PB2 (the H562 boards' LED pad, a free pad on the H523's) with the
+// calibration output for a few seconds and leaves it as it found it.
 //
 // What is exercised, letter by letter:
 //   a  the boot story: the domain as this boot found it (RCC_BDCR, RTCSEL,
@@ -59,8 +60,8 @@
 //   p  the write protection: RTC_WPR's keys on CALR and NOT on the alarm
 //      registers or TAMP (RM0481 51.3.11's lists), DBP refusing every
 //      domain write, everything landing again
-//   g  the backup storage without a reset: the 32 registers, the 4 Kbytes
-//      of backup SRAM, its retention regulator, the monotonic counter,
+//   g  the backup storage without a reset: the 32 registers, the backup
+//      SRAM (4 Kbytes on the H562, 2 on the H523), its retention regulator, the monotonic counter,
 //      BKBLOCK with and without RPCFG0
 //   d  the domain reset, the LSE's clock-security system armed before it
 //      (no detection over the healthy crystal, no disarm without one, the
@@ -81,10 +82,12 @@
 //      judges from a single capture. Run it with
 //          brio run <board> v --app test_stm32h5_rtc --timeout 30
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>
+
+#include <type_traits>
 
 #include "board.hpp"
 #include "stm32h5/clock.hpp"
@@ -255,7 +258,11 @@ void rtc_quiet() {
     Tamp::block(false);
     Tamp::clear_flags(TampFlag::all);
     Rtc::clear_flags(RtcFlag::all);
-    Rtc::bypass_shadow(false);
+    if constexpr (rtc_shadow_read_sound) {
+        Rtc::bypass_shadow(false);
+    } else {
+        Rtc::bypass_shadow(true);   // ES0621 2.12.2: the shadows are refused here
+    }
     ser_a.clear();
     ser_b.clear();
     ser_w.clear();
@@ -416,18 +423,41 @@ void tc_calendar() {
                   entered && prescaled && written && left);
     bench.verdict("INITF came within 1..4 RTCCLK periods (51.3.11: around 2)",
                   e1 - e0 >= rtcclk_cycles(1) - poll_ends && e1 - e0 <= rtcclk_cycles(4) + poll_ends);
-    bench.verdict("RSF came within 8 RTCCLK periods of leaving", x1 - x0 <= rtcclk_cycles(8) + poll_ends);
-    bench.verdict("INITS says the calendar is set, the shadows synchronized, the mode BCD, PRER 127/255",
-                  Rtc::calendar_set() && Rtc::synchronized() && Rtc::mode() == RtcMode::bcd &&
-                      Rtc::prescalers().async == 127u && Rtc::prescalers().sync == 255u);
+    if constexpr (rtc_shadow_read_sound) {
+        // The bound, from the exit's comment above: 4 + 3 = 7 periods, and
+        // one for the counter's first edge, 8.
+        bench.verdict("RSF came within 8 RTCCLK periods of leaving", x1 - x0 <= rtcclk_cycles(8) + poll_ends);
+        bench.verdict("INITS says the calendar is set, the shadows synchronized, the mode BCD, PRER 127/255",
+                      Rtc::calendar_set() && Rtc::synchronized() && Rtc::mode() == RtcMode::bcd &&
+                          Rtc::prescalers().async == 127u && Rtc::prescalers().sync == 255u);
+    } else {
+        // ES0621 2.12.2: the bypass stands, RSF is held clear (51.3.12) and
+        // exit_init() does not wait for it. Its bound: the store and the
+        // test of BYPSHAD, well under one RTCCLK period (7629 cycles).
+        bench.verdict("with the bypass, leaving does not wait for RSF (under one RTCCLK)",
+                      x1 - x0 < rtcclk_cycles(1));
+        bench.verdict("INITS says the calendar is set, the shadows bypassed, the mode BCD, PRER 127/255",
+                      Rtc::calendar_set() && Rtc::bypass_shadow() && Rtc::mode() == RtcMode::bcd &&
+                          Rtc::prescalers().async == 127u && Rtc::prescalers().sync == 255u);
+    }
     RtcReading r{};
     const bool read_ok = Rtc::read(r);
     print(serial, "  read right after: ");
     print_time(r.time);
     print(serial, " SS ", r.subsecond, crlf);
-    bench.verdict("the shadows read back the time just written", read_ok && r.time.hour == 23 &&
-                                                                     r.time.minute == 59 && r.time.second == 58 &&
-                                                                     r.time.day == 28 && r.time.month == 2);
+    bench.verdict(rtc_shadow_read_sound ? "the shadows read back the time just written"
+                                        : "the bypassed reading reads back the time just written",
+                  read_ok && r.time.hour == 23 && r.time.minute == 59 && r.time.second == 58 && r.time.day == 28 &&
+                      r.time.month == 2);
+    if constexpr (!rtc_shadow_read_sound) {
+        // The refusal: bypass_shadow(false) writes nothing, BYPSHAD still
+        // set. (read() with BYPSHAD clear, the domain reset's state, is
+        // judged in letter d.)
+        Rtc::bypass_shadow(false);
+        const bool refused = Rtc::bypass_shadow();
+        print(serial, "  shadows (ES0621 2.12.2): bypass_shadow(false) ", refused ? "refused" : "TAKEN", crlf);
+        bench.verdict("ES0621 2.12.2: clearing the bypass is refused, BYPSHAD still set", refused);
+    }
     bench.verdict("a calendar write outside initialization mode is refused", !Rtc::set_calendar(noon));
     bench.verdict("an impossible date is refused at run time and leaves the calendar running",
                   !Rtc::init(bcd_reset_setup, RtcDateTime{.day = 30, .month = 2, .year = 24}) &&
@@ -489,13 +519,17 @@ void tc_calendar() {
     uint32_t c_shadow = 0xFFFFFFFFu, c_bypass = 0xFFFFFFFFu, c_ss = 0xFFFFFFFFu;
     for (uint8_t k = 0; k < 16; ++k) {
         P::CriticalSection cs;
-        Rtc::bypass_shadow(false);
-        brio::spin_us<Ruler>(100);   // a fresh copy (RSF) before the shadow read
-        uint32_t t0 = CycleCounter::now();
-        const bool fresh = Rtc::read(r);   // false (RSF not yet up) would time the early return
-        uint32_t t1 = CycleCounter::now();
-        if (fresh) {
-            c_shadow = (t1 - t0) < c_shadow ? t1 - t0 : c_shadow;
+        uint32_t t0 = 0;
+        uint32_t t1 = 0;
+        if constexpr (rtc_shadow_read_sound) {   // no shadow read on the STM32H523/H533 (ES0621 2.12.2)
+            Rtc::bypass_shadow(false);
+            brio::spin_us<Ruler>(100);   // a fresh copy (RSF) before the shadow read
+            t0 = CycleCounter::now();
+            const bool fresh = Rtc::read(r);   // false (RSF not yet up) would time the early return
+            t1 = CycleCounter::now();
+            if (fresh) {
+                c_shadow = (t1 - t0) < c_shadow ? t1 - t0 : c_shadow;
+            }
         }
         Rtc::bypass_shadow(true);
         t0 = CycleCounter::now();
@@ -508,8 +542,13 @@ void tc_calendar() {
         c_ss = (t1 - t0) < c_ss ? t1 - t0 : c_ss;
     }
     Rtc::bypass_shadow(false);
-    print(serial, "  costs at ", hz / 1'000'000u, " MHz: read() through the shadows ", c_shadow,
-          " cycles, read() bypassed (two triples) ", c_bypass, ", subsecond() bypassed ", c_ss, crlf);
+    if constexpr (rtc_shadow_read_sound) {
+        print(serial, "  costs at ", hz / 1'000'000u, " MHz: read() through the shadows ", c_shadow,
+              " cycles, read() bypassed (two triples) ", c_bypass, ", subsecond() bypassed ", c_ss, crlf);
+    } else {
+        print(serial, "  costs at ", hz / 1'000'000u, " MHz: read() bypassed (two triples) ", c_bypass,
+              " cycles, subsecond() bypassed ", c_ss, "; no shadow read on this part", crlf);
+    }
     bench.verdict("a shadow read is allowed at this clock (PCLK3 >= 7 x RTCCLK, 51.3.12)",
                   rtc_shadow_read_allowed(SysClock::pclk3_hz, lse_hz));
 }
@@ -903,7 +942,15 @@ void tk_calibration() {
 // =============================================================================
 // o - the calibration output on PB2
 // =============================================================================
-using Led = board::Led;   // PB2: the LED, and RTC_OUT2's AF0 pad (DS14258 table 15)
+/// RTC_OUT2's AF0 pad (DS14258 table 15, DS14540 table 14); the LED's pad
+/// on the H562 boards, a free pad on the H523's.
+using Out2 = Pin<'B', 2>;
+/// The first change to 1 Hz after a reset leaves the pad undriven until the
+/// output's first rising edge, up to a second later, the GPIO's pulls without
+/// effect (docs/stm32h5/rtc.md, "Bench findings"). The H562 boards' LED and its 10
+/// kOhm hold the pad low then; on a bare one the letter lets that second
+/// pass, or it counts noise.
+constexpr bool out2_bare = !std::is_same_v<board::Led, Out2>;
 
 void to_output() {
     if (!open_letter()) {
@@ -912,17 +959,17 @@ void to_output() {
     const bool init_ok = Rtc::init(bcd_reset_setup, noon);
     const bool cal = Rtc::calibration_output(true, false);
     const bool out2 = Rtc::output2(true, true);
-    Led::function(PinFunction::af0);
+    Out2::function(PinFunction::af0);
     // 512 Hz: rising edges, counted over 64 periods (125 ms) by polling the
     // pad's input, first to last. Expected 64 x 64 RTCCLK; bound: the
     // crystals plus the polling ends.
     console_drain();
-    bool level = Led::read();
+    bool level = Out2::read();
     uint32_t first = 0, last = 0;
     uint16_t rises = 0;
     const bool counted = brio::wait_until<Ruler>(
         [&] {
-            const bool l = Led::read();
+            const bool l = Out2::read();
             if (l && !level) {
                 const uint32_t t = CycleCounter::now();
                 if (rises == 0u) {
@@ -943,11 +990,16 @@ void to_output() {
                   counted && within(last - first, span512, span_bound(span512, poll_ends)));
     // 1 Hz (COSEL 1, PREDIV_S[7:0] = 0xFF): one period, rising to rising.
     const bool one = Rtc::calibration_output(true, true);
-    level = Led::read();
+    if constexpr (out2_bare) {
+        const uint32_t t0 = CycleCounter::now();
+        (void)brio::wait_until<Ruler>([&] { return CycleCounter::now() - t0 >= rtcclk_cycles(lse_hz + lse_hz / 8u); },
+                                      1'500'000);   // 1.125 s, past the first rising edge
+    }
+    level = Out2::read();
     rises = 0;
     const bool counted1 = brio::wait_until<Ruler>(
         [&] {
-            const bool l = Led::read();
+            const bool l = Out2::read();
             if (l && !level) {
                 const uint32_t t = CycleCounter::now();
                 if (rises == 0u) {
@@ -969,7 +1021,11 @@ void to_output() {
                   one && counted1 && within(last - first, two_s, span_bound(two_s, poll_ends)));
     (void)Rtc::calibration_output(false);
     (void)Rtc::output2(false);
-    Led::output(!board::led_active_high);   // dark
+    if constexpr (std::is_same_v<board::Led, Out2>) {
+        Out2::output(!board::led_active_high);   // dark
+    } else {
+        Out2::release();
+    }
     bench.verdict("the 512 Hz output under PREDIV_A < 0x20 is refused (51.3.18)",
                   Rtc::init(RtcSetup{RtcMode::bcd, RtcPrescalers{0, 32767}, 0}, noon) &&
                       !Rtc::calibration_output(true, false));
@@ -1136,7 +1192,13 @@ void tg_storage() {
     for (uint32_t i = 0; i < BackupSram::words; ++i) {
         sram = sram && BackupSram::word(i) == pattern(i);
     }
-    bench.verdict("the backup SRAM's 1024 words hold a pattern", sram && BackupSram::words == 1024u);
+    // The size the data sheet states, against the one the driver takes
+    // from the device header: 4 Kbytes on the H562/H563 (DS14258 3.5),
+    // 2 Kbytes on the H523 (DS14540 3.5).
+    constexpr uint32_t sheet_words = board::is("h523ce") ? 512u : 1024u;
+    bench.verdict(board::is("h523ce") ? "the backup SRAM's 512 words hold a pattern"
+                                      : "the backup SRAM's 1024 words hold a pattern",
+                  sram && BackupSram::words == sheet_words);
     const uint32_t r0 = CycleCounter::now();
     const bool ret = BackupSram::retention(true);
     const uint32_t r1 = CycleCounter::now();
@@ -1180,16 +1242,16 @@ void tg_storage() {
 // =============================================================================
 // d - the domain reset
 // =============================================================================
-/// Eight words at the top of SRAM2 (0x2004_0000..0x2004_FFFF), which this
-/// image's .bss stops far below (checked) and its stack, at the top of
-/// SRAM3, never reaches.
-volatile uint32_t* const sram2_probe = reinterpret_cast<volatile uint32_t*>(0x2004FF00u);
+/// Eight words at the top of SRAM2 (its base and size the device header's,
+/// stm32h5/device_tables.hpp), which this image's .bss stops far below
+/// (checked) and its stack, at the top of SRAM3, never reaches.
+volatile uint32_t* const sram2_probe = reinterpret_cast<volatile uint32_t*>(sram2_base + sram2_bytes - 0x100u);
 
 void td_domain() {
     if (!open_letter()) {
         return;
     }
-    const bool sram2_free = reinterpret_cast<uintptr_t>(__bss_end) <= 0x20040000u;
+    const bool sram2_free = reinterpret_cast<uintptr_t>(__bss_end) <= sram2_base;
     bench.verdict("the image's .bss ends below SRAM2 (the probe words are free)", sram2_free);
     if (!sram2_free) {
         return;
@@ -1236,20 +1298,34 @@ void td_domain() {
     bench.verdict("reset(): RTCSEL none, RTCEN off, the LSE off", RtcDomain::selected() == RtcClockSource::none &&
                                                                       !RtcDomain::enabled() && !Rcc::lse_enabled());
     bench.verdict("reset(): the LSE's clock-security system disarmed (LSECSSON 0)", !RtcDomain::lse_css());
+    if constexpr (!rtc_shadow_read_sound) {
+        // The reset clears RTC_CR, BYPSHAD with it: before an init() sets it
+        // again, read() refuses a reading through the shadows (ES0621 2.12.2).
+        RtcReading shadow{};
+        const bool shadow_read = Rtc::read(shadow);
+        bench.verdict("ES0621 2.12.2: BYPSHAD cleared by the reset, read() refuses the shadows",
+                      !Rtc::bypass_shadow() && !shadow_read);
+    }
     bench.verdict("reset(): the backup register wiped", Tamp::backup(9) == 0u);
     bench.verdict("reset(): the backup SRAM wiped (6.3.1 table 43)", sram_gone);
     bench.verdict("reset() ERASES SRAM2 - DBP is set for the pulse (ES0565 2.2.14)", !sram2_kept);
     // ES0565 2.2.14's step 3: reset() returns once the erase is over. The
-    // erase is one AHB clock per word of SRAM2 (RM0481 6.3.4): 16384 cycles
-    // here, begun by the VSWRST store inside the verb. So the verb lasts at
+    // erase is one AHB clock per word of SRAM2 (RM0481 6.3.4): 65536 / 4 =
+    // 16384 cycles on the H562/H563's SRAM2, 81920 / 4 = 20480 on the
+    // H523's, begun by the VSWRST store inside the verb. So the verb lasts at
     // least that, less 64 cycles for the skew of the two DWT reads around
     // it, and at most 1024 more for the pulse's four RCC accesses, the
     // gates and one poll of RAMCFG (about 24 cycles while the erase runs).
     constexpr uint32_t erase_cycles = SRAM2_SIZE / 4u;
     bench.verdict("reset() answers true and returns with SRAMBUSY clear (ES0565 2.2.14's step 3)",
                   reset_ok && !busy_after);
+#if SRAM2_SIZE == 0x10000
     bench.verdict("reset() lasted the erase: 16384 AHB clocks (RM0481 6.3.4), -64 / +1024",
                   reset_cycles >= erase_cycles - 64u && reset_cycles <= erase_cycles + 1024u);
+#else
+    bench.verdict("reset() lasted the erase: 20480 AHB clocks (RM0481 6.3.4), -64 / +1024",
+                  reset_cycles >= erase_cycles - 64u && reset_cycles <= erase_cycles + 1024u);
+#endif
     // A store right after the return outlives the time an erase would have
     // taken: the erase is not still running behind the verb.
     brio::spin_us<Ruler>(2u * erase_cycles / (SysClock::hz / 1'000'000u) + 1u);   // two erases
@@ -1370,7 +1446,9 @@ void tv_resume() {
     for (uint32_t i = 0; i < BackupSram::words; ++i) {
         sram = sram && BackupSram::word(i) == ~pattern(i);
     }
-    bench.verdict("the backup SRAM's 1024 words survived", sram);
+    bench.verdict(board::is("h523ce") ? "the backup SRAM's 512 words survived"
+                                      : "the backup SRAM's 1024 words survived",
+                  sram);
     RtcDomain::unlock(true);
     (void)Tamp::backup(0, 0u);
     bench.end_letter();

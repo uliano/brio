@@ -15,7 +15,7 @@
 // Wiring: none - the console is USART1 on PA9/PA10, the WeAct MiniDebug's
 // own virtual COM port, at 115200.
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -70,7 +70,9 @@ void tp_probe() {
     bench.verdict("the die class is the header's (DEV_ID)", id.dev_id == expected_dev_id);
     bench.verdict("the revision is one ES0565 knows", revision_name(id.rev_id)[0] != 'u');
     bench.verdict("the unique id is not blank", (uid.word[0] | uid.word[1] | uid.word[2]) != 0u);
-    bench.verdict("the flash is the part number's G size, 1024 KB", flash_size_kbytes() == 1024u);
+    bench.verdict(board::is("h523ce") ? "the flash is the part number's E size, 512 KB"
+                                      : "the flash is the part number's G size, 1024 KB",
+                  flash_size_kbytes() == part_flash_kbytes);
     bench.verdict("the package register is the build's package", pkg == package_code(package));
     bench.verdict("the clock task reached the board's rate", clock_ok && Rcc::sysclk_status() == SysClock::sysclk_source);
 }

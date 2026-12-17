@@ -2,6 +2,8 @@
 // device header's GPIOx_BASE, read through the reserve), so this TU
 // instantiates one pin of each; port E is the G0B1 class's and is
 // neg/pin_port_e_off_the_g0b1.cpp's business.
+#include <type_traits>
+
 #include "stm32g0/pin.hpp"
 
 using namespace brio;
@@ -12,12 +14,20 @@ static_assert(!port_exists('G') && !port_exists('Z'));
 static_assert(gpio_port_clock_mask('A') == RCC_IOPENR_GPIOAEN);
 static_assert(gpio_port_clock_mask('Z') == 0);
 
+// THE PACKAGED VARIANTS: the family sweep builds this TU for the packages
+// the bench carries too, and a `Pin` on a pad the build's package does
+// not bond is refused (stm32g0/device_tables.hpp, pad_bonded()). A pad
+// below that a package does not bond is replaced there by the same pin
+// number on port A, which every package bonds whole.
+template <char P, uint8_t N>
+using Bonded = std::conditional_t<pad_bonded(P, N), Pin<P, N>, Pin<'A', N>>;
+
 using Led = Pin<'A', 5>;
 using Tx = Pin<'A', 2>;
 using B0 = Pin<'B', 0>;
-using C13 = Pin<'C', 13>;
-using D2 = Pin<'D', 2>;
-using F1 = Pin<'F', 1>;
+using C13 = Bonded<'C', 13>;
+using D2 = Bonded<'D', 2>;
+using F1 = Bonded<'F', 1>;
 
 static_assert(Led::mask == (1u << 5));
 static_assert(Led::max == 1);

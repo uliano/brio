@@ -11,6 +11,11 @@
 // NOTHING TO WIRE. The console is the board file's USART. The SPI letters
 // run SPI1 and SPI6 on PB3/PB4/PB5 (the JTAG pads the SWD probe does not
 // use) and the I2C host sits on PB10/PB12: pads no wire of a pair reaches.
+// The STM32H523 has no SPI6, and its SPI4 reaches no free pad of the
+// LQFP48 (SCK on PA0 the key, MISO on PB7 and MOSI on PA8, two wires of the
+// pair: DS14540 table 14), so there the second host is SPI3 on the same
+// three pads (AF6, AF6, AF7) and PLL2's P - the SPI1..3 group's PLL2
+// output - where the text below says SPI6 and PLL2's Q.
 // The rulers are the board's 32.768 kHz LSE crystal - counted by SysTick
 // (stm32h5/clock.hpp's LseRuler) or by LPTIM2 - and the core's cycle
 // counter.
@@ -59,12 +64,14 @@
 // NOT BENCH-VERIFIABLE HERE: the crystal's failure (stm32h5/clock.hpp's
 // failure_isr() and follow_failure()) - no letter stops the crystal.
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>
 
 #include <optional>
+
+#include <type_traits>
 
 #include "board.hpp"
 #include "kernel/time.hpp"
@@ -99,10 +106,18 @@ constexpr Serial serial;
 
 constexpr SpiPins solo1{.sck = {'B', 3, PinFunction::af5}, .miso = {'B', 4, PinFunction::af5},
                         .mosi = {'B', 5, PinFunction::af5}};
-constexpr SpiPins solo6{.sck = {'B', 3, PinFunction::af8}, .miso = {'B', 4, PinFunction::af8},
-                        .mosi = {'B', 5, PinFunction::af8}};
+/// The second host's instance: SPI6, or SPI3 on a part without SPI6 (the
+/// file header).
+constexpr bool spi3_for_spi6 = !spi_present(6);
+constexpr SpiPins solo6 = spi3_for_spi6 ? SpiPins{.sck = {'B', 3, PinFunction::af6},
+                                                  .miso = {'B', 4, PinFunction::af6},
+                                                  .mosi = {'B', 5, PinFunction::af7}}
+                                        : SpiPins{.sck = {'B', 3, PinFunction::af8},
+                                                  .miso = {'B', 4, PinFunction::af8},
+                                                  .mosi = {'B', 5, PinFunction::af8}};
 using SpiHsi = SpiHost<1, solo1>;
-using SpiPll = SpiHost<6, solo6, NoDmaEngine, NoDmaEngine, SpiKernel::pll2_q>;
+using SpiPll = std::conditional_t<spi3_for_spi6, SpiHost<3, solo6, NoDmaEngine, NoDmaEngine, SpiKernel::pll2_p>,
+                                  SpiHost<6, solo6, NoDmaEngine, NoDmaEngine, SpiKernel::pll2_q>>;
 constexpr I2cPins twi_pins{.scl = {'B', 10, PinFunction::af4}, .sda = {'B', 12, PinFunction::af4}};
 using Wire = I2cHost<2, twi_pins>;
 
@@ -125,10 +140,16 @@ struct Gate {
 
 // ---- the clock ------------------------------------------------------------------------
 
-constexpr PllOutputs kernels{.pll2_q = 50'000'000,
-                             .pll3_r = 2'000'000,
-                             .pll2_root = PllRoot::hse,
-                             .pll3_root = PllRoot::hse};
+constexpr PllOutputs kernels = spi3_for_spi6 ? PllOutputs{.pll2_p = 50'000'000,
+                                                          .pll3_r = 2'000'000,
+                                                          .pll2_root = PllRoot::hse,
+                                                          .pll3_root = PllRoot::hse}
+                                            : PllOutputs{.pll2_q = 50'000'000,
+                                                         .pll3_r = 2'000'000,
+                                                         .pll2_root = PllRoot::hse,
+                                                         .pll3_root = PllRoot::hse};
+/// The second host's kernel rate: PLL2's Q, or its P for SPI3.
+constexpr uint32_t spi_pll_kernel_hz = spi3_for_spi6 ? kernels.pll2_p : kernels.pll2_q;
 using Top = Clock<ClockSource::pll_hse, 250'000'000, board::hse_hz, HseMode::crystal, kernels>;
 using Mid = Clock<ClockSource::pll_hse, 100'000'000, board::hse_hz, HseMode::crystal, kernels>;
 using Low = Clock<ClockSource::hsi, 32'000'000, board::hse_hz, HseMode::crystal, kernels>;
@@ -137,7 +158,8 @@ using SysClock = DynamicClock<Rates<Top, Mid, Low, Bare>, Ticker, Serial, Wire, 
 constexpr SysClock clock;
 constexpr uint8_t top_index = SysClock::index_of<Top>();
 constexpr uint8_t low_index = SysClock::index_of<Low>();
-static_assert(SysClock::pll1_idle_src == 3u && SysClock::pll2_q_hz == 50'000'000 && SysClock::pll3_r_hz == 2'000'000);
+static_assert(SysClock::pll1_idle_src == 3u && SysClock::pll3_r_hz == 2'000'000);
+static_assert((spi3_for_spi6 ? SysClock::pll2_p_hz : SysClock::pll2_q_hz) == 50'000'000);
 
 using P = Managed<Stm32h5Platform<>, SysClock>;
 using Round = RateRound<P>;
@@ -627,7 +649,12 @@ void tc_users() {
     // The SPI hosts, one on the pads at a time.
     bool committed = true;
     const bool spi_hsi = spi_through<SpiHsi>("SPI1 on the HSI", hsi_undivided_hz >> SysClock::hsidiv, true, committed);
-    const bool spi_pll = spi_through<SpiPll>("SPI6 on PLL2's Q", SysClock::pll2_q_hz, false, committed);
+    bool spi_pll = false;
+    if constexpr (spi3_for_spi6) {
+        spi_pll = spi_through<SpiPll>("SPI3 on PLL2's P", spi_pll_kernel_hz, false, committed);
+    } else {
+        spi_pll = spi_through<SpiPll>("SPI6 on PLL2's Q", SysClock::pll2_q_hz, false, committed);
+    }
     (void)Round::set_index(top_index);
     bench.verdict("the I2C host up on the PCLK", wire_up);
     // The tick: 1000 ticks in 1 s, +- 1 for the ends' phase (the crystals'
@@ -636,12 +663,21 @@ void tc_users() {
     // delay_us(500): served, 500 x MHz cycles at least, + 150 at most (36 x 4 = 144, above).
     bench.verdict("delay_us(clock, 500) at every rate: served, at least 500 us, at most 150 cycles more", delay_ok);
     bench.verdict("the I2C host's TIMINGR at every rate the Sm word solved for it, its kernel rate the rate", twi_ok);
-    bench.verdict("SPI1 and SPI6, each brought up once at 250 MHz: at every rate the core rate commit() recorded is "
-                  "the rate",
-                  committed);
-    bench.verdict("SPI1 on the HSI and SPI6 on PLL2's Q at every rate: 256 frames in 256 x 1024 kernel periods, "
-                  "the HSI's 1.6 % apart where the two clocks are two oscillators",
-                  spi_hsi && spi_pll);
+    if constexpr (spi3_for_spi6) {
+        bench.verdict("SPI1 and SPI3, each brought up once at 250 MHz: at every rate the core rate commit() recorded "
+                      "is the rate",
+                      committed);
+        bench.verdict("SPI1 on the HSI and SPI3 on PLL2's P at every rate: 256 frames in 256 x 1024 kernel periods, "
+                      "the HSI's 1.6 % apart where the two clocks are two oscillators",
+                      spi_hsi && spi_pll);
+    } else {
+        bench.verdict("SPI1 and SPI6, each brought up once at 250 MHz: at every rate the core rate commit() recorded is "
+                      "the rate",
+                      committed);
+        bench.verdict("SPI1 on the HSI and SPI6 on PLL2's Q at every rate: 256 frames in 256 x 1024 kernel periods, "
+                      "the HSI's 1.6 % apart where the two clocks are two oscillators",
+                      spi_hsi && spi_pll);
+    }
 }
 
 // =============================================================================

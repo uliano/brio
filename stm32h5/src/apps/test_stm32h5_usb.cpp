@@ -179,7 +179,7 @@
 //   l  (host-assisted) THROUGHPUT UNDER THE SAME LOAD: letter v's two
 //      phases with the sixteen copies running
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>

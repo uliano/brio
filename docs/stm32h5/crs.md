@@ -8,7 +8,7 @@ a USB host sends every millisecond, the LSE crystal, or a pulse on a
 pad - and moves the oscillator's trim to cancel the error, with no CPU
 action at all. The driver is `Crs` in `brio/stm32h5/crs.hpp`, a
 monostate (a type of static members standing for the one block),
-known on the STM32H562 and H563 only (below). A program that runs the
+known on the STM32H562, the H563 and the H523 only (below). A program that runs the
 USB on the HSI48 never calls it: `Usb::init()` ([usb.md](usb.md)) starts it
 on the USB's frames, exactly as this excerpt does (setup code in `main()`
 after the clock task's `init()`), and `Usb::release()` stops it. With the
@@ -59,8 +59,9 @@ error evaluation and the automatic trimming, 12.4.6 RELOAD and FELIM,
 12.5 the low-power modes, 12.7 the registers), 11.4.4 (the HSI48);
 **DS14258** Rev 6 table 44 (the HSI48: 47.5..48.5 MHz at 30 C, -4.5/+4 %
 over temperature, a trimming step of 0.175 % typical and 0.250 % at
-most, 32 steps covering 4.70 % at least); **ES0565** Rev 9 (no CRS
-erratum for the STM32H562/H563). The driver:
+most, 32 steps covering 4.70 % at least); **DS14540** Rev 3 table 42 (the
+STM32H523's HSI48: the same figures); **ES0565** Rev 9 and
+**ES0621** Rev 3 (no CRS erratum in either). The driver:
 [`brio/stm32h5/crs.hpp`](../../brio/stm32h5/crs.hpp). Its suite is the
 USB's, `test_stm32h5_usb` letter d.
 
@@ -104,11 +105,12 @@ sheet, plus 30 ticks for the swing: 90, under the 120 ticks that are
 full speed's 2500 ppm (a compile-time check). CFGR's reset FELIM, 34,
 corresponds to a 0.14 % step (12.4.6, which adds that the step depends
 on the product), so it is not this data sheet's. Because the step is a
-data-sheet figure, the CRS is known only where that data sheet was read
-- the STM32H562 and H563 - and refused by name on every other part, the
-H573 included, which shares the H563's peripheral set
-(`neg/crs_trim_step_unread.cpp`); the USB device, whose clock it trims,
-with it.
+data-sheet figure, the CRS is known only where a data sheet giving it
+was read - the STM32H562 and H563 (DS14258) and the STM32H523 (DS14540,
+whose step is the same) - and refused by name on every other part, the
+H573 included, which shares the H563's peripheral set, and the H533,
+which shares the H523's (`neg/crs_trim_step_unread.cpp`); the USB device, whose clock it
+trims, with it.
 
 ## The silicon's offer, and what this driver takes
 
@@ -174,8 +176,9 @@ letter and forty-five with the one that stands:
 Driver gaps, each with its reason:
 
 - The CRS's interrupts: no program needs to act on a lost lock yet.
-- Every part but the STM32H562/H563: the HSI48's trimming step is in
-  data sheets not read.
+- Every part but the STM32H562/H563 and the H523: the HSI48's trimming
+  step is in data sheets not read (the H533's among them: DS14540 is the
+  STM32H523's alone).
 
 Implemented but not bench-verified, each with what would measure it:
 

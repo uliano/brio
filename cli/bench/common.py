@@ -65,6 +65,12 @@ BOARD_TYPES = {
     "g031k8": {"project": "stm32g0", "preset": "stm32g031k8-release",
                "mcu": "stm32g031k8", "flash": "openocd",
                "target_cfg": "target/stm32g0x.cfg"},
+    # WeAct's STM32G0B1CBT6 core board: the LQFP48 G0B1 of 128 KB, no
+    # probe of its own - a standalone ST-LINK on its SWD header, the same
+    # target script.
+    "g0b1cb": {"project": "stm32g0", "preset": "stm32g0b1cb-release",
+               "mcu": "stm32g0b1cb", "flash": "openocd",
+               "target_cfg": "target/stm32g0x.cfg"},
     # The STM32F4 boards, each a part of its own behind an ST-LINK:
     # the STM32F429I-DISC1 (F429ZI, the ST-LINK/V2-B on board), the
     # Nucleo-F446RE (F446RE, the V2-1 on board) and a WeAct black pill
@@ -93,6 +99,13 @@ BOARD_TYPES = {
                "target_cfg": "target/st/stm32h5x.cfg"},
     "h562vg": {"project": "stm32h5", "preset": "stm32h562vg-release",
                "mcu": "stm32h562vg", "flash": "openocd",
+               "target_cfg": "target/st/stm32h5x.cfg"},
+    # WeAct's 48-pin STM32H523 core board (an STM32H523CET6): the same
+    # project, its own preset, the same target script and OpenOCD build;
+    # on the desk behind an ST-LINK (the manifest entry's programmer
+    # names the probe and that binary).
+    "h523ce": {"project": "stm32h5", "preset": "stm32h523ce-release",
+               "mcu": "stm32h523ce", "flash": "openocd",
                "target_cfg": "target/st/stm32h5x.cfg"},
     # The CH32V006K8 (QingKe V2C, RV32EC): the RISC-V target, written by
     # WCH's OpenOCD fork through a WCH-Link - a different program from

@@ -45,8 +45,10 @@
 //                                 on this family are ONE PAD
 //   PB4  USART1_CTS (AF4)
 //   PB9  IR_OUT     (AF0)  - the infrared output, and EXTI line 9
-//   PC1  LPUART1_TX (AF1)  - the LPUART1 single wire
-//   PC6  LPUART2_TX (AF3)  - the LPUART2 single wire
+//   PC1  LPUART1_TX (AF1)  - the LPUART1 single wire (PB11 at AF1 on the
+//                            LQFP48, which bonds no PC0/PC1)
+//   PC6  LPUART2_TX (AF3)  - the LPUART2 single wire (PB6 at AF10 on the
+//                            LQFP48: its PC6 carries the board's LED)
 // Every one of them is left in analog mode when the suite is done. The
 // host-assisted letter v moves the CONSOLE's OWN PA2/PA3 to AF6 for two
 // legs - LPUART1 reaches the same pair by a different alternate
@@ -197,10 +199,18 @@
 // letters a to j - the instances, the generator, the kernel clocks, the
 // FIFOs and the modes - in one, k to q in the second, the host letters v,
 // w, x and y in the third and the two-board set in the fourth and the
-// fifth; the G071RB
-// (128 KB) builds two, the single-board letters and the two-board set (the
-// groups lines below; design/overview.md, "A suite's image fits the
-// family's smallest chip"); the G0B1RE builds one.
+// fifth; the G071RB and the G0B1CB (128 KB each) build two, the
+// single-board letters and the two-board set (the groups lines below;
+// design/overview.md, "A suite's image fits the family's smallest chip");
+// the G0B1RE builds one.
+//
+// ON THE STM32G0B1CB the two-board set's partner is the STM32H523CE's
+// usart_peer, peer kind 0x0A (expected_peer below, which letter t's
+// ident verdict names); the set's bounds are the STM32F446RE's, its
+// clocks and its errata, and judging the set against the H523CE is not
+// done yet. The single-board letters that drive PA9, PA10, PB3, PB4 and
+// PB9 drive the pair's wires on that board as on the Nucleos: they run
+// with the far board dark (halted or held in reset, its pads analog).
 //
 // ONE OWNER A CHANNEL (docs/design/dma.md, "The ownership rule"): letter
 // 6's copy pair owns DMA1's channels 1 and 2 (below the ring on 3, which
@@ -211,14 +221,16 @@
 // not letter 6's pair. A slot whose letter an image does not carry is the
 // empty NoDmaEngine there.
 //
-// build: boards = g0b1re,g071rb,g031k8
+// build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: groups = abcdefghij,klmnopq,vwxy,12345678,90rsu
 // build: groups.g071rb = abcdefghijklmnopqvwxy,1234567890rsu
+// build: groups.g0b1cb = abcdefghijklmnopqvwxy,1234567890rsu
 // build: monitor_speed = 115200
 
 #include <stdint.h>
 
 #include <optional>
+#include <type_traits>
 
 #include "stm32g0/clock.hpp"
 #include "stm32g0/delay.hpp"
@@ -305,25 +317,47 @@ constexpr PinSel ir_out{'B', 9, PinFunction::af0};
 /// single wire, and the only thing letter a needs it for.
 constexpr PinSel u4_tx{'A', 0, PinFunction::af4};
 using U4Pin = Pin<'A', 0>;
-constexpr PinSel lp1_tx{'C', 1, PinFunction::af1};
-constexpr PinSel lp1_rx{'C', 0, PinFunction::af1};
-constexpr PinSel lp2_tx{'C', 6, PinFunction::af3};
-constexpr PinSel lp2_rx{'C', 7, PinFunction::af3};
+// The LPUARTs' own pads move with the package. The LQFP48 of the
+// STM32G0B1CB bonds no PC0/PC1 (DS13560 table 12), and LPUART1's other
+// pads there are PB10 (RX) and PB11 (TX) at AF1 (table 15); its PC6 is
+// bonded, but WeAct's board hangs its LED on it, so LPUART2 takes PB6
+// (TX) and PB7 (RX) at AF10 (table 16) - none of the four on a wire of
+// that board's pair or on the console's. On the LQFP32, which bonds none
+// of LPUART1's own pads, the letters that need one are compiled out
+// (has_lpuart_own_pad below).
+constexpr bool lpuart_pads_on_port_b = package == Package::lqfp48;
+
+/// The usart_peer the two-board set expects across the link: the
+/// STM32H523CE's on the STM32G0B1CB (the LQFP48 is that board), the
+/// STM32F446RE's on every other board (the file header).
+constexpr uint8_t expected_peer = package == Package::lqfp48 ? link::peer_stm32h5 : link::peer_stm32f4;
+constexpr PinSel lp1_tx = lpuart_pads_on_port_b ? PinSel{'B', 11, PinFunction::af1}
+                                                : PinSel{'C', 1, PinFunction::af1};
+constexpr PinSel lp1_rx = lpuart_pads_on_port_b ? PinSel{'B', 10, PinFunction::af1}
+                                                : PinSel{'C', 0, PinFunction::af1};
+constexpr PinSel lp2_tx = lpuart_pads_on_port_b ? PinSel{'B', 6, PinFunction::af10}
+                                                : PinSel{'C', 6, PinFunction::af3};
+constexpr PinSel lp2_rx = lpuart_pads_on_port_b ? PinSel{'B', 7, PinFunction::af10}
+                                                : PinSel{'C', 7, PinFunction::af3};
 constexpr UartPins lp1_pins{.tx = lp1_tx, .rx = lp1_rx};
 constexpr UartPins lp2_pins{.tx = lp2_tx, .rx = lp2_rx};
-using Lp1Pin = Pin<'C', 1>;
-using Lp2Pin = Pin<'C', 6>;
+using Lp2Pin = Pin<lp2_tx.port, lp2_tx.pin>;
+/// LPUART1's own single wire; where the package bonds it no pin
+/// (the LQFP32), LPUART2's pad stands in for the type, which no letter
+/// then reaches.
+using Lp1Pin = std::conditional_t<pad_bonded(lp1_tx.port, lp1_tx.pin), Pin<lp1_tx.port, lp1_tx.pin>, Lp2Pin>;
 
 // ---- WHAT THE PART HAS, AND WHAT THE PACKAGE BONDS -------------------------
 //
 // Every INSTANCE question is the reserve's and the letters ask it there
 // (usart_present, usart_is_full, usart_has_clock_select, lpuart_present).
 // The PACKAGE question - which of the die's pads a 32-pin part brings
-// out - has NO answer in any device header: it is the datasheet's pin
-// table, so it is the SUITE's to state, an app being the one place board
-// knowledge may live. Two pad facts of the Nucleo-32 (STM32G031K8,
-// LQFP32) close legs below, and NOT ONE of them is a peripheral this
-// part has not got:
+// out - has no answer in any device header: the reserve states it from
+// the data sheets' pin tables for the packages the build names
+// (pad_bonded(), stm32g0/device_tables.hpp), and what a pad is used for
+// on the board stays this suite's to state. Two pad facts of the
+// Nucleo-32 (STM32G031K8, LQFP32) close legs below, and NOT ONE of them
+// is a peripheral this part has not got:
 //
 //  - LPUART1's bonded pads here are PA2/PA3 at AF6, which are the
 //    ST-LINK's virtual COM port - the CONSOLE's own pair. A single-wire
@@ -343,13 +377,8 @@ using Lp2Pin = Pin<'C', 6>;
 //    bridges would set it false and spare itself the code of the legs
 //    it cannot stage), and every leg below still ASKS
 //    `RtcDomain::lse_ready()` at run time before resting on it.
-#if defined(STM32G031xx)
-constexpr bool has_lpuart_own_pad = false;
+constexpr bool has_lpuart_own_pad = pad_bonded(lp1_tx.port, lp1_tx.pin);
 constexpr bool has_u1_ck_pads = true;
-#else
-constexpr bool has_lpuart_own_pad = true;
-constexpr bool has_u1_ck_pads = true;
-#endif
 constexpr bool board_lse_fitted = true;
 
 /// The one sentence letters j, l and m each print where the CK/DE/RTS
@@ -3999,7 +4028,7 @@ void tn_lpuart2() {
             lp_loop_up<L2, Lp2Pin>(lp2_tx, 115200, UsartClock::pclk);
         const uint32_t l2_good = l2_up ? lp_run<L2>(8, 20000) : 0u;
         const uint32_t l2_pm = l2_up ? res_wire_permille<L2>(115200) : 0u;
-        print(serial, "  PC6 free: ", pc6_free ? "yes" : "NO",
+        print(serial, lpuart_pads_on_port_b ? "  PB6 free: " : "  PC6 free: ", pc6_free ? "yes" : "NO",
               "; LPUART2 on its own single wire at 115200: ", l2_good,
               " of 8 exact, BRR ", L2::brr(), "; 1024 frames in ", l2_pm,
               " thousandths of their wire time", crlf);
@@ -4048,8 +4077,12 @@ void tn_lpuart_wire() {
     } else {
         // LPUART1's own single wire on PC1, on each of its kernel clocks.
         const bool pc1_free = pull_walks<Lp1Pin>();
-        print(serial, "  PC1 follows its own pull: ", pc1_free ? "yes" : "NO", crlf);
-        bench.verdict("PC1 is free for LPUART1's single wire", pc1_free);
+        print(serial,
+              lpuart_pads_on_port_b ? "  PB11 follows its own pull: " : "  PC1 follows its own pull: ",
+              pc1_free ? "yes" : "NO", crlf);
+        bench.verdict(lpuart_pads_on_port_b ? "PB11 is free for LPUART1's single wire"
+                                            : "PC1 is free for LPUART1's single wire",
+                      pc1_free);
 
         const bool lse_running = RtcDomain::lse_ready();
         uint8_t lp_ok = 0;
@@ -4241,7 +4274,9 @@ void tn_lpuart() {
     L1::reset();
     L1::bus_clock(false);
     quiet_lpuart2();
-    Lp1Pin::release();
+    if constexpr (has_lpuart_own_pad) {
+        Lp1Pin::release();   // only where it is a pin: the LQFP32 bonds no PC1
+    }
     Lp2Pin::release();
 }
 
@@ -5925,7 +5960,11 @@ bool ensure_link() {
     }
     link_quiet = false;
     if (!found) {
-        print(serial, "  the peer did not answer: the STM32F446RE runs usart_peer on USART1?", crlf);
+        if constexpr (expected_peer == link::peer_stm32h5) {
+            print(serial, "  the peer did not answer: the STM32H523CE runs usart_peer on USART1?", crlf);
+        } else {
+            print(serial, "  the peer did not answer: the STM32F446RE runs usart_peer on USART1?", crlf);
+        }
     }
     return found;
 }
@@ -6271,8 +6310,9 @@ void t1_link() {
         print(serial, "  peer '", label, "' kind ", hex(link::peer_kind(d.version)), " fw ", hex(d.version),
               " xtal=", d.xtal, " sanity=", hex(d.sanity), crlf);
     }
-    bench.verdict("the peer is the STM32F4's usart_peer", got && d.sanity == link::ident_sanity &&
-                                                             link::peer_kind(d.version) == link::peer_stm32f4);
+    bench.verdict(expected_peer == link::peer_stm32h5 ? "the peer is the STM32H5's usart_peer"
+                                                      : "the peer is the STM32F4's usart_peer",
+                  got && d.sanity == link::ident_sanity && link::peer_kind(d.version) == expected_peer);
     // The label is the peer's UID word: not this die's own.
     const uint32_t w0 = DeviceUid::read().word[0];
     bool same = true;

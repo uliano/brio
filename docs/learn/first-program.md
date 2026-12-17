@@ -30,9 +30,10 @@ processor sleeps.
 The board this route documents is the ST Nucleo-G0B1RE
 ([its page](../boards/nucleo-g0b1re.md)): the LED is LD4 on pin PA5,
 nothing has to be wired, and the board's own ST-LINK is the programmer.
-The same source builds for the Nucleo-G071RB (same LED, same pin) and
-the Nucleo-G031K8 (LD3 on PC6); the pin is chosen by the part, as the
-"target glue" stage shows.
+The same source builds for the Nucleo-G071RB (same LED, same pin), the
+Nucleo-G031K8 (LD3 on PC6) and WeAct's STM32G0B1CBT6 core board (its LED
+on PC6, [its page](../boards/weact-g0b1cb.md)); the pin is chosen by the
+part, as the "target glue" stage shows.
 
 Verification status: `blink` is one of the applications the STM32G0
 project builds on every preset, and the bench has flashed it on the
@@ -467,8 +468,8 @@ using P = brio::Stm32g0Platform<>;
 using SysClock = brio::Clock<brio::ClockSource::pll, 64'000'000>;
 constexpr SysClock clock;
 
-#if defined(STM32G031xx)
-using Led = brio::Pin<'C', 6>;  // PC6 = LD3 on the Nucleo-32
+#if defined(STM32G031xx) || BRIO_STM32G0_PACKAGE_PINS == 48
+using Led = brio::Pin<'C', 6>;  // PC6 = LD3 on the Nucleo-32, the LED of WeAct's G0B1CB
 #else
 using Led = brio::Pin<'A', 5>;  // PA5 = LD4 on the Nucleo-64s
 #endif
@@ -497,9 +498,9 @@ the compiler uses to form this pin's type, so the port and the mask are
 constants in the generated code. This line only names the pin;
 `Led::output()` in `Blinker::init()` is what configures the hardware,
 and `Led::toggle()` changes the level while the program runs. The
-`#if defined(STM32G031xx)` is the C preprocessor you know: the STM32G0
-project defines the part's macro, and the Nucleo-32 has its LED on
-another pin.
+`#if` is the C preprocessor you know: the STM32G0 project defines the
+part's macro and the package's pin count, and the Nucleo-32 and WeAct's
+G0B1CB, the one board with 48 pins, have their LED on another pin.
 
 `SysClock::init()` runs the chip at 64 MHz from the internal oscillator
 through the PLL; `brio::Ticker::init(clock)` programs SysTick for 1000

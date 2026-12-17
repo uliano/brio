@@ -57,7 +57,8 @@ registers), with table 306 (the triggers), table 308 (HFSEL), 11.8.44
 outputs on ADC3) and table 142 of ch. 16 (the DMA requests). DS14258
 Rev 6 table 98 (the buffer's swing and impedance, tSETTLING, tWAKEUP,
 tTRIM, the sample-and-hold figures, the draw on VREF+) and table 99 (the
-accuracy). Errata: ES0565 Rev 9's system item 2.2.31. The vendor's DAC
+accuracy). Errata: ES0565 Rev 9's system item 2.2.31, ES0621 Rev 3's
+2.2.16 on the STM32H523. The vendor's DAC
 library (STM32CubeH5's `stm32h5xx_hal_dac.c`) is not on the desk: the
 examples that carry the ADC's do not carry it - a stated gap of the
 method, below. Driver: `stm32h5/dac.hpp`; the player

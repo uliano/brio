@@ -281,7 +281,28 @@ a caller that tries gets the silicon's PROGERR back unedited.
 
 **A part that is not this one is refused, not guessed at.** The device
 select macro is `STM32G0B1xx` for the 128, 256 and 512 Kbyte members
-alike, so the flash size is knowable only from the size register.
+alike, so the header cannot tell them apart; the part number the build
+names can. Its flash-size letter (the tenth character: `stm32g0b1cb` is a
+B, 128 KB) is read by `stm32g0/cmake/stm32g0-parts.cmake` and handed to
+every image as `BRIO_STM32G0_FLASH_KB`, the reserve's `flash_part_kb`.
+Three things follow from it. `nvm_flash.hpp` does not compile for a part
+the build names with any size but 512 KB: the storage is bank 2, and
+RM0444 3.3.2 (table 12, note 3) runs the 128 KB device in single-bank
+mode always, so there is no bank 2 on the STM32G0B1CB and nothing to
+store in while the code runs. `Flash::bank_count()` answers 1 for a
+part of 128 KB or less without reading the option bytes, where the
+DUAL_BANK bit is "only effective for 256-Kbyte devices" (RM0444 3.7.8)
+and may read either way. And the readers of bank 2 - `ecc()`,
+`clear_ecc()` and `ecc_correction_interrupt()` on `FlashBank::bank2`,
+`FlashOptions::wrp()`, `pcrop()` and `securable_pages()` on bank 2 -
+answer there as on a part without the bank (an absent ECC register, an
+empty area, no pages), because RM0444 3.7.7, 3.7.15 to 3.7.20 and 3.7.21
+give those registers to bank 2 of dual-bank devices; the reserve's
+`flash_part_single_bank` makes them absent. The bit still matters to the
+flasher: OpenOCD reads it and takes a set bit for two banks, which on a
+128 KB part erases the wrong pages
+([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md), "The DUAL_BANK
+option bit"). At run time the size register is still the authority:
 `MainFlashPartition::geometry_matches_silicon()` asks it, together with
 the linker's own boundary; when the answer is no, `zones()` reports a
 band no user can fit in and both mounts answer `bad_geometry` having
@@ -513,7 +534,14 @@ Implemented but not bench-verified:
   is what the code says and not what a board showed. Measuring it is
   one build of `test_stm32_nvm` for such a board, whose letters would
   then report the refusal - the design question of where a single-bank
-  storage zone goes is what that build waits for.
+  storage zone goes is what that build waits for. On the STM32G0B1CB,
+  the one G0B1 part of 128 KB on the desk, the question is settled the
+  other way for now: `nvm_flash.hpp` does not compile there (above), and
+  the two storage suites do not build for it.
+- **The 256 KB G0B1/G0C1.** Its bank count is the DUAL_BANK option bit
+  (RM0444 3.3.2), which `bank_count()` reads; `nvm_flash.hpp` does not
+  compile for it, its storage zone being a design no board has asked
+  for.
 - **A value-line (x0) part.** The family fixture proves the option bits
   and registers the x0 line has not got are reached only where they
   exist; no x0 board is on the bench.

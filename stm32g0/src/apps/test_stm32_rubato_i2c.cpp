@@ -117,7 +117,12 @@
 //      the landings inside start() counted, and of them those with BUSY
 //      set.
 //
-// build: boards = g0b1re
+// ON THE STM32G0B1CB the partner is the STM32H523CE's twi_peer, peer kind
+// 0x0A (peer_kind below, which letter n's ident judges); the speeds and
+// the peer's behaviour above are the STM32F446RE's, and judging the suite
+// against the H523CE is not done yet.
+//
+// build: boards = g0b1re,g0b1cb
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -214,7 +219,10 @@ using H = I2c<1>;
 using SclPin = Pin<'B', 8>;
 using SdaPin = Pin<'B', 9>;
 
-constexpr uint8_t peer_kind = twilink::peer_stm32f4;
+/// The twi_peer letter n expects: the STM32H523CE's on the STM32G0B1CB
+/// (the LQFP48 is that board), the STM32F446RE's on the Nucleo-G0B1RE.
+constexpr uint8_t peer_kind =
+    package == Package::lqfp48 ? twilink::peer_stm32h5 : twilink::peer_stm32f4;
 /// The F446's I2C1 serves Sm and Fm (RM0390 27.3.3), what test_stm32_i2c's
 /// letter q judges against it.
 constexpr I2cSpeed speeds[] = {I2cSpeed::standard_100k, I2cSpeed::fast_400k};
@@ -280,7 +288,7 @@ using Pulse = Tim<14>;
 constexpr uint32_t pulse_per_us = SysClock::hz / 1'000'000u;   // TIMPCLK = HCLK
 static_assert(389u * pulse_per_us - 1u <= 0xFFFFu, "the longest period fits TIM14's 16 bits");
 constexpr const char* pressure_name = "TIM14";
-constexpr const char* peer_name = "the STM32F446RE";
+constexpr const char* peer_name = package == Package::lqfp48 ? "the STM32H523CE" : "the STM32F446RE";
 
 // THE TARGET-FREE HALF IS SHARED, NOT COPIED: every family's I2C suite
 // compiles the same body around its own host.

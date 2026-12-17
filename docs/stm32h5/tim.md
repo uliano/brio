@@ -61,6 +61,9 @@ writes nothing.
 - DS14258 Rev 6, tables 15 and 16 (the alternate functions).
 - ES0565 Rev 9, revision X: 2.10.1 (bidirectional break with short
   pulses), 2.10.2 (TIM2/TIM5 ITR12, the USB SOF).
+- For the STM32H523: DS14540 Rev 3, tables 14 and 15; ES0621 Rev 3,
+  2.9.1 and 2.9.3 (ES0565's 2.10.1 and 2.10.2, word for word) and 2.9.2
+  (below).
 - The device headers (`TIM_TypeDef`, presence by `TIMn_BASE`).
 
 ## What the silicon does
@@ -134,7 +137,13 @@ The inventory, each feature used or declined:
   covered yet").
 - **OCREF clear from ETR** (SMCR.OCCS): used. AF2.OCRSEL's other
   sources are comparators, present on the H543/H553 alone (table 461),
-  and no verb selects them ("Not covered yet").
+  and no verb selects them ("Not covered yet"). On the STM32H523/H533,
+  ES0621 2.9.2: in the combined PWM mode 1 and the two asymmetric PWM
+  modes, ocref_clr may enable or disable the output unexpectedly, with
+  no workaround; `output_channel()` answers false for
+  `clear_on_ocref_clr` with any of those three modes on that class, and
+  `output_mode()` answers false for those three modes while the
+  channel's OCyCE is set.
 - **TIM17_OR1** (the HSE/1 MHz input's RTCPRE gate): declined - born with
   its first user.
 

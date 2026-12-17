@@ -133,7 +133,10 @@
  * 4), 2.11.5 (fact 7) and 2.2.32
  * (the wake path) apply and are acted on; 2.11.4 (overcapture stops when
  * CCxOF is cleared at a capture) is marked for revision A only and does
- * not apply to these chips.
+ * not apply to these chips. ES0621 Rev 3, the STM32H523's (revision A),
+ * carries the same items word for word as 2.10.1, 2.10.2, 2.10.3, 2.10.4
+ * (PLL2P, fact 7) and 2.2.17, met the same way, and has no overcapture
+ * item.
  *
  * The pad map is the data sheet's (DS14258 tables 15, 16) and nothing
  * checks it: LptimPad<sel> is the caller's claim, the bench the check.

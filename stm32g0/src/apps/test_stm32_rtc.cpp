@@ -72,12 +72,13 @@
 //          brio run <board> v --app test_stm32_rtc
 //                  --expect="pass," --timeout 200
 //
-// build: boards = g0b1re,g071rb,g031k8
+// build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: monitor_speed = 115200
 
 #include <stdint.h>
 
 #include <optional>
+#include <type_traits>
 
 #include "stm32g0/clock.hpp"
 #include "stm32g0/delay.hpp"
@@ -1513,20 +1514,16 @@ void tj_backup() {
 // RISEN since the last one IS the 1 Hz edge - to the loop's own cost,
 // not to the 1/256 s the value resolves.
 
-using PadRefin = Pin<'B', 15>;
-
 // AND THE PAD IS A PACKAGE FACT. RTC_REFIN is PB15 on every G0 of this
 // pack and NOTHING ELSE - there is no second position for it - so a
 // package that does not bond PB15 cannot build the reference at all,
 // whatever the die's registers say. The LQFP32 is such a package
-// (DS12992 table 12: its port B stops at PB9). Which device header is
-// compiled is the one question only the preprocessor can ask; the
-// reserve answers about the die and never about the plastic.
-#if defined(STM32G031xx)
-constexpr bool refin_bonded = false;
-#else
-constexpr bool refin_bonded = true;
-#endif
+// (DS12992 table 12: its port B stops at PB9); the LQFP48 and LQFP64
+// bond it. The reserve answers from the package the build names
+// (stm32g0/device_tables.hpp, pad_bonded()), and where PB15 is not there
+// PA0 stands in for the type, which the letter compiled out never drives.
+constexpr bool refin_bonded = pad_bonded('B', 15);
+using PadRefin = std::conditional_t<refin_bonded, Pin<'B', 15>, Pin<'A', 0>>;
 
 /// A COHERENT sub-second reading, and the reason it needs one: with
 /// BYPSHAD set RTC_SSR is the live counter in the RTCCLK domain, and a
@@ -2057,14 +2054,16 @@ void tl_shift() {
 // from the TAMP block's OWN PRECHARGE instead - 31.3.4's pull-up,
 // applied before every sample, which is a documented stimulus rather
 // than a guess - and the two legs that prove a BOARD holds the pad skip
-// by name, because on that package no board does.
-#if defined(STM32G031xx)
-constexpr bool tamper_level_is_board = false;
-constexpr bool tamper_level_precharge = true;
-#else
-constexpr bool tamper_level_is_board = true;
-constexpr bool tamper_level_precharge = false;
-#endif
+// by name, because on that package no board does. The LQFP48 bonds PC13,
+// and WeAct's G0B1CB hangs its key there, wired to 3.3 V through the key
+// alone: released, nothing holds the pad, so that board takes its level
+// from the precharge too. The two Nucleo-64s are the boards with an
+// LQFP64, and the package the build names (stm32g0/device_tables.hpp)
+// is what tells them apart.
+constexpr bool tamper_level_is_board = package == Package::lqfp64;
+constexpr bool tamper_level_precharge = !tamper_level_is_board;
+/// Whether TAMP_IN1's pad is PC13 at all (the LQFP32's is PA4).
+constexpr bool tamper_in1_on_pc13 = pad_bonded('C', 13);
 
 using PadTamper = Pin<'A', 0>;
 constexpr uint8_t tamper_index = 2;
@@ -2229,18 +2228,33 @@ void tm_tamper() {
             arm_latency(1, TamperFilter::samples2, TamperSampling::div256,
                         TamperTrigger::high_level_or_falling_edge, false, false,
                         false, true, 1000, ok);
-        bench.skip("the two legs that prove the board holds a tamper input need PC13, "
-                   "which this package does not bond");
-        print(serial, "  the two legs that prove "
-              "the BOARD holds a tamper input need PC13, and this package "
-              "bonds no PC13 at all (DS12992 table 12) - its TAMP_IN1 is PA4, "
-              "which nothing outside holds. Measured on it: an active-high "
-              "detector with the precharge OFF fired after ", high_bare,
-              " us (0 = not in a second, a floating node reading low), and "
-              "with 31.3.4's PRECHARGE on after ", high_precharged,
-              " us. So the precharge is what gives this package a dependable "
-              "active level, and it is what every latency below is measured "
-              "over.", crlf);
+        if constexpr (tamper_in1_on_pc13) {
+            bench.skip("the two legs that prove the board holds a tamper input need a "
+                       "board pull-up on PC13, and this board's key holds it neither way");
+            print(serial, "  the two legs that prove "
+                  "the BOARD holds a tamper input need PC13 held by the board, and "
+                  "this board's key ties it to 3.3 V only while pressed. Measured "
+                  "on it: an active-high detector with the precharge OFF fired "
+                  "after ", high_bare,
+                  " us (0 = not in a second, a floating node reading low), and "
+                  "with 31.3.4's PRECHARGE on after ", high_precharged,
+                  " us. So the precharge is what gives this board a dependable "
+                  "active level, and it is what every latency below is measured "
+                  "over.", crlf);
+        } else {
+            bench.skip("the two legs that prove the board holds a tamper input need PC13, "
+                       "which this package does not bond");
+            print(serial, "  the two legs that prove "
+                  "the BOARD holds a tamper input need PC13, and this package "
+                  "bonds no PC13 at all (DS12992 table 12) - its TAMP_IN1 is PA4, "
+                  "which nothing outside holds. Measured on it: an active-high "
+                  "detector with the precharge OFF fired after ", high_bare,
+                  " us (0 = not in a second, a floating node reading low), and "
+                  "with 31.3.4's PRECHARGE on after ", high_precharged,
+                  " us. So the precharge is what gives this package a dependable "
+                  "active level, and it is what every latency below is measured "
+                  "over.", crlf);
+        }
     }
 
     // ---- EDGE mode, and what this desk can and cannot ask of it -----------

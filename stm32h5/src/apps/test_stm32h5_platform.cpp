@@ -60,7 +60,7 @@
 //      length and overlap: rt/selftest.hpp's cases, against the symbols
 //      this image links
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -138,8 +138,11 @@ void ta_boot() {
     print(serial, "  DEV_ID ", hex(id.dev_id), " REV_ID ", hex(id.rev_id), " flash ",
           flash_size_kbytes(), " KB package ", pkg, " uid ", hex(uid.word[0]), "-", hex(uid.word[1]),
           "-", hex(uid.word[2]), crlf);
-    bench.verdict("DEV_ID 0x484: an STM32H562/H563/H573", id.dev_id == expected_dev_id);
-    bench.verdict("the flash size register says 1024 KB (the G size)", flash_size_kbytes() == 1024u);
+    bench.verdict(board::is("h523ce") ? "DEV_ID 0x478: an STM32H523/H533" : "DEV_ID 0x484: an STM32H562/H563/H573",
+                  id.dev_id == expected_dev_id);
+    bench.verdict(board::is("h523ce") ? "the flash size register says the part number's, 512 KB (the E size)"
+                                      : "the flash size register says 1024 KB (the G size)",
+                  flash_size_kbytes() == part_flash_kbytes);
     bench.verdict("the package register names the package the build is for",
                   pkg == package_code(package));
     bench.verdict("the unique id is not blank", (uid.word[0] | uid.word[1] | uid.word[2]) != 0u);

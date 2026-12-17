@@ -178,7 +178,13 @@
 //      48 ticks of the longest period (24896 cycles) on average, so a pass
 //      with none has a chance of e^-48.
 //
-// build: boards = g0b1re
+// ON THE STM32G0B1CB the partner is the STM32H523CE's spi_peer and
+// usart_peer, peer kind 0x0A (expected_peer below, which the pass's ident
+// verdict names). The arithmetic above - the F446's 90 MHz, its echo
+// without a FIFO - is the STM32F446RE's, and judging the suite against
+// the H523CE is not done yet.
+//
+// build: boards = g0b1re,g0b1cb
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -224,6 +230,12 @@ using namespace brio;
 
 using P = Stm32g0RubatoPlatform<>;
 constexpr uint32_t core_hz = SysClock::hz;
+
+/// The spi_peer the passes expect across the link: the STM32H523CE's on
+/// the STM32G0B1CB (the LQFP48 is that board), the STM32F446RE's on the
+/// Nucleo-G0B1RE (the file header).
+constexpr uint8_t expected_peer =
+    package == Package::lqfp48 ? spilink::peer_stm32h5 : spilink::peer_stm32f4;
 constexpr uint32_t cycles_per_us = SysClock::hz / 1'000'000u;
 
 /// TIM2 free-running at HCLK: one load of CNT, a count a cycle; it runs
@@ -295,7 +307,7 @@ using Pulse = Tim<14>;
 constexpr uint32_t pulse_per_us = SysClock::hz / 1'000'000u;   // TIMPCLK = HCLK
 static_assert(389u * pulse_per_us - 1u <= 0xFFFFu, "the longest period fits TIM14's 16 bits");
 constexpr const char* pressure_name = "TIM14";
-constexpr const char* peer_name = "the STM32F446RE";
+constexpr const char* peer_name = package == Package::lqfp48 ? "the STM32H523CE" : "the STM32F446RE";
 
 // THE TARGET-FREE HALF IS SHARED, NOT COPIED: every family's link suite
 // compiles the same body around its own engines.
@@ -590,9 +602,12 @@ void tn_peer_link() {
             }
             print(serial, "' sanity=", hex(d.sanity), " fw=", hex(d.version), "; ", pings, " of 10 pings", crlf);
         }
-        bench.verdict(pass_label(s), "ident is spi_peer's (the sanity byte), the STM32F4 port (0x04xx)",
+        bench.verdict(pass_label(s),
+                      expected_peer == spilink::peer_stm32h5
+                          ? "ident is spi_peer's (the sanity byte), the STM32H5 port (0x0Axx)"
+                          : "ident is spi_peer's (the sanity byte), the STM32F4 port (0x04xx)",
                       got && d.sanity == spilink::ident_sanity &&
-                          spilink::peer_kind(d.version) == spilink::peer_stm32f4);
+                          spilink::peer_kind(d.version) == expected_peer);
         bench.verdict(pass_label(s), "ten more frames answered, every one through the arbiter", pings == 10u);
         judge_pressure(s, st);
     }

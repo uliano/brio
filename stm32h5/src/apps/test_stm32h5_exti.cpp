@@ -18,13 +18,15 @@
 // (analog). Letter w drives a pad from a timer's output instead, the one
 // way to make an edge while the core sleeps.
 //
-// THE PADS, free on both WeAct boards - no net of the board and no wire of
-// the pair (docs/stm32h5/README.md: PA2..PA8, PB6, PB7) - each on a header
-// pin, on both packages:
+// THE PADS, free on the three WeAct boards - no net of the board and no
+// wire of the pair (docs/stm32h5/README.md: PA2..PA8, PB6, PB7) - each on a
+// header pin, on every package:
 //   PA0, PB0   line 0 through two ports (the multiplexer; PA0 is also
 //              TIM2_CH1, AF1, letter w's timer output); PE0 the third port
-//              on the LQFP100
-//   PC4        line 4
+//              on the LQFP100. On the STM32H523 board PA0 carries the key,
+//              to ground through 330 Ohm: the key is not pressed during a
+//              run
+//   PC4        line 4 (PB4 on the STM32H523's LQFP48, which bonds no PC4)
 //   PB5        line 5
 // Avoided: PA2..PA8, PB6 and PB7 (the pair's wires: the far board's pads
 // sit on them), PA9/PA10 (the console), PA13/PA14 (SWD), PB2 (the LED),
@@ -55,17 +57,19 @@
 //      ends a WFE with no interrupt and no pending bit
 //   p  EVERY FREE PAD (the list above tp_pads(): every bonded pad with no
 //      job on the board and no wire of the pair - 24 on the LQFP64, 55 on
-//      the LQFP100): its pull up and down read back, open drain floating to
+//      the LQFP100, 17 on the LQFP48): its pull up and down read back, open drain floating to
 //      its pull and sinking low, both driven levels read back, and its EXTI
 //      line moved to its port seeing both edges
 //   k  AN EDGE POSTED INTO A RUNNING KERNEL: EXTI5's handler posts each of
 //      PB5's driven edges to an active object, one at a time and in a burst
 //      of six that waits in its queue, every one dispatched in order
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>
+
+#include <type_traits>
 
 #include "board.hpp"
 #include "kernel/event_queue.hpp"
@@ -107,7 +111,8 @@ static_assert(CycleRuler<Ruler>);
 
 using PadA0 = Pin<'A', 0>;
 using PadB0 = Pin<'B', 0>;
-using PadC4 = Pin<'C', 4>;
+/// Line 4's pad: PC4, or PB4 on the STM32H523's LQFP48, which bonds no PC4.
+using PadC4 = std::conditional_t<board::is("h523ce"), Pin<'B', 4>, Pin<'C', 4>>;
 using PadB5 = Pin<'B', 5>;
 using LineA0 = ExtInt<PadA0>;
 using LineB0 = ExtInt<PadB0>;
@@ -149,8 +154,16 @@ void ta_block() {
     // 18.7.29 prints 0x07DBBFFF for the H56x/H573; its bit 26 is line 58,
     // which table 157's footnotes give to the H523/H533 and H543/H553 only,
     // and which the H562's header leaves out of EXTI_IMR2_IM_Msk.
-    bench.verdict("IMR2 came out of reset at 18.7.29's 0x07DBBFFF less the lines this part has not got",
-                  boot_imr2 == (0x07DBBFFFu & exti_implemented_mask2));
+    // 18.7.29 prints no value for the H523: its register is judged on the
+    // lines the part has, the others being reserved (bit 14, line 46, reads
+    // 1 there).
+    if constexpr (expected_dev_id == 0x484u) {
+        bench.verdict("IMR2 came out of reset at 18.7.29's 0x07DBBFFF less the lines this part has not got",
+                      boot_imr2 == (0x07DBBFFFu & exti_implemented_mask2));
+    } else {
+        bench.verdict("IMR2 came out of reset at 18.7.29's 0x07DBBFFF on the lines this part has",
+                      (boot_imr2 & exti_implemented_mask2) == (0x07DBBFFFu & exti_implemented_mask2));
+    }
     bench.verdict("line 49 (LPTIM2_CH1) came out of reset unmasked: ES0565 2.2.32's subject",
                   (boot_imr2 & (1u << (49u - 32u))) != 0u);
     bench.verdict("EMR1 came out of reset at 0", boot_emr1 == 0u);
@@ -178,7 +191,11 @@ void tb_stimulus() {
     PadC4::input(PinPull::down);
     settle();
     const bool down = !PadC4::read();
-    bench.verdict("PC4 follows its own pull up and down (the pad is free)", up && down);
+    if constexpr (board::is("h523ce")) {
+        bench.verdict("PB4 follows its own pull up and down (the pad is free)", up && down);
+    } else {
+        bench.verdict("PC4 follows its own pull up and down (the pad is free)", up && down);
+    }
 
     reset_counts();
     PadC4::output(false);
@@ -194,7 +211,11 @@ void tb_stimulus() {
         settle();
     }
     const uint32_t r = rise4, f = fall4;
-    print(serial, "  PC4 driven as an output: ", r, " rising and ", f, " falling edges seen", crlf);
+    if constexpr (board::is("h523ce")) {
+        print(serial, "  PB4 driven as an output: ", r, " rising and ", f, " falling edges seen", crlf);
+    } else {
+        print(serial, "  PC4 driven as an output: ", r, " rising and ", f, " falling edges seen", crlf);
+    }
     bench.verdict("the line sees a pad its owner drives (4 up, 4 down)", r == 4u && f == 4u);
 
     PadC4::analog();
@@ -380,7 +401,11 @@ void tf_vectors() {
     PadB5::set();
     settle();
     const uint32_t r4b = rise4, r5b = rise5;
-    bench.verdict("PC4's edge enters EXTI4's handler only", r4a == 1u && r5a == 0u);
+    if constexpr (board::is("h523ce")) {
+        bench.verdict("PB4's edge enters EXTI4's handler only", r4a == 1u && r5a == 0u);
+    } else {
+        bench.verdict("PC4's edge enters EXTI4's handler only", r4a == 1u && r5a == 0u);
+    }
     bench.verdict("PB5's two edges enter EXTI5's handler only", r4b == 1u && r5b == 2u);
     Nvic::disable(Line4::irq());
     Nvic::disable(Line5::irq());
@@ -505,17 +530,20 @@ void tw_event() {
 // =============================================================================
 // THE FREE PADS: every pad the build's package bonds but those with a job on
 // the board or a wire of the pair - PA2..PA8, PB6 and PB7 (the pair's
-// wires, docs/stm32h5/README.md: a pad of the other board, or a 1.5 kOhm
-// pull-up, sits on each), PA9/PA10 (the console), PA13/PA14 (SWD), PB2 (the
+// wires, docs/stm32h5/README.md: a pad of the other board, or a pull-up of
+// board::i2c_pair_pullup_ohm, sits on each), PA9/PA10 (the console), PA13/PA14 (SWD), PB2 (the
 // LED, 5.1 kOhm and 10 kOhm to ground), PC8..PC12 and PD2 (the microSD
 // socket), PC13 (the key; ES0565 2.2.1), PC14/PC15 and PH0/PH1 (the
 // crystals). PA11/PA12 (the USB-C connector) are driven but their pulls
 // not judged: a host on the cable pulls them. The LQFP64 leaves 24 pads,
-// the LQFP100 55 (ports D and E on it too).
+// the LQFP100 55 (ports D and E on it too). On the STM32H523 board PB2 is
+// free (its LED is on PC13, its key on PA0 with no pull of the board's)
+// and the LQFP48 bonds no PB9, PB11 or PC0..PC12: 17 pads.
 constexpr uint16_t bit16(uint8_t n) { return static_cast<uint16_t>(1u << n); }
 constexpr uint16_t drive_a = bit16(0) | bit16(1) | bit16(11) | bit16(12) | bit16(15);
 constexpr uint16_t pull_a = bit16(0) | bit16(1) | bit16(15);
-constexpr uint16_t free_b = static_cast<uint16_t>(0xFFFFu & ~(bit16(2) | bit16(6) | bit16(7)));
+constexpr uint16_t free_b = board::is("h523ce") ? static_cast<uint16_t>(0xFFFFu & ~(bit16(6) | bit16(7)))
+                                                : static_cast<uint16_t>(0xFFFFu & ~(bit16(2) | bit16(6) | bit16(7)));
 constexpr uint16_t free_c = 0x00FFu;
 constexpr uint16_t free_d = static_cast<uint16_t>(0xFFFFu & ~bit16(2));
 constexpr uint16_t free_e = 0xFFFFu;
@@ -623,8 +651,9 @@ void tp_pads() {
         sweep_port<'E'>(free_e, free_e, t);
     }
     // The count is the package's: 24 free pads on the LQFP64, 55 on the
-    // LQFP100 (the list above against DS14258 figures 5 and 8).
-    constexpr uint16_t expected = package == Package::lqfp100 ? 55u : 24u;
+    // LQFP100 (the list above against DS14258 figures 5 and 8), 17 on the
+    // LQFP48 (DS14540 figure 5).
+    constexpr uint16_t expected = package == Package::lqfp100 ? 55u : package == Package::lqfp48 ? 17u : 24u;
     print(serial, "  ", t.pads, " free pads (", t.pull_pads, " with their pulls judged)", crlf);
     bench.equals("free pads swept (the package's count)", t.pads, expected);
     bench.equals("pads that did not follow their own pull up and down", t.pull_bad, 0u);

@@ -16,9 +16,14 @@
 // warm); the encoder's inputs PA1/PA2 are walked by their own pulls, a pad
 // in alternate mode being an input whatever drives it.
 //
-// THE PADS, free on both WeAct boards:
+// THE PADS, free on the three WeAct boards (the same cells in DS14258 and
+// DS14540):
 //   PA1 LPTIM1_IN1 (AF5)   PA2 LPTIM1_IN2 (AF5)   PB4 LPTIM1_CH2 (AF4)
 // PB4 is NJTRST out of reset; the probe speaks SWD and does not use it.
+//
+// The STM32H523 has LPTIM1 and LPTIM2 alone: there letter a judges the two
+// and letter c counts LPTIM1 and LPTIM2, each line on LPTIM3..6 printed as
+// compiled out.
 //
 // What is exercised, letter by letter:
 //   a  the block: the instances and their reduced LPTIM4, the kernel-clock
@@ -41,7 +46,7 @@
 //   i  the errata as code: disable() is a reset (2.11.1), LPTIM2's
 //      channel-1 output masks EXTI line 49 (2.2.32)
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -109,8 +114,13 @@ void spin_nops(uint32_t cycles) {
 // a - the block
 // =============================================================================
 void ta_block() {
+#if defined(LPTIM6_BASE)
     bench.verdict("LPTIM1..6 on this part, LPTIM4 with no channel and no encoder (table 527)",
                   lptim_present(6) && Lptim<4>::channels == 0u && !Lptim<4>::has_encoder && L1::channels == 2u);
+#else
+    bench.verdict("LPTIM1 and LPTIM2 alone on this part, LPTIM1 with two channels",
+                  lptim_present(2) && !lptim_present(3) && !lptim_present(6) && L1::channels == 2u);
+#endif
     bench.verdict("wake lines 38 (LPTIM1) and 39 (LPTIM2) unmasked out of reset (18.7.29)",
                   L1::wake_line() && L2::wake_line());
     L1::init();
@@ -125,8 +135,12 @@ void ta_block() {
     bench.verdict("configured disabled; enabled: CFGR refused (48.7.10)", cfg && !L1::configure({}));
     bench.verdict("a channel is configured in one store, a second refused while it is enabled (48.7.17)",
                   L1::channel(0, {.capture = false, .enable = true}) && !L1::channel(0, {.capture = true}));
+#if defined(LPTIM4_BASE)
     bench.verdict("an encoder interrupt is refused on LPTIM4's reduced set at compile time",
                   !lptim_config_valid(4, {.encoder = true}));
+#else
+    print(serial, "  LPTIM4's reduced set: compiled out, no LPTIM4 on this part", crlf);
+#endif
     L1::release();
 }
 
@@ -257,10 +271,14 @@ void tc_rate() {
     // LPTIM3 to LPTIM6, which no other letter drives (LPTIM4 the reduced
     // set), the same count: their gates, resets, base addresses and
     // CCIPR2's kernel fields on the silicon.
+#if defined(LPTIM6_BASE)
     lse_rate<Lptim<3>>("LPTIM3", " (LPTIM3)");
     lse_rate<Lptim<4>>("LPTIM4", " (LPTIM4)");
     lse_rate<Lptim<5>>("LPTIM5", " (LPTIM5)");
     lse_rate<Lptim<6>>("LPTIM6", " (LPTIM6)");
+#else
+    print(serial, "  LPTIM3 to LPTIM6: compiled out, not on this part", crlf);
+#endif
 
     // LPTIM2 on the LSI, against the same ruler.
     Rcc::lsi_enable(true);

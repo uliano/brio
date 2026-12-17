@@ -81,7 +81,7 @@
 // 49.4.3, 50.4.3). Letter i starts both, on legs that are about to be
 // reset by them.
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -610,10 +610,11 @@ constexpr IwdgConfig leg_window{.prescaler = IwdgPrescaler::div4, .reload = 0x7F
     Reset::software();
 }
 
-/// The first address past the SRAM: SRAM3 ends at 0x2009_FFFF on the
-/// H562/H563 and 0x200A_0000 .. 0x2FFF_FFFF is a gap in RM0481's memory
-/// map (2.3.2, figure 2), which the bus matrix answers with an error.
-constexpr uintptr_t past_sram = 0x200A'0000u;
+/// The first address past the SRAM, SRAM3's end (stm32h5/device_tables.hpp:
+/// 0x200A_0000 on the H562/H563, 0x2004_4000 on the H523): from there to
+/// 0x2FFF_FFFF is a gap in RM0481's memory map (2.3.2, figure 2), which the
+/// bus matrix answers with an error.
+constexpr uintptr_t past_sram = sram3_base + sram3_bytes;
 /// An address in the peripheral region, 0x4000_0000 .. 0x5FFF_FFFF, which
 /// the default memory map marks execute-never (ARMv8-M, PM0264 2.2's
 /// table of the memory regions): a branch there faults on the fetch.

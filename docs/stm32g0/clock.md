@@ -681,7 +681,11 @@ Driver gaps:
   (32703 Hz against the core - [rtc.md](rtc.md)); what is missing is
   only the path that would make it SYSCLK, and the day it is built the
   task must ASK `RtcDomain` for a running crystal rather than start one
-  behind the RTC's back.
+  behind the RTC's back. The WeAct STM32G0B1CB board has an 8 MHz
+  crystal fitted on PF0/PF1 ([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md),
+  `board::hse_hz`), and its applications run on the HSI16 like every
+  other board's until the HSE root is built; that board is where the
+  crystal's path would be measured.
 - HPRE and PPRE other than 1 (a bus-dividing task, and `pclk_hz`
   becoming a real second rate); MCO2 and MCO on a pad; the CSS and
   LSECSS; the RCC interrupts; the AHB and IOP reset registers as verbs

@@ -48,5 +48,15 @@ util/placement.hpp names would fail it there - and `neg/`
 refuses an unknown tag on `SpiHost` and `Uart` and any placement on
 `I2cHost`, which takes none.
 
+THE PACKAGES. Besides the twelve headers, which name no package, each
+file is compiled for four PACKAGED variants, the desk's - the G0B1's
+LQFP48 and LQFP64, the G071's LQFP64 and the G031's LQFP32 - where
+`BRIO_STM32G0_PACKAGE_PINS` makes the reserve refuse a pad the package
+does not bond (docs/stm32g0/port.md). A positive file that names a pad
+some package lacks takes it through `pad_bonded()` and a stand-in, and
+`neg/` holds the refusals; a `neg/` file's `// mcu:` line names a
+packaged variant as `stm32g0b1xx@48`, or `stm32g0b1xx@48/128` with the
+part's flash size (the header of cli/checks/check_stm32g0.sh).
+
 Neither `test/CMakeLists.txt` nor `stm32g0/CMakeLists.txt` sees this
 directory: the script alone builds these files.

@@ -30,10 +30,12 @@
 //
 // Wiring: none - the user LED is on the board: LD4 on PA5 on the
 // Nucleo-64s (UM2324; verified on the G0B1RE by the pad moving), LD3 on
-// PC6 on the Nucleo-32 G031K8 (UM2591). The part selects the pin because
-// one Nucleo carries one part.
+// PC6 on the Nucleo-32 G031K8 (UM2591), PC6 on WeAct's G0B1CB (its
+// schematic). The part selects the pin because one board carries one
+// part; the G0B1CB is told from the G0B1RE by the 48 pins the build names
+// in BRIO_STM32G0_PACKAGE_PINS.
 //
-// build: boards = g0b1re,g071rb,g031k8
+// build: boards = g0b1re,g071rb,g031k8,g0b1cb
 
 #include "stm32g0xx.h"
 
@@ -61,7 +63,7 @@ int main()
     while ((RCC->CFGR & RCC_CFGR_SWS_Msk) != RCC_CFGR_SWS_1) {}
 
     // 4. The LED pad as a push-pull output.
-#if defined(STM32G031xx)
+#if defined(STM32G031xx) || BRIO_STM32G0_PACKAGE_PINS == 48
     GPIO_TypeDef* const led_port = GPIOC;
     constexpr uint32_t led_clock = RCC_IOPENR_GPIOCEN;
     constexpr uint32_t led_pin = 6;

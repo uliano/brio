@@ -4,6 +4,8 @@
 // PER-PART half comes from the device header and not from a list: the
 // implemented and configurable line masks, the second register group's
 // struct members, and the three vectors.
+#include <type_traits>
+
 #include "stm32g0/exti.hpp"
 
 using namespace brio;
@@ -73,10 +75,19 @@ static_assert(both_edges.any() && both_edges.lines() == 0x5u);
 using A0 = ExtInt<Pin<'A', 0>>;
 using A1 = ExtInt<Pin<'A', 1>>;
 using B2 = ExtInt<Pin<'B', 2>>;
-using C3 = ExtInt<Pin<'C', 3>>;
-using D4 = ExtInt<Pin<'D', 4>>;
-using F1 = ExtInt<Pin<'F', 1>>;
-using C13 = ExtInt<Pin<'C', 13>>;
+// THE PACKAGED VARIANTS: the family sweep builds this TU for the packages
+// the bench carries too, and a `Pin` on a pad the build's package does
+// not bond is refused (stm32g0/device_tables.hpp, pad_bonded()). A pad
+// below that a package does not bond is replaced there by the same pin
+// number on port A, which every package bonds whole: the line, and so
+// every claim below, is the pin number's.
+template <char P, uint8_t N>
+using Bonded = std::conditional_t<pad_bonded(P, N), Pin<P, N>, Pin<'A', N>>;
+
+using C3 = ExtInt<Bonded<'C', 3>>;
+using D4 = ExtInt<Bonded<'D', 4>>;
+using F1 = ExtInt<Bonded<'F', 1>>;
+using C13 = ExtInt<Bonded<'C', 13>>;
 
 static_assert(A0::line == 0 && A0::mask == 1u && A0::port == 'A');
 static_assert(C13::line == 13 && C13::mask == (1u << 13));

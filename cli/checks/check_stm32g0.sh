@@ -10,10 +10,18 @@
 # desk's other two Nucleos; for the nine headers no board here carries
 # this sweep is the only check there is, and it is what makes the
 # reserve's presence-keyed vector derivation a proven claim rather than
-# a plausible one.
+# a plausible one. Each header is compiled once with no package named (the
+# port-level check every header gets) and the G0B1's, the G071's and the
+# G031's once more for each package whose pads the reserve has read: the
+# G0B1's LQFP48 and LQFP64, the G071's LQFP64, the G031's LQFP32
+# (stm32g0/device_tables.hpp).
 # Negative: every test/family_stm32g0/neg/*.cpp must FAIL to compile for
 # each variant named on its "// mcu: <list>" line (what must be refused
-# must be refused at compile time).
+# must be refused at compile time). A variant is a header stem with an
+# optional package and flash size: "stm32g0b1xx@48" names the 48-pin
+# package, "stm32g0b1xx@48/128" the 48-pin package of the 128 KB part -
+# what the build derives from the part number (stm32g0/cmake/
+# stm32g0-parts.cmake).
 #
 # No CMake coupling on purpose (same as check_avrxt.sh): the compiler is
 # called directly and the sweep needs no hardware.
@@ -38,6 +46,8 @@ FLAGS="-mcpu=cortex-m0plus -mthumb -mfloat-abi=soft -std=gnu++23 -Os \
        -Ibrio -Ithird_party/cmsis-device-g0/Include -Ithird_party/cmsis-core"
 MCUS="stm32g030xx stm32g031xx stm32g041xx stm32g050xx stm32g051xx stm32g061xx \
       stm32g070xx stm32g071xx stm32g081xx stm32g0b0xx stm32g0b1xx stm32g0c1xx"
+# The headers whose packages' pads were read, each with those packages.
+PACKAGED="stm32g0b1xx@48 stm32g0b1xx@64 stm32g071xx@64 stm32g031xx@32"
 FILTER="${1:-}"
 fail=0
 . cli/checks/par.sh
@@ -45,18 +55,30 @@ fail=0
 
 # The device is selected by ST's own define (stm32g0b1xx ->
 # STM32G0B1xx), which stm32g0xx.h dispatches on - no device-specs machinery
-# and no -mmcu equivalent on this toolchain.
-mcu_define() {
-    printf '%sxx' "$(echo "${1%xx}" | tr '[:lower:]' '[:upper:]')"
+# and no -mmcu equivalent on this toolchain. A variant
+# "stm32g0b1xx@48/128" -> that define, then the package the build names
+# after the @ and the flash size after the /.
+variant_args() {
+    local stem="${1%%@*}"
+    stem="${stem%%/*}"
+    printf -- '-D%sxx' "$(echo "${stem%xx}" | tr '[:lower:]' '[:upper:]')"
+    case "$1" in *@*)
+        local pins="${1#*@}"
+        printf -- ' -DBRIO_STM32G0_PACKAGE_PINS=%s' "${pins%%/*}" ;;
+    esac
+    case "$1" in */*) printf -- ' -DBRIO_STM32G0_FLASH_KB=%s' "${1##*/}" ;; esac
 }
+
+VARIANTS="$MCUS $PACKAGED"
 
 sweep() {
 for tu in test/family_stm32g0/*.cpp; do
     [ -e "$tu" ] || continue
     case "$tu" in *"$FILTER"*) ;; *) continue ;; esac
     line="$(basename "$tu" .cpp):"
-    for mcu in $MCUS; do
-        if par_run $CXX -D"$(mcu_define "$mcu")" $FLAGS "$tu" -o /dev/null; then
+    for mcu in $VARIANTS; do
+        # shellcheck disable=SC2046
+        if par_run $CXX $(variant_args "$mcu") $FLAGS "$tu" -o /dev/null; then
             line="$line $mcu"
         else
             line="$line $mcu:FAIL"
@@ -76,7 +98,8 @@ for tu in test/family_stm32g0/neg/*.cpp; do
     fi
     line="$(basename "$tu" .cpp):"
     for mcu in $mcus; do
-        par_neg $CXX -D"$(mcu_define "$mcu")" $FLAGS "$tu" -o /dev/null
+        # shellcheck disable=SC2046
+        par_neg $CXX $(variant_args "$mcu") $FLAGS "$tu" -o /dev/null
         case $? in
             0) line="$line $mcu:COMPILED(BAD)"; fail=1 ;;
             1) line="$line $mcu:refused" ;;

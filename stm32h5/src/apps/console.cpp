@@ -26,7 +26,7 @@
 // Between keystrokes the CPU sleeps in WFI, woken by the SysTick tick or
 // the USART interrupt. No polling anywhere.
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -57,6 +57,14 @@ constexpr SysClock clock;
 namespace {
 
 using Led = board::Led;
+/// The LED lit or dark, whichever level lights it (board::led_active_high).
+void lit(bool on) {
+    if (on == board::led_active_high) {
+        Led::set();
+    } else {
+        Led::clear();
+    }
+}
 
 constexpr brio::UartPins console_pins{.tx = board::console_tx, .rx = board::console_rx};
 
@@ -87,8 +95,8 @@ struct Lamp : brio::Fsm<Lamp, SetLed> {
 private:
     static void apply(SetLed s) {
         switch (s.mode) {
-            case SetLed::Mode::on:  Led::set(); break;
-            case SetLed::Mode::off: Led::clear(); break;
+            case SetLed::Mode::on:  lit(true); break;
+            case SetLed::Mode::off: lit(false); break;
             case SetLed::Mode::tog: Led::toggle(); break;
         }
     }

@@ -17,8 +17,8 @@ below, in the `cortexm/` stratum the SAM C21 shares
 ([../cortexm/README.md](../cortexm/README.md)). The kernel (`kernel/`)
 and the services (`util/`) run here as written: time events pacing a
 pin, and the full console over the board's own virtual COM port. The
-bench chip is the STM32G0B1RE on an ST Nucleo-64, with the Nucleo-G071RB
-and the Nucleo-G031K8 beside it; the rest of the family is covered by a
+bench chip is the STM32G0B1RE on an ST Nucleo-64, with the Nucleo-G071RB,
+the Nucleo-G031K8 and WeAct's STM32G0B1CB core board beside it; the rest of the family is covered by a
 compile check over every device header ST ships ("Family coverage"
 below).
 
@@ -36,21 +36,23 @@ die (the silicon revision, read from DBGMCU_IDCODE over SWD) are in
 
 ## The boards
 
-Three Nucleo boards, one per part; the part selects the board in the
-build (below), and each board has a page of its own under
-[../boards/](../boards/README.md) with its connectors and its probe.
+Four boards, one per part: three Nucleos and a WeAct core board. The
+part selects the board in the build (below), and each board has a page
+of its own under [../boards/](../boards/README.md) with its connectors
+and its probe.
 
 | Board | Part | Memory | LED | Console | Die |
 |---|---|---|---|---|---|
 | [Nucleo-G0B1RE](../boards/nucleo-g0b1re.md) (MB1360), the bench board | STM32G0B1RE, LQFP64 | 512 KB dual-bank flash, 144 KB SRAM | LD4 on PA5 | USART2 PA2 (TX) / PA3 (RX), AF1 | DEV_ID 0x467, REV_ID 0x1001: silicon revision Z |
 | [Nucleo-G071RB](../boards/nucleo-g071rb.md) | STM32G071RB, LQFP64 | 128 KB single-bank flash, 36 KB SRAM | LD4 on PA5 | the same | DEV_ID 0x460, REV_ID 0x2000: ES0418's revision B |
 | [Nucleo-G031K8](../boards/nucleo-g031k8.md) (a Nucleo-32) | STM32G031K8, LQFP32 | 64 KB single-bank flash, 8 KB SRAM | LD3 on PC6 | the same | DEV_ID 0x466, REV_ID 0x1003 |
+| [WeAct STM32G0B1 core board](../boards/weact-g0b1cb.md) (V1.0) | STM32G0B1CB, LQFP48 | 128 KB single-bank flash, 144 KB SRAM | blue LED on PC6 | the same pads, through a standalone ST-LINK's virtual COM port | DEV_ID 0x467, REV_ID 0x1001: silicon revision Z |
 
 Every bench suite prints that DEV_ID and REV_ID pair at boot, through
 `DeviceIdcode::read()` ([platform.md](platform.md)), because a
 measurement that differs between two boards is only a finding once the
 die it was taken on is on the record. The maintained example `blink`
-builds for all three and drives the LED the table names on each.
+builds for all four and drives the LED the table names on each.
 
 The bench board runs at 3.3 V. The following facts of it were each
 verified at the bench by an experiment of their own, not taken from the
@@ -69,7 +71,8 @@ to it by the six-wire bus link the two bus suites' header comments
 describe. The Nucleo-G031K8 carries the same six bus wires to the
 Nucleo-G0B1RE. What each of the two smaller parts has and has not got,
 and what the suites measure on them, is in "The Nucleo-G071RB" and "The
-Nucleo-G031K8" below.
+Nucleo-G031K8" below; what the STM32G0B1CB board changes is in "The
+WeAct STM32G0B1CB" below.
 
 ## Toolchain
 
@@ -109,15 +112,21 @@ brio check stm32g0 [name]                                          # family smok
 ```
 
 One configure targets one part. The cache variable `STM32G0_MCU` holds
-the full part number (`stm32g0b1re`), and from it the project derives
-the device define (`STM32G0B1xx`), the linker script `ld/<part>.ld`, the
-start-up code `src/glue/startup_<header>.cpp` and the board name, the
-part's last six characters (`g0b1re`): one Nucleo carries one part on
-this desk, so the part is the board. Six presets name the three parts
-twice each: `stm32g0b1re-release` and `stm32g0b1re-debug`, and the
-`stm32g071rb-*` and `stm32g031k8-*` pairs (CMake Tools shows them by
-their display names, `STM32G0B1RE (release, -Os)` and
-`STM32G0B1RE (debug, -Og)`). The commands above take any of the six in
+the full part number (`stm32g0b1re`), and from it the project derives,
+through the parts table `stm32g0/cmake/stm32g0-parts.cmake`, the device
+define (`STM32G0B1xx`), the linker script `ld/<part>.ld`, the start-up
+code `src/glue/startup_<header>.cpp`, the board name, the part's last
+six characters (`g0b1re`), and two facts the device header cannot give:
+the package's pin count from the part's ninth character
+(`BRIO_STM32G0_PACKAGE_PINS`, [port.md](port.md)) and the flash size
+from its tenth (`BRIO_STM32G0_FLASH_KB`, [nvm.md](nvm.md)). One board
+carries one part on this desk, so the part is the board; the G0B1RE and
+the G0B1CB share a device header and are told apart by those two facts.
+Eight presets name the four parts twice each: `stm32g0b1re-release` and
+`stm32g0b1re-debug`, and the `stm32g0b1cb-*`, `stm32g071rb-*` and
+`stm32g031k8-*` pairs (CMake Tools shows them by their display names,
+`STM32G0B1RE (release, -Os)` and `STM32G0B1RE (debug, -Og)`). The
+commands above take any of the eight in
 place of `stm32g0b1re-release`: for the Nucleo-G031K8, `cmake --preset
 stm32g031k8-release`, then `cmake --build --preset stm32g031k8-release
 --target blink` and `--target blink-upload`. A release build is `-Os`,
@@ -129,14 +138,16 @@ Applications are discovered at every configure from
 `// build:` lines in each file's header comment, the same grammar as the
 other projects with this family's board names:
 
-- `// build: boards = g0b1re,g071rb,g031k8` lists the boards an app
+- `// build: boards = g0b1re,g071rb,g031k8,g0b1cb` lists the boards an app
   builds for; `g0b1re` is the default when the line is absent. A
   configure creates a target only for the apps that list its board.
 - `// build: groups = abcdefghij,klmnopqvwy` splits a test suite into
   one image per group of letters on a board whose part cannot hold it
   whole (the G031K8 here): `<app>-1`, `<app>-2` and so on
   ([design/overview.md](../design/overview.md), "A suite's image fits
-  the family's smallest chip").
+  the family's smallest chip"); `// build: groups.g071rb = ...` splits it
+  on that board alone, which is how the 128 KB parts, the G071RB and the
+  G0B1CB, hold the suites that outgrow them.
 
 Build outputs land in `build-cmake/<preset>/` at the repository root
 (`build-cmake/stm32g0b1re-release`, `build-cmake/stm32g031k8-debug` and
@@ -151,16 +162,17 @@ configures, builds and flashes in one step; `<board>` is a position in
 the bench manifest (`cli/bench/bench_boards.py` holds an example entry
 per board type, the real manifest is each desk's own,
 [docs/boards/README.md](../boards/README.md)), and the entry's board
-type, `g0b1re`, `g071rb` or `g031k8`, is what tells the tool to build in
+type, `g0b1re`, `g071rb`, `g031k8` or `g0b1cb`, is what tells the tool to build in
 this project with that part's preset and to flash through OpenOCD's
 ST-LINK interface. `brio run` speaks the bench
 suites' single-letter grammar (one key per command, no line terminator);
 the line-oriented `console` app is driven with any serial monitor, or
 pyserial, at 115200 8N1.
 
-All three boards have their presets, linker scripts, start-up files and
+All four boards have their presets, linker scripts, start-up files and
 `bin/brio` board types, and `blink`, `console` and `probe` build for all
-three.
+four. The G0B1CB has no probe on board: it is written through a
+standalone ST-LINK on its SWD header, with the same OpenOCD scripts.
 
 ## Upload (OpenOCD, ST-LINK)
 
@@ -307,8 +319,12 @@ which applies to it:
 `brio check stm32g0` proves it on every header the CMSIS pack ships,
 without hardware: every positive translation unit in
 `test/family_stm32g0/` compiles for all twelve device headers (the x1
-line and the x0 line), and every `neg/` TU, a program that must be
-refused, fails to compile for each variant its `// mcu:` line names.
+line and the x0 line) and again for the four packages the bench carries
+(the G0B1 in the LQFP48 and the LQFP64, the G071 in the LQFP64, the G031
+in the LQFP32, each header built with its package named), and every
+`neg/` TU, a program that must be refused, fails to compile for each
+variant its `// mcu:` line names - a header, a header with its package
+(`stm32g0b1xx@48`), or with its flash size too (`stm32g0b1xx@48/128`).
 The bench proves two of the twelve beyond the G0B1 (`brio check stm32g0
 [name]` filters by name; the check ends with the link guard of every app
 on every release preset). For the nine headers no board here carries,
@@ -320,7 +336,7 @@ The STM32G071RB is the bench board's smaller sibling, an LQFP64 with the
 same board layout. Fourteen of the eighteen test suites build for it
 (three that do not, `test_stm32_nvm`, `test_stm32_journal` and
 `test_stm32_fdcan`, need a second flash bank or an FDCAN the part has
-not got, and `test_stm32_rubato` is built for the G0B1RE alone), and
+not got, and `test_stm32_rubato` is built for the two G0B1 boards alone), and
 the same fourteen build for the Nucleo-G031K8 below. An
 app that builds for more than one board says so in its
 `// build: boards = g0b1re,g071rb,g031k8` line. What a suite cannot do
@@ -357,9 +373,9 @@ and a peer is a second board on the other end of a link.
 | `test_stm32_nvm` | 85 | - | one flash bank: no storage attic ([nvm.md](nvm.md)) |
 | `test_stm32_journal` | 46 | - | the same |
 | `test_stm32_fdcan` | 95 | - | no FDCAN on this part ([fdcan.md](fdcan.md)) |
-| `test_stm32_rubato` | 39 | - | built for the G0B1RE alone (its boards line); TIM2 and TIM14, its ruler and its interrupt, exist on this part ([platform.md](platform.md)) |
-| `test_stm32_rubato_link` | 133 (`y`, the STM32F446RE's `spi_peer`) + 111 (`t`, `u` and `v` by name, its `usart_peer`) | - | built for the G0B1RE alone (its boards line): a two-board suite runs only where its partner is wired ([platform.md](platform.md)) |
-| `test_stm32_rubato_i2c` | 202 (`y`, the STM32F446RE's `twi_peer`) | - | built for the G0B1RE alone (its boards line): a two-board suite runs only where its partner is wired ([i2c.md](i2c.md), [platform.md](platform.md)) |
+| `test_stm32_rubato` | 39 | - | built for the two G0B1 boards alone (its boards line); TIM2 and TIM14, its ruler and its interrupt, exist on this part ([platform.md](platform.md)) |
+| `test_stm32_rubato_link` | 133 (`y`, the STM32F446RE's `spi_peer`) + 111 (`t`, `u` and `v` by name, its `usart_peer`) | - | built for the two G0B1 boards alone (its boards line): a two-board suite runs only where its partner is wired ([platform.md](platform.md)) |
+| `test_stm32_rubato_i2c` | 202 (`y`, the STM32F446RE's `twi_peer`) | - | built for the two G0B1 boards alone (its boards line): a two-board suite runs only where its partner is wired ([i2c.md](i2c.md), [platform.md](platform.md)) |
 
 The I2C suite's figures on this part were measured with the other board
 as its peer, roles exchanged, in one set (the peer letters have since
@@ -419,11 +435,11 @@ the G071RB:
 | `test_stm32_dma` | 83 | 76 | **62** (+ `u` 3, `w` 0), counted on the one image it was before it split into three | DMA2, the console's DMA-fed rate (five channels, and the letters own all five) and the peripheral-to-peripheral leg; letters `o` (6) and `r` (4) are built and not run here, nor letter `h`'s rate verdict on the interrupt console, and `p` and `q` skip by name (no console engines) |
 | `test_stm32_analog` | 133 | 136 | **67** | the DAC's letters and the comparators' - this part has neither block, so eight of the eighteen letters are compiled out ([adc.md](adc.md)) |
 | `test_stm32_serial` | 121 (+ y/w/v) | 112 | **79** (+ `y` 1, `v` 2, `w` 0), counted on the one image it was before it outgrew the part and before its letters timed the wire | USART2 is a basic instance here (no kernel-clock multiplexer, no wake), LPUART1's only bonded pads are the console's, and there is no LPUART2 |
-| `test_stm32_spi` | 106 (the STM32F446RE as peer) | - | - | the eleven self-link letters, compiled out: SPI2's four pads are bonded to no pin of the LQFP32, so that instrument cannot exist here at any wiring; the peer letters want a paired board, and none is |
+| `test_stm32_spi` | 106 (the STM32F446RE as peer) | - | - | the eleven self-link letters, compiled out: the self-link's SPI2 pads (PB10/PC2/PD4/PB12) are bonded to no pin of the LQFP32, and a self-link over SPI2's pads of this package is not written ([spi.md](spi.md)); the peer letters want a paired board, and none is |
 | `test_stm32_i2c` | 198 (+ `w` 35) | 54 (peer) | **54** (peer), not re-counted on its group images | the self-link letters, skipped on the probe's answer like everywhere else - this package does bond I2C2's PA11/PA12, so what rules them out is the desk and not the plastic |
 | `test_stm32_nvm`, `test_stm32_journal` | 85, 46 | - | - | one flash bank: no storage attic |
 | `test_stm32_fdcan` | 95 | - | - | no FDCAN |
-| `test_stm32_rubato` | 39 | - | - | built for the G0B1RE alone (its boards line); TIM2 and TIM14 exist on this part too |
+| `test_stm32_rubato` | 39 | - | - | built for the two G0B1 boards alone (its boards line); TIM2 and TIM14 exist on this part too |
 
 How the images fit: `brio check stm32g0` links each, `brio fit stm32g0`
 lists what each takes, and three suites do not fit whole.
@@ -450,12 +466,67 @@ dead-battery Rd), GPIOE, the second flash bank, the EXTI's entire second
 register group, WKUP3 and WKUP5, `RCC_CCIPR_I2C2SEL` and
 `RCC_CCIPR_USART2SEL`, the last of which is what takes USART2's kernel
 clock, its FIFO and its wake with it. What the package does not bond is
-a separate list the suites own, never the reserve: PB10..PB15, PC0..PC5,
-PC7, PC13, PD0..PD3, PF0 and PF1 (GPIOD is declared by the header and
-reaches no pin at all). One per-part fact in the reserve covers that
+the reserve's too, from the package the build names
+([port.md](port.md)): PB10..PB15, PC0..PC5, PC7, PC13, PD0..PD3, PF0 and
+PF1 (GPIOD is declared by the header and reaches no pin at all). One per-part fact in the reserve covers that
 difference: `ucpd_present(n)`, probed on SYSCFG's own dead-battery strobe
 bit, so a pad that will not follow its pull can be told from one that
 never had an Rd on it.
+
+## The WeAct STM32G0B1CB
+
+The STM32G0B1CB is the bench chip's die in the LQFP48 with 128 KB of
+flash, on WeAct's core board ([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md)).
+Every application of the project builds for it but the two storage
+suites, `test_stm32_nvm` and `test_stm32_journal`: the 128 KB part has
+one flash bank (RM0444 3.3.2), so `nvm_flash.hpp` does not compile there
+([nvm.md](nvm.md)). Every suite's single-board set runs green on it, the
+passes by suite: platform 71, clock 41, analog 126, crc 32, dma 83, exti
+94, fdcan 95, i2c 17, lptim 87, rtc 121, rubato 39, serial 121, sleep 50,
+spi 41, tickless 47, tim 125 (the I2C and SPI sets' self-link letters skip:
+no such wire is fitted). The bench unit is revision Z (DBG_IDCODE
+0x10016467, [vendor/README.md](vendor/README.md)). Where a suite's pad on the Nucleo-64s is not bonded on
+the LQFP48 it takes another pad the data sheet gives the same signal,
+chosen by the package the build names, and where the package offers none
+the leg is compiled out and prints a SKIP line with its reason:
+
+| Suite | What moves on the LQFP48 | What is compiled out, and why |
+|---|---|---|
+| `test_stm32_spi` | SPI2's MISO and MOSI to PB14 and PB11 at AF0 | nothing |
+| `test_stm32_serial` | LPUART1's single wire to PB11 (AF1), LPUART2's to PB6 (AF10) - PC6 is the LED | nothing |
+| `test_stm32_lptim` | LPTIM2's OUT, IN1 and ETR to PA4, PB1 and PA5 at AF5, as on the LQFP32 | nothing |
+| `test_stm32_fdcan` | FDCAN1 to PD0/PD1, UCPD2's dead-battery pull-down on PD0 released first | nothing |
+| `test_stm32_exti` | the port-D letter to PD1, line 1 and EXTI0_1; the user key read as pressed-high | the Nucleo's B1 verdict (a board pull-up), replaced by the key's own |
+| `test_stm32_analog` | the ADC pad walk's twelve rows to PA0, PA1, PA4..PA7, PB0..PB2 and PB10..PB12 (PC4/PC5 are not bonded) | COMP3's INPSEL 1 (PC1, unbonded); EXTI line 9 as the DAC trigger (PC9 unbonded, PA9 and PB9 the pair's wires); letter `e`, the LED dimmer, and letter `a`'s LD4 verdict (the LED is on PC6, no DAC output) |
+| `test_stm32_rtc` | the tamper letter's level from the precharge, as on the LQFP32 | the two legs that prove a board pull-up on PC13 (the key leaves it floating) |
+| `test_stm32_tim` | the PWM letter's LED to PC6, TIM2_CH3 | nothing |
+
+THE PAIR. The board's partner on the desk is the STM32H523CE
+([../stm32h5/README.md](../stm32h5/README.md)), over the Nucleo-64s'
+link pads: USART1 on PA9/PA10, SPI1 on PA15/PB3/PB4/PB5, I2C1 on PB8/PB9
+and the MCO on PA8. The two-board sets of `test_stm32_serial`,
+`test_stm32_spi`, `test_stm32_rubato_link` and `test_stm32_rubato_i2c`
+expect that board's peers (peer kind 0x0A, each suite's ident verdict
+names it per board), while their bounds are still the STM32F446RE's:
+judging them against the STM32H523CE is not done yet. The single-board
+letters that drive one of those pads - in `test_stm32_tim`,
+`test_stm32_analog`, `test_stm32_lptim`, `test_stm32_serial` and
+`test_stm32_exti`, and the SPI and I2C self-link probes - drive the
+pair's wires as they do on the Nucleos, and run with the far board dark
+(halted or held in reset, its pads analog); each suite's header names
+its pads.
+
+`test_stm32_serial` and `test_stm32_spi` build as two images each there,
+as on the G071RB, and `test_stm32_dma`, `bench_stm32` and
+`bench_stm32_ram` carry their G0B1RE groups (their channel owners would
+collide in one image). The debug preset links every application but
+`test_stm32_i2c`, `test_stm32_serial-1` and `test_stm32_spi-1`, which
+outgrow 128 KB at `-Og -fno-inline`, as the same three G071RB debug
+images do. Before writing an image over 64 KB to a unit other than the
+bench unit, read its DUAL_BANK option bit: OpenOCD erases the wrong
+pages when it is set ([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md),
+"The DUAL_BANK option bit"). The HSE crystal on
+the board is not driven ([clock.md](clock.md), "Not covered yet").
 
 **Vector names across the boards.** The start-up code spells ST's own
 handler names, and a shared line's name changes with what shares it:
@@ -486,9 +557,9 @@ in the document.
 | [platform.md](platform.md) | What the kernel stands on: `Stm32g0Platform<TB>` (TB the timebase) and `Stm32g0RubatoPlatform<TB>`, the preemptive kernel's (PendSV at the lowest of the four levels returning into the scheduler in thread mode, SVC the way back, `cortexm/schedule.hpp`), the PRIMASK critical section, WFI idle, the vector table with its shared lines, the start-up code, and its two timebases - the SysTick `Ticker` (1000 Hz, stops in Stop) and `LptimTicker` (the LPTIM on the LSE crystal, 1024 Hz), which makes a program tickless: no periodic interrupt, every deadline placed in the compare, kernel time running through a Stop. Measured to the cycle: the idle contract (no edge position of 400 loses its wake, one kernel turn per tick, a wake from Sleep 36 cycles to the handler) and the LPTIM compare's latency, the finding that put the counter undivided; and the preemptive kernel by `test_stm32_rubato` (road 1 in 205 cycles from a handler's last statement to the preempting dispatch's first, a quiet post 108, a road-2 post 575, a post under PRIMASK served when the section ends, 500 to 520 bytes of stack for the suite's deepest chain; the PendSV body without its DSB, the barrier about one cycle and the four bytes' move of the code after it about three) and by `test_stm32_rubato_link` (244 verdicts: the SPI and UART stacks under Rubato against the STM32F446RE's peers with an object preempting at prime periods, byte-exact; the polled SPI loop held off for any length leaves a gap on the bus and loses no frame) and `test_stm32_rubato_i2c` (202 verdicts: the I2C stack the same way against the STM32F446RE's `twi_peer`, a preemption inside the host's start() a later START and never a stretch). "Code in SRAM": the opt-in `InRam` placement of the SPI host's and the UART task's hot paths, with its gain and its cost per path |
 | [reset.md](reset.md) | The reset flags of RCC_CSR as the accumulating history they are, the independent and the window watchdog with their traps (keyed registers that do not update until the start key clocks the block; a window counter that free-runs), the deliberate resets, and the panic breadcrumb proven across six real resets including a HardFault |
 | [clock.md](clock.md) | One SYSCLK, shared bus prescalers, per-peripheral enable bits, the kernel-clock multiplexers and the MCO clock output; HSI16 and the PLL to 64 MHz, the flash latency sequence, the three voltage regimes as static rates; the dynamic clock over a pack of rates, every rung measured and a switch 48..384 us; `LseTracker`, the core tracked against the LSE crystal with no CPU |
-| [port.md](port.md) | GPIO: a port has a clock and it is off at reset, analog is the reset state, the AF numbers are the datasheet's, BSRR/BRR are atomic, and four pads (PA8/PB15, PD0/PD2) are not ordinary GPIOs out of a power-on until SYSCFG's strobe releases the UCPD dead-battery pull-downs |
+| [port.md](port.md) | GPIO: a port has a clock and it is off at reset, analog is the reset state, the package the build names decides which pads are pins and a `Pin` on any other does not compile, the AF numbers are the datasheet's, BSRR/BRR are atomic, and four pads (PA8/PB15, PD0/PD2) are not ordinary GPIOs out of a power-on until SYSCFG's strobe releases the UCPD dead-battery pull-downs |
 | [exti.md](exti.md) | Where this family keeps its pin interrupts: sixteen lines whose number is the pin number and whose port is the one choice (PA3 and PB3 cannot both be armed), edges only, rising and falling in separate pending registers, three shared vectors; a pending bit is set only for an unmasked interrupt, so a line cannot be polled without arming it |
-| [nvm.md](nvm.md) | The flash program/erase engine (page 2048, row 256, double word 8), the option bytes as a read-only decode, the ECC status; the storage design that gives bank 2 to the NV heap and journal while the image stays in bank 1; a malformed program found to wedge CFGBSY until the next reset |
+| [nvm.md](nvm.md) | The flash program/erase engine (page 2048, row 256, double word 8), the option bytes as a read-only decode, the ECC status; the storage design that gives bank 2 to the NV heap and journal while the image stays in bank 1, refused at compile time on a part of another size (the 128 KB STM32G0B1CB has one bank); a malformed program found to wedge CFGBSY until the next reset |
 | [tim.md](tim.md) | Ten timers behind one register struct, so what a timer is comes from the documents' table and every verb naming a feature an instance lacks refuses; the `rc_w0` status register (the one register of this stratum where the write-one-to-clear reflex is wrong); the input multiplexer that makes a capture measurable with no pad; PWM, complementary pairs with dead time, the util contracts `PwmChannel` and `MeterSampler`, the DMA requests and the burst engine |
 | [dma.md](dma.md) | DMA and DMAMUX: two controllers behind one request multiplexer, three vectors for twelve channels, the request vocabulary each peripheral publishes; a request is a level served on enable, not an edge; the engines' two moments (`arm()` once, five stores per block) and the circular receive ring; the priority rule measured; what a Stop does to a running channel; one owner a channel, claimed at compile time - a transport for its request, a copy for its own tag, a program for what it arms by hand - and the count the one conflict the free map leaves; a request a release left raised, withdrawn by the reset that starts every `init()` |
 | [usart.md](usart.md) | RM0444 chapter 33 whole, almost all of it measured on one board with no wires through the single-wire loop-back; full and basic instances compared on three authorities; the FIFO as the transport's default (a 4096-byte print in 515 interrupts where the one-register transport took 4098); every frame format, both oversamplings, the prescaler, auto-baud, LIN, smartcard, IrDA, RS-485, the wake from Stop; the receive FIFO's wedge behind a starved DMA channel and the kick that cures it; every rate timed against the wire; the errata reproduced with their controls; the far-board measurements |

@@ -17,10 +17,11 @@ guessable from a neighbour's (verify on st.com before citing).
 | Document | Number / revision of record | File name here | Notes |
 |----------|-----------------------------|----------------|-------|
 | STM32G0x1 reference manual | **RM0444 Rev 6** (December 2024) | `rm0444-*.pdf` | the whole x1 line (G031/041/051/061/071/081/0B1/0C1); the x0 value line is RM0454 (same peripherals minus a few) |
-| STM32G0B1xB/xC/xE datasheet | **DS13560 Rev 5** (June 2024) | `stm32g0b1ce.pdf` | pinout, alternate-function tables 13..24 (the AF numbers no header carries), electrical characteristics |
+| STM32G0B1xB/xC/xE datasheet | **DS13560 Rev 5** (June 2024) | `stm32g0b1ce.pdf` | pinout, alternate-function tables 13..24 (the AF numbers no header carries), electrical characteristics; table 12's LQFP48 and LQFP64 general-purpose columns are the reserve's `package_port_pads()` for the G0B1 ([../port.md](../port.md)) |
+| STM32G071x8/xB datasheet | **DS12232 Rev 5** (June 2025) | `stm32g071c8.pdf` | the STM32G071RB's: table 12's LQFP64 column, the reserve's `package_port_pads()` for the G071 |
 | STM32G0B1xB/xC/xE device errata | **ES0548 Rev 3** (October 2022) | `es0548-*.pdf` | silicon revisions A (REV_ID 0x1000) and Z (0x1001) in one document with a per-item column each |
 | STM32G071x8/xB device errata | **ES0418 Rev 5** (November 2023) | `es0418-*.pdf` | the STM32G071RB's (the Nucleo-G071RB, revision B); READ AT THE BENCH - see "STM32G071RB: its errata read at the bench" below |
-| STM32G031x4/x6/x8 datasheet | **DS12992 Rev 4** | not fetched as a PDF; the TEXT was read at the bench | the STM32G031K8's: pin assignment (table 12 - the LQFP32 column is what says which pads exist), alternate-function tables 13..17, the low-power mode paragraphs of 3.7 |
+| STM32G031x4/x6/x8 datasheet | **DS12992 Rev 4** | not fetched as a PDF; the TEXT was read at the bench | the STM32G031K8's: pin assignment (table 12 - the LQFP32 column is what says which pads exist, and the reserve's `package_port_pads()` for the G031), alternate-function tables 13..17, the low-power mode paragraphs of 3.7 |
 | STM32G031x4/x6/x8 device errata | **ES0487 Rev 6** (September 2023) | `es0487-stm32g031x4x6x8-device-errata-stmicroelectronics.pdf` | the STM32G031K8's (the Nucleo-G031K8, revision Y); READ AT THE BENCH against the letters - see "STM32G031K8: ES0487 read against the letters" below. st.com serves it to `curl` with a browser user agent where the same URL times out elsewhere |
 | Getting started with STM32G0 hardware development | AN5096 Rev 4 (December 2025) | `an5096-*.pdf` | decoupling, clocks, boot pins |
 | STM32 Nucleo-64 boards (MB1360) user manual | **UM2324 Rev 5** (July 2024) | `um2324-stm32-nucleo64-boards-mb1360-stmicroelectronics.pdf` | the Nucleo-G0B1RE's and Nucleo-G071RB's board: the Arduino and morpho connectors (table 12 for the Arduino pins; the morpho map is a FIGURE, and it differs from the MB1136's of the Nucleo-F446RE), the solder bridges, the ST-LINK's virtual COM port |
@@ -60,19 +61,26 @@ ARE in the repository (Apache-2.0 allows it) so a fresh clone builds:
   as `>=`, not-equal as `!=`, the ellipsis as `...`). Register data
   untouched, every file re-parsed as XML.
 
-## The bench chips, all three
+## The bench chips
 
 | Board | Part | IDCODE | Sheet | Read at the bench? |
 |---|---|---|---|---|
 | Nucleo-G0B1RE (MB1360) | STM32G0B1RE, 512 KB / 144 KB, LQFP64 | **0x10016467** (DEV_ID 0x467, REV_ID 0x1001 = **revision Z**, ES0548 table 2) | ES0548 Rev 3 | yes, in hand |
 | Nucleo-G071RB | STM32G071RB, 128 KB / 36 KB, LQFP64 | **0x20006460** (DEV_ID 0x460, REV_ID 0x2000 = **revision B**, ES0418 table 2) | ES0418 Rev 5 | yes, in hand |
 | Nucleo-G031K8 (Nucleo-32) | STM32G031K8, 64 KB / 8 KB, LQFP32 | **0x10036466** (DEV_ID 0x466, REV_ID 0x1003 = **revision Y**, ES0487 table 2) | ES0487 Rev 6 | yes, in hand |
+| WeAct STM32G0B1 core board V1.0 | STM32G0B1CB, 128 KB / 144 KB, LQFP48 | **0x10016467** (DEV_ID 0x467, REV_ID 0x1001 = **revision Z**, ES0548 table 2), read over SWD | ES0548 Rev 3 | the IDCODE and FLASH_OPTR read; no suite run |
 
 Every bench suite prints `part DEV_ID .. REV_ID ..` at boot from
 `DeviceIdcode::read()`, because a measurement that differs between two
 boards is only a finding once the die it was taken on is on the record.
 Read the IDCODE at the bring-up of any new board - the errata columns
-are per revision, and the SHEET is per part number.
+are per revision, and the SHEET is per part number. The package the
+factory bonded is readable too, PKG[3:0] of the package data register at
+0x1FFF7500 (RM0444 41.3, codes per class), and the reserve's
+`package_code()` gives the code the build's package should read; no
+suite reads it yet. The flash size register at 0x1FFF75E0 (RM0444 41.2)
+is what tells a 128 KB G0B1 from a 512 KB one at run time
+([../nvm.md](../nvm.md)).
 
 ## Errata ES0548 on revision Z: where each item is answered
 

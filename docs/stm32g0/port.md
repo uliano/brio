@@ -43,8 +43,10 @@ DS13560 tables 13..24), errata ES0548 Rev 3 item 2.3.1 (GPIO after a
 Standby wake-up - revision A only, so not this silicon's; the Standby
 itself is [pwr.md](pwr.md)'s). Driver:
 `stm32g0/pin.hpp`; the port-presence facts come from
-`stm32g0/device_tables.hpp`. The family fixture is
-`test/family_stm32g0/pin.cpp` plus two negatives under
+`stm32g0/device_tables.hpp`, and so do the packages' bonded pads, from
+the data sheets' pin tables: DS13560 table 12 (the G0B1), DS12232
+table 12 (the G071) and DS12992 table 12 (the G031). The family fixture
+is `test/family_stm32g0/pin.cpp` plus the negatives under
 `brio check stm32g0`.
 
 ## What the silicon does
@@ -63,9 +65,38 @@ decision. Neither the AVR's PORT nor the SAM's has such a gate.
 F exist on every STM32G0 (the device header's GPIOx_BASE, read by the
 reserve); E is bonded on the G0B1/G0C1 class only; there is no G or H.
 A `Pin` on an absent port is refused at compile time on the header
-where it is absent - the family fixture proves it on all three. Which
-PINS of a present port a package bonds is finer than that and stays
-open, as on the other two targets.
+where it is absent - the family fixture proves it on all three.
+
+**Which pads a port brings out is the PACKAGE's, and the build names
+it.** The part number's pin-count letter (the ninth character:
+`stm32g0b1cb` is a C, 48 pins) is read by
+`stm32g0/cmake/stm32g0-parts.cmake` and handed to every image as
+`BRIO_STM32G0_PACKAGE_PINS`; the reserve turns it into `brio::package`
+and `package_port_pads(port)`, the mask of a port's bonded pads, and a
+`Pin` on a pad the package does not bond is refused at compile time. The
+masks are written for the packages the bench carries, from each data
+sheet's table 12, general-purpose pinout:
+
+| Package | Port A | Port B | Port C | Port D | Port F | Port E |
+|---|---|---|---|---|---|---|
+| G0B1 LQFP48 (the STM32G0B1CB) | all | all | PC6, PC7, PC13..PC15 | PD0..PD3 | PF0..PF2 | none |
+| G0B1 and G071 LQFP64 (the G0B1RE, the G071RB) | all | all | all | PD0..PD6, PD8, PD9 | PF0..PF2 | none |
+| G031 LQFP32 (the G031K8) | all | PB0..PB9 | PC6, PC14, PC15 | none | PF2 | none |
+
+PF2 is NRST on every one of them. A build that names no package (the
+device header alone, as the family sweep compiles most variants) is
+checked at port level only, and so is one that names a package this
+stratum has no table for on that class (a G0B1 in an LQFP32, a G071 in
+an LQFP48): every pad of a present port compiles there. Only a pin count
+no G0 ordering code has does not compile, and the parts table
+(`stm32g0/cmake/stm32g0-parts.cmake`) refuses at configure a part it
+does not list. The package code the factory writes at
+0x1FFF7500 (PKG[3:0], RM0444 41.3) has its encoding in the reserve too,
+`package_code()`, for a program that wants to confirm the build against
+the silicon; nothing reads it yet. A PinSel (a pad and a function, pure
+data) is checked at port level, so an optional pad of a driver's pin set
+on an unbonded pad is refused where the driver forms its `Pin`, not
+taken as absent.
 
 **Reset state is ANALOG** - mode 11, input buffer off, no pull, the
 lowest-power state - for every pin except PA13/PA14 (SWD, AF0 with
@@ -256,6 +287,17 @@ is DRIVABILITY and not the internal pull's authority, because
 drivability is the electrical question an alternate-function output
 actually asks.
 
+## On the STM32G0B1CB
+
+WeAct's G0B1CB core board ([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md))
+carries the G0B1 die in the **LQFP48**, which bonds the first table's
+row: ports A and B whole, and of ports C, D and F only PC6, PC7,
+PC13..PC15, PD0..PD3 and PF0..PF2 (DS13560 table 12). Its UCPD pads are
+the G0B1RE's - PA8 and PB15 for UCPD1, PD0 and PD2 for UCPD2 - and the
+FDCAN suite, whose CAN pads move to PD0/PD1 there, spends UCPD2's strobe
+before it believes PD0. Nothing in this chapter has been measured on
+that board yet.
+
 ## On the STM32G031K8
 
 The Nucleo-G031K8 (DEV_ID 0x466, REV_ID 0x1003) is an **LQFP32**, and
@@ -263,8 +305,8 @@ what changes is the BONDING and nothing else in this chapter: PA0..PA15,
 PB0..PB9, PC6, PC14, PC15 and PF2 (NRST) are pins, and PB10..PB15,
 PC0..PC5, PC7, PC13, PD0..PD3, PF0 and PF1 are not (DS12992 table 12) -
 so `gpio_port_present('D')` is TRUE on a part whose port D reaches no
-pin at all, which is why the package question belongs to a suite and
-never to the reserve. The input path behaves as on the LQFP64 parts;
+pin at all, and it is the package the build names that refuses
+`Pin<'D', n>` there. The input path behaves as on the LQFP64 parts;
 there is no UCPD here, so PA8 and PB15 carry no dead-battery Rd and
 `ucpd_dead_battery()` REFUSES rather than writing a strobe bit that does
 not exist (`ucpd_present()` in the reserve is what a suite asks
@@ -299,6 +341,17 @@ Driver gaps (not built):
 
 - **The port lock, GPIOx_LCKR.** Nothing in this stratum has a reason
   to lock a pad's configuration; born with its first user.
+- **Package tables for the packages no bench board carries** (the SO8,
+  the WLCSPs, the TSSOP20, the UFQFPN28, the LQFP80 and LQFP100, and the
+  LQFP32, LQFP48 and LQFP64 of the classes not on the desk, and the
+  N-pinout variants whose ordering code the part string does not carry).
+  A build naming one is checked at port level, as a build naming no
+  package is; the table is written from the data sheet when a board
+  carries it.
+- **The wake-up pins' bonding.** `Pwr::wakeup_pin()` takes a WKUP number
+  and asks the part, not the package: WKUP3 (PE6) is bonded by none of
+  the desk's packages and WKUP5 (PC5) not by the LQFP48, and the verb
+  arms either without refusing.
 - **The alternate-function tables as data** (a per-package pin table,
   the device-tables shape). The AF numbers are the DATASHEET's and no
   device header carries a table to check a copy against, so a copy would

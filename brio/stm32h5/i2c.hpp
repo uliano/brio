@@ -120,8 +120,11 @@
  *    on the pads the I2C uses. SBS_PMCR's PB6_FMP..PB9_FMP are a GPIO's
  *    (RM0481 14.5.9: "when PBx is not used by I2C peripheral ... to drive
  *    a LED"), so this driver does not write them. Every SCL and SDA pad
- *    DS14258's tables give an I2C is an FT_f pad, so no pad refuses the
- *    drive.
+ *    DS14258's tables give an I2C is an FT_f pad; DS14540's (the
+ *    STM32H523) gives five that are not (PB3, PB4, PB12, PD6, PD7), and a
+ *    host on one of them never sets the drive
+ *    (I2cHost::fast_plus_drive_offered, device_tables.hpp's
+ *    i2c_pad_fm_plus()).
  *
  *  - The timing register is the chapter. TIMINGR's five fields set the
  *    SCL period, the data hold time and the data setup time, and 53.4.5
@@ -754,12 +757,13 @@ inline constexpr uint8_t i2c_smbus_alert_response = 0x0C;   ///< ALERTEN
 // =============================================================================
 
 /**
- * The two lines and the SMBus alert, each with the AF DS14258's tables 15
- * and 16 give it, and `speed`, the slew class of the pads this end drives
- * low (the class is a parameter of the type, medium by default: a flying
- * wire is never driven at the fastest class). On the H562 and H563 the
- * function is checked against the tables; elsewhere the pad's bonding
- * alone. `smba` may be left default-constructed: it is claimed only by a
+ * The two lines and the SMBus alert, each with the AF the part's data
+ * sheet gives it (DS14258 tables 15 and 16 for the H562 and H563, DS14540
+ * tables 14 and 15 for the H523), and `speed`, the slew class of the pads
+ * this end drives low (the class is a parameter of the type, medium by
+ * default: a flying wire is never driven at the fastest class). On those
+ * three classes the function is checked against the tables; elsewhere the
+ * pad's bonding alone. `smba` may be left default-constructed: it is claimed only by a
  * program that arms the alert (claim_smba_pad()). The pads are configured
  * open drain with no pull: the pull-ups are the board's (the internal
  * ones, 40 kOhm, cannot make an I2C edge).
@@ -1481,7 +1485,7 @@ class I2cHost {
     static_assert(dma_engine_claim<RxEngine, DmaOwner<DmaPeriph::i2c, n, DmaSignal::rx>>());
     static_assert(i2c_pins_valid(n, pins),
                   "brio I2cHost: these pads are not this I2C's - SCL, SDA and an SMBA when named must be bonded pads whose "
-                  "AF carries I2Cn's signal (DS14258 tables 15 and 16), and no two may be one pin");
+                  "AF carries I2Cn's signal (DS14258 tables 15 and 16, DS14540 tables 14 and 15), and no two may be one pin");
 
     using SclPin = Pin<pins.scl.port, pins.scl.pin>;
     using SdaPin = Pin<pins.sda.port, pins.sda.pin>;
@@ -1768,9 +1772,15 @@ public:
     /// about 360 Ohm at 3.3 V, the pull-ups a heavily loaded bus needs to
     /// meet Fm+'s 120 ns rise. A bus of lighter pull-ups runs Fm+ without
     /// it (docs/stm32h5/i2c.md, letter g). The program's to raise; not
-    /// gated by PE.
-    static void fast_plus_drive(bool on) { S::fast_plus(on); }
+    /// gated by PE. On a pad pair without the Fm+ structure (an STM32H523's
+    /// PB3, PB4, PB12, PD6 or PD7) the drive does not exist: the call
+    /// leaves FMP clear, and fast_plus_drive() reads false after it.
+    static void fast_plus_drive(bool on) { S::fast_plus(on && fast_plus_drive_offered); }
     static bool fast_plus_drive() { return S::fast_plus(); }
+    /// Whether both lines sit on pads with the 20 mA drive (DS14258 and
+    /// DS14540's table of pads, i2c_pad_fm_plus()).
+    static constexpr bool fast_plus_drive_offered =
+        i2c_pad_fm_plus(pins.scl.port, pins.scl.pin) && i2c_pad_fm_plus(pins.sda.port, pins.sda.pin);
 
     /// Between tenures. The arbiter serializes; this is for suites.
     static bool idle() { return st_.phase == Phase::idle; }
@@ -2537,7 +2547,7 @@ class I2cClient {
 
     static_assert(i2c_pins_valid(n, pins),
                   "brio I2cClient: these pads are not this I2C's - SCL, SDA and an SMBA when named must be bonded pads whose "
-                  "AF carries I2Cn's signal (DS14258 tables 15 and 16), and no two may be one pin");
+                  "AF carries I2Cn's signal (DS14258 tables 15 and 16, DS14540 tables 14 and 15), and no two may be one pin");
 
     using SclPin = Pin<pins.scl.port, pins.scl.pin>;
     using SdaPin = Pin<pins.sda.port, pins.sda.pin>;

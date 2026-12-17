@@ -33,7 +33,9 @@
 //
 // THE PADS, each on a header pin and each checked electrically free by
 // letter a before anything after it is believed:
-//   PA5   LD4      TIM2_CH1  AF2   the PWM under test (DS13560 table 13)
+//   PA5   LD4      TIM2_CH1  AF2   the PWM under test (DS13560 table 13;
+//                                  PC6 TIM2_CH3 AF2 on the boards whose
+//                                  LED is there, below)
 //   PA6            TIM3_CH1  AF1   the capture input, and TIM1_BKIN AF2
 //   PA7            TIM1_CH1N AF2   the complementary half of the pair
 //   PA8            TIM1_CH1  AF2   the pair's direct half
@@ -46,7 +48,9 @@
 // differences are the PACKAGE's and not the die's: PB10..PB15 are bonded
 // to no pin at all, so TIM15's three outputs have nowhere to go even
 // where there is a TIM15; and the board LED is LD3 on PC6, which takes
-// TIM2_CH3 at AF2 (DS12992 table 16) where the Nucleo-64s' LD4 on PA5
+// TIM2_CH3 at AF2 (DS12992 table 16) - as WeAct's G0B1CB's LED does on
+// its LQFP48 (DS13560 table 17), every other pad here bonded there too -
+// where the Nucleo-64s' LD4 on PA5
 // takes TIM2_CH1. Everything else this suite drives - PA6, PA7, PA8,
 // PB6..PB9 - is bonded on all three parts and carries the same functions.
 // AND PA8 IS UCPD1_CC1 (PB15 is UCPD1_CC2) ON A PART THAT HAS A UCPD,
@@ -99,11 +103,16 @@
 // with them, and letter l's port-B census stops at PB9 because the
 // package stops there.
 //
-// build: boards = g0b1re,g071rb,g031k8
+// ON THE STM32G0B1CB the letters that drive PA8, PB8 and PB9 drive the
+// wires of the board's pair (the MCO and the I2C link), as on the
+// Nucleos: they run with the far board dark (halted or held in reset, its pads analog).
+//
+// build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: monitor_speed = 115200
 
 #include <stdint.h>
 
+#include <type_traits>
 #include <variant>
 
 #include "kernel/event_queue.hpp"
@@ -143,25 +152,26 @@ constexpr Serial serial;
 
 TestBench<Serial, 16> bench;
 
-// ---- the package -----------------------------------------------------------
-// THE ONE QUESTION THE RESERVE DOES NOT ANSWER. device_tables.hpp speaks
-// about the DIE - which peripherals the header declares - and never about
-// the plastic around it or the board under it. Which device header is
-// being compiled is the only thing the preprocessor can ask, and what
-// package and board go with it is this suite's own knowledge: the
-// LQFP32 of DS12992 table 12 bonds PA0..PA15, PB0..PB9, PC6, PC14, PC15
-// and PF2(NRST) and nothing else, and the Nucleo-32 it sits on carries
-// LD3 on PC6 where the Nucleo-64s carry LD4 on PA5.
+// ---- the part, the package and the board ------------------------------------
+// device_tables.hpp speaks about the DIE - which peripherals the header
+// declares - and, from the package the build names, about which pads the
+// plastic brings out (pad_bonded()): the LQFP32 of DS12992 table 12 bonds
+// PA0..PA15, PB0..PB9, PC6, PC14, PC15 and PF2(NRST) and nothing else.
+// The board under it is this suite's own knowledge: the Nucleo-32 carries
+// LD3 on PC6 and WeAct's G0B1CB (the LQFP48) its LED on PC6 too, where
+// the Nucleo-64s carry LD4 on PA5. `package_lqfp32` names the G031 part
+// of this desk, the one whose class has no TIM6, TIM7 or TIM15.
 #if defined(STM32G031xx)
 constexpr bool package_lqfp32 = true;
 #else
 constexpr bool package_lqfp32 = false;
 #endif
+constexpr bool led_on_pc6 = package_lqfp32 || package == Package::lqfp48;
 
 /// PB10..PB15 reach a pin on the LQFP48/LQFP64 and on no pin of the
 /// LQFP32 - which is what decides whether letter l may walk PB13, PB14
 /// and PB15 at all, TIM15 or no TIM15.
-constexpr bool pb_high_bonded = !package_lqfp32;
+constexpr bool pb_high_bonded = pad_bonded('B', 13);
 
 // ---- the timers ------------------------------------------------------------
 using T1 = Tim<1>;     // advanced: the pair, the dead time, the break, RCR
@@ -202,12 +212,14 @@ using T17 = Tim<17>;   // one channel and its complement
 // channels on every G0 of this pack, so what the package moves is which
 // pad and therefore which CHANNEL: LD4 is PA5 = TIM2_CH1 at AF2 on the
 // Nucleo-64s (DS13560 table 13), LD3 is PC6 = TIM2_CH3 at AF2 on the
-// Nucleo-32 (DS12992 table 16). Its EXTI line is its own pin number
+// Nucleo-32 (DS12992 table 16), and the G0B1CB's LED is the same PC6 =
+// TIM2_CH3 at AF2 (DS13560 table 17). Its EXTI line is its own pin number
 // either way, and lines 5 and 6 are both EXTI4_15's.
-constexpr PinSel led_pad = package_lqfp32 ? PinSel{'C', 6, PinFunction::af2}
-                                          : PinSel{'A', 5, PinFunction::af2};
-constexpr uint8_t led_channel = package_lqfp32 ? uint8_t{2} : uint8_t{0};
+constexpr PinSel led_pad = led_on_pc6 ? PinSel{'C', 6, PinFunction::af2}
+                                      : PinSel{'A', 5, PinFunction::af2};
+constexpr uint8_t led_channel = led_on_pc6 ? uint8_t{2} : uint8_t{0};
 constexpr const char* led_name = package_lqfp32 ? "PC6 (LD3) on TIM2_CH3"
+                                 : led_on_pc6   ? "PC6 (the LED) on TIM2_CH3"
                                                 : "PA5 (LD4) on TIM2_CH1";
 constexpr PinSel cap_pad{'A', 6, PinFunction::af1};    // TIM3_CH1
 constexpr PinSel brk_pad{'A', 6, PinFunction::af2};    // TIM1_BKIN (same pad)
@@ -250,9 +262,11 @@ using PadB6 = Pin<'B', 6>;
 using PadB7 = Pin<'B', 7>;
 using PadB8 = Pin<'B', 8>;
 using PadB9 = Pin<'B', 9>;
-using PadB13 = Pin<'B', 13>;
-using PadB14 = Pin<'B', 14>;
-using PadB15 = Pin<'B', 15>;
+// Where PB13..PB15 are no pins (the LQFP32), PB6 stands in for the
+// three types, which only legs compiled out there would reach.
+using PadB13 = std::conditional_t<pb_high_bonded, Pin<'B', 13>, PadB6>;
+using PadB14 = std::conditional_t<pb_high_bonded, Pin<'B', 14>, PadB6>;
+using PadB15 = std::conditional_t<pb_high_bonded, Pin<'B', 15>, PadB6>;
 
 // ---- the tasks -------------------------------------------------------------
 // A PWM period of 1000 counts: with PSC = 0 that is 64 kHz (fast enough
@@ -935,9 +949,10 @@ void tb_time_base() {
 // and the second is an EXTI line pointed at that port, which sees a pad
 // its own port drives; letter c is what extends
 // that to a pad a PERIPHERAL drives. Which pad, which channel and which
-// line are the package's choice and nothing else: LD4 = PA5 = TIM2_CH1 =
+// line are the board's choice and nothing else: LD4 = PA5 = TIM2_CH1 =
 // line 5 on the Nucleo-64s, LD3 = PC6 = TIM2_CH3 = line 6 on the
-// Nucleo-32, and both lines report on EXTI4_15.
+// Nucleo-32 and the same PC6 on the G0B1CB, and both lines report on
+// EXTI4_15.
 void tc_pwm_pad() {
     T2::init();
     LedOut::claim();

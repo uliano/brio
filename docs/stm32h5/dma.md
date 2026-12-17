@@ -77,6 +77,7 @@ with a transfer error, which `busy()` counts in `faults()`.
 | Document | Revision | Sections used |
 |----------|----------|---------------|
 | RM0481, STM32H52x/53x/56x/57x reference manual | Rev 6 | ch. 16 GPDMA: 16.3.2 (table 140, the channel classes), 16.3.4 (table 142, the requests), 16.3.5 (table 143), 16.3.6 (table 144), 16.3.7 (table 146, the triggers), 16.4.2 to 16.4.4 (direct programming, suspend, abort), 16.4.5 to 16.4.9 (linked lists), 16.4.10 (the FIFO, bursts, data handling), 16.4.11 (requests and arbitration, figure 93), 16.4.13 (circular buffering), 16.4.14 (peripheral flow control), 16.4.17 (errors), 16.6, 16.7 (interrupts), 16.8 (registers: 16.8.12 and 16.8.13 CxBR1, 16.8.14 CxSAR, 16.8.15 CxDAR); 2.1.5 and 2.1.7 (the masters' buses, the bus matrix); 9.3 (what the data cache caches); 11.8.19 and 11.8.26 (the gate and reset); 56.5.20 (the USART under DMA) |
+| ES0621, STM32H523/533 errata | Rev 3, revision A | 2.2.2, 2.15.2 and 2.16.1, ES0565's 2.2.2, 2.16.2 and 2.17.1 word for word |
 | ES0565, STM32H562/563/573 errata | Rev 9, revision X | 2.2.2 (a trigger wired to the RTC's wake-up interrupt: triggers are not used here); 2.16.2 and 2.17.1 (DMAT cleared and set again: st_usart sets it once) |
 | The vendor's library, stm32h5xx_hal_dma.c and stm32h5xx_hal_dma.h | STM32CubeH5 HAL V1.5.0 (V1.2.0 and V1.3.0 the same in what is used) | read as the oracle of a block start's shape and cost (DMA_SetConfig, HAL_DMA_Start_IT, HAL_DMA_Abort) and of the request numbers, which match table 142 |
 

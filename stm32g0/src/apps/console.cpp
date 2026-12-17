@@ -24,14 +24,15 @@
 // free when LineReader runs - see the scheduling contract in line_reader.hpp.
 //
 // Wiring: none - the console is the Nucleo's own ST-LINK virtual COM
-// port on PA2 (TX) / PA3 (RX) = USART2 AF1 (DS13560 table 13). Connect
-// at 115200 8N1 and type:
+// port on PA2 (TX) / PA3 (RX) = USART2 AF1 (DS13560 table 13); on WeAct's
+// G0B1CB, which has no ST-LINK, the same two pads reach a USB-serial
+// adapter (docs/boards/weact-g0b1cb.md). Connect at 115200 8N1 and type:
 //   HELP | LED ON|OFF|TOG | UPTIME | ERR
 //
 // Between keystrokes the CPU sleeps in WFI, woken by the SysTick tick or
 // the USART interrupt. No polling anywhere.
 //
-// build: boards = g0b1re,g071rb,g031k8
+// build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -60,7 +61,13 @@ constexpr SysClock clock;
 
 namespace {
 
+// The LED is the board's: LD4 on PA5 on the Nucleo-64s, PC6 on WeAct's
+// G0B1CB, the one board here with 48 pins.
+#if BRIO_STM32G0_PACKAGE_PINS == 48
+using Led = brio::Pin<'C', 6>;  // PC6 = the G0B1CB's LED
+#else
 using Led = brio::Pin<'A', 5>;  // PA5 = LD4
+#endif
 
 // The console pads: USART2_TX on PA2 and USART2_RX on PA3, both at AF1
 // (DS13560 table 13 - the datasheet is the authority; the device header
@@ -75,14 +82,17 @@ constexpr Serial serial;                     // tag for print(serial, ...)
 
 constexpr uint32_t console_baud = 115200;
 
-// One Nucleo carries one part (stm32g0/CMakeLists.txt's own rule: the
+// One board carries one part (stm32g0/CMakeLists.txt's own rule: the
 // board type an app's "// build: boards =" line names is the part
 // number's last six characters), so the banner reads the part off the
-// DEVICE-SELECT define rather than stating one board's name on three.
-// The whole head is one literal per part, so the print takes one
+// DEVICE-SELECT define and, between the two G0B1 parts, the package's
+// pin count the build defines, rather than stating one board's name on
+// four. The whole head is one literal per part, so the print takes one
 // argument. Which device header is compiled is the one question only
 // the preprocessor can ask.
-#if defined(STM32G0B1xx)
+#if defined(STM32G0B1xx) && BRIO_STM32G0_PACKAGE_PINS == 48
+constexpr const char* banner_head = "STM32G0B1CB brio console (clk=";
+#elif defined(STM32G0B1xx)
 constexpr const char* banner_head = "STM32G0B1RE brio console (clk=";
 #elif defined(STM32G071xx)
 constexpr const char* banner_head = "STM32G071RB brio console (clk=";

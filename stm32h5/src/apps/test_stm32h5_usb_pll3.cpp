@@ -4,7 +4,7 @@
 // end, built over the other kernel clock. The suite's header comment is the
 // reference; this file only names the kernel.
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #define USB_SUITE_KERNEL brio::UsbKernel::pll3_q

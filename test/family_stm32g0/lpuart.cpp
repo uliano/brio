@@ -99,8 +99,20 @@ static_assert(Lpuart<1>::dma_rx_request() == 14 && Lpuart<1>::dma_tx_request() =
 static_assert(Lpuart<2>::dma_rx_request() == 64 && Lpuart<2>::dma_tx_request() == 65);
 #endif
 
-constexpr UartPins lp1{.tx = {'C', 1, PinFunction::af1},
-                       .rx = {'C', 0, PinFunction::af1}};
+// THE PACKAGED VARIANTS: the family sweep builds this TU for the packages
+// the bench carries too, and a `Pin` on a pad the build's package does
+// not bond is refused (stm32g0/device_tables.hpp, pad_bonded()). A pad
+// below that a package does not bond is replaced there by another of
+// LPUART1's pads it does bond: PB11/PB10 at AF1 on the LQFP48 (DS13560
+// table 15), the console's PA2/PA3 at AF6 on the LQFP32, whose port B
+// stops at PB9 (DS12992 table 13).
+constexpr PinSel bonded_or(PinSel s, PinSel other, PinSel last) {
+    return pad_bonded(s.port, s.pin) ? s : pad_bonded(other.port, other.pin) ? other : last;
+}
+constexpr UartPins lp1{.tx = bonded_or({'C', 1, PinFunction::af1}, {'B', 11, PinFunction::af1},
+                                       {'A', 2, PinFunction::af6}),
+                       .rx = bonded_or({'C', 0, PinFunction::af1}, {'B', 10, PinFunction::af1},
+                                       {'A', 3, PinFunction::af6})};
 constexpr UartOptions lse_opts{.kernel_clock = UsartClock::lse};
 constexpr UartOptions hsi_fifo{.kernel_clock = UsartClock::hsi16, .fifo = true,
                                .rx_threshold = UartFifoThreshold::half};

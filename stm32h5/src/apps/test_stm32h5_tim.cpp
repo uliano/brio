@@ -53,7 +53,13 @@
 //      cost of its handler; then the same on TIM4, TIM7, TIM8, TIM12,
 //      TIM13, TIM14 and TIM17, the timers no other letter drives
 //
-// build: boards = h562rg,h562vg
+// THE STM32H523 has no TIM13, TIM14, TIM16 or TIM17 (DS14540): letter b
+// reads the LSE through TIM15 alone and not the LSI, letter p's three
+// timers are compiled out, each with a printed line. Its PA0 is the board's
+// key, to ground through 330 Ohm: letters c and o drive PA0 with the key
+// untouched.
+//
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -107,7 +113,9 @@ using T3 = Tim<3>;
 using T5 = Tim<5>;
 using T6 = Tim<6>;
 using T15 = Tim<15>;
+#if defined(TIM16_BASE)
 using T16 = Tim<16>;
+#endif
 
 static_assert(tim_trigger_index_for(3, 2) == static_cast<uint8_t>(TimTrigger::itr1));
 static_assert(tim_trigger_index_for(5, 2) == static_cast<uint8_t>(TimTrigger::itr1));
@@ -210,6 +218,28 @@ void ta_reserve() {
                   !T3::slave({.mode = TimSlaveMode::external_clock1, .trigger = TimTrigger::itr2}));
     bench.verdict("TIM3 refuses the pulse generator's mode on channel 1 (channels 3, 4 only)",
                   !T3::output_channel(0, {.mode = TimOutputMode::pulse_on_compare}));
+    if constexpr (!tim_ocref_clr_in_combined_modes) {
+        // ES0621 2.9.2: ocref_clr in the combined and asymmetric PWM modes
+        // may toggle the output unexpectedly, no workaround. A channel with
+        // OCyCE in PWM mode 1 is taken; the three modes are refused, both
+        // configured whole and switched to under the set OCyCE, the mode
+        // left as it was.
+        const bool plain = T3::output_channel(0, {.mode = TimOutputMode::pwm1, .clear_on_ocref_clr = true,
+                                                  .enable = false});
+        bool whole_refused = true;
+        bool switch_refused = true;
+        for (const TimOutputMode m :
+             {TimOutputMode::combined_pwm1, TimOutputMode::asymmetric_pwm1, TimOutputMode::asymmetric_pwm2}) {
+            whole_refused = whole_refused &&
+                            !T3::output_channel(1, {.mode = m, .clear_on_ocref_clr = true, .enable = false});
+            switch_refused = switch_refused && !T3::output_mode(0, m);
+        }
+        const bool kept = T3::output_mode(0) == TimOutputMode::pwm1;
+        const bool without = T3::output_channel(1, {.mode = TimOutputMode::combined_pwm1, .enable = false});
+        bench.verdict("ES0621 2.9.2: OCyCE refused with the combined and asymmetric PWM modes, configured or "
+                      "switched to; taken with PWM mode 1, and the combined mode without OCyCE",
+                      plain && whole_refused && switch_refused && kept && without);
+    }
     bench.verdict("a period of zero is refused", !T3::configure({.period = 0}));
     bench.verdict("a dithered period past 0xFFFEF is refused on TIM3",
                   !T3::configure({.period = 0xFFFF0u, .dithering = true}));
@@ -265,6 +295,7 @@ void tb_lse() {
         return;
     }
     console_drain();
+#if defined(TIM16_BASE)
     // TIM16's TI1 = the LSE (table 512, code 2) and TIM15's TI1 = the LSE
     // (code 4), both capturing every eighth rising edge AT THE SAME TIME:
     // 64 intervals each, 512 LSE periods, 15.6 ms.
@@ -356,6 +387,27 @@ void tb_lse() {
     } else {
         bench.skip("the LSI did not start");
     }
+#else
+    // No TIM16 on this part (DS14540): TIM15's TI1 = the LSE (code 4) is the
+    // one witness, every eighth rising edge, 64 intervals, 512 LSE periods;
+    // the bound is the two-witness run's (below, there).
+    T15::init();
+    (void)T15::input_select(0, TimInput::tim15_lse);
+    const bool s15 = Meter<T15>::setup(0, 0, TimCapturePolarity::rising, TimCapturePrescaler::every8);
+    bool ok15 = false;
+    const uint64_t c15 = sum_intervals<Meter<T15>>(64, ok15);
+    const bool over = T15::flag(T15::overcapture_flag(0));
+    T15::release();
+    const int32_t p15 = ppm_of(c15, 512);
+    print(serial, "  512 LSE periods: TIM15 ", static_cast<uint32_t>(c15), " counts (", p15,
+          " ppm) against 3906250; TIM16 and the LSI's reading: compiled out, no TIM16 on this part", crlf);
+    bench.verdict("the capture ran to 64 intervals", s15 && ok15);
+    bench.verdict("no capture overran (CC1OF clear)", !over);
+    // The two-witness run's bound: the two crystals at 50 ppm each,
+    // 2 x 50 = 100 ppm, plus the count's two ends, 2 / 3906250 = 0.5 ppm;
+    // 110 ppm, as there.
+    bench.verdict("HCLK against the LSE through TIM15 within 110 ppm", p15 >= -110 && p15 <= 110);
+#endif
 }
 
 // =============================================================================
@@ -813,9 +865,13 @@ void tp_periodic() {
     periodic_on<Tim<7>>("TIM7", " (TIM7)");
     periodic_on<Tim<8>>("TIM8", " (TIM8)");
     periodic_on<Tim<12>>("TIM12", " (TIM12)");
+#if defined(TIM13_BASE)
     periodic_on<Tim<13>>("TIM13", " (TIM13)");
     periodic_on<Tim<14>>("TIM14", " (TIM14)");
     periodic_on<Tim<17>>("TIM17", " (TIM17)");
+#else
+    print(serial, "  TIM13, TIM14 and TIM17: compiled out, not on this part", crlf);
+#endif
 }
 
 void banner() {
@@ -852,9 +908,11 @@ extern "C" void TIM4_IRQHandler() { periodic_glue<brio::Tim<4>>(); }
 extern "C" void TIM7_IRQHandler() { periodic_glue<brio::Tim<7>>(); }
 extern "C" void TIM8_UP_IRQHandler() { periodic_glue<brio::Tim<8>>(); }
 extern "C" void TIM12_IRQHandler() { periodic_glue<brio::Tim<12>>(); }
+#if defined(TIM13_BASE)
 extern "C" void TIM13_IRQHandler() { periodic_glue<brio::Tim<13>>(); }
 extern "C" void TIM14_IRQHandler() { periodic_glue<brio::Tim<14>>(); }
 extern "C" void TIM17_IRQHandler() { periodic_glue<brio::Tim<17>>(); }
+#endif
 extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 

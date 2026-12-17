@@ -53,11 +53,12 @@ endforeach()
 
 # --- Which part this configure targets: the full part number in lower
 #     case (stm32h562rg). The table derives the device-select define, the
-#     crt, the board type and the package; the linker script is
-#     ld/<part>.ld.
+#     crt, the board type, the package and the flash size; the linker
+#     script is ld/<part>.ld.
 include(${CMAKE_CURRENT_LIST_DIR}/stm32h5-parts.cmake)
 set(STM32H5_MCU "stm32h562rg" CACHE STRING "target STM32H5 part, e.g. stm32h562rg")
-stm32h5_part_facts("${STM32H5_MCU}" STM32H5_DEFINE STM32H5_STARTUP STM32H5_BOARD STM32H5_PACKAGE_PINS)
+stm32h5_part_facts("${STM32H5_MCU}" STM32H5_DEFINE STM32H5_STARTUP STM32H5_BOARD STM32H5_PACKAGE_PINS
+                   STM32H5_FLASH_KB)
 set(STM32H5_STARTUP "${BRIO_FAMILY_DIR}/${STM32H5_STARTUP}")   # the table names it from the family's directory
 
 set(BRIO_COMMON_FLAGS
@@ -67,6 +68,7 @@ set(BRIO_COMMON_FLAGS
     -mfloat-abi=hard
     -D${STM32H5_DEFINE}
     -DBRIO_STM32H5_PACKAGE_PINS=${STM32H5_PACKAGE_PINS}
+    -DBRIO_STM32H5_FLASH_KB=${STM32H5_FLASH_KB}
     -Wall -Wextra -Werror
     -ffunction-sections -fdata-sections
 )

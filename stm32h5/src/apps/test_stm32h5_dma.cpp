@@ -80,7 +80,7 @@
 //      (table 142), raised by the instance on TXE alone with no pad and
 //      served by a raw channel, a channel on another request quiet
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -543,15 +543,26 @@ void print_rate(uint32_t bytes, uint32_t cycles) {
     print(serial, " ", c100 / 100u, ".", (c100 % 100u) / 10u, c100 % 10u);
 }
 
+/// The far buffers, 8192 bytes each, placed from the device header's SRAM
+/// map (stm32h5/device_tables.hpp): one at SRAM2's base, one in SRAM3. The
+/// stack sits at SRAM3's top, so the SRAM3 buffer goes 64 Kbytes in where
+/// SRAM3 is larger than that (the H562/H563's 320 Kbytes) and at its base
+/// where it is not (the H523's 64 Kbytes); far3_clear is how far above it
+/// the stack pointer must be found: the buffer's 8 Kbytes and more than
+/// any letter's stack below the top.
+constexpr uint32_t far2_at = sram2_base;
+constexpr uint32_t far3_at = sram3_bytes > 0x10000u ? sram3_base + 0x10000u : sram3_base;
+constexpr uint32_t far3_clear = sram3_bytes > 0x10000u ? 0x10000u : 0x8000u;
+static_assert(far3_at + far3_clear <= sram3_base + sram3_bytes, "brio test: the SRAM3 far buffer fits below the top");
+
 void te_ladder() {
     Dma<1>::init();
     const uint32_t bss_end = addr(&__bss_end);
     uint32_t sp = 0;
     asm volatile("mov %0, sp" : "=r"(sp));
-    // SRAM1 0x20000000.. (256 K), SRAM2 0x20040000 (64 K), SRAM3 0x20050000 (320 K).
-    constexpr uint32_t sram2 = 0x2004'0000u;
-    constexpr uint32_t sram3 = 0x2006'0000u;
-    const bool far_ok = bss_end <= sram2 && sp > sram3 + 0x10000u;
+    constexpr uint32_t sram2 = far2_at;
+    constexpr uint32_t sram3 = far3_at;
+    const bool far_ok = bss_end <= sram2 && sp > sram3 + far3_clear;
     print(serial, "  .bss ends at ", hex(bss_end), ", sp ", hex(sp), crlf);
     if (!far_ok) {
         bench.skip("the image's RAM reaches SRAM2: the far buffers are not free");
@@ -1327,10 +1338,10 @@ void print_span(const Span& s) {
 void tl_cost() {
     using Copier = DmaCopyEngine<1, 4>;
     constexpr uint32_t runs = 32;
-    constexpr uint32_t far_at = 0x2006'0000u;   // in SRAM3, clear of the stack (letter e's check)
+    constexpr uint32_t far_at = far3_at;   // in SRAM3, clear of the stack (letter e's check)
     uint32_t sp = 0;
     asm volatile("mov %0, sp" : "=r"(sp));
-    if (addr(&__bss_end) > far_at || sp <= far_at + 0x10000u) {
+    if (addr(&__bss_end) > far_at || sp <= far_at + far3_clear) {
         bench.skip("the image's RAM reaches the far buffer");
         return;
     }
@@ -1645,10 +1656,10 @@ void short_blocks(EndCounts& c, uint32_t n, uint32_t to, bool load) {
 void tn_ending() {
     using Copier = DmaCopyEngine<1, 4>;
     DMA_Channel_TypeDef& r = DmaChannel<1, 4>::regs();
-    constexpr uint32_t far_at = 0x2006'0000u;   // in SRAM3, clear of the stack (letter e's check)
+    constexpr uint32_t far_at = far3_at;   // in SRAM3, clear of the stack (letter e's check)
     uint32_t sp = 0;
     asm volatile("mov %0, sp" : "=r"(sp));
-    if (addr(&__bss_end) > far_at || sp <= far_at + 0x10000u) {
+    if (addr(&__bss_end) > far_at || sp <= far_at + far3_clear) {
         bench.skip("the image's RAM reaches the far buffer");
         return;
     }
@@ -2096,9 +2107,24 @@ void tr_requests() {
         quiet += control == 0u ? 1u : 0u;
         print(serial, "  ", u.name, " request ", u.request, ": ", moved, " of 4 moved; the control ", control, crlf);
     }
-    bench.verdict("every serial instance but the console's and the loop's raises its transmit request on table 142's "
-                  "number: a raw channel on it moves its four bytes (eleven instances on the STM32H562)",
-                  present == 11u && right == present);
+    constexpr uint32_t expected = [&] {
+        uint32_t n = 0;
+        for (const Unit& u : units) {
+            n += u.base != 0u && u.gate.bus != UsartBus::none && u.request != 0xFFu ? 1u : 0u;
+        }
+        return n;
+    }();
+    static_assert(expected == (expected_dev_id == 0x484u ? 11u : 5u),
+                  "USART2, 4 to 12 and LPUART1 on the STM32H562, USART2, 4, 5, 6 and LPUART1 on the STM32H523");
+    if constexpr (expected == 11u) {
+        bench.verdict("every serial instance but the console's and the loop's raises its transmit request on table 142's "
+                      "number: a raw channel on it moves its four bytes (eleven instances on the STM32H562)",
+                      present == expected && right == present);
+    } else {
+        bench.verdict("every serial instance but the console's and the loop's raises its transmit request on table 142's "
+                      "number: a raw channel on it moves its four bytes (five instances on the STM32H523)",
+                      present == expected && right == present);
+    }
     bench.verdict("the control: a channel on USART3's transmit request, its gate closed, moves nothing meanwhile",
                   quiet == present);
     Dma<1>::reset();

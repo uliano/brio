@@ -78,7 +78,10 @@ gates), 11.8.40 to 11.8.42 (the kernel-clock selectors), 11.8.1 (HSIDIV,
 which divides the HSI's kernel clock too), 11.4.3 and 11.4.9 (the CSI,
 and which oscillators run in Stop); DS14258 Rev 6
 tables 15 and 16 (the alternate functions); ES0565 Rev 9 2.16.1 to
-2.16.5 and 2.17.1 to 2.17.2 (below). The section-by-section comparison
+2.16.5 and 2.17.1 to 2.17.2 (below); for the STM32H523, DS14540 Rev 3
+tables 14 and 15 and ES0621 Rev 3, whose 2.15.1 to 2.15.4 and 2.16.1 to
+2.16.2 are ES0565's 2.16.1, 2.16.2, 2.16.4, 2.16.5, 2.17.1 and 2.17.2
+(no smartcard item, 2.16.3). The section-by-section comparison
 with the STM32G0's chapters that the factoring rests on is
 [../st_usart/README.md](../st_usart/README.md)'s. Driver:
 `stm32h5/usart.hpp` (`UartPins`, `UsartClock`, `Stm32h5Usart`,

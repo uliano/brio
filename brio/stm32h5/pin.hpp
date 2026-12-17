@@ -41,7 +41,8 @@
  * interrupts.
  *
  * The facts of this silicon that shape everything below (RM0481 13.3,
- * 13.4; DS14258 4.1):
+ * 13.4; DS14258 4.1 for the STM32H562 and H563, DS14540 4.1 for the
+ * STM32H523):
  *
  * 1. The port has a clock, and it is off at reset. RCC_AHB2ENR's GPIOxEN
  *    gates the whole block (11.8.27), and "when the peripheral clock is
@@ -64,24 +65,28 @@
  * 3. There is no pin interrupt in GPIO: edges are the EXTI's, a chapter
  *    of its own (RM0481 ch. 18). Alternate functions are a per-pin 4-bit
  *    number (AFRL/AFRH), and which peripheral signal AFn means on a given
- *    pad is a table of the data sheet (DS14258 tables 15 and 16), not of
+ *    pad is a table of the data sheet (DS14258 tables 15 and 16, DS14540
+ *    tables 14 and 15), not of
  *    the reference manual and not of the device header: a peripheral
  *    driver's pin claim names the AF, and nothing at compile time can
  *    check it. The bench is the check.
  * 4. THE PACKAGE decides which pads exist, finer than the port: the
  *    STM32H562's header declares ports A to I for every package, and the
  *    LQFP64 bonds 49 pads of them, the LQFP100 80 (DS14258 figures 5 and
- *    8). The build names its package (stm32h5/device_tables.hpp), and a
+ *    8); the STM32H523's declares ports A to H, and its LQFP48 bonds 35
+ *    (DS14540 figure 5). The build names its package (stm32h5/device_tables.hpp), and a
  *    Pin on a pad the package has not got is refused at compile time, a
  *    PinSel answers valid() false: a register write to an unbonded pad
  *    would succeed and drive nothing.
  * 5. PC13, PC14 and PC15 are supplied through the backup domain's power
  *    switch, which sinks little: as outputs they run at 2 MHz at most into
  *    30 pF and must never source current, an LED's for one (DS14258 table
- *    14, note 3); PC14/PC15 carry the LSE crystal on boards that fit one.
- *    Nothing here refuses them: a key on PC13 is the WeAct boards' own
- *    use. And a pad a package does not bond is "configured as an output
- *    tied to VSS" (table 14, note 2) - the reason fact 4 refuses it.
+ *    14, note 3; DS14540 table 13, note 2); PC14/PC15 carry the LSE
+ *    crystal on boards that fit one. Nothing here refuses them: a key on
+ *    PC13, or an LED it sinks, is the WeAct boards' own use. And a pad a
+ *    package does not bond is "configured as an output tied to VSS"
+ *    (DS14258 table 14, note 2; DS14540 table 13, note 1) - the reason
+ *    fact 4 refuses it.
  *
  * What this header declines, with the reason (docs/stm32h5/port.md has
  * the whole inventory): the I/O compensation cell (SBS, RM0481 14.3.4) - it
@@ -275,7 +280,8 @@ struct Pin {
     static_assert(!port_exists(PortLetter) || pad_bonded(PortLetter, PinNum),
                   "brio Pin: the build's package does not bond this pad (DS14258 4.1: the LQFP64 "
                   "has no PB9, PB11, PD0..PD1, PD3..PD15 and no port E; the LQFP100 has no PB11 "
-                  "and no PE1)");
+                  "and no PE1; DS14540 4.1: the STM32H523's LQFP48 has no PB9, PB11, PC0..PC12 "
+                  "and no port D or E)");
     using P = Port<PortLetter>;
 
     Pin() = delete;
@@ -358,8 +364,9 @@ struct PinSet {
  * RM0481 10.11.10: "After exiting reset, the USB Type-C dead battery
  * behavior is enabled, which may have a pull-down effect on CC1 and CC2
  * pins. It is recommended to disable it in all case" - by setting
- * PWR_UCPDR.UCPD_DBDIS. On the STM32H562 those pads are PB13 (UCPD1_CC1)
- * and PB14 (UCPD1_CC2) (DS14258 table 14), two ordinary-looking GPIOs
+ * PWR_UCPDR.UCPD_DBDIS. On the STM32H562 and the STM32H523 those pads are
+ * PB13 (UCPD1_CC1) and PB14 (UCPD1_CC2) (DS14258 table 14, DS14540 table
+ * 13), two ordinary-looking GPIOs
  * that can come out of a reset with a Type-C sink's pull-down on them,
  * stronger than the port's own pull of 30..50 kOhm (DS14258 table 58's
  * RPU and RPD) - its value is the UCPD chapter's. The option bit USBPD_DIS

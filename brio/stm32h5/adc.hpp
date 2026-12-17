@@ -19,9 +19,10 @@
  *                     and its data register. ADC1 and ADC2 share one,
  *                     ADC3 has its own.
  *   AnalogIn<P, ch>   a pad handed to a channel; the channel defaults to
- *                     DS14258's map on the STM32H562 and H563
- *                     (stm32h5/device_tables.hpp's adc_pads) and is the
- *                     caller's to state elsewhere.
+ *                     the data sheet's map on the STM32H562 and H563
+ *                     (DS14258) and the STM32H523 (DS14540, the same
+ *                     map; stm32h5/device_tables.hpp's adc_pads) and is
+ *                     the caller's to state elsewhere.
  *   AnalogDiff<P,N,ch> two pads as one differential channel: P its
  *                     positive input (INPx), N its negative (INNx).
  *
@@ -565,7 +566,7 @@ struct AnalogIn {
                   "brio AnalogIn: no pad on this channel (0..15, 18, 19 are the external ones, table 282 "
                   "and figures 239..241) - on a part whose map was not read, state the channel");
     static_assert(!adc_pad_map_read || adc_default_channel<P>() == ch,
-                  "brio AnalogIn: DS14258's map gives this pad another channel (stm32h5/device_tables.hpp's "
+                  "brio AnalogIn: the data sheet's map (DS14258, DS14540) gives this pad another channel (stm32h5/device_tables.hpp's "
                   "adc_pads), or none");
     using pin = P;
     static constexpr uint8_t channel = ch;
@@ -591,7 +592,7 @@ struct AnalogDiff {
     static_assert(!adc_pad_map_read || (adc_default_channel<Pos>() == ch &&
                                         (adc_pad_negative_of(1, Neg::port_letter, Neg::pin_number) == ch ||
                                          adc_pad_negative_of(2, Neg::port_letter, Neg::pin_number) == ch)),
-                  "brio AnalogDiff: DS14258's map does not pair these pads (Pos must be INPx and Neg INNx of "
+                  "brio AnalogDiff: the data sheet's map (DS14258, DS14540) does not pair these pads (Pos must be INPx and Neg INNx of "
                   "one channel: PA4/PA5 on 18, PC1/PC2 on 11, PA1/PA0 on 1, ...)");
     using positive = Pos;
     using negative = Neg;
@@ -1192,7 +1193,7 @@ public:
     template <class P, uint8_t ch>
     static constexpr uint8_t input_code(AnalogIn<P, ch>) {
         static_assert(!adc_pad_map_read || adc_pad(n, P::port_letter, P::pin_number) != nullptr,
-                      "brio Adc: this converter does not reach that pad (DS14258: PF11/PF12 are ADC1's alone, "
+                      "brio Adc: this converter does not reach that pad (DS14258, DS14540: PF11/PF12 are ADC1's alone, "
                       "PF13/PF14 ADC2's)");
         return ch;
     }

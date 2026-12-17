@@ -38,7 +38,8 @@ clock first; `pull()` rewrites one field and opens nothing, and the
 value functions (`set`, `clear`, `toggle`, `read`) rely on a configured
 port. **The package decides which pads exist**: the STM32H562's header
 declares ports A to I for every package, the LQFP64 bonds 49 pads of
-them and the LQFP100 80, and a `Pin` on a pad the build's package has
+them and the LQFP100 80 (the STM32H523's LQFP48 35 of its header's A to
+H), and a `Pin` on a pad the build's package has
 not got is a compile error - a write to an unbonded pad succeeds and
 drives nothing (DS14258 table 14, note 2: such a pad is an output tied
 to ground). The configuring functions are read-modify-write sequences on
@@ -61,9 +62,12 @@ cell's control), 11.8.27 (RCC_AHB2ENR, the port clocks), 10.11.10
 (PWR_UCPDR, the dead-battery pull-downs), 67.3 (the package register);
 DS14258 Rev 6 4.1 (the pinouts, figures 5 and 8), table 14 (the pin
 definitions and their notes), tables 15 and 16 (the alternate
-functions), table 63 (the output timing per speed). ES0565 Rev 9 2.2.1
+functions), table 63 (the output timing per speed); for the STM32H523, DS14540 Rev 3
+4.1 and table 13 (the LQFP48's pinout and pin definitions), tables 14
+and 15. ES0565 Rev 9 2.2.1
 (the LSE disturbed by a toggling PC13 on the LQFP packages) and 2.3.1
-(PA1's input hysteresis, revision A only). Driver: `stm32h5/pin.hpp`
+(PA1's input hysteresis, revision A only); ES0621 Rev 3 2.2.1, the same
+PC13 item, and no hysteresis item. Driver: `stm32h5/pin.hpp`
 (`Port<L>`, `Pin<L, n>`, `PinRef`, `PinSet`, `PinMode`, `PinPull`,
 `PinSpeed`, `PinFunction`, `PinConfig`, `PinSel`,
 `ucpd_dead_battery_release`), over the reserve's `gpio_port_present`,
@@ -73,7 +77,8 @@ family fixture, a file compiled for every H5 device header with no
 hardware, is `test/family_stm32h5/pin.cpp`, with the negatives - files
 that must fail to compile, run by the same check - that refuse PB11 on
 both packages read, port E on the LQFP64 and port E on the H503, whose
-header has none.
+header has none, PB11 and PC0 on the LQFP48, and a 48-pin package named
+for an STM32H562 or H563, which come in none.
 
 ## What the silicon does
 
@@ -97,23 +102,28 @@ package bonds** are the data sheet's, stated in the reserve for the two
 packages read: the LQFP64 has ports A and C whole, port B without PB9
 and PB11, PD2 alone, PH0 and PH1 (49 pads, the data sheet's own count);
 the LQFP100 has ports A, C, D and E whole but PE1, port B without PB11,
-PH0 and PH1 (80 pads). The build names its package
+PH0 and PH1 (80 pads); the STM32H523's LQFP48 has port A whole, port B
+without PB9 and PB11, PC13 to PC15, PH0 and PH1 (35 pads, DS14540 4.1). The build names its package
 (`BRIO_STM32H5_PACKAGE_PINS`, from the part number); a build that names
 none (the compile fixtures over every header) is checked at the port
 level only.
 
 **PC13, PC14 and PC15** are supplied through the backup domain's power
 switch and sink little: as outputs they run at 2 MHz at most into 30 pF
-and must never source current (DS14258 table 14, note 3). PC14 and PC15
-carry the LSE crystal on the WeAct boards, and on these packages a
-toggling PC13 may disturb the LSE (ES0565 2.2.1).
+and must never source current (DS14258 table 14, note 3; DS14540 table
+13, note 2). PC14 and PC15 carry the LSE crystal on the WeAct boards, and
+on these packages a toggling PC13 may disturb the LSE (ES0565 2.2.1,
+ES0621 2.2.1). The 48-pin board's LED is on PC13, lit by a low pad, so
+the pad sinks its current.
 
 **The dead-battery pull-downs.** After a reset the USB Type-C
 "dead battery" behaviour is enabled and may pull PB13 (UCPD1_CC1) and
 PB14 (UCPD1_CC2) down (RM0481 10.11.10, DS14258 table 14), harder than
 the pads' own 30..50 kOhm pulls (DS14258 table 58). The option bit
-USBPD_DIS, set to 1, removes it from CC1 alone (RM0481 7.11.23); both
-bench chips read it 1, so on them only PB14 still carries it.
+USBPD_DIS, set to 1, removes it from CC1 alone (RM0481 7.11.23); every
+bench chip reads it 1, so on them only PB14 still carries it. The
+STM32H523's LQFP48 bonds PB13 and PB14 as UCPD1's CC1 and CC2 too
+(DS14540 table 13).
 `ucpd_dead_battery_release()` sets PWR_UCPDR.UCPD_DBDIS, which releases
 both. A program that uses PB13 or
 PB14 as plain GPIOs calls it at boot.
@@ -209,7 +219,8 @@ On the two boards (the STM32H562RGT6 and the STM32H562VGT6), PLL1 at
 Driver gaps:
 
 - **The pads of the packages not read** (the LQFP144, the UFBGA169, the
-  LQFP176 and the other classes' packages): a build for one of them is
+  LQFP176 and the other classes' packages; the STM32H523's UFQFPN48
+  bonds the LQFP48's pads, DS14540 figures 5 and 6, and is built as it): a build for one of them is
   checked at the port level only; their pinouts are read when a board
   carries one.
 - **The I/O compensation cell, HSLVR and LCKR**: declined above, each
@@ -217,6 +228,9 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
+- **Everything on the STM32H523CET6**: the LQFP48's pads and its package
+  code (5, RM0481 67.3) are compiled and asserted, not read on the
+  board; the pin suites build for it, none has run there.
 - **The key's input with its pull-down**: the bench has no hand to press
   it; a suite with a wire from another pad to PC13 would measure it.
 - **The four speeds, and the pads with a job on the board or a wire of

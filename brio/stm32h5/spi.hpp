@@ -295,9 +295,10 @@ struct SpiInterrupt {
 // The pads
 // =============================================================================
 
-/// The pads of a link, each with the AF DS14258's tables give the signal
-/// there; a pad left default-constructed is not named. `rdy` is the
-/// optional RDY pad (58.4.8): named on a host, the host reads it and waits
+/// The pads of a link, each with the AF the part's data sheet gives the
+/// signal there (DS14258 tables 15 and 16, DS14540 tables 14 and 15); a
+/// pad left default-constructed is not named. `rdy` is the optional RDY
+/// pad (58.4.8): named on a host, the host reads it and waits
 /// for a client that is not ready; named on a client, the client drives it.
 /// `speed` is the slew class (OSPEEDR) of every pad this end drives - a
 /// property of the connection: medium by default, the class for flying
@@ -967,7 +968,7 @@ class SpiHost {
     static_assert(dma_engine_claim<RxEngine, DmaOwner<DmaPeriph::spi, n, DmaSignal::rx>>());
     static_assert(spi_pins_valid(n, pins),
                   "brio SpiHost: these pads are not a link of this SPI - SCK named, each pad bonded "
-                  "by the package and carrying its signal at that AF in DS14258's tables 15 and 16, "
+                  "by the package and carrying its signal at that AF in the data sheet's tables (DS14258 15 and 16, DS14540 14 and 15), "
                   "no pad named twice");
     static_assert(spi_pin_named(pins.mosi) && spi_pin_named(pins.miso),
                   "brio SpiHost: a host needs MOSI and MISO - every phase is full duplex");
@@ -2114,7 +2115,7 @@ class SpiClient {
 
     static_assert(spi_pins_valid(n, pins),
                   "brio SpiClient: these pads are not a link of this SPI (SCK named, each pad bonded "
-                  "and carrying its signal at that AF in DS14258's tables 15 and 16, no pad twice)");
+                  "and carrying its signal at that AF in the data sheet's tables (DS14258 15 and 16, DS14540 14 and 15), no pad twice)");
     static_assert(spi_pin_named(pins.mosi), "brio SpiClient: a client hears the host on MOSI");
     static_assert(!spi_pin_named(pins.rdy) || spi_has_bonded_rdy(n),
                   "brio SpiClient: this instance has no RDY pad on the build's package");

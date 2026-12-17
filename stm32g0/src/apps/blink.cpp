@@ -12,12 +12,13 @@
 // 64 MHz here), the pin, the platform, the vector binding.
 //
 // Wiring: none - the user LED is on the board: LD4 on PA5 on the
-// Nucleo-64s (G0B1RE, G071RB), LD3 on PC6 on the Nucleo-32 (G031K8). The
-// part selects the pin because one Nucleo carries one part
-// (stm32g0/CMakeLists.txt); a board file would own this line where two
-// boards carry the same part.
+// Nucleo-64s (G0B1RE, G071RB), LD3 on PC6 on the Nucleo-32 (G031K8), and
+// PC6 again on WeAct's G0B1CB core board. The part selects the pin because
+// one board carries one part (stm32g0/CMakeLists.txt): the G0B1CB is told
+// from the G0B1RE by its package, the 48 pins the build names in
+// BRIO_STM32G0_PACKAGE_PINS (stm32g0/cmake/stm32g0-parts.cmake).
 //
-// build: boards = g0b1re,g071rb,g031k8
+// build: boards = g0b1re,g071rb,g031k8,g0b1cb
 
 #include <stdint.h>
 
@@ -42,8 +43,8 @@ constexpr SysClock clock;
 
 namespace {
 
-#if defined(STM32G031xx)
-using Led = brio::Pin<'C', 6>;  // PC6 = LD3 on the Nucleo-32
+#if defined(STM32G031xx) || BRIO_STM32G0_PACKAGE_PINS == 48
+using Led = brio::Pin<'C', 6>;  // PC6 = LD3 on the Nucleo-32, the LED of WeAct's G0B1CB
 #else
 using Led = brio::Pin<'A', 5>;  // PA5 = LD4 on the Nucleo-64s
 #endif

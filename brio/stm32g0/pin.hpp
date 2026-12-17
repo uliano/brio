@@ -66,11 +66,15 @@
  *    against a header symbol, because the device header does not carry
  *    the pin table at all. The bench is the check.
  *
- * The package fact is a port-level one, read off the device header in
- * stm32g0/device_tables.hpp: ports A, B, C, D and F exist on every part,
- * E only on the G0B1/G0C1 class. Which pins of a present port a package
- * bonds is finer than that and stays open (a Pin on an unbonded pad
- * configures a register nobody wired).
+ * Which pads exist is two facts, both stm32g0/device_tables.hpp's. The
+ * PORTS are the device header's: A, B, C, D and F on every part, E only
+ * on the G0B1/G0C1 class. Which PINS of a present port are bonded is the
+ * package's, which the header does not know and the build names (the
+ * part number's pin-count letter, stm32g0/cmake/stm32g0-parts.cmake): a
+ * Pin on a pad the build's package does not bond is refused at compile
+ * time - PC0 on the 48-pin G0B1, PB10 on the 32-pin G031 - where it
+ * would configure a register nobody wired. A build that names no package
+ * is checked at the port level alone.
  */
 
 #pragma once
@@ -177,6 +181,10 @@ struct Port {
 
     static constexpr char letter = L;
 
+    /// The pads of this port the build's package bonds (all sixteen where
+    /// the package was not read).
+    static constexpr uint16_t bonded = package_port_pads(L);
+
     static GPIO_TypeDef& regs() { return *reinterpret_cast<GPIO_TypeDef*>(gpio_port_base(L)); }
 
     // ---- the bus clock (RCC_IOPENR, 5.2.17) ------------------------------------
@@ -255,6 +263,11 @@ struct Port {
 template <char PortLetter, uint8_t PinNum>
 struct Pin {
     static_assert(PinNum < 16, "an STM32 GPIO port has 16 pins");
+    static_assert(!port_exists(PortLetter) || pad_bonded(PortLetter, PinNum),
+                  "brio Pin: the build's package does not bond this pad (stm32g0/device_tables.hpp, "
+                  "package_port_pads: the LQFP48 of the G0B1 bonds of ports C, D and F only PC6, "
+                  "PC7, PC13..PC15, PD0..PD3 and PF0..PF2; the LQFP64 has no PD7, PD10..PD15, no "
+                  "PF3 up and no port E; the LQFP32 of the G031 has no PB10..PB15 and no port D)");
     using P = Port<PortLetter>;
 
     Pin() = delete;

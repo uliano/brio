@@ -11,13 +11,11 @@
 #  includes this file sets it, is the directory of the board file an image
 #  reads as "board.hpp".
 #
-#  THE DEVICE SELECT is ST's convention: the umbrella header stm32g0xx.h
-#  dispatches on a -DSTM32G0B1xx define, so the define is the part number's
-#  first nine characters with the flash-size letter blanked ("stm32g0b1re"
-#  -> STM32G0B1xx). The linker script is per PART (the size letter decides
-#  flash and RAM), so it keeps the full name: ld/stm32g0b1re.ld. The crt is
-#  per DEVICE HEADER (the vector table's names and length follow the
-#  header's IRQn list): src/glue/startup_stm32g0b1.cpp.
+#  The part is STM32G0_MCU. What the part decides - the device-select
+#  define ST's umbrella header stm32g0xx.h dispatches on (STM32G0B1xx), the
+#  crt (per device header: src/glue/startup_stm32g0b1.cpp), the linker
+#  script (per part: ld/stm32g0b1re.ld), the board type, the package and
+#  the flash size - is stm32g0-parts.cmake's table, beside this file.
 #
 #  Flash/debug: OpenOCD and target/stm32g0x.cfg, over the Nucleo's
 #  on-board ST-LINK/V2.1 unless BRIO_PROBE names another probe; the probe
@@ -44,19 +42,22 @@ foreach(lang C CXX)
 endforeach()
 
 # --- Which part this configure targets: the full part number in lower
-#     case (stm32g0b1re). Derived: the device-select define (STM32G0B1xx),
-#     the linker script (ld/<part>.ld) and the crt (src/glue/startup_<header>.cpp).
+#     case (stm32g0b1re). The table derives the device-select define, the
+#     crt, the board type, the package and the flash size; the linker
+#     script is ld/<part>.ld.
+include(${CMAKE_CURRENT_LIST_DIR}/stm32g0-parts.cmake)
 set(STM32G0_MCU "stm32g0b1re" CACHE STRING "target STM32G0 part, e.g. stm32g0b1re")
-string(SUBSTRING "${STM32G0_MCU}" 0 9 _header_stem)          # stm32g0b1
-string(TOUPPER "${_header_stem}" _header_upper)
-set(STM32G0_DEFINE "${_header_upper}xx")                      # STM32G0B1xx
-set(STM32G0_STARTUP "${BRIO_FAMILY_DIR}/src/glue/startup_${_header_stem}.cpp")
+stm32g0_part_facts("${STM32G0_MCU}" STM32G0_DEFINE STM32G0_STARTUP STM32G0_BOARD
+                   STM32G0_PACKAGE_PINS STM32G0_FLASH_KB)
+set(STM32G0_STARTUP "${BRIO_FAMILY_DIR}/${STM32G0_STARTUP}")   # the table names it from the family's directory
 
 set(BRIO_COMMON_FLAGS
     -mcpu=cortex-m0plus
     -mthumb
     -mfloat-abi=soft
     -D${STM32G0_DEFINE}
+    -DBRIO_STM32G0_PACKAGE_PINS=${STM32G0_PACKAGE_PINS}
+    -DBRIO_STM32G0_FLASH_KB=${STM32G0_FLASH_KB}
     -Wall -Wextra -Werror
     -ffunction-sections -fdata-sections
 )

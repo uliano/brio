@@ -24,9 +24,9 @@ and the CRS off: the controller's type is then `UsbOn<UsbKernel::pll3_q>`
 output and leaves every PLL free; a PLL asks nothing of the host's frames
 and comes back by itself after a Stop ("After a Stop", below), where the
 HSI48 waits for the program. Both were clean on the bench. The HSI48 path
-compiles on the STM32H562 and H563 only, for a reason the next list
-gives, the PLL path on every part RM0481 covers; both have run on the
-STM32H562 alone, on both bench boards' USB-C connectors (an
+compiles on the STM32H562, the H563 and the H523 only, for a reason the
+next list gives, the PLL path on every part RM0481 covers; both have run
+on the STM32H562 alone, on both bench boards' USB-C connectors (an
 STM32H562RGT6 and an STM32H562VGT6).
 
 The smallest use, a CDC ACM port (an excerpt of the complete program
@@ -67,14 +67,16 @@ What decides correctness even there:
   left out of the kernel's list never enumerates, and nothing checks the
   list ([design/usb.md](../design/usb.md), "The device as an active
   object").
-- **On the HSI48, an STM32H562 or H563.** The block, with its 2048-byte
-  packet memory, is on every part RM0481 covers (61.2), and on the HSI48
-  its 48 MHz is trimmed by the CRS, whose tolerance limit is derived
-  from the HSI48's trimming step - a data-sheet figure read for those
-  two parts alone (DS14258 table 44, [crs.md](crs.md)). `init<P>()`
-  refuses the HSI48 on every other part at compile time, naming that
-  reason (`neg/usb_crs_unread.cpp`, on the H573 and the H523). The pads
-  (PA11 and PA12 at AF10) are DS14258's, read for the H562/H563 alone.
+- **On the HSI48, an STM32H562, H563 or H523.** The block, with its
+  2048-byte packet memory, is on every part RM0481 covers (61.2), and on
+  the HSI48 its 48 MHz is trimmed by the CRS, whose tolerance limit is
+  derived from the HSI48's trimming step - a data-sheet figure read for
+  those three parts alone (DS14258 table 44, DS14540 table 42, the same
+  step; [crs.md](crs.md)). `init<P>()` refuses the HSI48 on every other
+  part at compile time, naming that reason (`neg/usb_crs_unread.cpp`, on
+  the H573 and the H533). The pads (PA11 and PA12 at AF10) are DS14258's
+  for the H562/H563 and DS14540's (table 15) for the H523. ES0621
+  2.19.1 is ES0565 2.20.1, met the same way (below).
 - **On a PLL, the crystal.** `UsbOn<UsbKernel::pll3_q>` (or `pll1_q`;
   `usb_pll2_q<>` on the H543/H553, which have no PLL3) takes the 48 MHz
   from a PLL output the program's `Clock` type runs (`PllOutputs`,
@@ -1008,10 +1010,10 @@ packet after 1024 bytes, 9.6 Mbytes written over ten opens of the port.
 
 Driver gaps, each with its reason:
 
-- The HSI48 path on every part but the STM32H562 and H563: the CRS's
-  tolerance limit is derived from the HSI48's trimming step, in data
-  sheets not read ([crs.md](crs.md)); the PLL path compiles there, not
-  run.
+- The HSI48 path on every part but the STM32H562, H563 and H523: the
+  CRS's tolerance limit is derived from the HSI48's trimming step, in
+  data sheets not read ([crs.md](crs.md)); the PLL path compiles there,
+  not run.
 - Host mode: brio has no host side, by decision
   ([../design/usb.md](../design/usb.md)).
 - Isochronous endpoints and the 512-byte threshold: no class streams;
@@ -1077,8 +1079,8 @@ Implemented but not bench-verified, each with what would measure it:
 - The PLL path on every RM0481 part but the H562 (PLL2's Q on the
   H543/H553 among them): compiled for every header, the block and its
   packet memory identical by RM0481 61.2 and table 684, the pads taken
-  from DS14258, which covers the H562/H563 alone; one of those parts on a
-  board, its port enumerated, would measure it.
+  from DS14258 and DS14540; one of those parts on a board, its port
+  enumerated, would measure it.
 - `configure_endpoint`'s fold refused over an OUT already armed: no class
   claims an IN after arming its OUT; a class written that way would.
 - A SETUP of a length other than eight answered with a stall: a host

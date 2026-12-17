@@ -16,9 +16,14 @@
 // them -
 //
 //   SCK   PB3  AF0  ->  PB10 AF5
-//   MISO  PB4  AF0  <-  PC2  AF1
-//   MOSI  PB5  AF0  ->  PD4  AF1
+//   MISO  PB4  AF0  <-  PC2  AF1   (PB14 AF0 on the LQFP48)
+//   MOSI  PB5  AF0  ->  PD4  AF1   (PB11 AF0 on the LQFP48)
 //   NSS   PA15 AF0  ->  PB12 AF0
+//
+// The LQFP48 of the STM32G0B1CB bonds neither PC2 nor PD4 (DS13560 table
+// 12), so there SPI2's MISO and MOSI are the other pads table 15 gives
+// them at AF0, PB14 and PB11: on no wire of that board's pair and on
+// neither console pad.
 //
 // - so every wire verdict is a real transfer between two peripherals and
 // not a loop-back. PA15 is the host's chip select: a GPIO the transfer
@@ -60,9 +65,11 @@
 // place - that is firmware to flash, not a desk this suite was not
 // built for.
 //
-// ON THE LQFP32 ONLY ONE OF THE TWO IS EVEN POSSIBLE: SPI2's four pads
-// reach no pin of that package (DS12992 table 12), so its letters are
-// compiled out there and the probe is not asked - while SPI1's own four
+// ON THE LQFP32 ONLY ONE OF THE TWO IS WIRED: the self-link's SPI2 pads
+// (PB10/PC2/PD4/PB12) reach no pin of that package (DS12992 table 12), so
+// its letters are compiled out there and the probe is not asked (SPI2's
+// pads of that package, PA0/PA9/PA4/PA8 by its table 13, would carry a
+// self-link this suite does not write) - while SPI1's own four
 // pads are bonded, so the PEER letters run on that part like on any
 // other, against a Nucleo-64 at the other end of the same four wires.
 //
@@ -196,9 +203,19 @@
 // refused on a desk whose pads carry the self-link (spi_peer_answers()) -
 // and fails on "no peer answered" without it.
 //
-// build: boards = g0b1re,g071rb,g031k8
+// ON THE STM32G0B1CB the peer letters' partner is the STM32H523CE's
+// spi_peer, peer kind 0x0A. The rate ladder's ceiling by peer kind
+// (peer_client_ceiling_hz()) has no row for it, so every rung is judged
+// against it, and the peer letters' bounds are the STM32F446RE's: judging
+// them against the H523CE is not done yet. The self-link probe drives
+// PB3, PB4, PB5 and PA15, the pair's SPI wires: it runs with the far board
+// dark (halted or held in reset, its pads analog), where it must answer
+// no.
+//
+// build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: groups = abcdefghijklmnopqsK,rtuvwxySEBO
 // build: groups.g071rb = abcdefghijklmnopqsK,rtuvwxySEBO
+// build: groups.g0b1cb = abcdefghijklmnopqsK,rtuvwxySEBO
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -295,12 +312,41 @@ constexpr SpiPins host_pins{
     .mosi = {'B', 5, PinFunction::af0},    // SPI1_MOSI / I2S1_SD
     .nss = {'A', 15, PinFunction::af0},    // SPI1_NSS  / I2S1_WS
 };
-constexpr SpiPins client_pins{
-    .sck = {'B', 10, PinFunction::af5},    // SPI2_SCK  / I2S2_CK
-    .miso = {'C', 2, PinFunction::af1},    // SPI2_MISO / I2S2_MCK
-    .mosi = {'D', 4, PinFunction::af1},    // SPI2_MOSI / I2S2_SD
-    .nss = {'B', 12, PinFunction::af0},    // SPI2_NSS  / I2S2_WS
-};
+// SPI2's MISO and MOSI move with the package (the file header): PC2 and
+// PD4 where it bonds them, PB14 and PB11 on the LQFP48. The LQFP32 bonds
+// none of the self-link's four, and there its letters are compiled out
+// (below); what the client still names there - its release in
+// peer_stop() and the NSS watch bound in EXTI4_15's handler - names
+// SPI2's own pads of that package, PA0 (SCK, AF0), PA9 (MISO, AF4), PA4
+// (MOSI, AF1) and PA8 (NSS, AF1) (DS12992 table 13), none of which this
+// suite uses for anything else, so that nothing names a pad the package
+// has not got and no line is watched twice.
+constexpr bool client_on_port_b = package == Package::lqfp48;
+constexpr bool client_pads_bonded = package != Package::lqfp32;
+constexpr SpiPins client_pins =
+    !client_pads_bonded
+        ? SpiPins{
+              .sck = {'A', 0, PinFunction::af0},     // SPI2_SCK
+              .miso = {'A', 9, PinFunction::af4},    // SPI2_MISO
+              .mosi = {'A', 4, PinFunction::af1},    // SPI2_MOSI
+              .nss = {'A', 8, PinFunction::af1},     // SPI2_NSS
+          }
+    : client_on_port_b
+        ? SpiPins{
+              .sck = {'B', 10, PinFunction::af5},    // SPI2_SCK  / I2S2_CK
+              .miso = {'B', 14, PinFunction::af0},   // SPI2_MISO / I2S2_MCK
+              .mosi = {'B', 11, PinFunction::af0},   // SPI2_MOSI / I2S2_SD
+              .nss = {'B', 12, PinFunction::af0},    // SPI2_NSS  / I2S2_WS
+          }
+        : SpiPins{
+              .sck = {'B', 10, PinFunction::af5},    // SPI2_SCK  / I2S2_CK
+              .miso = {'C', 2, PinFunction::af1},    // SPI2_MISO / I2S2_MCK
+              .mosi = {'D', 4, PinFunction::af1},    // SPI2_MOSI / I2S2_SD
+              .nss = {'B', 12, PinFunction::af0},    // SPI2_NSS  / I2S2_WS
+          };
+using ClientSckPin = Pin<client_pins.sck.port, client_pins.sck.pin>;
+using ClientMisoPin = Pin<client_pins.miso.port, client_pins.miso.pin>;
+using ClientMosiPin = Pin<client_pins.mosi.port, client_pins.mosi.pin>;
 
 using S1 = Spi<1>;
 using S2 = Spi<2>;
@@ -362,7 +408,7 @@ constexpr char second_key = brio::second_key_for("nopqruvwyKSB", 'P');
 TwoKeyTestBench<Serial, second_key, 30> bench;
 
 using CsPin = Pin<'A', 15>;          ///< the host's chip select, a GPIO
-using ClientNssPin = Pin<'B', 12>;   ///< the client's NSS - and letter e's witness
+using ClientNssPin = Pin<client_pins.nss.port, client_pins.nss.pin>;   ///< the client's NSS - and letter e's witness
 using NssWatch = ExtInt<ClientNssPin>;
 /// The host's own select seen from its pad: letter s counts its falling
 /// edges around a refused request (none) and a polled one (one).
@@ -628,7 +674,7 @@ void settle() { brio::spin_us<Ruler>(spilink::settle_ms * 1'000u); }
 bool self_link = false;
 
 // THE PACKAGE DECIDES THE SELF-LINK AND THE DESK DECIDES THE PEER, which
-// are two questions and not one. SPI2's four pads (PB10/PC2/PD4/PB12)
+// are two questions and not one. The self-link's SPI2 pads (PB10/PC2/PD4/PB12)
 // reach no pin of the LQFP32 at all (DS12992 table 12: its port B stops
 // at PB9 and it has no port D), so on that package the self-link letters
 // are not merely skipped at run time - they are COMPILED OUT, each still
@@ -642,11 +688,7 @@ bool self_link = false;
 // Which device header is compiled is the one question only the
 // preprocessor can ask, and what package goes with it is this suite's own
 // knowledge.
-#if defined(STM32G031xx)
-constexpr bool self_link_possible = false;
-#else
-constexpr bool self_link_possible = true;
-#endif
+constexpr bool self_link_possible = client_pads_bonded;
 
 /// Does driving `Drv` really move `Rd`? Both levels, each against the
 /// far pad's OPPOSITE internal pull, so a pad stuck at a rail (or held
@@ -668,15 +710,16 @@ bool wire_follows() {
 
 bool probe_self_link() {
     if constexpr (!self_link_possible) {
-        print(serial, "  self-link probe: not asked - SPI2's four pads are "
-              "bonded to no pin of this package (DS12992 table 12), so there "
-              "is nothing at the far end to drive or read", crlf);
+        print(serial, "  self-link probe: not asked - the self-link's SPI2 pads "
+              "(PB10, PC2, PD4, PB12) are bonded to no pin of this package "
+              "(DS12992 table 12), so there is nothing at the far end to drive "
+              "or read", crlf);
         return false;
     }
-    const bool sck = wire_follows<Pin<'B', 3>, Pin<'B', 10>>();
-    const bool miso = wire_follows<Pin<'C', 2>, Pin<'B', 4>>();
-    const bool mosi = wire_follows<Pin<'B', 5>, Pin<'D', 4>>();
-    const bool nss = wire_follows<Pin<'A', 15>, Pin<'B', 12>>();
+    const bool sck = wire_follows<Pin<'B', 3>, ClientSckPin>();
+    const bool miso = wire_follows<ClientMisoPin, Pin<'B', 4>>();
+    const bool mosi = wire_follows<Pin<'B', 5>, ClientMosiPin>();
+    const bool nss = wire_follows<Pin<'A', 15>, ClientNssPin>();
     print(serial, "  self-link probe: SCK ", sck, " MISO ", miso, " MOSI ", mosi,
           " NSS ", nss, crlf);
     return sck && miso && mosi && nss;
@@ -695,11 +738,17 @@ bool need_self_link() {
     if (self_link) {
         return true;
     }
-    bench.skip("this letter's instrument is the board's OWN self-link (SPI1 "
-               "PB3/PB4/PB5/PA15 to SPI2 PB10/PC2/PD4/PB12) and the probe says "
-               "those four wires are not on the desk. They carry the link to the "
-               "PEER BOARD today - the peer's letters are the instrument this "
-               "desk has");
+    bench.skip(client_on_port_b
+                   ? "this letter's instrument is the board's OWN self-link (SPI1 "
+                     "PB3/PB4/PB5/PA15 to SPI2 PB10/PB14/PB11/PB12) and the probe says "
+                     "those four wires are not on the desk. They carry the link to the "
+                     "PEER BOARD today - the peer's letters are the instrument this "
+                     "desk has"
+                   : "this letter's instrument is the board's OWN self-link (SPI1 "
+                     "PB3/PB4/PB5/PA15 to SPI2 PB10/PC2/PD4/PB12) and the probe says "
+                     "those four wires are not on the desk. They carry the link to the "
+                     "PEER BOARD today - the peer's letters are the instrument this "
+                     "desk has");
     return false;
 }
 
@@ -3358,9 +3407,9 @@ bool i2s_pair(const I2sConfig& master, const I2sConfig& slave) {
     Pin<'B', 3>::function(PinFunction::af0, {.speed = PinSpeed::very_high});    // I2S1_CK
     Pin<'A', 15>::function(PinFunction::af0, {.speed = PinSpeed::very_high});   // I2S1_WS
     Pin<'B', 5>::function(PinFunction::af0, {.speed = PinSpeed::very_high});    // I2S1_SD
-    Pin<'B', 10>::function(PinFunction::af5);                                   // I2S2_CK
-    Pin<'B', 12>::function(PinFunction::af0);                                   // I2S2_WS
-    Pin<'D', 4>::function(PinFunction::af1);                                    // I2S2_SD
+    ClientSckPin::function(client_pins.sck.function);                           // I2S2_CK
+    ClientNssPin::function(client_pins.nss.function);                           // I2S2_WS
+    ClientMosiPin::function(client_pins.mosi.function);                         // I2S2_SD
     return k1 && k2 && c1 && c2;
 }
 
@@ -3470,7 +3519,7 @@ void tk_i2s() {
     const uint32_t predicted_mck = i2s_sampling_hz(SysClock::hz(), m_mck);
     (void)i2s_pair(m_mck, s16);
     Pin<'B', 4>::function(PinFunction::af0, {.speed = PinSpeed::very_high});   // I2S1_MCK
-    Pin<'C', 2>::function(PinFunction::af1);                                   // I2S2_MCK
+    ClientMisoPin::function(client_pins.miso.function);                        // I2S2_MCK
     const uint32_t t1 = Ruler::now();
     const uint16_t got_mck = i2s_play(samples, 16);
     const uint32_t took_mck = Ruler::now() - t1;
@@ -3482,12 +3531,19 @@ void tk_i2s() {
     print(serial, "  MCKOE on the MISO wire: predicted Fs ", predicted_mck,
           " Hz, measured ", measured_mck, " Hz, samples exact ", exact_mck ? 1 : 0,
           crlf);
-    bench.verdict("MCKOE IS MEASURED BY WHAT IT DOES TO THE RATE, not by a "
-                  "counter: the same I2SDIV with the master clock out divides by "
-                  "256 instead of 32, an eightfold drop the wall sees - and the "
-                  "link still carries every sample with MCK sitting on the MISO "
-                  "wire (PB4 is I2S1_MCK, PC2 is I2S2_MCK: the pad pair this "
-                  "self-link already has)",
+    bench.verdict(client_on_port_b
+                      ? "MCKOE IS MEASURED BY WHAT IT DOES TO THE RATE, not by a "
+                        "counter: the same I2SDIV with the master clock out divides by "
+                        "256 instead of 32, an eightfold drop the wall sees - and the "
+                        "link still carries every sample with MCK sitting on the MISO "
+                        "wire (PB4 is I2S1_MCK, PB14 is I2S2_MCK: the pad pair this "
+                        "self-link already has)"
+                      : "MCKOE IS MEASURED BY WHAT IT DOES TO THE RATE, not by a "
+                        "counter: the same I2SDIV with the master clock out divides by "
+                        "256 instead of 32, an eightfold drop the wall sees - and the "
+                        "link still carries every sample with MCK sitting on the MISO "
+                        "wire (PB4 is I2S1_MCK, PC2 is I2S2_MCK: the pad pair this "
+                        "self-link already has)",
                   exact_mck && measured_mck != 0u &&
                       measured_mck * 10u > predicted_mck * 9u &&
                       measured_mck * 9u < predicted_mck * 10u);
@@ -3636,7 +3692,7 @@ void tk_i2s() {
                   "personalities one block and not two",
                   !S1::i2s_mode() && !S2::i2s_mode());
     Pin<'B', 4>::release();
-    Pin<'C', 2>::release();
+    ClientMisoPin::release();
     software_cs_pads();
     (void)Host::init(clock);
 }
@@ -6645,13 +6701,19 @@ void tK_way_back() {
 void banner() {
     print(serial, crlf, "test_stm32_spi - SPI/I2S on a G0 Nucleo", crlf);
     if (self_link) {
-        print(serial, "  the SELF-LINK is on the desk: SPI1 host PB3/PB4/PB5 + PA15 "
-                      " <->  SPI2 client PB10/PC2/PD4/PB12; letters b..l are live",
-              crlf);
+        if constexpr (client_on_port_b) {
+            print(serial, "  the SELF-LINK is on the desk: SPI1 host PB3/PB4/PB5 + PA15 "
+                          " <->  SPI2 client PB10/PB14/PB11/PB12; letters b..l are live",
+                  crlf);
+        } else {
+            print(serial, "  the SELF-LINK is on the desk: SPI1 host PB3/PB4/PB5 + PA15 "
+                          " <->  SPI2 client PB10/PC2/PD4/PB12; letters b..l are live",
+                  crlf);
+        }
     } else if constexpr (!self_link_possible) {
-        print(serial, "  NO SELF-LINK is possible on this package: SPI2's four pads "
-                      "are bonded to no pin of it, so letters b..l are compiled out "
-                      "and claim nothing", crlf);
+        print(serial, "  NO SELF-LINK is wired on this package: the self-link's SPI2 "
+                      "pads are bonded to no pin of it, so letters b..l are compiled "
+                      "out and claim nothing", crlf);
     } else {
         print(serial, "  NO SELF-LINK on the desk (probed): letters b..l skip "
                       "themselves and claim nothing", crlf);

@@ -28,11 +28,12 @@
  * 61.2). Its 48 MHz is the controller's template argument (`UsbKernel`):
  * either the HSI48 trimmed by the CRS (`Usb`, the default), whose tolerance
  * limit is derived from the HSI48's trimming step, a data-sheet figure read
- * for the STM32H562 and H563 alone (DS14258 table 44, stm32h5/crs.hpp) - so
- * init() refuses that path on every other part by name - or a PLL output at
- * 48 MHz from the crystal (`UsbOn<UsbKernel::pll3_q>`, `pll1_q`), which
- * compiles on every RM0481 class. Both have run on the STM32H562 alone, and
- * the pads (PA11/PA12 at AF10) are DS14258's, read for the H562/H563 alone.
+ * for the STM32H562 and H563 (DS14258 table 44) and the STM32H523 (DS14540
+ * table 42, the same figures; stm32h5/crs.hpp) - so init() refuses that
+ * path on every other part by name - or a PLL output at 48 MHz from the
+ * crystal (`UsbOn<UsbKernel::pll3_q>`, `pll1_q`), which compiles on every
+ * RM0481 class. Both have run on the STM32H562 alone. The pads (PA11/PA12
+ * at AF10) are DS14258 table 16's and DS14540 table 15's.
  *
  * Who calls what, and from where. The device's dispatch calls init<P>(),
  * release<P>() and connect<P>(); its init() calls line_down<P>() after a
@@ -212,7 +213,8 @@
  * session the device can see, the bus goes idle and the block reports a
  * suspend after 3 ms of it (61.6.2, SUSP), which closes the port.
  *
- * ES0565 2.20.1, the one USB erratum of the STM32H562: during OUT
+ * ES0565 2.20.1, the one USB erratum of the STM32H562, and ES0621 2.19.1,
+ * the same text for the STM32H523: during OUT
  * transfers the CTR interrupt "is triggered a little before the last USB
  * SRAM accesses have completed", and the workaround is "a small delay ...
  * 800 ns in Full Speed mode" before the packet memory is read. The delay
@@ -233,8 +235,9 @@
  * exactly 48 MHz, which the program's Clock type runs (PllOutputs,
  * stm32h5/clock.hpp) from the HSE: full speed allows the data rate 0.25 %
  * (2500 ppm, USB 2.0 7.1.11), and the HSI (0.47 % at 30 C, then a drift of
- * -2..+1 % over -40..130 C, DS14258 table 45) and the CSI (1 % at 30 C, then
- * -11..+7.5 %, table 46) cannot promise that with no reference to trim
+ * -2..+1 % over -40..130 C, DS14258 table 45, DS14540 table 43) and the CSI
+ * (1 % at 30 C, then -11..+7.5 %, tables 46 and 44) cannot promise that
+ * with no reference to trim
  * them, so a PLL on either is refused at compile time. On that path the CRS
  * is not started and the HSI48 not touched.
  *
@@ -735,16 +738,16 @@ struct UsbOn {
      * HSI48 started and the CRS trimming it to the host's frames (on the
      * HSI48 path), USBSEL, PA11 and PA12 at AF10, the block's clock and a
      * reset pulse, then 61.5.2's sequence - PDWN cleared, tSTARTUP waited
-     * (1 us, DS14258 table 118), USBRST cleared, ISTR cleared - the
-     * descriptor table and endpoint zero laid out, the interrupts enabled at
-     * the block and, last, at the NVIC. The pull-up stays down: the device
+     * (1 us, DS14258 table 118, DS14540 table 112), USBRST cleared, ISTR
+     * cleared - the descriptor table and endpoint zero laid out, the
+     * interrupts enabled at the block and, last, at the NVIC. The pull-up stays down: the device
      * raises it when it is ready to answer.
      *
      * The device's dispatch calls it, the line disabled (released or never
      * enabled; disabled again here first). Checked at compile time: the
-     * block exists and is known; on the HSI48 the part is an STM32H562 or
-     * H563 (the CRS's tolerance limit, the file header); on a PLL the output
-     * runs at exactly 48 MHz from the HSE; the APB2 clock (every bus at
+     * block exists and is known; on the HSI48 the part is an STM32H562,
+     * H563 or H523 (the CRS's tolerance limit, the file header); on a PLL
+     * the output runs at exactly 48 MHz from the HSE; the APB2 clock (every bus at
      * `hz`, stm32h5/clock.hpp) is 12 MHz or more. Not refused: a clock whose
      * hand-over window is longer than the host's gap (handover_closed(),
      * the file header). False when VDDUSB never reads ready, the HSI48 does
@@ -766,7 +769,8 @@ struct UsbOn {
                              "(the H5Ex/H5Fx carry an OTG core) or its manual was not read (the H503)");
         static_assert(!known || kernel != UsbKernel::hsi48 || crs_known,
                       "brio Usb: the 48 MHz is the HSI48 trimmed by the CRS, whose tolerance limit is derived from the HSI48's "
-                      "trimming step - read only for the STM32H562/H563 (DS14258 table 44)");
+                      "trimming step - read only for the STM32H562/H563 (DS14258 table 44) and the STM32H523 "
+                      "(DS14540 table 42)");
         static_assert(kernel == UsbKernel::hsi48 || pll_output_hz<C>(usb_kernel_pll(kernel)) == usb_kernel_hz,
                       "brio Usb: the USB's kernel clock is 48 MHz (RM0481 61.4.3) - the Clock type must run this "
                       "PLL output at exactly 48'000'000 Hz (its PllOutputs)");
@@ -811,7 +815,7 @@ struct UsbOn {
         }
         (void)Rcc::kernel_clock(4, usb_select_pos, 2, static_cast<uint32_t>(kernel));   // USBSEL (11.8.43)
 
-        Pin<'A', 11>::function(PinFunction::af10);   // USB_DM (DS14258 table 16)
+        Pin<'A', 11>::function(PinFunction::af10);   // USB_DM (DS14258 table 16, DS14540 table 15)
         Pin<'A', 12>::function(PinFunction::af10);   // USB_DP
         Rcc::apb2_clock(usb_enable_bit, true);
         Rcc::apb2_reset(usb_reset_bit);   // BCDR at its reset value: DPPU clear, the line down

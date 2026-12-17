@@ -80,7 +80,8 @@ fast C-bus, 2.1.3 the S-bus), 2.3.3 and 6.3 (the SRAMs and their two
 aliases), 7.11.23 and 7.11.24 (the option bits that decide whether a
 reset clears them, as read and as programmed), 10.8.4 (Sleep mode),
 66.6 (the DWT); ES0565 Rev 9 2.2.14 (SRAM2 erased by a backup-domain
-reset) and 2.2.4 (the cache's refill from SRAM after a bus error). Drivers: `stm32h5/platform.hpp`
+reset) and 2.2.4 (the cache's refill from SRAM after a bus error),
+ES0621 Rev 3's 2.2.6 and 2.2.3 on the STM32H523. Drivers: `stm32h5/platform.hpp`
 (`Stm32h5Platform<TB>`), `stm32h5/nvic.hpp`, `stm32h5/ticker.hpp`,
 `stm32h5/delay.hpp`, `stm32h5/dwt.hpp` - each the device header and the
 `cortexm/` core stratum's file ([../cortexm/README.md](../cortexm/README.md))

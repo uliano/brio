@@ -35,10 +35,11 @@
 // DUT's single-board letters do can wake this board.
 //
 // Bus: PB6 SCL, PB7 SDA, straight to the DUT's same pads, with the pair's
-// external 1.5 kOhm pull-ups: I2C1 at AF4, I2C4 at AF6 under opt_i2c4. The
-// kernel clock is the HSI's 32 MHz (the CSI's 4 MHz under opt_csi). The
-// GPDMA options take GPDMA1 channels 0 (receive) and 1 (transmit), I2C1
-// alone. Console: USART1 PA9/PA10 at 115200 on the probe's virtual COM
+// external pull-ups (board::i2c_pair_pullup_ohm): I2C1 at AF4, I2C4 at
+// AF6 under opt_i2c4 (a serve asked on I2C4 reports it never ran on a part
+// with none, the STM32H523). The kernel clock is the HSI's 32 MHz (the
+// CSI's 4 MHz under opt_csi). The GPDMA options take GPDMA1 channels 0
+// (receive) and 1 (transmit), I2C1 alone. Console: USART1 PA9/PA10 at 115200 on the probe's virtual COM
 // port, observability only:
 //   ? help | i status and counters | 0 back to command mode | 3 trace
 //
@@ -52,7 +53,7 @@
 // The ident label is the 96-bit unique ID's first word in hex;
 // ident.xtal is 1 (the boards' 8 MHz crystal under PLL1).
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -87,9 +88,16 @@ using Console = Uart<board::console_usart, console_pins>;
 constexpr Console console;
 
 constexpr I2cPins pins1{.scl = {'B', 6, PinFunction::af4}, .sda = {'B', 7, PinFunction::af4}};
-constexpr I2cPins pins4{.scl = {'B', 6, PinFunction::af6}, .sda = {'B', 7, PinFunction::af6}};
 using Client1 = I2cClient<1, pins1>;
+#if defined(I2C4_BASE)
+constexpr I2cPins pins4{.scl = {'B', 6, PinFunction::af6}, .sda = {'B', 7, PinFunction::af6}};
 using Client4 = I2cClient<4, pins4>;
+#else
+/// No I2C4 on this part: nothing to release, and no serve is run on it.
+struct Client4 {
+    static void release() {}
+};
+#endif
 using Host1 = I2cHost<1, pins1>;
 using Raw1 = I2c<1>;
 using SclPin = Pin<'B', 6>;
@@ -689,7 +697,11 @@ void run_pending() {
         if (a.spare != 0u) {
             r = run_dma_target(a, a.aux8);
         } else if ((a.aux8 & h5twi::opt_i2c4) != 0u) {
+#if defined(I2C4_BASE)
             r = run_serve_on<Client4, I2c<4>>(a, false, a.aux8);
+#else
+            // No I2C4 on this part: the report says it never ran (no report_ran).
+#endif
         } else {
             r = run_serve_on<Client1, Raw1>(a, false, a.aux8);
         }
@@ -756,6 +768,7 @@ extern "C" void I2C1_ER_IRQHandler() {
     brio::I2c<1>::interrupt(brio::I2cInterrupt::all, false);
     brio::I2c<1>::clear(brio::I2cClear::all);
 }
+#if defined(I2C4_BASE)
 extern "C" void I2C4_EV_IRQHandler() {
     stray = static_cast<uint16_t>(stray + 1u);
     brio::I2c<4>::interrupt(brio::I2cInterrupt::all, false);
@@ -765,6 +778,7 @@ extern "C" void I2C4_ER_IRQHandler() {
     brio::I2c<4>::interrupt(brio::I2cInterrupt::all, false);
     brio::I2c<4>::clear(brio::I2cClear::all);
 }
+#endif
 
 int main() {
     const bool clock_ok = SysClock::init();
@@ -783,8 +797,13 @@ int main() {
 
     print(console, crlf, "twi_peer - I2C instrument target (STM32H5 board ", label8, ", fw ",
           hex(h5twi::firmware_version), ")", crlf);
+#if defined(I2C4_BASE)
     print(console, "target I2C1 AF4 (I2C4 AF6 on request): SCL PB6, SDA PB7; command address ",
           hex(twilink::command_addr), " exactly; the HSI's 32 MHz the kernel clock, the delays solved for Fm+", crlf);
+#else
+    print(console, "target I2C1 AF4 (no I2C4 on this part): SCL PB6, SDA PB7; command address ",
+          hex(twilink::command_addr), " exactly; the HSI's 32 MHz the kernel clock, the delays solved for Fm+", crlf);
+#endif
     print(console, "boot: clk=", clock_ok ? "PLL 250 MHz" : "FAILED", " tick=", tick_ok ? "SysTick" : "FAILED",
           " console=", console_ok ? "USART1" : "FAILED", " target=", client_ok ? "up" : "FAILED", crlf);
     help();

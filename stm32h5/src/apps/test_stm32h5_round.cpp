@@ -37,7 +37,7 @@
 //      way split at the switch (dispatches before it, the switch, dispatches
 //      after it), and the latency a round adds to a bus request it holds
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>

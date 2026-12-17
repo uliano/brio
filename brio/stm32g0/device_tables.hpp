@@ -164,6 +164,186 @@ constexpr uint32_t gpio_port_clock_mask(char letter) {
     }
 }
 
+// ---- the package (DS13560, DS12232 and DS12992, table 12 each) ------------------
+//
+// The device header serves every package of a class (one stm32g0b1xx.h
+// for the 32-pin to the 100-pin G0B1), so it says which PORTS exist and
+// never which of their pads a package bonds. The BUILD says which package
+// the image is for: BRIO_STM32G0_PACKAGE_PINS, the pin count of the part
+// number's pin-count letter (K = 32, C = 48, R = 64...), which
+// stm32g0/cmake/stm32g0-parts.cmake derives from the part. The pads of
+// the packages on this desk are stated below from the data sheets' pin
+// tables; a build that names no package (the compile fixtures over every
+// header), or one whose package's pads are not stated here
+// (package_pads_read below), is checked at the port level only.
+//
+// One pin count is not always one pinout. The G0B1's 32-, 48- and 64-pin
+// packages come in a general-purpose ("GP") and an "N" version
+// (DS13560 table 12, two columns each: the N version gives two pads to
+// VDDIO2 and VSS), and the version is the last character of the ordering
+// code (DS13560 section 7: "x = N"), which the part number a build names
+// (stm32g0b1cb) does not carry. The pads stated here are the GP
+// version's, the one every board of this desk carries; a build for an
+// N-version part names the same pin count and is not told apart.
+
+/// The packages this stratum knows, by their pin counts: the counts of
+/// the ordering codes' pin-count letters (DS13560 section 7, DS12232 and
+/// DS12992 section 8: J = 8, Y = 18, F = 20, E = 25, G = 28, K = 32,
+/// C = 48, N = 52, R = 64, M = 80, V = 100). A count names the pinout
+/// column it shares with its twins: the LQFP32 and the UFQFPN32 are one
+/// column, the LQFP48 and the UFQFPN48 another.
+enum class Package : uint8_t {
+    unknown = 0,
+    so8,
+    wlcsp18,
+    tssop20,
+    wlcsp25,
+    ufqfpn28,
+    lqfp32,
+    lqfp48,
+    wlcsp52,
+    lqfp64,
+    lqfp80,
+    lqfp100,
+};
+
+#if defined(BRIO_STM32G0_PACKAGE_PINS)
+#if BRIO_STM32G0_PACKAGE_PINS == 8
+inline constexpr Package package = Package::so8;
+#elif BRIO_STM32G0_PACKAGE_PINS == 18
+inline constexpr Package package = Package::wlcsp18;
+#elif BRIO_STM32G0_PACKAGE_PINS == 20
+inline constexpr Package package = Package::tssop20;
+#elif BRIO_STM32G0_PACKAGE_PINS == 25
+inline constexpr Package package = Package::wlcsp25;
+#elif BRIO_STM32G0_PACKAGE_PINS == 28
+inline constexpr Package package = Package::ufqfpn28;
+#elif BRIO_STM32G0_PACKAGE_PINS == 32
+inline constexpr Package package = Package::lqfp32;
+#elif BRIO_STM32G0_PACKAGE_PINS == 48
+inline constexpr Package package = Package::lqfp48;
+#elif BRIO_STM32G0_PACKAGE_PINS == 52
+inline constexpr Package package = Package::wlcsp52;
+#elif BRIO_STM32G0_PACKAGE_PINS == 64
+inline constexpr Package package = Package::lqfp64;
+#elif BRIO_STM32G0_PACKAGE_PINS == 80
+inline constexpr Package package = Package::lqfp80;
+#elif BRIO_STM32G0_PACKAGE_PINS == 100
+inline constexpr Package package = Package::lqfp100;
+#else
+#error "brio stm32g0: BRIO_STM32G0_PACKAGE_PINS names no package this stratum knows (8, 18, 20, 25, 28, 32, 48, 52, 64, 80, 100)"
+#endif
+#else
+inline constexpr Package package = Package::unknown;
+#endif
+
+/// Whether the build named a package at all.
+inline constexpr bool package_known = package != Package::unknown;
+
+/// What the package data register (PKG[3:0] at 0x1FFF7500, RM0444 41.3)
+/// reads for a package's GP version on the classes whose pads are read
+/// below: what a program compares with the build's package. 0xFF where
+/// there is nothing to compare. The codes are per class.
+constexpr uint8_t package_code(Package p) {
+#if defined(STM32G0B1xx) || defined(STM32G0C1xx)
+    switch (p) {
+        case Package::lqfp32: return 0x1u;
+        case Package::lqfp48: return 0x4u;
+        case Package::wlcsp52: return 0x6u;
+        case Package::lqfp64: return 0x7u;
+        case Package::lqfp80: return 0xBu;
+        case Package::lqfp100: return 0x0u;
+        default: return 0xFFu;
+    }
+#elif defined(STM32G071xx) || defined(STM32G081xx)
+    switch (p) {
+        case Package::ufqfpn28: return 0x0u;
+        case Package::lqfp32: return 0x4u;
+        case Package::lqfp48: return 0x8u;
+        case Package::lqfp64: return 0xCu;
+        default: return 0xFFu;
+    }
+#elif defined(STM32G031xx) || defined(STM32G041xx) || defined(STM32G051xx) || defined(STM32G061xx)
+    switch (p) {
+        case Package::so8: return 0x1u;
+        case Package::wlcsp18: return 0x2u;
+        case Package::tssop20: return 0x3u;
+        case Package::ufqfpn28: return 0x4u;
+        case Package::lqfp32: return 0x5u;
+        case Package::lqfp48: return 0x7u;
+        default: return 0xFFu;
+    }
+#else
+    (void)p;
+    return 0xFFu;
+#endif
+}
+
+/// Whether this stratum has READ the bonded pads of the build's package:
+/// the G0B1's LQFP48 and LQFP64 (DS13560 table 12, the GP columns), the
+/// G071's LQFP64 (DS12232 table 12) and the G031's LQFP32 (DS12992 table
+/// 12) - each on its own class alone, since a package of another class
+/// has a pinout of its own.
+#if defined(STM32G0B1xx)
+inline constexpr bool package_pads_read = package == Package::lqfp48 || package == Package::lqfp64;
+#elif defined(STM32G071xx)
+inline constexpr bool package_pads_read = package == Package::lqfp64;
+#elif defined(STM32G031xx)
+inline constexpr bool package_pads_read = package == Package::lqfp32;
+#else
+inline constexpr bool package_pads_read = false;
+#endif
+
+/// The bonded pads of a port, one bit per pin, in the build's package:
+///  - LQFP64 of the G0B1 (GP) and of the G071: PA, PB and PC whole,
+///    PD0..PD6, PD8 and PD9, PF0..PF2 - 60 pads (the other four pins are
+///    VBAT, VREF+, VDD/VDDA and VSS/VSSA), no port E;
+///  - LQFP48 of the G0B1 (GP): PA and PB whole, PC6, PC7 and PC13..PC15,
+///    PD0..PD3, PF0..PF2 - 44 pads, no port E;
+///  - LQFP32 of the G031: PA whole, PB0..PB9, PC6, PC14 and PC15, PF2
+///    alone (the NRST pad) - 30 pads.
+/// Where the package's pads were not read, every pin of a present port.
+constexpr uint16_t package_port_pads(char letter) {
+    if (!gpio_port_present(letter)) {
+        return 0u;
+    }
+    if constexpr (!package_pads_read) {
+        return 0xFFFFu;
+    } else if constexpr (package == Package::lqfp64) {
+        switch (letter) {
+            case 'A': return 0xFFFFu;
+            case 'B': return 0xFFFFu;
+            case 'C': return 0xFFFFu;
+            case 'D': return 0x037Fu;   // PD0..PD6, PD8, PD9
+            case 'F': return 0x0007u;   // PF0..PF2
+            default: return 0u;
+        }
+    } else if constexpr (package == Package::lqfp48) {
+        switch (letter) {
+            case 'A': return 0xFFFFu;
+            case 'B': return 0xFFFFu;
+            case 'C': return 0xE0C0u;   // PC6, PC7, PC13..PC15
+            case 'D': return 0x000Fu;   // PD0..PD3
+            case 'F': return 0x0007u;   // PF0..PF2
+            default: return 0u;
+        }
+    } else {
+        switch (letter) {
+            case 'A': return 0xFFFFu;
+            case 'B': return 0x03FFu;   // PB0..PB9
+            case 'C': return 0xC040u;   // PC6, PC14, PC15
+            case 'F': return 0x0004u;   // PF2
+            default: return 0u;
+        }
+    }
+}
+
+/// Whether pad P<letter><pin> is bonded in the build's package (every pin
+/// of a present port where the package was not read).
+constexpr bool pad_bonded(char letter, uint8_t pin) {
+    return pin < 16u && (package_port_pads(letter) & (1u << pin)) != 0u;
+}
+
 // ---- USART instances --------------------------------------------------------
 
 /// Register block base of USARTn (n = 1..6), 0 when the device does not
@@ -842,8 +1022,36 @@ constexpr uint32_t i2c_instance_fmp_bit(uint8_t n) {
 // (SECR and the bank-1 PCROP registers, which the value line lacks, are
 // the exception - see the note at the bank-2 pointers.)
 
-/// Dual-bank capability: the 512 KB parts always run in two banks, the
-/// 256 KB ones can, and no smaller part has a second bank at all.
+/// The flash size of the PART the build names, in KB: the part number's
+/// flash-size letter (BRIO_STM32G0_FLASH_KB, stm32g0/cmake/
+/// stm32g0-parts.cmake), 0 where the build names none (the compile
+/// fixtures over every header). The device header cannot say it: one
+/// stm32g0b1xx.h serves the 128, 256 and 512 KB G0B1, and its
+/// FLASH_DBANK_SUPPORT below is the CLASS's capability, true for the
+/// 128 KB member too. What decides the banks is the size (RM0444 3.3.2,
+/// table 12: the 512 KB part always dual-bank, the 128 KB part always
+/// single-bank, the 256 KB one by its DUAL_BANK option bit), so a
+/// question a driver can answer at compile time is answered from this
+/// value; the flash size register (stm32g0/flash.hpp, flash_size_kb())
+/// answers it at run time on every build.
+#if defined(BRIO_STM32G0_FLASH_KB)
+inline constexpr uint16_t flash_part_kb = BRIO_STM32G0_FLASH_KB;
+#else
+inline constexpr uint16_t flash_part_kb = 0u;
+#endif
+
+/// Whether the build names a part that has ONE bank whatever its class
+/// declares: 128 KB or less (RM0444 3.3.2, table 12, note 3). On such a
+/// build the bank-2 registers below answer as absent - RM0444 3.7.7
+/// gives FLASH_ECCR2 to "bank 2 of dual-bank devices", 3.7.21 SEC_SIZE2
+/// likewise, and 3.7.15 to 3.7.20 are bank 2's WRP and PCROP areas - so
+/// a reader of bank 2 answers what it answers on a part without them.
+inline constexpr bool flash_part_single_bank = flash_part_kb != 0u && flash_part_kb <= 128u;
+
+/// Dual-bank capability OF THE CLASS: the 512 KB parts always run in two
+/// banks, the 256 KB ones can, and no smaller part has a second bank at
+/// all - the 128 KB G0B1 included, whose header still declares the
+/// bank-2 bits (flash_part_kb above is what tells it apart).
 constexpr bool flash_dual_bank_capable =
 #if defined(FLASH_DBANK_SUPPORT)
     true;
@@ -912,7 +1120,7 @@ constexpr uint32_t flash_optr_swap_bank =
 /// FLASH_SECR.SEC_SIZE2 - the securable area of bank 2.
 constexpr uint32_t flash_secr_sec_size2 =
 #if defined(FLASH_SECR_SEC_SIZE2)
-    FLASH_SECR_SEC_SIZE2;
+    flash_part_single_bank ? 0u : FLASH_SECR_SEC_SIZE2;
 #else
     0u;
 #endif
@@ -1030,16 +1238,22 @@ constexpr uint32_t flash_pcrop_rdp =
 #endif
 
 /// FLASH_ECC2R, the bank-2 ECC register - a STRUCT MEMBER that only the
-/// dual-bank headers declare. Null where there is no second bank.
+/// dual-bank headers declare. Null where there is no second bank: on a
+/// header without it, and on a build naming a single-bank part
+/// (flash_part_single_bank).
 inline volatile uint32_t* flash_ecc2r() {
 #if defined(FLASH_ECC2R_ECCC)
+    if constexpr (flash_part_single_bank) {
+        return nullptr;
+    }
     return &FLASH->ECC2R;
 #else
     return nullptr;
 #endif
 }
 
-/// The four bank-2 protection registers, same story as ECC2R. (The
+/// The six bank-2 protection registers, same story as ECC2R, null on a
+/// single-bank part's build too. (The
 /// BANK-1 PCROP registers and SECR, which the value line lacks, are
 /// not exported this way: flash.hpp reaches them as struct members
 /// under the header's own feature macro, because a pointer probe on a
@@ -1048,6 +1262,9 @@ inline volatile uint32_t* flash_ecc2r() {
 /// bank-2 ones below are read beside their bank-1 twins and fold.)
 inline volatile uint32_t* flash_wrp2ar() {
 #if defined(FLASH_WRP2AR_WRP2A_STRT)
+    if constexpr (flash_part_single_bank) {
+        return nullptr;
+    }
     return &FLASH->WRP2AR;
 #else
     return nullptr;
@@ -1055,6 +1272,9 @@ inline volatile uint32_t* flash_wrp2ar() {
 }
 inline volatile uint32_t* flash_wrp2br() {
 #if defined(FLASH_WRP2BR_WRP2B_STRT)
+    if constexpr (flash_part_single_bank) {
+        return nullptr;
+    }
     return &FLASH->WRP2BR;
 #else
     return nullptr;
@@ -1062,6 +1282,9 @@ inline volatile uint32_t* flash_wrp2br() {
 }
 inline volatile uint32_t* flash_pcrop2a_start() {
 #if defined(FLASH_PCROP2ASR_PCROP2A_STRT)
+    if constexpr (flash_part_single_bank) {
+        return nullptr;
+    }
     return &FLASH->PCROP2ASR;
 #else
     return nullptr;
@@ -1069,6 +1292,9 @@ inline volatile uint32_t* flash_pcrop2a_start() {
 }
 inline volatile uint32_t* flash_pcrop2a_end() {
 #if defined(FLASH_PCROP2AER_PCROP2A_END)
+    if constexpr (flash_part_single_bank) {
+        return nullptr;
+    }
     return &FLASH->PCROP2AER;
 #else
     return nullptr;
@@ -1076,6 +1302,9 @@ inline volatile uint32_t* flash_pcrop2a_end() {
 }
 inline volatile uint32_t* flash_pcrop2b_start() {
 #if defined(FLASH_PCROP2BSR_PCROP2B_STRT)
+    if constexpr (flash_part_single_bank) {
+        return nullptr;
+    }
     return &FLASH->PCROP2BSR;
 #else
     return nullptr;
@@ -1083,6 +1312,9 @@ inline volatile uint32_t* flash_pcrop2b_start() {
 }
 inline volatile uint32_t* flash_pcrop2b_end() {
 #if defined(FLASH_PCROP2BER_PCROP2B_END)
+    if constexpr (flash_part_single_bank) {
+        return nullptr;
+    }
     return &FLASH->PCROP2BER;
 #else
     return nullptr;

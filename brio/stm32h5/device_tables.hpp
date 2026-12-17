@@ -26,9 +26,10 @@
  *    the BUILD says which package the image is for -
  *    BRIO_STM32H5_PACKAGE_PINS, which stm32h5/cmake/stm32h5-parts.cmake
  *    derives from the part number - and the pads of the packages whose
- *    pinout was read are stated below, from DS14258's pinout figures. A
- *    build that names no package (the compile fixtures over every header)
- *    is checked at the port level only.
+ *    pinout was read are stated below, from DS14258's pinout figures (the
+ *    STM32H562 and H563) and DS14540's (the STM32H523). A build that names
+ *    no package (the compile fixtures over every header) is checked at the
+ *    port level only.
  *  - WHAT ONLY A REFERENCE MANUAL GIVES: the frequency ladder against the
  *    regulator's voltage scales and the flash wait states. Known for the
  *    classes RM0481 covers (STM32H523/533, H543/553, H562, H563/573) and
@@ -41,6 +42,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+
+#include <span>
 
 #include "stm32h5xx.h"
 
@@ -144,14 +147,19 @@ constexpr uint32_t gpio_port_enable_bit(char letter) {
     return 1u << static_cast<uint32_t>(letter - 'A');
 }
 
-// ---- the package (DS14258 4.1, figures 5 and 8) ----------------------------------------
+// ---- the package (DS14258 4.1, figures 5 and 8; DS14540 4.1, figure 5) -----------------
 
 /// The packages this stratum knows by their pin counts, the way the
-/// build names them (BRIO_STM32H5_PACKAGE_PINS).
-enum class Package : uint8_t { unknown = 0, lqfp64, lqfp100, lqfp144, ufbga169, lqfp176 };
+/// build names them (BRIO_STM32H5_PACKAGE_PINS). `lqfp48` is the 48-pin
+/// package of the STM32H523, the LQFP48 or the UFQFPN48: the two bond the
+/// same pads (DS14540 figures 5 and 6), and the part number's pin-count
+/// letter, all the build reads, does not tell them apart.
+enum class Package : uint8_t { unknown = 0, lqfp64, lqfp100, lqfp144, ufbga169, lqfp176, lqfp48 };
 
 #if defined(BRIO_STM32H5_PACKAGE_PINS)
-#if BRIO_STM32H5_PACKAGE_PINS == 64
+#if BRIO_STM32H5_PACKAGE_PINS == 48
+inline constexpr Package package = Package::lqfp48;
+#elif BRIO_STM32H5_PACKAGE_PINS == 64
 inline constexpr Package package = Package::lqfp64;
 #elif BRIO_STM32H5_PACKAGE_PINS == 100
 inline constexpr Package package = Package::lqfp100;
@@ -162,7 +170,7 @@ inline constexpr Package package = Package::ufbga169;
 #elif BRIO_STM32H5_PACKAGE_PINS == 176
 inline constexpr Package package = Package::lqfp176;
 #else
-#error "brio stm32h5: BRIO_STM32H5_PACKAGE_PINS names no package this stratum knows (64, 100, 144, 169, 176)"
+#error "brio stm32h5: BRIO_STM32H5_PACKAGE_PINS names no package this stratum knows (48, 64, 100, 144, 169, 176)"
 #endif
 #else
 inline constexpr Package package = Package::unknown;
@@ -171,11 +179,24 @@ inline constexpr Package package = Package::unknown;
 /// Whether the build named a package at all.
 inline constexpr bool package_known = package != Package::unknown;
 
+/// The flash size the part number promises, in Kbytes, from its size letter
+/// (BRIO_STM32H5_FLASH_KB, stm32h5/cmake/stm32h5-parts.cmake; DS14540
+/// section 7, DS14258 section 8); 0 where the build named no part. The
+/// size the silicon reports is flash_size_kbytes() (stm32h5/flash.hpp).
+#if defined(BRIO_STM32H5_FLASH_KB)
+inline constexpr uint32_t part_flash_kbytes = BRIO_STM32H5_FLASH_KB;
+#else
+inline constexpr uint32_t part_flash_kbytes = 0u;
+#endif
+
 /// The value the device signature's package data register (PKG[5:0] at
 /// 0x08FFF80E, RM0481 67.3) reads for a package: what a suite compares
-/// with the build's package. 0xFF where there is nothing to compare.
+/// with the build's package. 0xFF where there is nothing to compare. The
+/// 48-pin value is the LQFP48's, 0x05; a UFQFPN48 reads 0x10, and a suite
+/// run on one reports the mismatch.
 constexpr uint8_t package_code(Package p) {
     switch (p) {
+        case Package::lqfp48: return 0x05u;
         case Package::lqfp64: return 0x00u;
         case Package::lqfp100: return 0x02u;
         case Package::lqfp144: return 0x04u;
@@ -185,21 +206,44 @@ constexpr uint8_t package_code(Package p) {
     }
 }
 
-/// Whether this stratum has READ the bonded pads of the build's package:
-/// the LQFP64 and the LQFP100 of DS14258 (the STM32H562 and H563 data
-/// sheet), on those two classes only - a package of another class has a
-/// pinout of its own.
+/// Which data sheet's pinout and alternate-function tables were read for
+/// the part's class: DS14258 for the STM32H562 and H563, DS14540 for the
+/// STM32H523. `none` for every other class, whose pads are then checked at
+/// the port level only and whose AF numbers are the program's word. The
+/// pad maps below (the ADC's, the SPI's, the I2C's) and the bonded pads
+/// follow it.
+enum class PinoutSheet : uint8_t { none, ds14258, ds14540 };
+
 #if defined(STM32H562xx) || defined(STM32H563xx)
-inline constexpr bool package_pads_read = package == Package::lqfp64 || package == Package::lqfp100;
+inline constexpr PinoutSheet pinout_sheet = PinoutSheet::ds14258;
+#elif defined(STM32H523xx)
+inline constexpr PinoutSheet pinout_sheet = PinoutSheet::ds14540;
 #else
-inline constexpr bool package_pads_read = false;
+inline constexpr PinoutSheet pinout_sheet = PinoutSheet::none;
 #endif
 
+static_assert(!(pinout_sheet == PinoutSheet::ds14258 && package == Package::lqfp48),
+              "brio stm32h5: the STM32H562 and H563 come in no 48-pin package (DS14258's package list) - "
+              "BRIO_STM32H5_PACKAGE_PINS names another part's");
+
+/// Whether this stratum has READ the bonded pads of the build's package:
+/// the LQFP64 and the LQFP100 of DS14258 (the STM32H562 and H563 data
+/// sheet), the LQFP48 of DS14540 (the STM32H523's) - each on its own class
+/// only, since a package of another class has a pinout of its own.
+inline constexpr bool package_pads_read =
+    (pinout_sheet == PinoutSheet::ds14258 && (package == Package::lqfp64 || package == Package::lqfp100)) ||
+    (pinout_sheet == PinoutSheet::ds14540 && package == Package::lqfp48);
+
 /// The bonded pads of a port, one bit per pin, in the build's package:
-///  - LQFP64 (figure 5): PA0..PA15, PB0..PB15 but PB9 and PB11, PC0..PC15,
-///    PD2 alone, PH0 and PH1 - 49 pads, the data sheet's own count;
-///  - LQFP100 (figure 8): PA, PC, PD and PE whole but PE1, PB but PB11,
-///    PH0 and PH1 - 80 pads.
+///  - LQFP64 (DS14258 figure 5): PA0..PA15, PB0..PB15 but PB9 and PB11,
+///    PC0..PC15, PD2 alone, PH0 and PH1 - 49 pads, the data sheet's own
+///    count;
+///  - LQFP100 (DS14258 figure 8): PA, PC, PD and PE whole but PE1, PB but
+///    PB11, PH0 and PH1 - 80 pads;
+///  - LQFP48 (DS14540 figure 5): PA0..PA15, PB0..PB15 but PB9 and PB11,
+///    PC13..PC15, PH0 and PH1 - 35 pads, table 2's GPIO count for the
+///    STM32H523Cx (PB11 is on no package of that class: table 14 has no
+///    such row).
 /// Where the package's pads were not read, every pin of a present port.
 constexpr uint16_t package_port_pads(char letter) {
     if (!gpio_port_present(letter)) {
@@ -207,6 +251,14 @@ constexpr uint16_t package_port_pads(char letter) {
     }
     if constexpr (!package_pads_read) {
         return 0xFFFFu;
+    } else if constexpr (package == Package::lqfp48) {
+        switch (letter) {
+            case 'A': return 0xFFFFu;
+            case 'B': return static_cast<uint16_t>(0xFFFFu & ~((1u << 9) | (1u << 11)));
+            case 'C': return static_cast<uint16_t>((1u << 13) | (1u << 14) | (1u << 15));
+            case 'H': return 0x0003u;
+            default: return 0u;
+        }
     } else if constexpr (package == Package::lqfp64) {
         switch (letter) {
             case 'A': return 0xFFFFu;
@@ -254,10 +306,11 @@ struct SysclkLadder {
     uint32_t vos0_band_hz[6] = {};
 };
 
-/// Table 48 is one table for every class of RM0481, and DS14258's general
-/// operating conditions give the same four ceilings (100, 150, 200 and
-/// 250 MHz). The VOS1 and VOS2 columns are stated for completeness and
-/// not used (stm32h5/clock.hpp, ES0565 2.2.18).
+/// Table 48 is one table for every class of RM0481, and the general
+/// operating conditions of DS14258 (table 20, the STM32H562 and H563) and
+/// of DS14540 (table 19, the STM32H523) give the same four ceilings (100,
+/// 150, 200 and 250 MHz). The VOS1 and VOS2 columns are stated for
+/// completeness and not used (stm32h5/clock.hpp, ES0565 2.2.18).
 constexpr SysclkLadder sysclk_ladder() {
     if constexpr (!rm0481_class) {
         return SysclkLadder{};
@@ -1329,6 +1382,18 @@ constexpr uint8_t tim_internal_trigger(uint8_t n, uint8_t itr) {
     return 0u;
 }
 
+/// Whether a channel may listen to ocref_clr (CCMRx.OCyCE) in the combined
+/// PWM mode 1 and the asymmetric PWM modes 1 and 2. ES0621 2.9.2, the
+/// STM32H523's errata sheet: there "using ocref_clr can cause the
+/// tim_ocxrefc output to be unexpectedly re-enabled or disabled", with no
+/// workaround, so the combination is refused on that class. ES0565 (the
+/// STM32H562 and H563) has no such item.
+#if defined(STM32H523xx) || defined(STM32H533xx)
+inline constexpr bool tim_ocref_clr_in_combined_modes = false;
+#else
+inline constexpr bool tim_ocref_clr_in_combined_modes = true;
+#endif
+
 /// The comparator and PLAY sources of the break inputs (tables 458, 459,
 /// 515: tim_brk_cmp1..3, tim_brk2_cmp1..3): present on the H543/H553
 /// only, so every AF1/AF2 comparator enable is refused elsewhere.
@@ -1595,6 +1660,18 @@ constexpr uint32_t tamp_internal_tampers() {
     return m;
 }
 
+/// Whether a calendar read through the shadow registers (BYPSHAD = 0) is
+/// sound. ES0621 2.12.2 (the STM32H523/H533, revision A, no fix): with
+/// BYPSHAD clear, RTC_SSR, RTC_TR and RTC_DR "may seldom produce incorrect
+/// values", one RTCCLK cycle long; the workaround is BYPSHAD = 1 and the
+/// registers read twice and compared. ES0565 has no such item. Where false,
+/// stm32h5/rtc.hpp sets BYPSHAD in init() and refuses to clear it.
+#if defined(STM32H523xx) || defined(STM32H533xx)
+inline constexpr bool rtc_shadow_read_sound = false;
+#else
+inline constexpr bool rtc_shadow_read_sound = true;
+#endif
+
 /// RTC_OR.OUT2_RMP, the bit that puts RTC_OUT2 on PB2 rather than PI8
 /// (51.6.24); zero where the header declares none (the H503's, whose RTC_OR
 /// has no field).
@@ -1617,17 +1694,19 @@ inline constexpr uint8_t pwr_wakeup_pin_count = 0;
 #endif
 
 /// A wake-up pin's pad. `letter` 0 where the pad is not known: the mapping
-/// of WKUPn to pads is a data sheet's, and only DS14258's (the STM32H562
-/// and H563) was read - its pinout tables give WKUP1 PA0, WKUP2 PA2,
-/// WKUP3 PI8, WKUP4 PC13, WKUP5 PB7, WKUP6 PC1, WKUP7 PD2, WKUP8 PD3, the
-/// eight pads RM0481 table 108's footnote 7 names.
+/// of WKUPn to pads is a data sheet's, and two were read. DS14258's pinout
+/// tables (the STM32H562 and H563) give WKUP1 PA0, WKUP2 PA2, WKUP3 PI8,
+/// WKUP4 PC13, WKUP5 PB7, WKUP6 PC1, WKUP7 PD2, WKUP8 PD3, the eight pads
+/// RM0481 table 108's footnote 7 names; DS14540's (the STM32H523) give the
+/// same pads but WKUP3's, which it lists on no pad - PI8, on a port the
+/// class has not got - so WKUP3 is never present there.
 struct PwrWakeupPad {
     char letter = 0;
     uint8_t pin = 0;
 };
 
 constexpr PwrWakeupPad pwr_wakeup_pad(uint8_t n) {
-#if defined(STM32H562xx) || defined(STM32H563xx)
+#if defined(STM32H562xx) || defined(STM32H563xx) || defined(STM32H523xx)
     switch (n) {
         case 1: return {'A', 0};
         case 2: return {'A', 2};
@@ -1647,7 +1726,8 @@ constexpr PwrWakeupPad pwr_wakeup_pad(uint8_t n) {
 
 /// Whether wake-up pin n exists and, where its pad is known, is bonded in
 /// the build's package (PI8, WKUP3, is on neither the LQFP64 nor the
-/// LQFP100; PD3, WKUP8, is not on the LQFP64).
+/// LQFP100, and on no STM32H523; PD3, WKUP8, is not on the LQFP64; the
+/// LQFP48 bonds WKUP1, 2, 4 and 5 alone, DS14540 table 2's four).
 constexpr bool pwr_wakeup_pin_present(uint8_t n) {
     if (n < 1u || n > pwr_wakeup_pin_count) {
         return false;
@@ -1947,13 +2027,10 @@ inline constexpr bool play_triggers = false;
 #endif
 
 /// Whether this stratum has read the pad map of the converters' inputs:
-/// DS14258's pinout table (the STM32H562 and H563), its "additional
-/// functions" column. Elsewhere a program states the channel itself.
-#if defined(STM32H562xx) || defined(STM32H563xx)
-inline constexpr bool adc_pad_map_read = true;
-#else
-inline constexpr bool adc_pad_map_read = false;
-#endif
+/// the pinout table's "additional functions" column of DS14258 (the
+/// STM32H562 and H563) or DS14540 (table 13, the STM32H523), which give
+/// the same map. Elsewhere a program states the channel itself.
+inline constexpr bool adc_pad_map_read = pinout_sheet != PinoutSheet::none;
 
 /// One pad of DS14258's map: the channel its positive input is (INPx),
 /// which converters reach it (bit 0 ADC1, bit 1 ADC2), and the channel
@@ -1967,7 +2044,9 @@ struct AdcPad {
 };
 
 /// DS14258's pinout, the pads with an ADC function - the same on the
-/// LQFP64 and the LQFP100, a pad either bonded or not (pad_bonded()):
+/// LQFP64 and the LQFP100, a pad either bonded or not (pad_bonded()), and
+/// DS14540 table 13's to the last cell (on the LQFP48, PA0..PA7, PB0 and
+/// PB1: the ten channels of its table 2):
 /// channels 0..5 are the fast ones (VIN[0:5], table 95), the rest slow;
 /// channel 2 and 6 are on port F, a different pad for each converter, and
 /// on neither of the two packages read. PA4 and PA5 are also DAC1_OUT1
@@ -2116,11 +2195,15 @@ constexpr uint8_t gpdma_dac_request(uint8_t ch) {
 /// LQFP64 it is "double-bonded with VDDA" (DS14258 figure 5's pin 13,
 /// VDDA/VREF+), and then "the internal voltage reference buffer is not
 /// available and must be kept disabled" (DS14258 3.10.1; 3.27 and the
-/// pinout table's note 2 say the same). False there; true for the LQFP100, whose VREF+ is a pad, and
-/// where the package was not read (the board then answers).
-inline constexpr bool vref_plus_pad = !(package_pads_read && package == Package::lqfp64);
+/// pinout table's note 2 say the same); so on the STM32H523's LQFP48
+/// (DS14540 figure 5's pin 9, VDDA/VREF+; 3.10.1, 3.25, table 13's note 1,
+/// and table 2, which gives the Cx no voltage reference buffer). False
+/// there; true for the LQFP100, whose VREF+ is a pad, and where the
+/// package was not read (the board then answers).
+inline constexpr bool vref_plus_pad =
+    !(package_pads_read && (package == Package::lqfp64 || package == Package::lqfp48));
 
-// ---- SPI (RM0481 ch. 58; table 645; table 142; DS14258 tables 15 and 16) -------------------
+// ---- SPI (RM0481 ch. 58; table 645; table 142; DS14258 tables 15 and 16; DS14540 14, 15) ---
 //
 // Six instances in two classes (table 645): SPI1, SPI2 and SPI3 take frames
 // and CRCs of 4..32 bits over FIFOs of sixteen bytes and carry the I2S;
@@ -2272,16 +2355,13 @@ inline constexpr bool spi_has_sampling_delay = false;
 /// The five pads a SPI drives or reads (58.4.2).
 enum class SpiSignal : uint8_t { sck, miso, mosi, nss, rdy };
 
-/// Whether this stratum has read the SPI's pad map: DS14258's alternate-
-/// function tables 15 and 16, the STM32H562 and H563. Elsewhere a pad is
-/// checked for its bonding alone and its AF number is the program's word.
-#if defined(STM32H562xx) || defined(STM32H563xx)
-inline constexpr bool spi_pad_map_read = true;
-#else
-inline constexpr bool spi_pad_map_read = false;
-#endif
+/// Whether this stratum has read the SPI's pad map: the alternate-function
+/// tables of DS14258 (15 and 16, the STM32H562 and H563) or DS14540 (14
+/// and 15, the STM32H523). Elsewhere a pad is checked for its bonding
+/// alone and its AF number is the program's word.
+inline constexpr bool spi_pad_map_read = pinout_sheet != PinoutSheet::none;
 
-/// One cell of DS14258's tables 15 and 16: instance, signal, pad and AF.
+/// One cell of an alternate-function table: instance, signal, pad and AF.
 struct SpiPad {
     uint8_t spi;
     SpiSignal signal;
@@ -2290,9 +2370,10 @@ struct SpiPad {
     uint8_t af;
 };
 
-/// Every SPIn_SCK, _MISO, _MOSI, _NSS and _RDY cell of the two tables (the
-/// I2S names on the same cells are the same pads). Ports F to I are not
-/// bonded on the two packages read; pad_bonded() decides that apart.
+/// Every SPIn_SCK, _MISO, _MOSI, _NSS and _RDY cell of DS14258's two
+/// tables (the I2S names on the same cells are the same pads). Ports F to
+/// I are not bonded on the two packages read; pad_bonded() decides that
+/// apart.
 inline constexpr SpiPad spi_pads[] = {
     {1, SpiSignal::miso, 'A', 6, 5},  {1, SpiSignal::miso, 'B', 4, 5},  {1, SpiSignal::miso, 'G', 9, 5},
     {1, SpiSignal::mosi, 'A', 7, 5},  {1, SpiSignal::mosi, 'B', 5, 5},  {1, SpiSignal::mosi, 'D', 7, 5},
@@ -2328,13 +2409,59 @@ inline constexpr SpiPad spi_pads[] = {
     {6, SpiSignal::sck, 'G', 13, 5},
 };
 
+/// Every SPIn_SCK, _MISO, _MOSI, _NSS and _RDY cell of DS14540's tables 14
+/// and 15, the STM32H523's: SPI1 to SPI4, on a map of its own - SPI4 on
+/// ports A to C, and cells the STM32H562's tables have not (SPI1's MOSI on
+/// PB15, SPI2's SCK on PB2, SPI3's MOSI on PA4 at AF4). Read on the rendered
+/// pages, whose two-line cells the text extract misplaces. On the LQFP48
+/// the bonded ones are those of ports A and B (pad_bonded()).
+inline constexpr SpiPad spi_pads_ds14540[] = {
+    {1, SpiSignal::sck, 'A', 5, 5},   {1, SpiSignal::sck, 'B', 3, 5},   {1, SpiSignal::sck, 'G', 11, 5},
+    {1, SpiSignal::miso, 'A', 6, 5},  {1, SpiSignal::miso, 'B', 4, 5},  {1, SpiSignal::miso, 'G', 9, 5},
+    {1, SpiSignal::mosi, 'A', 7, 5},  {1, SpiSignal::mosi, 'B', 5, 5},  {1, SpiSignal::mosi, 'B', 15, 6},
+    {1, SpiSignal::mosi, 'D', 7, 5},  {1, SpiSignal::nss, 'A', 4, 5},   {1, SpiSignal::nss, 'A', 15, 5},
+    {1, SpiSignal::nss, 'G', 10, 5},  {1, SpiSignal::rdy, 'A', 8, 5},   {1, SpiSignal::rdy, 'B', 2, 4},
+    {1, SpiSignal::rdy, 'E', 11, 4},  {1, SpiSignal::rdy, 'G', 6, 5},
+    {2, SpiSignal::sck, 'A', 9, 5},   {2, SpiSignal::sck, 'A', 12, 5},  {2, SpiSignal::sck, 'B', 2, 6},
+    {2, SpiSignal::sck, 'B', 10, 5},  {2, SpiSignal::sck, 'B', 13, 5},  {2, SpiSignal::sck, 'D', 3, 5},
+    {2, SpiSignal::miso, 'B', 14, 5}, {2, SpiSignal::miso, 'C', 2, 5},  {2, SpiSignal::mosi, 'B', 15, 5},
+    {2, SpiSignal::mosi, 'C', 1, 5},  {2, SpiSignal::mosi, 'C', 3, 5},  {2, SpiSignal::mosi, 'G', 1, 7},
+    {2, SpiSignal::nss, 'A', 3, 5},   {2, SpiSignal::nss, 'A', 11, 5},  {2, SpiSignal::nss, 'B', 1, 5},
+    {2, SpiSignal::nss, 'B', 4, 7},   {2, SpiSignal::nss, 'B', 9, 5},   {2, SpiSignal::nss, 'B', 12, 5},
+    {2, SpiSignal::rdy, 'C', 0, 7},   {2, SpiSignal::rdy, 'D', 5, 5},
+    {3, SpiSignal::sck, 'B', 1, 4},   {3, SpiSignal::sck, 'B', 3, 6},   {3, SpiSignal::sck, 'B', 9, 6},
+    {3, SpiSignal::sck, 'C', 10, 6},  {3, SpiSignal::miso, 'B', 0, 5},  {3, SpiSignal::miso, 'B', 4, 6},
+    {3, SpiSignal::miso, 'C', 11, 6}, {3, SpiSignal::miso, 'D', 7, 6},  {3, SpiSignal::mosi, 'A', 3, 6},
+    {3, SpiSignal::mosi, 'A', 4, 4},  {3, SpiSignal::mosi, 'B', 2, 7},  {3, SpiSignal::mosi, 'B', 5, 7},
+    {3, SpiSignal::mosi, 'C', 12, 6}, {3, SpiSignal::mosi, 'D', 6, 5},  {3, SpiSignal::mosi, 'G', 8, 5},
+    {3, SpiSignal::nss, 'A', 4, 6},   {3, SpiSignal::nss, 'A', 15, 6},  {3, SpiSignal::nss, 'B', 8, 6},
+    {3, SpiSignal::rdy, 'A', 0, 6},   {3, SpiSignal::rdy, 'E', 0, 6},
+    {4, SpiSignal::sck, 'A', 0, 5},   {4, SpiSignal::sck, 'C', 5, 6},   {4, SpiSignal::sck, 'E', 2, 5},
+    {4, SpiSignal::sck, 'E', 12, 5},  {4, SpiSignal::miso, 'B', 7, 5},  {4, SpiSignal::miso, 'C', 0, 6},
+    {4, SpiSignal::miso, 'E', 5, 5},  {4, SpiSignal::miso, 'E', 13, 5}, {4, SpiSignal::mosi, 'A', 8, 6},
+    {4, SpiSignal::mosi, 'C', 1, 6},  {4, SpiSignal::mosi, 'E', 6, 5},  {4, SpiSignal::mosi, 'E', 14, 5},
+    {4, SpiSignal::nss, 'E', 4, 5},   {4, SpiSignal::nss, 'E', 11, 5},  {4, SpiSignal::rdy, 'B', 8, 5},
+    {4, SpiSignal::rdy, 'G', 15, 5},
+};
+
+/// The cells of the class's own sheet; empty where none was read.
+constexpr std::span<const SpiPad> spi_pad_cells() {
+    if constexpr (pinout_sheet == PinoutSheet::ds14540) {
+        return spi_pads_ds14540;
+    } else if constexpr (pinout_sheet == PinoutSheet::ds14258) {
+        return spi_pads;
+    } else {
+        return {};
+    }
+}
+
 /// The AF number signal `s` of SPIn has on pad P<port><pin>, 0xFF where the
 /// tables give that pad no such function (or the map was not read).
 constexpr uint8_t spi_pad_function(uint8_t n, SpiSignal s, char port, uint8_t pin) {
     if (!spi_pad_map_read) {
         return 0xFFu;
     }
-    for (const SpiPad& p : spi_pads) {
+    for (const SpiPad& p : spi_pad_cells()) {
         if (p.spi == n && p.signal == s && p.port == port && p.pin == pin) {
             return p.af;
         }
@@ -2343,13 +2470,14 @@ constexpr uint8_t spi_pad_function(uint8_t n, SpiSignal s, char port, uint8_t pi
 }
 
 /// Whether SPIn has a RDY pad the build's package bonds - false for SPI6 on
-/// both packages read (its RDY is on PH4/PH5 alone), true where the map
-/// was not read (the program's word then).
+/// both packages DS14258 gives (its RDY is on PH4/PH5 alone) and for SPI2
+/// on the STM32H523's LQFP48 (its RDY is on PC0 and PD5 alone), true where
+/// the map was not read (the program's word then).
 constexpr bool spi_has_bonded_rdy(uint8_t n) {
     if (!spi_pad_map_read) {
         return true;
     }
-    for (const SpiPad& p : spi_pads) {
+    for (const SpiPad& p : spi_pad_cells()) {
         if (p.spi == n && p.signal == SpiSignal::rdy && pad_bonded(p.port, p.pin)) {
             return true;
         }
@@ -2358,7 +2486,7 @@ constexpr bool spi_has_bonded_rdy(uint8_t n) {
 }
 
 
-// ---- I2C (RM0481 ch. 53; table 578; table 142; DS14258 tables 15 and 16) -----------------
+// ---- I2C (RM0481 ch. 53; table 578; table 142; DS14258 tables 15 and 16; DS14540 14, 15) ---
 //
 // Four instances of one design (table 578: every feature in every column):
 // I2C1 and I2C2 everywhere, I2C3 from the H523/H533 on, I2C4 on the
@@ -2493,16 +2621,13 @@ constexpr uint8_t i2c_exti_line(uint8_t n) { return n <= 3u ? static_cast<uint8_
 /// The three pads an I2C drives or reads (table 579).
 enum class I2cSignal : uint8_t { scl, sda, smba };
 
-/// Whether this stratum has read the I2C's pad map: DS14258's alternate-
-/// function tables 15 and 16, the STM32H562 and H563. Elsewhere a pad is
-/// checked for its bonding alone and its AF number is the program's word.
-#if defined(STM32H562xx) || defined(STM32H563xx)
-inline constexpr bool i2c_pad_map_read = true;
-#else
-inline constexpr bool i2c_pad_map_read = false;
-#endif
+/// Whether this stratum has read the I2C's pad map: the alternate-function
+/// tables of DS14258 (15 and 16, the STM32H562 and H563) or DS14540 (14
+/// and 15, the STM32H523). Elsewhere a pad is checked for its bonding
+/// alone and its AF number is the program's word.
+inline constexpr bool i2c_pad_map_read = pinout_sheet != PinoutSheet::none;
 
-/// One cell of DS14258's tables 15 and 16: instance, signal, pad and AF.
+/// One cell of an alternate-function table: instance, signal, pad and AF.
 struct I2cPad {
     uint8_t i2c;
     I2cSignal signal;
@@ -2511,7 +2636,7 @@ struct I2cPad {
     uint8_t af;
 };
 
-/// Every I2Cn_SCL, _SDA and _SMBA cell of the two tables, 38 cells. Every
+/// Every I2Cn_SCL, _SDA and _SMBA cell of DS14258's two tables, 38 cells. Every
 /// SCL and SDA pad among them is an FT_f pad of the datasheet's pin table
 /// (an "I/O, Fm+ capable" structure: FT_f, FT_fa, FT_fh or FT_fhs), so the
 /// 20 mA drive the Fm+ rate needs (5.3.33) exists on every pad an I2C can
@@ -2533,13 +2658,53 @@ inline constexpr I2cPad i2c_pads[] = {
     {4, I2cSignal::smba, 'F', 13, 4}, {4, I2cSignal::smba, 'H', 10, 4},
 };
 
+/// Every I2Cn_SCL, _SDA and _SMBA cell of DS14540's tables 14 and 15, the
+/// STM32H523's, 18 cells: I2C1 to I2C3, AF4 on every cell but I2C3's SDA on
+/// PB4 (AF9). Not every SCL and SDA pad among them is Fm+ capable here:
+/// table 13 gives PB3, PB4 and PB12 the FT_h structure and PD6 and PD7
+/// FT_sh, with no 20 mA drive (i2c_pad_fm_plus()). On the LQFP48 the
+/// bonded ones are those of ports A and B (pad_bonded()): I2C1 on PB6/PB7
+/// and PB8, I2C2 on PB10 with PB3 or PB12, I2C3 on PA8 with PB4.
+inline constexpr I2cPad i2c_pads_ds14540[] = {
+    {1, I2cSignal::scl, 'B', 6, 4},  {1, I2cSignal::scl, 'B', 8, 4},  {1, I2cSignal::sda, 'B', 7, 4},
+    {1, I2cSignal::sda, 'B', 9, 4},  {1, I2cSignal::smba, 'B', 5, 4}, {2, I2cSignal::scl, 'B', 10, 4},
+    {2, I2cSignal::scl, 'F', 1, 4},  {2, I2cSignal::sda, 'B', 3, 4},  {2, I2cSignal::sda, 'B', 12, 4},
+    {2, I2cSignal::sda, 'F', 0, 4},  {2, I2cSignal::smba, 'B', 13, 4}, {2, I2cSignal::smba, 'F', 2, 4},
+    {3, I2cSignal::scl, 'A', 8, 4},  {3, I2cSignal::scl, 'D', 6, 4},  {3, I2cSignal::sda, 'B', 4, 9},
+    {3, I2cSignal::sda, 'C', 9, 4},  {3, I2cSignal::sda, 'D', 7, 4},  {3, I2cSignal::smba, 'A', 9, 4},
+};
+
+/// Whether an I2C pad has the Fm+ structure ("I/O, Fm+ capable": FT_f,
+/// FT_fa, FT_fh, FT_fsh), the 20 mA drive I2C_CR1.FMP turns on. Every SCL
+/// and SDA pad of DS14258's map has it; of DS14540's, all but PB3, PB4 and
+/// PB12 (FT_h) and PD6 and PD7 (FT_sh), read on table 13's rendered rows.
+/// True where no sheet was read: the program's word, as for the AF.
+constexpr bool i2c_pad_fm_plus(char port, uint8_t pin) {
+    if constexpr (pinout_sheet == PinoutSheet::ds14540) {
+        return !((port == 'B' && (pin == 3u || pin == 4u || pin == 12u)) || (port == 'D' && (pin == 6u || pin == 7u)));
+    } else {
+        return true;
+    }
+}
+
+/// The cells of the class's own sheet; empty where none was read.
+constexpr std::span<const I2cPad> i2c_pad_cells() {
+    if constexpr (pinout_sheet == PinoutSheet::ds14540) {
+        return i2c_pads_ds14540;
+    } else if constexpr (pinout_sheet == PinoutSheet::ds14258) {
+        return i2c_pads;
+    } else {
+        return {};
+    }
+}
+
 /// The AF number signal `s` of I2Cn has on pad P<port><pin>, 0xFF where the
 /// tables give that pad no such function (or the map was not read).
 constexpr uint8_t i2c_pad_function(uint8_t n, I2cSignal s, char port, uint8_t pin) {
     if (!i2c_pad_map_read) {
         return 0xFFu;
     }
-    for (const I2cPad& p : i2c_pads) {
+    for (const I2cPad& p : i2c_pad_cells()) {
         if (p.i2c == n && p.signal == s && p.port == port && p.pin == pin) {
             return p.af;
         }
@@ -2597,12 +2762,13 @@ inline constexpr uint32_t pwr_usb33rdy_bit = 0;
 #endif
 
 /// The HSI48's user trimming step, in parts per million of 48 MHz, as the
-/// part's data sheet gives it: DS14258 table 44, typical 0.175 %, for the
-/// STM32H562 and H563. The CRS's tolerance limit is derived from it
-/// (RM0481 12.4.6). Zero where the data sheet was not read - every other
-/// class - and the CRS is refused there (stm32h5/crs.hpp). `_max` is the
-/// same line's maximum, 0.250 %.
-#if defined(STM32H562xx) || defined(STM32H563xx)
+/// part's data sheet gives it: typical 0.175 %, DS14258 table 44 for the
+/// STM32H562 and H563 and DS14540 table 42 for the STM32H523 (the same
+/// line). The CRS's tolerance limit is derived from it (RM0481 12.4.6).
+/// Zero where the data sheet was not read - every other class - and the
+/// CRS is refused there (stm32h5/crs.hpp). `_max` is the same line's
+/// maximum, 0.250 %.
+#if defined(STM32H562xx) || defined(STM32H563xx) || defined(STM32H523xx)
 inline constexpr uint32_t hsi48_trim_step_ppm = 1750u;
 inline constexpr uint32_t hsi48_trim_step_max_ppm = 2500u;
 #else

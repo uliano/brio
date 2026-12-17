@@ -37,7 +37,7 @@
 //      than its size refused and nothing written; a swap refused on a part
 //      without RTYPE (19.3)
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>

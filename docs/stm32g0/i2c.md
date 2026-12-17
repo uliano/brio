@@ -1441,6 +1441,17 @@ ERRIE alone and both DMA request enables clear, the transmit engine
 holding nothing, BUSY clear and PB8 and PB9 reading high on their pads.
 ES0548 2.10.2's spurious BERR counted 0 over the runs above.
 
+## On the STM32G0B1CB
+
+`test_stm32_i2c` and `twi_peer` build for WeAct's STM32G0B1CB board
+([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md)), unchanged: the
+die is the G0B1RE's and the LQFP48 bonds both links' pads (DS13560
+table 12). Nothing has run there yet. The self-link's second node,
+I2C2 on PA11/PA12, is wired on that board to the USB-C connector's data
+lines and to no header pin, so the self-link cannot be fitted and its
+letters skip on the probe's answer; the peer letters run over I2C1's
+PB8/PB9, the pair's wires.
+
 ## On the STM32G071RB
 
 `test_stm32_i2c`'s peer letters have run on the Nucleo-G071RB (DEV_ID

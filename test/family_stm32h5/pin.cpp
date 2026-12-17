@@ -10,8 +10,8 @@ using namespace brio;
 static_assert(port_exists('A') && port_exists('B') && port_exists('C') && port_exists('D') && port_exists('H'));
 static_assert(!port_exists('J'));
 
-// The package tables (DS14258 figures 5 and 8): 49 pads on the LQFP64,
-// 80 on the LQFP100.
+// The package tables (DS14258 figures 5 and 8, DS14540 figure 5): 49 pads
+// on the LQFP64, 80 on the LQFP100, 35 on the STM32H523's LQFP48.
 constexpr int bonded_pads() {
     int n = 0;
     for (char l = 'A'; l <= 'I'; ++l) {
@@ -25,7 +25,10 @@ constexpr int bonded_pads() {
 static_assert(!package_pads_read || package != Package::lqfp64 || bonded_pads() == 49);
 static_assert(!package_pads_read || package != Package::lqfp100 || bonded_pads() == 80);
 static_assert(!package_pads_read || !pad_bonded('B', 11));
+static_assert(!package_pads_read || package != Package::lqfp48 || bonded_pads() == 35);
+static_assert(!package_pads_read || package != Package::lqfp48 || !pad_bonded('C', 0));
 static_assert(package_code(Package::lqfp64) == 0x00 && package_code(Package::lqfp100) == 0x02);
+static_assert(package_code(Package::lqfp48) == 0x05);
 
 using Led = Pin<'B', 2>;
 using Key = Pin<'C', 13>;

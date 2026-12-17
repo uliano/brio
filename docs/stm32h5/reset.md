@@ -64,6 +64,7 @@ starts first and then configures.
 | PM0264, Cortex-M33 programming manual | Rev 8 | 3.3.5 (unaligned accesses), 4.3.9 (CCR), 4.3.11 to 4.3.15 (SHCSR, CFSR, HFSR, MMFAR, BFAR) |
 | DS14258, STM32H562xx data sheet | Rev 6 | table 47 (the LSI: 31.4..32.6 kHz at 25 C, 29.76..33.6 kHz for a junction at -40..110 C, 29.4..33.6 kHz to 130 C) |
 | ES0565, STM32H562/563/573 errata | Rev 9, revision X | 2.12.1 (the IWDG's early interrupt does not wake from Stop), 2.2.15, 2.2.16 (clearing IWDG_SW, WWDG_SW) |
+| ES0621, STM32H523/533 errata | Rev 3, revision A | 2.11.1 and 2.2.7 are ES0565's 2.12.1 and 2.2.16; no IWDG_SW item |
 | The vendor's library, stm32h5xx_hal_iwdg.c | STM32CubeH5 HAL | read as the oracle of the IWDG's sequence and its acknowledgement |
 
 ## What the silicon does

@@ -40,7 +40,7 @@
 //   f  the gate and release() across a running calculation: what a
 //      closed gate keeps, and what release() leaves
 //
-// build: boards = g0b1re,g071rb,g031k8
+// build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: monitor_speed = 115200
 
 #include <stdint.h>

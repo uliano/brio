@@ -15,9 +15,9 @@
 // wake-up pin WKUP1 (PA0), whose edge its own pull makes - no peripheral
 // can drive a wake-up pin (RM0481 table 558). A wake BY a pin's edge in
 // Standby takes the pair's wires: letter w, by name, with the other board
-// on `twi_peer` across PB6/PB7 and their 1.5 kOhm pull-ups (the pair of
-// docs/stm32h5/README.md), PB7 being WKUP5. No flash is written and no
-// option byte touched.
+// on `twi_peer` across PB6/PB7 and their pull-ups
+// (board::i2c_pair_pullup_ohm; the pair of docs/stm32h5/README.md), PB7
+// being WKUP5. No flash is written and no option byte touched.
 //
 // THE WALL CLOCK IS THE RTC'S BINARY COUNTER, and it has to be: SysTick
 // and the DWT cycle counter stop with the core's clock in Stop, the RTC
@@ -80,7 +80,7 @@
 //   x  (by name only) A STOP WITH NO WAKE SOURCE: the board stays stopped
 //      until `brio flash` reprograms it - the recovery path proven.
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -1304,7 +1304,8 @@ void ts_resume() {
 // w - Standby ended by WKUP5's edge, given by the peer (by name, the pair)
 // =============================================================================
 // The pair's I2C wires: PB6 (SCL) and PB7 (SDA), each to the other board's
-// same pad with 1.5 kOhm pull-ups (docs/stm32h5/README.md). PB7 is WKUP5 on
+// same pad with the pair's pull-ups (board::i2c_pair_pullup_ohm,
+// docs/stm32h5/README.md). PB7 is WKUP5 on
 // both packages (DS14258's pinout: LQFP64 pin 59, LQFP100 pin 93), so the
 // far board's `twi_peer` holding SDA low and letting it go at a deadline is
 // an edge on a wake-up pin this board does not drive. The peer is driven in

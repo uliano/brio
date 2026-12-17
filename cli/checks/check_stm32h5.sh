@@ -10,9 +10,10 @@
 # plausible one - and what proves that a part whose reference manual was
 # not read (the H503, the H5Ex/H5Fx) is REFUSED above the reset state
 # rather than run on a guess. Each header is compiled once with no package
-# named (the port-level check every header gets) and the STM32H562's and
-# H563's once more for each package whose pads the reserve has read, the
-# LQFP64 and the LQFP100 (stm32h5/device_tables.hpp).
+# named (the port-level check every header gets) and once more for each
+# package whose pads the reserve has read for its class: the STM32H562's
+# and H563's LQFP64 and LQFP100, the STM32H523's LQFP48
+# (stm32h5/device_tables.hpp).
 # Negative: every test/family_stm32h5/neg/*.cpp must FAIL to compile for
 # each variant named on its "// mcu: <list>" line, a variant being a
 # header stem with an optional package, "stm32h562xx@64" (what must be
@@ -42,9 +43,8 @@ FLAGS="-mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard -std=gnu++23 
        -Ibrio -Ithird_party/cmsis-device-h5/Include -Ithird_party/cmsis-core"
 MCUS="stm32h503xx stm32h523xx stm32h533xx stm32h543xx stm32h553xx stm32h562xx stm32h563xx \
       stm32h573xx stm32h5e4xx stm32h5e5xx stm32h5f4xx stm32h5f5xx"
-# The headers whose packages' pads were read, and those packages.
-PACKAGED="stm32h562xx stm32h563xx"
-PACKAGES="64 100"
+# The headers whose packages' pads were read, each with those packages.
+PACKAGED="stm32h562xx:64,100 stm32h563xx:64,100 stm32h523xx:48"
 FILTER="${1:-}"
 fail=0
 . cli/checks/par.sh
@@ -63,9 +63,10 @@ variant_args() {
 VARIANTS=""
 for mcu in $MCUS; do
     VARIANTS="$VARIANTS $mcu"
-    case " $PACKAGED " in *" $mcu "*)
-        for p in $PACKAGES; do VARIANTS="$VARIANTS $mcu@$p"; done ;;
-    esac
+    for entry in $PACKAGED; do
+        [ "${entry%%:*}" = "$mcu" ] || continue
+        for p in $(echo "${entry#*:}" | tr ',' ' '); do VARIANTS="$VARIANTS $mcu@$p"; done
+    done
 done
 
 sweep() {

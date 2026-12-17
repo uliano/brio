@@ -45,7 +45,8 @@
 //   PA0   ADC_IN0, COMP1_INM8      a rail, and a second ADC channel
 //   PA1   ADC_IN1, COMP1_INP2      the comparator's signal, GPIO-driven
 //   PA4   ADC_IN4, DAC1_OUT1       THE ZERO-LENGTH WIRE
-//   PA5   ADC_IN5, DAC1_OUT2, LD4  the LED as an analog dimmer
+//   PA5   ADC_IN5, DAC1_OUT2, LD4  the LED as an analog dimmer (a free
+//                                  pad on the G0B1CB, whose LED is PC6)
 // Avoided on purpose: PA2/PA3 (the console), PA13/PA14 (SWD), PC13 (B1),
 // PC14/PC15 (the LSE pads), PF0/PF1 (the HSE pads). COMP2 is exercised
 // through WINMODE, which borrows COMP1's own pad (18.6.1), so it needs
@@ -91,6 +92,7 @@
 //   d  the zero-length wire: the DAC's transfer curve read back through
 //      ADC_IN4, monotonic, with the buffer's own swing limits
 //   e  the LED as an analog dimmer: DAC channel 2 on PA5, read back
+//      (skipped by name where the board's LED is not on PA5)
 //   f  the sequencer, both faces, and the CCRDY handshake
 //   g  the noise floor MEASURED, and then the oversampler against it
 //   h  the three analog watchdogs, and ES0548 2.6.3 staged
@@ -111,11 +113,16 @@
 //      16.4.12's offset calibration as the procedure it is, and
 //      sample-and-hold on an LSI this letter starts and puts back
 //
-// build: boards = g0b1re,g071rb,g031k8
+// ON THE STM32G0B1CB the letters that drive PB4 (COMP2's INP0) drive a
+// wire of the board's pair (SPI1's MISO), as on the Nucleos: they run
+// with the far board dark (halted or held in reset, its pads analog).
+//
+// build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: monitor_speed = 115200
 
 #include <stdint.h>
 
+#include <type_traits>
 #include <variant>
 
 #include "kernel/event_queue.hpp"
@@ -165,6 +172,11 @@ using PadA0 = Pin<'A', 0>;   // ADC_IN0, COMP1_INM8
 using PadA1 = Pin<'A', 1>;   // ADC_IN1, COMP1_INP2 - the comparator's signal
 using PadA4 = Pin<'A', 4>;   // ADC_IN4, DAC1_OUT1  - the zero-length wire
 using PadA5 = Pin<'A', 5>;   // ADC_IN5, DAC1_OUT2, LD4
+/// Whether the board hangs its LED on the DAC's second output: the
+/// Nucleo-64s' LD4 is on PA5; the G031's Nucleo-32 has no DAC, and the
+/// G0B1CB's LQFP48 board (the one package here that is not a Nucleo's)
+/// has its LED on PC6, PA5 left a free pad.
+constexpr bool led_on_dac_pad = dac_present() && package != Package::lqfp48;
 
 using In0 = AnalogIn<PadA0, 0>;
 using In1 = AnalogIn<PadA1, 1>;
@@ -895,11 +907,16 @@ void ta_block() {
                   "the rails under its own internal pull, which is the "
                   "precondition of every letter after this one",
                   a0 && a1 && a4 && a5);
-    if constexpr (dac_present()) {
+    if constexpr (led_on_dac_pad) {
         bench.verdict("PA5 CARRIES LD4 AND STILL FOLLOWS A 40 KOHM PULL, so the "
                       "lamp's drive path on this board is high impedance and not "
                       "an LED with a resistor to ground - which letter e then "
                       "confirms from the analog side", a5);
+    } else if constexpr (dac_present()) {
+        bench.skip("the lamp's drive path is a claim about a board whose LED is "
+                   "on the DAC's second output, and this board's LED is on PC6, "
+                   "a pad no analog block reaches. PA5 here is a free pad and is "
+                   "judged as one, above");
     } else {
         bench.skip("the lamp's drive path is a claim about a board whose LED is "
                    "on the DAC's second output, and this board's LED (LD3) is on "
@@ -1413,6 +1430,12 @@ void td_zero_length_wire() {
 // comparison against PA4, which carries no load, is what turns that into
 // a measurement.
 void te_led_dimmer() {
+    if constexpr (!led_on_dac_pad) {
+        bench.skip("an analog dimmer needs a lamp on the DAC's second output, and "
+                   "this board's LED is on PC6; the DAC driving an unloaded pad is "
+                   "letter d's zero-length wire");
+        return;
+    }
     if (!analog_up(cfg_pad)) {
         bench.verdict("the ADC came up", false);
         return;
@@ -3340,7 +3363,12 @@ using PadA6 = Pin<'A', 6>;    // COMP1_OUT on AF7, and EXTI line 6
 using PadB0 = Pin<'B', 0>;    // COMP3_INP0
 using PadB4 = Pin<'B', 4>;    // COMP2_INP0
 using PadB6 = Pin<'B', 6>;    // COMP2_INP1
-using PadC1 = Pin<'C', 1>;    // COMP3_INP1
+// COMP3_INP1 is PC1 alone (RM0444 table 97), and the LQFP48 of the
+// STM32G0B1CB does not bond it (DS13560 table 12): there COMP3 runs on
+// INPSEL 0 alone and PB0 stands in for the type, which no leg then
+// drives as PC1.
+constexpr bool pc1_bonded = pad_bonded('C', 1);
+using PadC1 = std::conditional_t<pc1_bonded, Pin<'C', 1>, PadB0>;    // COMP3_INP1
 using OutInt = ExtInt<PadA6>;
 
 using T3 = Tim<3>;
@@ -3415,11 +3443,18 @@ void tn_comp3_half() {
               static_cast<char>(C3::positive_pin(CompPositive::input1).port),
               C3::positive_pin(CompPositive::input1).pin, crlf);
         const bool c3_p0 = rail_pair<C3, PadB0>(CompPositive::input0);
-        const bool c3_p1 = rail_pair<C3, PadC1>(CompPositive::input1);
-        bench.verdict("COMP3 RUNS TOO, on both of the plus pads this board "
-                      "leaves free - PB0 as INPSEL 0 and PC1 as INPSEL 1 (table "
-                      "97) - which is the whole of comp.md's 'COMP3 entirely as "
-                      "a signal path'", c3_p0 && c3_p1);
+        const bool c3_p1 = pc1_bonded ? rail_pair<C3, PadC1>(CompPositive::input1) : true;
+        if constexpr (pc1_bonded) {
+            bench.verdict("COMP3 RUNS TOO, on both of the plus pads this board "
+                          "leaves free - PB0 as INPSEL 0 and PC1 as INPSEL 1 (table "
+                          "97) - which is the whole of comp.md's 'COMP3 entirely as "
+                          "a signal path'", c3_p0 && c3_p1);
+        } else {
+            bench.verdict("COMP3 RUNS TOO, on the one plus pad this package bonds "
+                          "- PB0 as INPSEL 0 (table 97)", c3_p0);
+            bench.skip("COMP3's INPSEL 1 is PC1, which this package does not bond "
+                       "(DS13560 table 12)");
+        }
         print(serial, "  COMP3's third plus input is PE7, and the driver reports "
               "it VALID because this DEVICE has a port E (18.6.1's table is a "
               "device fact). Whether this PACKAGE bonds that pad is a per-package "
@@ -3438,7 +3473,8 @@ void tn_comp3_half() {
         const uint32_t before_edges = comp_exti_calls;
         for (uint8_t i = 0; i < 4u; ++i) {
             // PC1 and not PB0: the last configuration above left COMP3 on
-            // INPSEL 1, and a comparator watches the pad it was told to.
+            // INPSEL 1, and a comparator watches the pad it was told to -
+            // PB0 on INPSEL 0 where the package bonds no PC1.
             precharge_pad<PadC1>(true);
             (void)delay_us(clock, 200);
             precharge_pad<PadC1>(false);
@@ -3447,9 +3483,15 @@ void tn_comp3_half() {
         const uint32_t c3_edges = comp_exti_calls - before_edges;
         Nvic::disable(Adc::irq());
         (void)Exti::release(C3::exti_line);
-        print(serial, "  COMP3's EXTI line ", C3::exti_line, " reported ",
-              c3_edges, " interrupts for four round trips of PC1 (eight edges)",
-              crlf);
+        if constexpr (pc1_bonded) {
+            print(serial, "  COMP3's EXTI line ", C3::exti_line, " reported ",
+                  c3_edges, " interrupts for four round trips of PC1 (eight edges)",
+                  crlf);
+        } else {
+            print(serial, "  COMP3's EXTI line ", C3::exti_line, " reported ",
+                  c3_edges, " interrupts for four round trips of PB0 (eight edges)",
+                  crlf);
+        }
         bench.verdict("...and COMP3 reaches the NVIC on line 20, through the "
                       "vector it shares with the ADC and the other two "
                       "comparators - eight edges, eight interrupts",
@@ -3475,14 +3517,23 @@ void tn_comp_pads() {
     const bool b4 = pad_follows_pull<PadB4>();
     const bool b6 = pad_follows_pull<PadB6>();
     const bool b0 = pad_follows_pull<PadB0>();
-    const bool c1 = pad_follows_pull<PadC1>();
+    const bool c1 = pc1_bonded ? pad_follows_pull<PadC1>() : true;
     const bool a6 = pad_follows_pull<PadA6>();
-    print(serial, "  pads follow their own pull: PB4 ", b4, " PB6 ", b6,
-          " PB0 ", b0, " PC1 ", c1, " PA6 ", a6, crlf);
-    bench.verdict("the five pads this letter uses are electrically free - "
-                  "each follows its own internal pull both ways, which is "
-                  "the precondition of everything after it",
-                  b4 && b6 && b0 && c1 && a6);
+    if constexpr (pc1_bonded) {
+        print(serial, "  pads follow their own pull: PB4 ", b4, " PB6 ", b6,
+              " PB0 ", b0, " PC1 ", c1, " PA6 ", a6, crlf);
+        bench.verdict("the five pads this letter uses are electrically free - "
+                      "each follows its own internal pull both ways, which is "
+                      "the precondition of everything after it",
+                      b4 && b6 && b0 && c1 && a6);
+    } else {
+        print(serial, "  pads follow their own pull: PB4 ", b4, " PB6 ", b6,
+              " PB0 ", b0, " PA6 ", a6, " (PC1 is not bonded)", crlf);
+        bench.verdict("the four pads this letter uses are electrically free - "
+                      "each follows its own internal pull both ways, which is "
+                      "the precondition of everything after it",
+                      b4 && b6 && b0 && a6);
+    }
 
     // ---- COMP2 on its OWN plus pads ---------------------------------------
     print(serial, "  COMP2 INP: 0=P", static_cast<char>(C2::positive_pin(CompPositive::input0).port),
@@ -3991,7 +4042,13 @@ using T15m = Tim<15>;
 #endif
 using Lp1 = Lptim<1>;
 using Lp2 = Lptim<2>;
-using PadC9 = Pin<'C', 9>;   // EXTI line 9's pad: PC9, free of every wire (PB9 carries the I2C self-link's SDA and its pull-up)
+// EXTI line 9's pad: PC9, free of every wire (PB9 carries the I2C
+// self-link's SDA and its pull-up). The LQFP48 of the STM32G0B1CB bonds
+// no PC9 (DS13560 table 12), and its other line-9 pads are PA9 and PB9,
+// both wires of that board's pair, so there the leg is compiled out with
+// its reason and PA6 stands in for the type.
+constexpr bool pc9_bonded = pad_bonded('C', 9);
+using PadC9 = std::conditional_t<pc9_bonded, Pin<'C', 9>, Pin<'A', 6>>;
 
 /// Arm one TIMx as a TRGO source and give it one update event.
 template <class T>
@@ -4144,43 +4201,49 @@ void tp_dac_triggers() {
                   lptim_moved == 2u);
 
     // ---- EXTI 9, the one row that is a PAD ---------------------------------
-    // The line is the EXTI's, so the stimulus is a pull-walked pad on
-    // line 9 and the EXTI's own port selection and edge are what put it
-    // there. PC9 AND NOT PB9: a pad an external 2.2 k pull-up holds up
-    // will not follow its own internal pull-down, and PB9 is where a
-    // wired I2C bus puts one (the I2C suite's self-link).
-    PadC9::input(PinPull::down);
-    (void)delay_us(clock, 300);
-    const bool c9_low = !PadC9::read();
-    PadC9::input(PinPull::up);
-    (void)delay_us(clock, 300);
-    const bool c9_free = c9_low && PadC9::read();
-    PadC9::input(PinPull::down);
-    (void)delay_us(clock, 300);
-    const bool exti_ok =
-        Exti::select(9, 'C') && Exti::sense(9, ExtiSense::rising);
-    (void)Dac::enable(0, false);
-    const bool exti_armed =
-        Dac::configure(0, {.mode = DacMode::pin_and_internal_buffered,
-                           .triggered = true,
-                           .trigger = DacTrigger::exti9}) &&
-        Dac::enable(0, true);
-    (void)delay_us(clock, 200);
-    (void)Dac::write(0, code);
-    const uint16_t exti_before = Dac::output(0);
-    PadC9::pull(PinPull::up);
-    (void)delay_us(clock, 300);
-    const uint16_t exti_after = Dac::output(0);
-    print(serial, "  EXTI9 (PC9 walked up): DOR ", exti_before, " -> ",
-          exti_after, " (asked ", code, ")", crlf);
-    bench.verdict("PC9 follows its own pull, so the EXTI has an edge to see",
-                  c9_free);
-    bench.verdict("and a rising edge on EXTI line 9 triggers the DAC - the "
-                  "one row of the multiplexer that is a PAD",
-                  exti_ok && exti_armed && exti_before != code &&
-                      exti_after == code);
-    (void)Exti::release(9);
-    PadC9::release();
+    if constexpr (pc9_bonded) {
+        // The line is the EXTI's, so the stimulus is a pull-walked pad on
+        // line 9 and the EXTI's own port selection and edge are what put it
+        // there. PC9 AND NOT PB9: a pad an external 2.2 k pull-up holds up
+        // will not follow its own internal pull-down, and PB9 is where a
+        // wired I2C bus puts one (the I2C suite's self-link).
+        PadC9::input(PinPull::down);
+        (void)delay_us(clock, 300);
+        const bool c9_low = !PadC9::read();
+        PadC9::input(PinPull::up);
+        (void)delay_us(clock, 300);
+        const bool c9_free = c9_low && PadC9::read();
+        PadC9::input(PinPull::down);
+        (void)delay_us(clock, 300);
+        const bool exti_ok =
+            Exti::select(9, 'C') && Exti::sense(9, ExtiSense::rising);
+        (void)Dac::enable(0, false);
+        const bool exti_armed =
+            Dac::configure(0, {.mode = DacMode::pin_and_internal_buffered,
+                               .triggered = true,
+                               .trigger = DacTrigger::exti9}) &&
+            Dac::enable(0, true);
+        (void)delay_us(clock, 200);
+        (void)Dac::write(0, code);
+        const uint16_t exti_before = Dac::output(0);
+        PadC9::pull(PinPull::up);
+        (void)delay_us(clock, 300);
+        const uint16_t exti_after = Dac::output(0);
+        print(serial, "  EXTI9 (PC9 walked up): DOR ", exti_before, " -> ",
+              exti_after, " (asked ", code, ")", crlf);
+        bench.verdict("PC9 follows its own pull, so the EXTI has an edge to see",
+                      c9_free);
+        bench.verdict("and a rising edge on EXTI line 9 triggers the DAC - the "
+                      "one row of the multiplexer that is a PAD",
+                      exti_ok && exti_armed && exti_before != code &&
+                          exti_after == code);
+        (void)Exti::release(9);
+        PadC9::release();
+    } else {
+        bench.skip("EXTI line 9 as a DAC trigger needs a free line-9 pad, and this "
+                   "package bonds no PC9 (DS13560 table 12): PA9 and PB9 carry the "
+                   "pair's wires");
+    }
 
     // ---- THE DMA UNDERRUN --------------------------------------------------
     // 16.4.8: a trigger that arrives before the previous DMA request has
@@ -4678,12 +4741,17 @@ void tr_external_inputs() {
     const uint16_t full = static_cast<uint16_t>(Adc::result_steps());
 
     // TWELVE FREE PADS, and WHICH twelve is the PACKAGE's answer and not
-    // the device's - the one question in this file the reserve cannot be
-    // asked, because no symbol of a device header carries a bonding map
-    // (stm32g0/pin.hpp says so once for the whole stratum). The Nucleo-64s
+    // the device's: the reserve refuses a pad the build's package does not
+    // bond (stm32g0/pin.hpp), and which bonded pads are FREE on the board
+    // is this suite's to state. The Nucleo-64s
     // reach IN0/1/6..11 and IN15..IN18; the G031's LQFP32 has no PB10 and
     // up and no PC4/PC5 at all, and its twelve are the DAC's two former
     // pads plus IN11 on PB7 and IN15/IN16 on PA11/PA12 (DS12992 table 12).
+    // The G0B1CB's LQFP48 has no PC4/PC5 either (DS13560 table 12), and its
+    // twelve are the Nucleo-64s' first ten plus PA4 and PA5, which no lamp
+    // loads on that board. The package count is the build's own macro
+    // (stm32g0/cmake/stm32g0-parts.cmake), read here because a static
+    // table cannot be chosen by a constant.
 #if defined(STM32G031xx)
     static const AdcPadRow rows[] = {
         adc_pad_row<Pin<'A', 0>>("PA0  IN0", 0),
@@ -4698,6 +4766,21 @@ void tr_external_inputs() {
         adc_pad_row<Pin<'B', 7>>("PB7  IN11", 11),
         adc_pad_row<Pin<'A', 11>>("PA11 IN15", 15),
         adc_pad_row<Pin<'A', 12>>("PA12 IN16", 16),
+    };
+#elif defined(BRIO_STM32G0_PACKAGE_PINS) && BRIO_STM32G0_PACKAGE_PINS == 48
+    static const AdcPadRow rows[] = {
+        adc_pad_row<Pin<'A', 0>>("PA0  IN0", 0),
+        adc_pad_row<Pin<'A', 1>>("PA1  IN1", 1),
+        adc_pad_row<Pin<'A', 6>>("PA6  IN6", 6),
+        adc_pad_row<Pin<'A', 7>>("PA7  IN7", 7),
+        adc_pad_row<Pin<'A', 4>>("PA4  IN4", 4),
+        adc_pad_row<Pin<'A', 5>>("PA5  IN5", 5),
+        adc_pad_row<Pin<'B', 0>>("PB0  IN8", 8),
+        adc_pad_row<Pin<'B', 1>>("PB1  IN9", 9),
+        adc_pad_row<Pin<'B', 2>>("PB2  IN10", 10),
+        adc_pad_row<Pin<'B', 10>>("PB10 IN11", 11),
+        adc_pad_row<Pin<'B', 11>>("PB11 IN15", 15),
+        adc_pad_row<Pin<'B', 12>>("PB12 IN16", 16),
     };
 #else
     static const AdcPadRow rows[] = {
@@ -4729,8 +4812,10 @@ void tr_external_inputs() {
     // still thirty times the converter's own noise, so a channel that
     // did NOT move with its pad could not reach it - and a sixteenth
     // where the bigger boards reach it. What the verdict claims is the
-    // MAP, and the cross-check below is what makes it one.
-#if defined(STM32G031xx)
+    // MAP, and the cross-check below is what makes it one. The G0B1CB's
+    // small board is taken at the Nucleo-32's floor, short traces and no
+    // morpho header behind its pads; nothing has been measured on it.
+#if defined(STM32G031xx) || (defined(BRIO_STM32G0_PACKAGE_PINS) && BRIO_STM32G0_PACKAGE_PINS == 48)
     const uint16_t swing_floor = full / 32u;
 #else
     const uint16_t swing_floor = full / 16u;

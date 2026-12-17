@@ -6,8 +6,8 @@
  * reference it is given - the start-of-frame packets a USB host sends
  * every millisecond, the LSE crystal, or a pulse on a pad. It is what lets
  * the USB device run from the HSI48 with no crystal: the oscillator is
- * calibrated in the factory to +-1 % at 30 C (DS14258 table 44: 47.5 to
- * 48.5 MHz) and wanders a further -4.5 to +4 % over temperature, where a
+ * calibrated in the factory to +-1 % at 30 C (DS14258 table 44, DS14540
+ * table 42: 47.5 to 48.5 MHz) and wanders a further -4.5 to +4 % over temperature, where a
  * full-speed device must hold +-0.25 % (USB 2.0 table 7-9); locked to the
  * host's frames by this loop, an error of 90 ticks of 48000 or more (1875
  * ppm, the tolerance limit) is corrected by one or two steps a SYNC, a step
@@ -69,7 +69,8 @@
  *    product's (12.4.6: "the reset value ... corresponds to
  *    ... a typical trimming step size of 0.14%"). The step is a data-sheet
  *    figure, so the CRS is known only where that data sheet was read - the
- *    STM32H562 and H563 (stm32h5/device_tables.hpp's crs_known) - and
+ *    STM32H562 and H563 (DS14258) and the STM32H523 (DS14540, the same
+ *    0.175 % and 0.250 %; stm32h5/device_tables.hpp's crs_known) - and
  *    refused by name elsewhere.
  * The caution of 12.4.6 - RELOAD must exceed 128 x FELIM - is checked by
  * crs_config_ok() and start() refuses a configuration that breaks it.
@@ -87,7 +88,8 @@
  *    caller's: CrsSync::pad selects the input and nothing configures a
  *    pin here.
  *
- * ES0565 Rev 9 lists no CRS erratum for the STM32H562/H563.
+ * ES0565 Rev 9 lists no CRS erratum for the STM32H562/H563, nor ES0621
+ * Rev 3 for the STM32H523.
  *
  * Not built, each with its reason (docs/stm32h5/crs.md): the interrupts
  * (ESYNC, SYNCOK, SYNCWARN, ERR) - the loop needs no CPU and every flag is
@@ -200,8 +202,9 @@ struct CrsOn {
     /// breaks crs_config_ok(); the clock is left as it was then. Setup verb,
     /// main context; waits for nothing.
     static bool start(const CrsConfig& c) {
-        static_assert(known, "brio Crs: the CRS is RM0481 ch. 12's and its tolerance limit DS14258's "
-                             "HSI48 trimming step; on this part one of the two was not read");
+        static_assert(known, "brio Crs: the CRS is RM0481 ch. 12's and its tolerance limit the HSI48 trimming "
+                             "step of the part's data sheet (DS14258, DS14540); on this part one of the two "
+                             "was not read");
         if (!crs_config_ok(c) || !Rcc::hsi48_ready()) {
             return false;
         }

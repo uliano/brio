@@ -84,7 +84,7 @@
 // against the LSE timebase in letter a. The RTC's sub-second counter is
 // the wall a Stop cannot stop, the IWDG the backstop of every sleep.
 //
-// build: boards = g0b1re,g071rb,g031k8
+// build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: monitor_speed = 115200
 
 #include <stdint.h>

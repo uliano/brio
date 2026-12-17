@@ -75,7 +75,7 @@
 //      samples: filled in order, the channel idle after it, and 500 more
 //      triggers raising no request, no overrun, nothing past the block
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>

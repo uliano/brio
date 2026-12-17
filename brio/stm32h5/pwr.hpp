@@ -39,7 +39,8 @@
  *
  * THE RUN VOLTAGE SCALE (10.7.1, 10.11.5, 10.11.6):
  *  - four Run scales, VOS3 (the reset scale, up to 100 MHz) to VOS0 (up
- *    to 250 MHz), DS14258's general operating conditions; the scale is
+ *    to 250 MHz), the general operating conditions of DS14258 (table 20)
+ *    and DS14540 (table 19), the same four ceilings; the scale is
  *    raised BEFORE the rate rises and lowered AFTER it falls (10.11.5);
  *  - raising: VOSRDY says the supply has reached the new level, and is to
  *    be used only for a rise (10.11.6); in both directions ACTVOS reports
@@ -59,7 +60,12 @@
  *    costs: a rate between 100 and 200 MHz runs at a higher core voltage
  *    than a revision-X part needs (the current figures are DS14258's
  *    tables), and the change masks interrupts for the supply's settling
- *    time, measured by the platform suite (docs/stm32h5/clock.md).
+ *    time, measured by the platform suite (docs/stm32h5/clock.md). The
+ *    STM32H523's errata sheet (ES0621 Rev 3, revision A) has no such
+ *    item, so there the rule is a cost with no erratum behind it: the
+ *    stratum keeps one rule for the family, and the STM32H523 runs its
+ *    100..200 MHz rates at VOS0 like the rest (docs/stm32h5/clock.md,
+ *    "Not covered yet").
  *  - 10.5.2: "When exiting the Stop or Standby mode, the voltage range is
  *    the VOS3" - so a program at VOS0 comes back from a Stop at VOS3, and
  *    the clock task's re-run (stm32h5/sleep.hpp) raises it again.
@@ -144,9 +150,10 @@
  * enable, an edge (rising or falling) and a pull applied while it is
  * enabled; they wake the chip from Standby (10.8.3; table 157 gives them
  * no EXTI line, so a Stop is not theirs to end - docs/stm32h5/pwr.md
- * says what the bench saw). The pad each one is on is a data sheet's (stm32h5/device_tables.hpp's
- * pwr_wakeup_pad(), read for the H562/H563); a pad the build's package
- * does not bond is refused. 10.11.17's note: enabling a pin whose level
+ * says what the bench saw). The pad each one is on is a data sheet's
+ * (stm32h5/device_tables.hpp's pwr_wakeup_pad(), read for the H562/H563
+ * and the H523, which has no WKUP3); a pad the build's package does not
+ * bond is refused. 10.11.17's note: enabling a pin whose level
  * already stands at the active edge's far side counts as an edge, a wake
  * at once - the caller arms the pin at its idle level.
  *
@@ -161,6 +168,10 @@
  * or program after a wake from Standby freezes the CPU about 120 us)
  * concerns nothing here - this stratum neither erases nor programs the
  * flash (docs/stm32h5/README.md, the chapters left for later).
+ * ES0621 Rev 3 (the STM32H523, revision A) carries neither 2.2.5 nor
+ * 2.2.7; its 2.2.17, 2.11.1, 2.10.1 and 2.2.18 are ES0565's 2.2.32,
+ * 2.12.1, 2.11.1 and 2.2.33, word for word, and are met where the same
+ * items are.
  *
  * THE MANUAL'S FACTS ARE RM0481's: the Stop scales, the SRAM blocks, the
  * wake-up pins' behaviour. On the classes whose manual was not read (the
@@ -357,11 +368,12 @@ struct PwrOn {
      * for a shut-off of a block that holds the program: SRAM1 (where the
      * linker scripts put .noinit, .data and .bss), and any block the
      * image's static data reach (`__bss_end`) or its stack's top
-     * (`__stack_top`) lies in - on the STM32H562 images that is SRAM3, the
-     * top of the one 640 KB region - so what is left to shut off is SRAM2
-     * while the static data stay under it, and the ETHERNET SRAM. The
-     * stack is taken to stay in the block its top is in. Does not arm
-     * anything: arm(PwrMode::stop, c) does both.
+     * (`__stack_top`) lies in - on every image of this stratum's linker
+     * scripts that is SRAM3, the top of the one region (640 KB on the
+     * STM32H562, 272 KB on the STM32H523) - so what is left to shut off
+     * is SRAM2 while the static data stay under it, and the ETHERNET SRAM
+     * where the class has one. The stack is taken to stay in the block its
+     * top is in. Does not arm anything: arm(PwrMode::stop, c) does both.
      */
     static bool stop_config(const StopConfig& c) {
         static_assert(known, "brio Pwr: the low-power modes are RM0481's, and this part's reference "

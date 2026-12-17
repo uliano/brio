@@ -14,7 +14,8 @@
 // are the same four rows on every package this suite runs on) and three
 // more carry LPTIM2's IN1, ETR and OUT: PC0, PC3 and PD6 at AF2 on the
 // 64-pin parts (tables 17 and 18), PB1, PA5 and PA4 at AF5 on the
-// LQFP32, whose bonding has neither port D nor port C's low pads. Every
+// LQFP32 and the LQFP48, whose bonding has neither PD6 nor port C's low
+// pads. Every
 // one of them is walked by ITS OWN INTERNAL PULL, which letter a proves
 // for the first four and letter j for the last three before anything
 // rests on them. The other stimuli are internal: the RTC's alarm A,
@@ -87,7 +88,12 @@
 //      LPTIM2 and TIM7 speaking on the same line where the part has a
 //      TIM7 to speak with
 //
-// build: boards = g0b1re,g071rb,g031k8
+// ON THE STM32G0B1CB the letters that drive PB5, LPTIM1_IN1 (the one IN1
+// pad the LQFP48 bonds, DS13560 tables 12, 15 and 17), drive a wire of the
+// board's pair (SPI1's MOSI), as on the Nucleos: they run with the far
+// board dark (halted or held in reset, its pads analog).
+//
+// build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -166,18 +172,19 @@ using In2Pin = Pin<'B', 7>;
 // bonded at all (DS12992 table 12 - PA0..PA15, PB0..PB9, PC6, PC14,
 // PC15, PF2 and nothing else), so the same three signals are taken where
 // that package really has them: PB1, PA5 and PA4 at AF5 (DS12992 tables
-// 13-17). Letter j pull-walks all three before anything rests on them,
+// 13-17). The LQFP48 of the STM32G0B1CB bonds of port C's low pads and
+// port D only PD0..PD3 (DS13560 table 12), so it takes the same three
+// rows at the same AF5 (DS13560 tables 13 and 15): the package the build
+// names (stm32g0/device_tables.hpp) chooses. Letter j pull-walks all three before anything rests on them,
 // exactly as letter a does for LPTIM1, so a pad chosen wrongly is a
 // printed FACT and not a wrong verdict.
-#if defined(STM32G031xx)
-constexpr PinSel out2_sel{'A', 4, PinFunction::af5};    // LPTIM2_OUT
-constexpr PinSel in1_2_sel{'B', 1, PinFunction::af5};   // LPTIM2_IN1
-constexpr PinSel etr2_sel{'A', 5, PinFunction::af5};    // LPTIM2_ETR
-#else
-constexpr PinSel out2_sel{'D', 6, PinFunction::af2};    // LPTIM2_OUT
-constexpr PinSel in1_2_sel{'C', 0, PinFunction::af2};   // LPTIM2_IN1
-constexpr PinSel etr2_sel{'C', 3, PinFunction::af2};    // LPTIM2_ETR
-#endif
+constexpr bool lptim2_on_low_pads = package == Package::lqfp32 || package == Package::lqfp48;
+constexpr PinSel out2_sel = lptim2_on_low_pads ? PinSel{'A', 4, PinFunction::af5}    // LPTIM2_OUT
+                                               : PinSel{'D', 6, PinFunction::af2};
+constexpr PinSel in1_2_sel = lptim2_on_low_pads ? PinSel{'B', 1, PinFunction::af5}   // LPTIM2_IN1
+                                                : PinSel{'C', 0, PinFunction::af2};
+constexpr PinSel etr2_sel = lptim2_on_low_pads ? PinSel{'A', 5, PinFunction::af5}    // LPTIM2_ETR
+                                               : PinSel{'C', 3, PinFunction::af2};
 using Out2Pad = LptimPad<out2_sel>;
 using In1Pad2 = LptimPad<in1_2_sel>;
 using Etr2Pad = LptimPad<etr2_sel>;

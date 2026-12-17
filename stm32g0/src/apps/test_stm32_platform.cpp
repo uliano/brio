@@ -99,7 +99,7 @@
 // RESET" is proven literal: the boot after an IWDG reset sits for a
 // second and a half with nobody refreshing anything and lives.
 //
-// build: boards = g0b1re,g071rb,g031k8
+// build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: monitor_speed = 115200
 
 #include <stdint.h>

@@ -2,8 +2,8 @@
 // the arithmetic between them - on SPI1 and SPI2, which every G0 has,
 // and on SPI3 where the header declares one (the G0B1/G0C1). The pads
 // are the Nucleo-G0B1RE self-link's (DS13560 tables 13, 15, 17, 18):
-// SPI1 PB3/PB4/PB5 with PA15 as NSS, SPI2 PB10/PC2/PD4 with PB12 - all
-// on ports every package of the family carries.
+// SPI1 PB3/PB4/PB5 with PA15 as NSS, SPI2 PB10/PC2/PD4 with PB12, and
+// on a package that does not bond a pad, the stand-in below.
 #include <span>
 
 #include "stm32g0/clock.hpp"
@@ -112,11 +112,22 @@ constexpr SpiPins host_pins{
     .mosi = {'B', 5, PinFunction::af0},   // SPI1_MOSI
     .nss = {'A', 15, PinFunction::af0},   // SPI1_NSS
 };
+// THE PACKAGED VARIANTS: the family sweep builds this TU for the packages
+// the bench carries too, and a `Pin` on a pad the build's package does
+// not bond is refused (stm32g0/device_tables.hpp, pad_bonded()). A pad
+// below that a package does not bond is replaced there by a pad that
+// does bond, chosen to compile and claiming nothing about the alternate
+// function it names: these TUs never run.
+constexpr PinSel bonded_or(PinSel s, PinSel other, PinSel last = {}) {
+    return pad_bonded(s.port, s.pin) ? s : pad_bonded(other.port, other.pin) ? other : last;
+}
 constexpr SpiPins client_pins{
-    .sck = {'B', 10, PinFunction::af5},   // SPI2_SCK
-    .miso = {'C', 2, PinFunction::af1},   // SPI2_MISO
-    .mosi = {'D', 4, PinFunction::af1},   // SPI2_MOSI
-    .nss = {'B', 12, PinFunction::af0},   // SPI2_NSS
+    .sck = bonded_or({'B', 10, PinFunction::af5}, {'A', 0, PinFunction::af0}),    // SPI2_SCK
+    .miso = bonded_or({'C', 2, PinFunction::af1}, {'B', 14, PinFunction::af0},
+                      {'A', 3, PinFunction::af0}),                                  // SPI2_MISO
+    .mosi = bonded_or({'D', 4, PinFunction::af1}, {'B', 11, PinFunction::af0},
+                      {'A', 4, PinFunction::af1}),                                  // SPI2_MOSI
+    .nss = bonded_or({'B', 12, PinFunction::af0}, {'A', 8, PinFunction::af0}),    // SPI2_NSS
 };
 static_assert(spi_pins_valid(host_pins) && spi_pins_valid(client_pins));
 static_assert(host_pins.has_nss() && client_pins.has_nss());
@@ -143,9 +154,9 @@ using EngineHost = SpiHost<1, host_pins, Tx, Rx>;
 using WideHost = SpiHost<1, host_pins, DmaTxEngine<1, 1, uint16_t>, DmaRxEngine<1, 2, uint16_t>>;
 #if defined(SPI3_BASE)
 constexpr SpiPins third_pins{
-    .sck = {'C', 10, PinFunction::af4},    // SPI3_SCK
-    .miso = {'C', 11, PinFunction::af4},   // SPI3_MISO
-    .mosi = {'C', 12, PinFunction::af4},   // SPI3_MOSI
+    .sck = bonded_or({'C', 10, PinFunction::af4}, {'B', 3, PinFunction::af9}),    // SPI3_SCK
+    .miso = bonded_or({'C', 11, PinFunction::af4}, {'B', 4, PinFunction::af9}),   // SPI3_MISO
+    .mosi = bonded_or({'C', 12, PinFunction::af4}, {'B', 5, PinFunction::af9}),   // SPI3_MOSI
     .nss = {},                             // software select
 };
 using Third = SpiHost<3, third_pins>;

@@ -118,8 +118,9 @@
  *   3. HSIDIV for the target (8, 16, 32 or 64 MHz; 32 for every target but
  *      an `hsi` one), HSIDIVF waited for;
  *   4. the voltage scale for the target - VOS3 up to 100 MHz, VOS0 above,
- *      never VOS1 or VOS2 (ES0565 2.2.18, stm32h5/pwr.hpp says why) - in
- *      SRAM with interrupts masked;
+ *      never VOS1 or VOS2 (ES0565 2.2.18, stm32h5/pwr.hpp says why, and
+ *      what it means on the STM32H523, whose errata sheet has no such
+ *      item) - in SRAM with interrupts masked;
  *   5. the roots the type uses - the system's and every PLL's: the HSE
  *      (its bypass bits written while it is off, 11.8.1) and the CSI,
  *      waited for;
@@ -168,8 +169,10 @@
  * system clock of 240 MHz). Every kernel output is held to table 48's
  * window at the system clock's scale (1 MHz up to 250 MHz at VOS0, 100 MHz
  * at VOS3) with a message of its own. Those windows are the STM32H562's and
- * H563's data sheet's, enforced on every RM0481 class: the other classes'
- * data sheets were not read (docs/stm32h5/clock.md, "Not covered yet").
+ * H563's data sheet's, and the STM32H523's gives the same figures (DS14540
+ * tables 46 and 47, its general operating conditions in table 19); they
+ * are enforced on every RM0481 class: the other classes' data sheets were
+ * not read (docs/stm32h5/clock.md, "Not covered yet").
  * Integer mode only. The USB's 48 MHz, the one rate a driver here demands
  * exactly, has an integer ratio from every crystal of a whole number of
  * megahertz (test/family_stm32h5/clock.cpp walks them) and none from a
@@ -187,20 +190,22 @@
  * built, so an `hsi` rate HSIDIV alone cannot make (anything but 64, 32,
  * 16 or 8 MHz) does not compile.
  *
- * Facts that shape the code (RM0481 11.4, 11.8; ES0565 Rev 9):
+ * Facts that shape the code (RM0481 11.4, 11.8; ES0565 Rev 9 for the
+ * STM32H562 and H563, ES0621 Rev 3 for the STM32H523):
  *  - out of reset the system runs on the HSI with HSIDIV = /2, 32 MHz, at
  *    VOS3 with FLASH_ACR.LATENCY 3 (RCC_CR 0x0000002B and FLASH_ACR 0x13
  *    read on both bench chips; 11.4 says "configured at 32 MHz". 7.3.4's
  *    prose says the flash is clocked "by the 64 MHz HSI" after power-on:
  *    the register and the measured rate say 32, docs/stm32h5/clock.md);
  *  - the HSE takes a crystal or an external clock of 4..50 MHz (DS14258
- *    table 42 and the external clock's table); HSEBYP and HSEEXT are
+ *    table 42, DS14540 table 40, and the external clock's tables); HSEBYP
+ *    and HSEEXT are
  *    written only while the HSE is off (11.8.1);
  *  - ES0565 2.2.3 (revision A only): the HSE does not oscillate with a
  *    crystal. Not the bench chips' revision (X); a revision-A part would
  *    answer init() with false at the HSE's ready wait, which is the
- *    answer;
- *  - ES0565 2.2.27 (every revision): PLL1PEN is unprotected while PLL1P
+ *    answer. ES0621 has no such item: the STM32H523's HSE works;
+ *  - ES0565 2.2.27 and ES0621 2.2.13 (every revision): PLL1PEN is unprotected while PLL1P
  *    is SYSCLK, and clearing it then deadlocks the system (the protection
  *    acts on PLL1QEN instead). Nothing here writes PLL1CFGR while PLL1
  *    runs - PLL1's three output enables take a write only with PLL1 off
@@ -211,12 +216,13 @@
  *    PLL2ON and PLL3ON), so a kernel clock on a PLL output cannot wake its
  *    peripheral from Stop, and the sleep sites' resume_clock() calls
  *    restore() when a kernel PLL reads unlocked (stm32h5/sleep.hpp);
- *  - ES0565 2.2.17 (every revision): the LSE's lowest drive (LSEDRV = 00,
- *    the reset value) is not functional; LseDrive has no such member and
- *    Rcc::lse_enable() writes the drive before LSEON;
- *  - ES0565 2.2.1: on the LQFP packages the LSE may be disturbed when PC13
- *    toggles - the user key of both bench boards sits on PC13, so a
- *    measurement against the LSE is taken with the key untouched;
+ *  - ES0565 2.2.17 and ES0621 2.2.8 (every revision): the LSE's lowest
+ *    drive (LSEDRV = 00, the reset value) is not functional; LseDrive has
+ *    no such member and Rcc::lse_enable() writes the drive before LSEON;
+ *  - ES0565 2.2.1 and ES0621 2.2.1: on the LQFP packages the LSE may be
+ *    disturbed when PC13 toggles - the user key of the STM32H562 boards
+ *    and the LED of the STM32H523 board sit on PC13, so a measurement
+ *    against the LSE is taken with the key untouched and the LED still;
  *  - 11.4.16: a peripheral's registers may be accessed only two bus-clock
  *    cycles after its enable bit is set; every enable verb below reads
  *    the register back, a load that takes longer than that at the

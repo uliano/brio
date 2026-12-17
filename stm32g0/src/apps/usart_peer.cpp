@@ -122,7 +122,7 @@
 // The ident label is the 96-bit unique ID's first word in hex (RM0444
 // 41.1; this family has no user label).
 //
-// build: boards = g0b1re,g071rb
+// build: boards = g0b1re,g071rb,g0b1cb
 // build: monitor_speed = 115200
 
 #include <stdint.h>

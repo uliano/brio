@@ -77,7 +77,8 @@ system, the RTC's clock), 11.8.5 (RTCPRE), 11.8.45 (RCC_BDCR), 18.3.2
 table 157 and 18.7.27 (the EXTI lines), 66.12.4 (DBGMCU_APB3FZR); DS14258
 Rev 6 table 15 (PB2's AF0 is RTC_OUT2, PB15's RTC_REFIN); ES0565 Rev 9
 2.2.1, 2.2.2, 2.2.14, 2.2.17, 2.2.20, 2.2.25, 2.13.1, 2.13.2 and 2.13.3
-(below); the vendor's library, STM32CubeH5's stm32h5xx_hal_rtc.c, read
+(below), and for the STM32H523 ES0621 Rev 3 2.2.1, 2.2.6 (ES0565's
+2.2.1 and 2.2.14) and 2.12.2; the vendor's library, STM32CubeH5's stm32h5xx_hal_rtc.c, read
 as the oracle of the initialization's exit. Driver: `stm32h5/rtc.hpp` (`RtcDomain`, `Rtc`, `Tamp`,
 `BackupSram`), the LSE's verbs in `stm32h5/clock.hpp` (`Rcc`, `LseDrive`,
 `LseMode`), over the reserve's (the family's table of what each part
@@ -143,6 +144,14 @@ need the APB clock at least seven times RTCCLK, are reset by a system
 reset and are not refreshed while the APB clock is stopped (after a
 Stop, RSF is cleared and awaited). With BYPSHAD set the counters are read
 directly, at one extra APB cycle a read, and two readings are compared.
+On the STM32H523/H533 the shadows are never read: with BYPSHAD clear a
+calendar read may seldom return a value one RTCCLK cycle wrong, with no
+fix (ES0621 2.12.2; ES0565 has no such item). There `init()` sets
+BYPSHAD, `bypass_shadow(false)` is refused, `read()` answers false while
+BYPSHAD is clear, as after a domain reset, until an `init()` sets it
+again, and `subsecond()` and `shift()` read twice whatever BYPSHAD says
+(`stm32h5/device_tables.hpp`'s `rtc_shadow_read_sound`). A reading costs
+the bypassed path's 174 cycles there, not the shadows' 115 (below).
 
 **The two locks, and how narrow the second is.** The RTC's key (0xCA,
 0x53 into RTC_WPR) opens only the initialization registers (RTC_TR,
@@ -233,7 +242,7 @@ and `output2()` refuses it where the build's package lacks it.
 | feature | taken? | why |
 |---|---|---|
 | the BCD calendar, binary and mixed modes | used (`RtcSetup`) | every mode and BCDU; the setup helpers search exact prescalers for a stated RTCCLK |
-| the shadows and BYPSHAD | used, both | `read()` and `subsecond()` follow each mode's reading discipline |
+| the shadows and BYPSHAD | used, both (the bypass alone on the STM32H523/H533, ES0621 2.12.2) | `read()` and `subsecond()` follow each mode's reading discipline |
 | the two alarms, MASKSS 0..63, RTC_ALRxBINR, SSCLR, ALRxFCLR | used | the binary alarm registers carry the 32-bit value; SSCLR is the binary mode's programmable period |
 | the wake-up timer, the 17-bit high code, WUTOCLR | used | every clock code; WUTOCLR as `set_wakeup()`'s `auto_clear` |
 | the smooth calibration, its three windows, LPCAL | used | the stuck bits of the short windows refused, CALP under PREDIV_A < 3 refused |
@@ -378,7 +387,8 @@ ES0565, each with what it means here:
   51.6.7), `exit_init` (with the RSF wait), `wait_sync`, `set_prescalers`,
   `set_mode`, `set_calendar` (refused in binary mode), `init(setup,
   time)` and its compile-time forms `init<setup>(time)` and
-  `init<setup, time>()`; `read`, `subsecond`, `bypass_shadow` both ways;
+  `init<setup, time>()`; `read`, `subsecond`, `bypass_shadow` both ways
+  (the clear refused on the STM32H523/H533);
   `reference_clock` both ways (REFCKON, refused outside initialization
   mode, outside BCD mode and under any prescalers but the reset pair);
   `shift_hour`, `daylight_flag`, `shift(add1s, subfs)` (with each mode's
@@ -593,6 +603,16 @@ verdict in the suite.
 - **The smooth calibration is the formula's to 0.11 ppm**: over 32768
   ticks of 8192 Hz, CALP moved the rate by 488431..488566 ppb against
   51.3.16's 488519, CALM 256 by -244077..-244189 ppb against -244081.
+- **The first 1 Hz output after a reset starts undriven** (RTC_OUT2 at PB2,
+  the STM32H523 board, where nothing else is on the pad): from COSEL's
+  write to the output's first rising edge, up to a second, the pad keeps
+  the level a GPIO write gives it, and the GPIO's pull-up and pull-down have
+  no effect; left alone it drifts through the threshold and reads as a burst
+  of edges. From that rising edge on it is driven, and so is every later
+  change to 1 Hz until the next reset. The 512 Hz output is driven from the
+  start. A reader of the 1 Hz output discards its first second or loads the
+  pad: the 10 kOhm on the STM32H562 boards' PB2 hides it. Not measured on
+  RTC_OUT1 or on PI8.
 - **The calibration output on RTC_OUT2 at PB2** reads back on the pad:
   512 Hz (64 periods in 31251969..31252016 cycles) and 1 Hz (two periods
   in 500031945 cycles); the first 1 Hz rising edge after COSEL is set can

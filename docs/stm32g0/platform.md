@@ -1001,7 +1001,7 @@ tickless timebase, `Stm32g0RubatoPlatform<LptimTicker<>>` (its
 family fixture; `test_stm32_rubato` runs on the SysTick `Ticker`, and
 the same pack on the LPTIM's platform with its vector bound is what
 would measure it); `test_stm32_rubato` on the STM32G071RB and the
-STM32G031K8 (built for the G0B1RE alone; TIM2, TIM14 and every verb it
+STM32G031K8 (built for the two G0B1 boards alone; TIM2, TIM14 and every verb it
 uses exist on both, so its boards line and a run there are the
 measurement); the preemptive kernel's stack bound under a load that
 never lets the pack drain - at most one run per object, and the one

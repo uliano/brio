@@ -39,7 +39,7 @@
 //   h  table 360's health-test word for configuration B: the printed
 //      0x0000 against the 0xAAC7 the driver takes
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>

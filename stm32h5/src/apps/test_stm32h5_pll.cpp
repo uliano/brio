@@ -15,6 +15,14 @@
 // USART3 on PC10 and I2C2 on PB10/PB12 with their own pull-ups: pads no wire
 // of the pair reaches, so the other board may run anything.
 //
+// THE STM32H523 (its LQFP48 and its peripheral set, DS14540) changes three
+// things: SPI6 is not there, and its SPI4 reaches no free pad, so letter d's
+// two SPI6 lines are compiled out with a printed line; the LQFP48 bonds no
+// PC10, so letter g's serial user is UART5 on PB13 (AF14, single wire, the
+// same kernel, PLL2's Q); and there is no LPTIM3, so the way back is timed
+// on LPTIM1 where it is free (letter g's sixty-six Stops) and not where
+// LPTIM1 counts across the Stop (letter g's users, printed 0).
+//
 // THE CLOCK: the suite's type runs SYSCLK at 250 MHz from the 8 MHz
 // crystal (PLL1's P) and every other output at once - PLL1's Q at 25 MHz
 // and R at 100 MHz, PLL2's P, Q and R at 80, 60 and 48 MHz, PLL3's P, Q
@@ -70,12 +78,14 @@
 //      init() refuses the port and starts nothing while the oscillator is
 //      off, and with it running eight bytes come back exact
 //
-// build: boards = h562rg,h562vg
+// build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>
 
 #include <span>
+
+#include <type_traits>
 
 #include "board.hpp"
 #include "stm32h5/adc.hpp"
@@ -377,9 +387,14 @@ constexpr UartOptions loop_q3{.kernel_clock = UsartClock::pll3_q,
                               .single_wire_push_pull = true};
 using LoopQ2 = Uart<3, loop_pins, 2048, 2048, NoDmaEngine, NoDmaEngine, loop_q2>;
 using LoopQ3 = Uart<3, loop_pins, 2048, 2048, NoDmaEngine, NoDmaEngine, loop_q3>;
-/// The same port on PC10 for letter g, whose I2C has PB10.
-constexpr UartPins stop_pins{.tx = {'C', 10, PinFunction::af7}, .rx = {'C', 10, PinFunction::af7}};
-using LoopStop = Uart<3, stop_pins, 2048, 2048, NoDmaEngine, NoDmaEngine, loop_q2>;
+/// The same port on PC10 for letter g, whose I2C has PB10 - or, on the
+/// STM32H523, whose LQFP48 has no PC10, UART5 on PB13 (DS14540 table 14).
+constexpr bool stop_on_uart5 = board::is("h523ce");
+constexpr UartPins stop_pins = stop_on_uart5
+                                   ? UartPins{.tx = {'B', 13, PinFunction::af14}, .rx = {'B', 13, PinFunction::af14}}
+                                   : UartPins{.tx = {'C', 10, PinFunction::af7}, .rx = {'C', 10, PinFunction::af7}};
+using LoopStop = std::conditional_t<stop_on_uart5, Uart<5, stop_pins, 2048, 2048, NoDmaEngine, NoDmaEngine, loop_q2>,
+                                    Uart<3, stop_pins, 2048, 2048, NoDmaEngine, NoDmaEngine, loop_q2>>;
 /// The same port on the oscillators the program keeps running (letter k).
 constexpr UartOptions osc_opts(UsartClock k) {
     return {.kernel_clock = k, .half_duplex = true, .tx_speed = PinSpeed::medium, .single_wire_push_pull = true};
@@ -565,8 +580,10 @@ constexpr SpiPins solo6{.sck = {'B', 3, PinFunction::af8}, .miso = {'B', 4, PinF
 using Spi1Q1 = SpiHost<1, solo1, NoDmaEngine, NoDmaEngine, SpiKernel::pll1_q>;
 using Spi1P2 = SpiHost<1, solo1, NoDmaEngine, NoDmaEngine, SpiKernel::pll2_p>;
 using Spi1P3 = SpiHost<1, solo1, NoDmaEngine, NoDmaEngine, SpiKernel::pll3_p>;
+#if defined(SPI6_BASE)
 using Spi6Q2 = SpiHost<6, solo6, NoDmaEngine, NoDmaEngine, SpiKernel::pll2_q>;
 using Spi6Q3 = SpiHost<6, solo6, NoDmaEngine, NoDmaEngine, SpiKernel::pll3_q>;
+#endif
 
 uint8_t spi_rx[1088];
 
@@ -644,11 +661,17 @@ void td_spi() {
                   spi_line<Spi1Q1>("SPI1 on PLL1 Q"));
     bench.verdict("SPI1 on PLL2's P (80 MHz): the same", spi_line<Spi1P2>("SPI1 on PLL2 P"));
     bench.verdict("SPI1 on PLL3's P (120 MHz): the same", spi_line<Spi1P3>("SPI1 on PLL3 P"));
+#if defined(SPI6_BASE)
     bench.verdict("SPI6 on PLL2's Q (60 MHz): the same", spi_line<Spi6Q2>("SPI6 on PLL2 Q"));
     bench.verdict("SPI6 on PLL3's Q (40 MHz): the same", spi_line<Spi6Q3>("SPI6 on PLL3 Q"));
     bench.verdict("SPI1's and SPI6's kernel fields read the PLL codes they were given (11.8.42)",
                   Spi<1>::kernel_clock() == spi_kernel_code(1, SpiKernel::pll3_p) &&
                       Spi<6>::kernel_clock() == spi_kernel_code(6, SpiKernel::pll3_q));
+#else
+    print(serial, "  SPI6 on PLL2's Q and PLL3's Q: compiled out, no SPI6 on this part", crlf);
+    bench.verdict("SPI1's kernel field reads the PLL code it was given (11.8.42)",
+                  Spi<1>::kernel_clock() == spi_kernel_code(1, SpiKernel::pll3_p));
+#endif
 }
 
 // =============================================================================
@@ -831,7 +854,7 @@ struct StopTrip {
     uint32_t after = 0;
     SysclkSource sws = SysclkSource::hsi;
     bool hsi48_after = false;
-    uint32_t back_us = 0;   ///< resume_clock(), by LPTIM3 on the HSI at 32 MHz / 32
+    uint32_t back_us = 0;   ///< resume_clock(), by LPTIM3 (LPTIM1 where there is none) on the HSI at 32 MHz / 32
 };
 
 template <typename S>
@@ -861,6 +884,7 @@ StopTrip stop_trip(uint16_t periods = 164u) {
     // The way back timed on the HSI, which every step of it leaves running
     // at 32 MHz: LPTIM3 on per_ck / 32, brought up after the wake so that no
     // kernel-clock request is there during the Stop.
+#if defined(LPTIM3_BASE)
     using L3 = Lptim<3>;
     L3::init();
     L3::kernel_clock(LptimClock::per_ck);
@@ -871,6 +895,26 @@ StopTrip stop_trip(uint16_t periods = 164u) {
     const std::optional<uint16_t> c1 = L3::count();
     t.back_us = timed && c0 && c1 ? static_cast<uint16_t>(*c1 - *c0) : 0u;
     L3::release();
+#else
+    // No LPTIM3 on this part: LPTIM1, which has per_ck too, times the way
+    // back the same way when it is free: the way-back series of letter g,
+    // not its users' trips, across which LPTIM1 counts PLL3's R (those
+    // print 0 and judge no way back).
+    if (!L1::bus_clock()) {
+        L1::init();
+        L1::kernel_clock(LptimClock::per_ck);
+        const bool timed =
+            lptim_bring_up<L1>({.prescaler = LptimPrescaler::div32}, 0u, 0xFFFFu) && L1::start_continuous();
+        brio::spin_us<RulerOf<Clock<ClockSource::hsi, 32'000'000>>>(5u);   // the counter's own start
+        const std::optional<uint16_t> c0 = L1::count();
+        t.restored = S::resume_clock();
+        const std::optional<uint16_t> c1 = L1::count();
+        t.back_us = timed && c0 && c1 ? static_cast<uint16_t>(*c1 - *c0) : 0u;
+        L1::release();
+    } else {
+        t.restored = S::resume_clock();
+    }
+#endif
     t.after = RCC->CR;
     t.hsi48_after = Rcc::hsi48_ready();
     __enable_irq();
@@ -904,9 +948,15 @@ Users use_them() {
     return u;
 }
 void print_users(const char* when, const Users& u) {
-    print(serial, "  ", when, ": USART3 on PLL2 Q, 1024 bytes in ", u.serial_cycles, " cycles, bytes ",
-          u.serial_exact ? "exact" : "WRONG", "; SPI1 on PLL3 P, 1088 frames in ", u.spi_cycles,
-          " cycles; I2C2 on the CSI, a probe of 0x29 answered ", u.twi, " (", i2c_nack_addr, " is the NACK)", crlf);
+    if constexpr (stop_on_uart5) {
+        print(serial, "  ", when, ": UART5 on PLL2 Q, 1024 bytes in ", u.serial_cycles, " cycles, bytes ",
+              u.serial_exact ? "exact" : "WRONG", "; SPI1 on PLL3 P, 1088 frames in ", u.spi_cycles,
+              " cycles; I2C2 on the CSI, a probe of 0x29 answered ", u.twi, " (", i2c_nack_addr, " is the NACK)", crlf);
+    } else {
+        print(serial, "  ", when, ": USART3 on PLL2 Q, 1024 bytes in ", u.serial_cycles, " cycles, bytes ",
+              u.serial_exact ? "exact" : "WRONG", "; SPI1 on PLL3 P, 1088 frames in ", u.spi_cycles,
+              " cycles; I2C2 on the CSI, a probe of 0x29 answered ", u.twi, " (", i2c_nack_addr, " is the NACK)", crlf);
+    }
 }
 
 /// The RNG's words over a millisecond, at most 64, with no init(): how many
@@ -948,15 +998,26 @@ void tg_users() {
     print_users("after it, no new init()", b);
     print(serial, "  RCC_CR before ", hex(t.before), ", at the wake ", hex(t.woke), ", after resume_clock() ",
           hex(t.after), "; the way back ", t.back_us, " us", crlf);
-    bench.verdict("every user up: USART3, SPI1, I2C2 on the CSI, the RNG, the CRS, LPTIM1",
-                  serial_up && spi_up && twi_up && rng_up && crs_up && pll3r_up && a.serial_exact && a.spi_cycles != 0u &&
-                      a.twi == i2c_nack_addr);
+    const bool all_up = serial_up && spi_up && twi_up && rng_up && crs_up && pll3r_up && a.serial_exact &&
+                        a.spi_cycles != 0u && a.twi == i2c_nack_addr;
+    if constexpr (stop_on_uart5) {
+        bench.verdict("every user up: UART5, SPI1, I2C2 on the CSI, the RNG, the CRS, LPTIM1", all_up);
+    } else {
+        bench.verdict("every user up: USART3, SPI1, I2C2 on the CSI, the RNG, the CRS, LPTIM1", all_up);
+    }
     // Letter d's bound on the difference of two such runs: the same code on
     // the same kernel, before and after.
-    bench.verdict("USART3 and SPI1 on PLL outputs work after the Stop with no new init(): the bytes exact, the rates the "
-                  "same",
-                  t.restored && b.serial_exact && b.spi_cycles != 0u &&
-                      udiff(a.spi_cycles, b.spi_cycles) <= spi_reach(SysClock::pll3_p_hz, b.sr_read));
+    const bool kept = t.restored && b.serial_exact && b.spi_cycles != 0u &&
+                      udiff(a.spi_cycles, b.spi_cycles) <= spi_reach(SysClock::pll3_p_hz, b.sr_read);
+    if constexpr (stop_on_uart5) {
+        bench.verdict("UART5 and SPI1 on PLL outputs work after the Stop with no new init(): the bytes exact, the rates "
+                      "the same",
+                      kept);
+    } else {
+        bench.verdict("USART3 and SPI1 on PLL outputs work after the Stop with no new init(): the bytes exact, the rates "
+                      "the same",
+                      kept);
+    }
     // The Stop clears CSION (measured: 11.4.9 does not say so); restore()
     // puts back what Rcc::csi_enable() was asked.
     bench.verdict("the Stop cleared CSION, resume_clock() brought the CSI back, and I2C2 on it answers with no new init()",
@@ -1478,7 +1539,7 @@ extern "C" void USART3_IRQHandler() {
         (void)LoopQ2::isr();
     } else if (loop_mode == 3u) {
         (void)LoopQ3::isr();
-    } else if (loop_mode == 4u) {
+    } else if (!stop_on_uart5 && loop_mode == 4u) {
         (void)LoopStop::isr();
     } else if (loop_mode == 5u) {
         (void)LoopHsi::isr();
@@ -1488,6 +1549,13 @@ extern "C" void USART3_IRQHandler() {
         (void)LoopLse::isr();
     }
 }
+#if defined(STM32H523xx)
+extern "C" void UART5_IRQHandler() {
+    if (loop_mode == 4u) {
+        (void)LoopStop::isr();
+    }
+}
+#endif
 extern "C" void I2C2_EV_IRQHandler() {
     if (TwiCsi::isr()) {
         twi_done = true;

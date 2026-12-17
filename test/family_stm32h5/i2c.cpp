@@ -41,6 +41,23 @@ static_assert(i2c_pad_function(4, I2cSignal::sda, 'B', 7) == 6u);
 static_assert(i2c_pad_function(2, I2cSignal::sda, 'B', 3) == 4u);
 static_assert(i2c_pad_function(3, I2cSignal::smba, 'A', 9) == 4u);
 static_assert(i2c_pad_function(1, I2cSignal::scl, 'B', 7) == 0xFFu);
+static_assert(i2c_pad_fm_plus('B', 3) && i2c_pad_fm_plus('B', 12));
+#endif
+
+#if defined(STM32H523xx)
+// DS14540's map: I2C3's SDA on PB4 at AF9, no I2C4 on PB6, and the pads
+// without the Fm+ structure (table 13).
+static_assert(i2c_pad_function(1, I2cSignal::scl, 'B', 6) == 4u);
+static_assert(i2c_pad_function(3, I2cSignal::sda, 'B', 4) == 9u);
+static_assert(i2c_pad_function(3, I2cSignal::scl, 'A', 8) == 4u);
+static_assert(i2c_pad_function(4, I2cSignal::scl, 'B', 6) == 0xFFu);
+static_assert(i2c_pad_function(2, I2cSignal::sda, 'B', 11) == 0xFFu);
+static_assert(i2c_pad_fm_plus('B', 6) && i2c_pad_fm_plus('B', 7) && i2c_pad_fm_plus('A', 8));
+static_assert(!i2c_pad_fm_plus('B', 3) && !i2c_pad_fm_plus('B', 4) && !i2c_pad_fm_plus('B', 12));
+constexpr I2cPins i2c2_on_pb3{.scl = {'B', 10, PinFunction::af4}, .sda = {'B', 3, PinFunction::af4}};
+static_assert(!I2cHost<2, i2c2_on_pb3>::fast_plus_drive_offered);
+constexpr I2cPins i2c1_on_pb6{.scl = {'B', 6, PinFunction::af4}, .sda = {'B', 7, PinFunction::af4}};
+static_assert(I2cHost<1, i2c1_on_pb6>::fast_plus_drive_offered);
 #endif
 
 #if !defined(STM32H503xx) && !defined(STM32H5E4xx) && !defined(STM32H5E5xx) && !defined(STM32H5F4xx) && \
@@ -207,7 +224,12 @@ void verbs() {
     (void)S::cycle();
     S::release();
 #if defined(I2C3_BASE)
+#if defined(BRIO_STM32H5_PACKAGE_PINS) && BRIO_STM32H5_PACKAGE_PINS == 48
+    // No PC9 on the STM32H523's LQFP48: I2C3_SDA on PB4 at AF9 (DS14540 table 15).
+    constexpr I2cPins i2c3_pins{.scl = {'A', 8, PinFunction::af4}, .sda = {'B', 4, PinFunction::af9}};
+#else
     constexpr I2cPins i2c3_pins{.scl = {'A', 8, PinFunction::af4}, .sda = {'C', 9, PinFunction::af4}};
+#endif
     using Host3 = I2cHost<3, i2c3_pins>;
     host_verbs<Host3>();
     static_assert(i2c_bus_clock(3).bus == UsartBus::apb3 && gpdma_i2c_rx_request(3) == 18u);

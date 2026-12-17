@@ -146,7 +146,8 @@
  * reproduced, with the counter running through the Stop and its reset
  * ending one (docs/stm32h5/pwr.md, docs/stm32h5/reset.md). 2.2.15
  * and 2.2.16 concern clearing the IWDG_SW and WWDG_SW option bits, which
- * nothing here does.
+ * nothing here does. ES0621 Rev 3 (the STM32H523) carries 2.12.1 as its
+ * 2.11.1 and 2.2.16 as its 2.2.7, and no IWDG_SW item.
  *
  * Not built (docs/stm32h5/reset.md carries the list): writing the option
  * bytes above, the low-power security resets behind LPWRRSTF (nRST_STOP,

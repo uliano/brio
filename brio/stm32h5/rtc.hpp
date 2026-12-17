@@ -167,6 +167,19 @@
  *    and no edge came): timestamp_enable(false) answers whether the stray
  *    flag is due, and the caller clears it 7 ms later or in its handler.
  *
+ * Errata, ES0621 Rev 3, the STM32H523's (revision A): 2.2.1, 2.2.2, 2.2.6,
+ * 2.2.8, 2.2.9, 2.2.11, 2.12.1 and 2.12.3 are ES0565's 2.2.1, 2.2.2,
+ * 2.2.14, 2.2.17, 2.2.20, 2.2.25, 2.13.1 and 2.13.3 above, met the same
+ * way; 2.13.2 is not listed. 2.12.2 is new: with BYPSHAD = 0 a calendar
+ * read "may seldom produce incorrect values", one RTCCLK cycle long, and
+ * the workaround is BYPSHAD = 1 with the read twice and compared - the
+ * bypassed path of read() and subsecond() (fact 5). Enforced on that class
+ * (device_tables.hpp's rtc_shadow_read_sound, false there): init() sets
+ * BYPSHAD before anything else, bypass_shadow(false) is refused, read()
+ * answers false while BYPSHAD is clear (a domain reset clears it: init()
+ * again), and subsecond() and shift() take the double read whatever
+ * BYPSHAD says.
+ *
  * Not built (docs/stm32h5/rtc.md carries the list with its reasons): the
  * tamper PINS and the active tampers (security, out of this stratum's
  * scope), the secure and privileged protection (RTC_SECCFGR, RTC_PRIVCFGR,
@@ -1199,6 +1212,10 @@ struct Rtc {
         if (!rtc_setup_valid(s) || (s.mode != RtcMode::binary && !rtc_datetime_valid(time))) {
             return false;
         }
+        if constexpr (!rtc_shadow_read_sound) {
+            // ES0621 2.12.2 (the class's errata): the shadows are never used.
+            RTC->CR = RTC->CR | RTC_CR_BYPSHAD;
+        }
         if (!enter_init()) {
             return false;
         }
@@ -1246,6 +1263,9 @@ struct Rtc {
      */
     static bool read(RtcReading& out) {
         if (!bypass_shadow()) {
+            if constexpr (!rtc_shadow_read_sound) {
+                return false;   // ES0621 2.12.2: no reading through the shadows
+            }
             if (!synchronized()) {
                 return false;
             }
@@ -1286,7 +1306,7 @@ struct Rtc {
      * answers the last.
      */
     static uint32_t subsecond() {
-        if (!bypass_shadow()) {
+        if (rtc_shadow_read_sound && !bypass_shadow()) {
             const uint32_t ss = RTC->SSR;
             const uint32_t release = RTC->DR;
             (void)release;
@@ -1304,8 +1324,16 @@ struct Rtc {
     }
 
     /// BYPSHAD (fact 5). Behind DBP alone (51.3.11's key lists do not name
-    /// it), writable outside initialization mode.
+    /// it), writable outside initialization mode. On a class whose shadow
+    /// reads are unsound (ES0621 2.12.2, device_tables.hpp's
+    /// rtc_shadow_read_sound) a clear is refused: it writes nothing, and
+    /// bypass_shadow() still reads true.
     static void bypass_shadow(bool on) {
+        if constexpr (!rtc_shadow_read_sound) {
+            if (!on) {
+                return;
+            }
+        }
         RTC->CR = on ? (RTC->CR | RTC_CR_BYPSHAD) : (RTC->CR & ~RTC_CR_BYPSHAD);
     }
 
@@ -1377,7 +1405,12 @@ struct Rtc {
             return false;
         }
         const RtcMode m = mode();
-        const uint32_t ss = RTC->SSR;
+        uint32_t ss;
+        if constexpr (rtc_shadow_read_sound) {
+            ss = RTC->SSR;
+        } else {
+            ss = subsecond();   // ES0621 2.12.2: the double read
+        }
         if (m == RtcMode::bcd && (ss & 0x8000u) != 0u) {
             return false;
         }
@@ -1719,7 +1752,10 @@ struct Rtc {
      * (PREDIV_A + 1)), which needs PREDIV_S[7:0] = 0xFF. Refused, writing
      * nothing, where those do not hold. The 512 Hz duty cycle is irregular
      * ("light jitter on falling edges"): measure rising edges. On RTC_OUT1
-     * unless output2() moves it. Behind DBP.
+     * unless output2() moves it. On PB2 the first change to 1 Hz after a
+     * reset leaves the pad undriven until the output's first rising edge, up
+     * to a second (measured, docs/stm32h5/rtc.md): a reader discards it.
+     * Behind DBP.
      */
     static bool calibration_output(bool on, bool one_hz = false) {
         if (on) {

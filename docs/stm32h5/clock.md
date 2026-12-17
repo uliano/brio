@@ -114,7 +114,9 @@ must not be cached), ch. 8 (the instruction cache); DS14258 Rev 6
 tables 20 (the four scales' ceilings), 21 (each peripheral's kernel-clock
 ceiling by scale), 42 (the HSE), 45 and 46 (the HSI and the CSI), 48 and
 49 (the PLLs' windows and lock times); ES0565 Rev 9 2.2.1, 2.2.3, 2.2.9,
-2.2.17, 2.2.18, 2.2.25, 2.2.27 and 2.11.5 (below); PM0264 Rev 8 4.5.9 to 4.5.19
+2.2.17, 2.2.18, 2.2.25, 2.2.27 and 2.11.5 (below); for the STM32H523,
+DS14540 Rev 3 (tables 19, 20, 40, 43, 44, 46 and 47, the same figures as
+DS14258's) and ES0621 Rev 3 (below); PM0264 Rev 8 4.5.9 to 4.5.19
 (the MPU the cache's region needs). Drivers: `stm32h5/clock.hpp` (`Rcc`,
 `Clock<source, hz, hse_hz, hse_mode, plls>`, `PllOutputs`, `apb_hz`,
 `pll_output_hz`, `Rates`, `DynamicClock`, `LseRuler`),
@@ -206,7 +208,10 @@ change of scale runs from SRAM (`.ram_text`, copied with `.data`) with
 interrupts masked, since the vector table and every handler are in
 flash. The price: a rate between 100 and 200 MHz runs at VOS0's higher
 core voltage, and the change masks interrupts while the supply settles
-(measured below).
+(measured below). ES0621, the STM32H523/H533's errata, has no such
+item: the stratum keeps the same two scales on that class, so its 100 to
+200 MHz rates pay VOS0's voltage without an erratum asking for it
+("Not covered yet").
 
 **The wait states follow table 48** in its VOS3 and VOS0 columns: at
 VOS3 one wait state per 20 MHz (0 up to 20 MHz, 4 up to 100), at VOS0
@@ -392,7 +397,11 @@ it runs from the other); 2.11.5 (an
 LPTIM on PLL2's P output receives no kernel clock: `LptimClock` has no
 such member); 2.2.1 (the LSE may be
 disturbed while PC13 toggles on the LQFP packages: the suite's rate
-letter is run with the boards' key untouched).
+letter is run with the boards' key untouched). On the STM32H523 the same
+items are ES0621's 2.2.1, 2.2.8 (the LSE drive), 2.2.11 (the LSE bypass),
+2.2.13 (PLL1PEN) and 2.10.4 (the LPTIM on PLL2's P); ES0621 has no HSE
+item (its one revision, A, oscillates) and no counterpart of 2.2.9 or
+2.2.18.
 
 ## Types and verbs
 
@@ -1202,12 +1211,20 @@ Implemented but not bench-verified:
 - **The PLLs' outputs on every RM0481 part but the H562** (the H523/H533,
   H543/H553, H563 and H573): compiled for every header (PLL3's absence on
   the H543/H553 and the PLL2 outputs its fields name instead included), run
-  on the STM32H562 alone. The errata sheets of the H523/H533 (ES0621) and of
-  the H543/H553 are not on the desk, and neither are their data sheets nor
-  the H573's: the PLL windows (tables 48 and 49) and the kernel ceilings
-  (table 21) the type and the drivers enforce there are DS14258's, the
-  H562's and H563's. The board and the part's own data sheet would settle
-  both.
+  on the STM32H562 alone. The STM32H523's data sheet (DS14540) and errata
+  (ES0621) are read, and its PLL windows and kernel ceilings are
+  DS14258's figure for figure; the clock suite builds for its board and
+  has not run there. The H543/H553's errata and data sheet are not on the
+  desk, and neither is the H573's data sheet: the windows (DS14258 tables
+  48 and 49) and the ceilings (table 21) the type and the drivers enforce
+  there are the H562's and H563's. The board and the part's own data
+  sheet would settle both.
+- **VOS1 and VOS2 on the STM32H523/H533**: ES0621 has no flash erratum
+  at those scales, but the stratum's rule (VOS3 to 100 MHz, VOS0 above)
+  holds on every part, so a rate from 100 to 200 MHz there runs at VOS0's
+  higher voltage. Lifting it per class is a decision on the scale table
+  of `stm32h5/clock.hpp`, owed with a current measurement on the 48-pin
+  board.
 - **The first 30 us of a PLL's output at better than 1 %**: letter i counts
   from the first LSE edge after the ready flag ("The first milliseconds",
   above); a capture of the output on a pad by another board's timer would

@@ -104,7 +104,7 @@
 //      sample (a basic exception frame, the handlers' own frames), the
 //      arithmetic beside the verdict.
 //
-// build: boards = g0b1re
+// build: boards = g0b1re,g0b1cb
 // build: monitor_speed = 115200
 
 #include <stdint.h>

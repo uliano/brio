@@ -38,7 +38,12 @@
 //
 // THE PADS: PC4 (FDCAN1_RX) and PC5 (FDCAN1_TX), both AF3, both proven
 // free by their own pull before they are claimed and both left in analog
-// mode afterwards. THE CHOICE OF PADS IS ELECTRICAL: a pad an external
+// mode afterwards. The STM32G0B1CB's LQFP48 bonds neither (DS13560 table
+// 12), and there the pair is PD0 (FDCAN1_RX) and PD1 (FDCAN1_TX), AF3
+// too (table 18): PD0 is UCPD2's CC1, which comes out of a power-on
+// holding the Type-C dead-battery pull-down (RM0444 7.3.16), so the suite
+// releases it with SYSCFG's strobe before it asks the pad to follow its
+// own pull. THE CHOICE OF PADS IS ELECTRICAL: a pad an external
 // pull-up holds up cannot be pulled dominant by its own 40 k, and this
 // suite's error machine needs exactly that, so a pad carrying a wired
 // bus with its own pull-ups will not serve (the I2C suite's self-link
@@ -71,7 +76,7 @@
 //   k  power-down, and the FDCAN through a Stop
 //   l  the errata: ES0548 2.13.1 staged, and 2.13.2 read off the silicon
 //
-// build: boards = g0b1re
+// build: boards = g0b1re,g0b1cb
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -115,14 +120,20 @@ using Can1 = Fdcan<1>;
 using Can2 = Fdcan<2>;
 
 // The two pads. Every FDCAN signal of this part is AF3 (DS13560 tables
-// 14, 15, 17 and 18).
-constexpr PinSel rx_sel{'C', 4, PinFunction::af3};   // FDCAN1_RX
-constexpr PinSel tx_sel{'C', 5, PinFunction::af3};   // FDCAN1_TX
+// 14, 15, 17 and 18). The package decides which pair: PC4/PC5 where it
+// bonds them, PD0/PD1 on the LQFP48 (the file header).
+constexpr bool pads_on_port_d = package == Package::lqfp48;
+constexpr PinSel rx_sel = pads_on_port_d ? PinSel{'D', 0, PinFunction::af3}    // FDCAN1_RX
+                                         : PinSel{'C', 4, PinFunction::af3};
+constexpr PinSel tx_sel = pads_on_port_d ? PinSel{'D', 1, PinFunction::af3}    // FDCAN1_TX
+                                         : PinSel{'C', 5, PinFunction::af3};
 using RxPad = FdcanPad<rx_sel>;
 using TxPad = FdcanPad<tx_sel>;
-using RxPin = Pin<'C', 4>;
-using TxPin = Pin<'C', 5>;
-constexpr uint8_t tx_exti_line = 5;   // an EXTI line's NUMBER IS the pin's (PC5)
+using RxPin = Pin<rx_sel.port, rx_sel.pin>;
+using TxPin = Pin<tx_sel.port, tx_sel.pin>;
+constexpr uint8_t tx_exti_line = tx_sel.pin;   // an EXTI line's NUMBER IS the pin's
+constexpr const char* rx_name = pads_on_port_d ? "PD0 (FDCAN1_RX)" : "PC4 (FDCAN1_RX)";
+constexpr const char* tx_name = pads_on_port_d ? "PD1 (FDCAN1_TX)" : "PC5 (FDCAN1_TX)";
 
 using FreeTimer = Tim<2>;             // 32 bits at 64 MHz, free running
 using Stamper = Tim<3>;               // the FDCAN's one external timestamp source
@@ -329,12 +340,12 @@ uint32_t edges_over(uint32_t us) {
     return n;
 }
 
-/// The EXTI half of the counter, set up once: line 5 on port C, rising
+/// The EXTI half of the counter, set up once: the TX pad's line, rising
 /// edges, both masks armed (13.3.1 gives no pending bit without IMR and
 /// figure 23 draws the DMAMUX's trigger off the EVENT side).
 void edge_counter_setup() {
     Dma<1>::bus_clock(true);
-    (void)Exti::select(tx_exti_line, 'C');
+    (void)Exti::select(tx_exti_line, tx_sel.port);
     (void)Exti::sense(tx_exti_line, ExtiSense::rising);
     (void)Exti::interrupt(tx_exti_line, true);
     (void)Exti::event(tx_exti_line, true);
@@ -694,8 +705,8 @@ bool pad_is_free(const char* name) {
 }
 
 void tb_bit_rate() {
-    const bool rx_free = pad_is_free<RxPin>("PC4 (FDCAN1_RX)");
-    const bool tx_free = pad_is_free<TxPin>("PC5 (FDCAN1_TX)");
+    const bool rx_free = pad_is_free<RxPin>(rx_name);
+    const bool tx_free = pad_is_free<TxPin>(tx_name);
     bench.verdict("both pads follow their own internal pull between the rails "
                   "before this suite claims either - the precondition, not an "
                   "assumption",
@@ -1148,7 +1159,7 @@ void td_external() {
 
     const uint32_t bit_cycles = SysClock::hz / 500'000u;   // 128 cycles a bit
     const uint32_t bits = span / bit_cycles;
-    print(serial, "  the frame on PC5: ", transitions, " transitions spanning ",
+    print(serial, pads_on_port_d ? "  the frame on PD1: " : "  the frame on PC5: ", transitions, " transitions spanning ",
           span, " cycles = ", us_of(span), " us = ", bits, " bit times at "
           "500 kbit/s", crlf);
     bench.verdict("THE FRAME LEAVES THE PAD IN EXTERNAL LOOP-BACK - 36.3.4's "
@@ -1171,7 +1182,8 @@ void td_external() {
     // The RX pin disregarded, and the acknowledge error ignored.
     const auto st = Can1::status();
     const auto ec = Can1::error_counters();
-    print(serial, "  with PC4 pulled DOMINANT throughout: TEC ", ec.transmit,
+    print(serial, pads_on_port_d ? "  with PD0 pulled DOMINANT throughout: TEC "
+                                 : "  with PC4 pulled DOMINANT throughout: TEC ", ec.transmit,
           " REC ", ec.receive, ", PSR LEC ", static_cast<uint8_t>(st.last_error),
           " ACT ", static_cast<uint8_t>(st.activity), crlf);
     bench.verdict("36.3.4's two promises for this mode: 'the actual value of "
@@ -3028,8 +3040,10 @@ void tl_errata() {
 void banner() {
     print(serial, crlf, "test_stm32_fdcan - RM0444 ch. 36, one board, no "
           "transceiver", crlf,
-          "  PC4 = FDCAN1_RX, PC5 = FDCAN1_TX (AF3); FDCAN2 runs with no pad "
-          "at all", crlf);
+          pads_on_port_d ? "  PD0 = FDCAN1_RX, PD1 = FDCAN1_TX (AF3); FDCAN2 runs with no pad "
+                           "at all"
+                         : "  PC4 = FDCAN1_RX, PC5 = FDCAN1_TX (AF3); FDCAN2 runs with no pad "
+                           "at all", crlf);
     bench.menu();
 }
 
@@ -3100,6 +3114,11 @@ int main() {
     FreeTimer::enable(true);
 
     const bool wd = arm_backstop();
+    if constexpr (pads_on_port_d) {
+        // PD0's dead-battery pull-down released once, before any letter
+        // asks the pad to follow its own pull (the file header).
+        (void)ucpd_dead_battery(2, false);
+    }
     brio::enable_interrupts();
 
     bench.letter('a', "the subsystem: one enable, one reset, one divider, "

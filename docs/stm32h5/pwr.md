@@ -85,6 +85,10 @@ What decides correctness even there:
   558 (what drives PC13); 49.4.4 with table 546 (the IWDG's refreshes).
 - DS14258 Rev 6: table 39 (the wake-up times), table 47 (the LSI), the
   HSE's start-up time, the pinout (the wake-up pins' pads).
+- ES0621 Rev 3 (the STM32H523, revision A): 2.2.17, 2.11.1, 2.10.1 and
+  2.2.18 are ES0565's 2.2.32, 2.12.1, 2.11.1 and 2.2.33, word for word,
+  met where those are; it carries neither 2.2.5 nor 2.2.7, and no item
+  on VOS1 or VOS2 ([clock.md](clock.md), "Not covered yet").
 - ES0565 Rev 9, revision X (the bench chips): 2.12.1 (the IWDG's early
   interrupt does not wake from Stop - reproduced below), 2.11.1 and
   2.2.32 (acted on in stm32h5/lptim.hpp), 2.2.33 (the first flash erase
@@ -127,7 +131,9 @@ lower and slower to leave; the flash in normal or low-power mode (FLPS,
 forced at SVOS5); and any SRAM block shut off, its content lost. On the
 STM32H562 the blocks are SRAM1, SRAM2 (its 48 KB and 16 KB parts), SRAM3
 and the Ethernet SRAM, which exists although the part has no Ethernet
-controller.
+controller. On the STM32H523 they are SRAM1, SRAM2 (its 48 KB part and two of
+16 KB) and SRAM3, and no Ethernet SRAM (`PwrSram::ethernet` is 0 there,
+the header declaring no such bit).
 
 A Stop is entered only if nothing is pending (10.8.3; table 111's note:
 every EXTI pending bit and every peripheral flag that raises a wake-up
@@ -236,7 +242,7 @@ inside it masks interrupts for 35 us ([clock.md](clock.md)).
 | Sleep (WFI, SLEEPDEEP clear) | yes | the kernel's idle on every timebase |
 | Stop at SVOS3, SVOS4, SVOS5 | yes | the two deep rungs' prices; SVOS5 the SysTick site's default deep rung, SVOS3 the tickless one's |
 | FLPS (the flash in low-power mode) | yes | the deep rungs' default; with the instruction cache serving the wake its price is not seen at all (the latency table) |
-| SRAM shut-off in Stop | offered | `StopConfig::sram_off`, refused at run time for a block the program lives in: SRAM1 (static data) and the block of the stack's top - SRAM3 on the H562 images - so SRAM2 and the Ethernet SRAM are what is left |
+| SRAM shut-off in Stop | offered | `StopConfig::sram_off`, refused at run time for a block the program lives in: SRAM1 (static data) and the block of the stack's top - SRAM3 on the H562 and H523 images - so SRAM2 and the Ethernet SRAM are what is left |
 | STOPWUCK (wake on the CSI) | offered | 19 to 25 us slower than the HSI at 64 MHz at every scale (the latency table), and the clock task restarts from the HSI anyway; nothing defaults to it |
 | STOPKERWUCK, HSIKERON, CSIKERON | offered | HSIKERON buys 2.2 us at SVOS3 on the 32 MHz HSI at its running current; for a peripheral's kernel clock in Stop, the USART's chapter decides |
 | Standby | offered, off the ladder | its wake is a reset (the ladder) |

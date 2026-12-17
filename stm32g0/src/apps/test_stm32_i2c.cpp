@@ -174,7 +174,13 @@
 // already or has no clock at all). The pads this suite moves are the four
 // of the I2C self-link plus the console's two.
 //
-// build: boards = g0b1re,g071rb,g031k8
+// ON THE STM32G0B1CB the self-link's far pads, PA11 and PA12, are the
+// USB-C connector's data lines and reach no header pin, so the self-link
+// cannot be wired there and its letters skip by the probe. The probe
+// drives PB8 and PB9, the pair's I2C wires: it runs with the far board
+// dark (halted or held in reset, its pads analog).
+//
+// build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: groups = abcdefghijklmuxy,nopqrstE,vBCDF
 // build: monitor_speed = 115200
 
