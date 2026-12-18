@@ -468,7 +468,10 @@ host's SCK at the driver's default class, `very_high`, double-clocks the
 far client in modes 1 and 2 at 250 kHz, every run; `high` does too (mode
 2, five runs of five), `medium` does not. A client's MISO at the default
 broke 3 answer windows of 48 at 4 MHz against the same board, and none of
-144 at `medium`. So a program on such a wiring that brings the host or
+144 at `medium`. `test_stm32_rubato_link`'s host, at the default on the
+same wiring, broke letter `o`'s modes 1 and 2 at 2 MHz in every pass of
+its first run; handed `medium` against that partner, every pass exact.
+So a program on such a wiring that brings the host or
 the client up with `init(clock)` and no `Config` gets a link that slips;
 the default itself is in "Not covered yet".
 

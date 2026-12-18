@@ -113,7 +113,8 @@ the group of verdicts it runs, `z` the key that runs them all; the two
 skips are smartcard block mode and the synchronous data path, which one
 board cannot settle; four more outside `z` through `brio stress`;
 thirteen under the second all-key `t`, 172 verdicts, against the desk's
-STM32F446RE running `usart_peer` - "Against a far board" below - and
+STM32F446RE running `usart_peer` - "Against a far board" below - or,
+on the STM32G0B1CB, the STM32H523CE's ("On the STM32G0B1CB"), and
 letter `W` beside them, outside both all-keys). The instrument for a far
 board's suite is this stratum's `usart_peer` ("The peer" below). Family
 fixture `test/family_stm32g0/usart.cpp` plus sixteen negatives under
@@ -1424,7 +1425,7 @@ the span's length, so the span is off by up to that time:
 
 | the term | its time | from |
 |---|---|---|
-| the stamps' shift from run to run | about 0.4 bit | measured on both peers, the cause not located (the baud matrix above) |
+| the stamps' shift from run to run | about 0.4 bit | measured on both peers, the cause not located (the baud matrix above); timed frame by frame against the STM32H523CE it is one stamp in some hundred, six or seven sixteenths of a bit late anywhere in the run, which the span's ends - each the median of three stamps, here and in both peers - do not take; charged while the STM32F446RE's peer takes its ends plain and the shift is unexplained |
 | the poll that stamps: the far F446's, this end's `collect()` | 0.12 us there, 0.63 us here | 22 cycles at 180 MHz; some 40 at 64 MHz, the idle turn in the release listing |
 | one SysTick handler on a stamp | 0.25 us there, 1 us here | some 45 cycles on the M4; some 64 on the M0+ (entry, return, a handler of 13 instructions at two flash wait states) |
 | this end's tracker over the window | 0.47 us | "The rendezvous's bound" |
@@ -1473,8 +1474,7 @@ the completion and the marks alone. `LpUart` takes the same parameter
 ## On the STM32G0B1CB
 
 `test_stm32_serial` and `usart_peer` build for WeAct's STM32G0B1CB
-board ([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md)); nothing
-has run there yet. The die is the G0B1RE's, so every instance, both
+board ([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md)). The die is the G0B1RE's, so every instance, both
 classes and both LPUARTs are there. The LQFP48 bonds no PC0/PC1 (DS13560
 table 12), so LPUART1's own single wire is PB11 at AF1 (its RX pad PB10),
 and LPUART2's is PB6 at AF10 (RX PB7), PC6 carrying the board's LED
@@ -1484,6 +1484,41 @@ the same as on the Nucleo-64s and are the pair's wires on this desk. The
 single-board letters and the two-board set, as on the G071RB (its
 groups lines). The console is USART2 on PA2/PA3 through a standalone
 ST-LINK's virtual COM port.
+
+THE PARTNER IS AN STM32H523CE (the board file's `pair_peer_kind`, 0x0A,
+read by the suite through `pair_peer.hpp`): its USART2 on PA2/PA3 crossed
+to PA9/PA10 on a breadboard, its `usart_peer` the instrument
+([../stm32h5/usart.md](../stm32h5/usart.md), "The peer's engine"), and
+this board's `usart_peer` the instrument of the STM32H5 suite in turn.
+The second all-key `t`: 176 verdicts and the one skip of the DUT's own
+silicon (9E1: no word length), letter `7` once, every other letter twenty
+runs, all green (letter `6` forty, its verdict as "Not covered yet" below states it). What
+this pair measures that the STM32F446RE could not:
+
+- **A far end that serves what the F446 refused**: 6E1 echoed both ways
+  (the six-bit word's mask is the suite's: it had judged 6E1 against an
+  8-bit mask, a verdict no earlier partner reached), the seven-bit word,
+  so the refusal leg asks for a six-bit word it refuses; `stage`, `glitch`
+  and `bitbang` drawn by a 250 MHz engine whose floor is 28 cycles (112
+  ns), letter `5`'s narrowest start (8 to 11 sixteenths of a bit) and the
+  glitch legs drawn by it; a break placed in sixteenths of a bit.
+- **The lattice of a second kernel**: 250 MHz over a whole number against
+  this board's 64 MHz; the matrix rungs 2.909, 3.048 and 5.818 Mbaud are
+  where both divide exactly (250/86 and 64/22, 250/82 and 64/21, 250/43
+  and 64/11), 6.4 Mbaud where they meet within 0.16 %: every one judged
+  both ways against the derived error.
+- **IrDA against an ENDEC of the chapter's own polarity**: the far decoder
+  takes nothing from this encoder with TXINV clear and every frame with
+  it set; this decoder takes the far encoder's pulses with both
+  inversions and fails with RXINV alone clear - the two bits judged
+  against a far end that inverts nothing; SIR refused above 115200 by the
+  far chip as its chapter caps it.
+- **Five minutes over the wire** (letter `7`): 18938000 frames of
+  200-frame bursts at 921600, 0 gaps, against a far deadline that folds
+  milliseconds past its cycle counter's 17 s.
+- **The SPI clock pad on breadboard wire** (`test_stm32_rubato_link`
+  letter `o`, [spi.md](spi.md)): the far client double-clocked at the
+  default `very_high` in modes 1 and 2, every pass; at `medium` exact.
 
 ## On the STM32G071RB
 
@@ -1599,8 +1634,8 @@ which is the letter's 2/2 as on the Nucleo-64s.
 ## The peer: `usart_peer` (the instrument a far board's suite drives)
 
 This stratum's port of the protocol's instrument
-(`stm32g0/src/apps/usart_peer.cpp`, firmware 0x0301, built for the
-G0B1RE and the G071RB): one polled loop on USART1's PA9/PA10, dark until
+(`stm32g0/src/apps/usart_peer.cpp`, firmware 0x0302, built for the
+G0B1RE, the G071RB and the G0B1CB): one polled loop on USART1's PA9/PA10, dark until
 a frame checks out (PA9 an input, no pull on either pad; a NAK only
 while engaged), a bounded action after every ack. The surface is the
 protocol's; the engine is this chapter's, item by item:
@@ -1611,7 +1646,9 @@ protocol's; the engine is this chapter's, item by item:
 | transmit and receive DMA | DECLINED: the FIFO is eight frames of slack under a loop of a fraction of a frame (below) |
 | OVER8 | USED where it is closer to the rate, and alone under the protocol's clk2x flag - for range: it adds no resolution (above) |
 | the kernel-clock multiplexer | PCLK; HSI16 DECLINED - a lower ceiling and the same oscillator |
-| TIM1_CH2 / TIM1_CH3 on PA9 / PA10 (AF2) | USED: THE WAVEFORM ENGINE - the pad re-muxed to the timer with the channel forced high (no edge), toggle mode with CCR preload off, the first compare by the CPU and every later one by DMA1 channel 1 on the channel's own request from a table of ABSOLUTE compares; the prescaler per action so the longest interval fits half the counter; the CPU sampling the pad meanwhile and counting its transitions, and the run timed whole, so a compare written too late (an edge a wrap later) is caught. The `stage` op is its widest user: a train of frames drawn cell by cell from usart_link.hpp's cell table, a pulse inside each and the gaps in sixteenths of a bit, refused where a pulse is under the floor or the train past the 512-edge table |
+| USART_PRESC (33.8.14) | USED below 977 baud, where the tracked 64 MHz over the rate passes BRR's 16 bits: the smallest code whose divisor fits; the rate a send or blast states carries it |
+| the generator's patterns | every one of usart_link.hpp's, the numbered stream among them (refused past numbered_frames_most), each pattern its own frame loop with no test of the pattern in it |
+| TIM1_CH2 / TIM1_CH3 on PA9 / PA10 (AF2) | USED: THE WAVEFORM ENGINE (brk among its users: its bit times and aux8 sixteenths of one more) - the pad re-muxed to the timer with the channel forced high (no edge), toggle mode with CCR preload off, the first compare by the CPU and every later one by DMA1 channel 1 on the channel's own request from a table of ABSOLUTE compares; the prescaler per action so the longest interval fits half the counter; the CPU sampling the pad meanwhile and counting its transitions, and the run timed whole, so a compare written too late (an edge a wrap later) is caught. The `stage` op is its widest user: a train of frames drawn cell by cell from usart_link.hpp's cell table, a pulse inside each and the gaps in sixteenths of a bit, refused where a pulse is under the floor or the train past the 512-edge table |
 | SWAP + HDSEL | USED for the shared wire: the single wire on PA10, the far TX's, open drain on its pull-up, the reply's own echo flushed |
 | TXINV / RXINV | USED for IrDA alone, both at once: two ST SIR ENDECs face each other with opposite polarities (33.5.18), and both bits act on the SIR side of the ENDEC (measured, letter `r`); one alone leaves the encoder idling low into the far decoder, which its half-duplex ENDEC chews |
 | the 0.5 / 1.5 stop codes | served (33.5.5 recommends them for smartcard mode and forbids them nowhere) |
@@ -1658,7 +1695,16 @@ Declined with a reason (every field of chapter 33 is implemented):
   `6` prints them, all 501 gaps at 1 Mbaud with 2 KB pairs, 10 to 23 of some 580 at 6.4 Mbaud with
   512 B ones, as many with the watch left up. `util/line_reader.hpp` can then hand a line with that gap in it.
   Moving the epoch again at each look until the channel has passed the FIFO's nine characters
-  takes off most and not all (38 of 501), and why it leaves those is not known.
+  takes off most and not all (38 of 501), and why it leaves those is not known. Letter `6`
+  also prints the jumps at a run's FIRST byte and how many no move of the epoch since the
+  last delivering run announced: against the STM32H523CE's gapless stream, all of some 170
+  at 1 Mbaud with 2 KB pairs, a few of tens at the faster rungs. Errors raised while the
+  watch is down stand and are counted once (the task's class comment), so one move can
+  cover several gaps: what the letter judges a leg on is that a leg with a gap moved the
+  epoch at all. A run counts only once `consume()` has said it was intact: a run the
+  channel wrote over while the letter held it (the ring lapped under a load that does not
+  end) carries a byte of a later lap, which read as a corrupt byte before the letter
+  dropped such runs.
 - **The synchronous DATA path.** The master's CK, its polarity, its
   phase and LBCL are all measured on the pad; a synchronous LINK needs
   a second node on CK, TX and RX, and the wires this desk carries
@@ -1676,6 +1722,14 @@ Declined with a reason (every field of chapter 33 is implemented):
   brio's business yet.
 
 Implemented, not bench-verified:
+
+- **The peer's ruler past two seconds**: `usart_peer` converts a span at
+  the core's rate over the span's own window from a tracker ring of two
+  seconds (8192 captures, the stratum's largest); a longer span falls
+  back to the rate taken before the action, the HSI16's wander over the
+  span left in it - measured: a 1.996 s span read -186 to +185 ppm of
+  wander. A far suite keeps a timed leg under 1.94 s (the STM32H5
+  suite's LSE legs, 1.936 and 1.929 s against this peer).
 
 - **A character of fewer than eight data bits, without its parity bit.**
   M counts the parity bit and the parity bit takes the word's most

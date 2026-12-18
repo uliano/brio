@@ -70,10 +70,10 @@ of flash in two 256 KB banks and 272 KB of SRAM, and the peripheral set
 of its class (DS14540): SPI1 to SPI4, I2C1 to I2C3, LPTIM1 and LPTIM2,
 no TIM13, TIM14, TIM16 or TIM17; its board file is
 `boards/h523ce/board.hpp`. Every suite's single-board letters run on it,
-the USB suites' among them, and the SPI and I2C letters against its
-partner on the desk, an STM32G0B1CB (the board file's `pair_peer_kind`;
-[spi.md](spi.md) and [i2c.md](i2c.md), "The STM32H523CE against an
-STM32G0B1CB"); the serial letters against a second board do not yet.
+the USB suites' among them, and the SPI, I2C and serial letters against
+its partner on the desk, an STM32G0B1CB (the board file's
+`pair_peer_kind`; [spi.md](spi.md) and [i2c.md](i2c.md), "The
+STM32H523CE against an STM32G0B1CB", and [usart.md](usart.md)).
 
 The two boards are a pair for the suites that need a peer: PA4..PA8
 straight between them (the SPI letters), PB6/PB7 with 1.5 kOhm pull-ups

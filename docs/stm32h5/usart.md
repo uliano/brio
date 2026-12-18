@@ -373,6 +373,49 @@ crystal:
   console print, which arms the transmit interrupt, entered the crt's
   default handler and spun there before a byte left the console.
 
+### The peer's engine (`usart_peer`, the instrument a far board's suite drives)
+
+`stm32h5/src/apps/usart_peer.cpp` (firmware 0x0A02) serves the whole of
+`usart_link.hpp`'s repertoire but the synchronous roles, standby and
+`hold_pad`, its engine written from this chapter and RM0481's timer and
+GPDMA chapters:
+
+| the silicon's offer | in the peer |
+|---|---|
+| the 8-deep FIFOs (56.5.4) | USED: echo, sink and calibrate drain the receive FIFO polled, the ISR word read before each RDR and its flags cleared before the pop; send and blast keep the transmit FIFO topped up, gapless with no DMA |
+| USART_PRESC (56.8.12) | USED below 3815 baud, where 250 MHz over the rate passes BRR's 16 bits: the smallest code whose divisor fits |
+| OVER8 | for range alone, above 15.6 Mbaud or under the protocol's clk2x flag: it adds no resolution (56.5.7) |
+| IrDA SIR (56.5.18) | IREN to 115200, PSC from the filter or the low-power pulse asked, the FIFO off; NO inversion - the ENDEC as the chapter draws it, so a DUT's TXINV and RXINV are what its letter judges |
+| the address mark (56.5.10) | `send_mpcm`: nine-bit address frames and their data from the transmit FIFO |
+| HDSEL (56.5.15) | `onewire` and `collide`: the single wire on PA2, open drain on its pull-up, PA3 dark |
+| TIM2's CH3 and CH4 on PA2 and PA3 (AF1, DS14540 table 14) | USED: THE WAVEFORM ENGINE for bitbang, glitch, drive_rxd, collide and stage - the 32-bit counter at 250 MHz, toggle mode, the first compare by the CPU and every later one by GPDMA1 channel 0 on the channel's own request (RM0481 table 142: 74 and 75) from a table of ABSOLUTE compares, the CPU counting the pad's transitions meanwhile |
+| the plain break | brk and autobaud_tx's: one low span on the pad's GPIO, timed on the cycle counter |
+
+The engine's floor is the GPDMA's turn, measured by the peer's console
+command `4` on the STM32H523CE: two edges 14 cycles apart play, 12 apart
+stall the channel - a compare written behind the counter never matches -
+every run alike; the peer keeps 28 cycles (112 ns, a ninth of a bit at 1
+Mbaud). Its deadlines are folded milliseconds of the cycle counter, so
+an action outlasts the counter's 17 s (the STM32G0's five-minute stream
+of letter `7`), and its receive window's idle turn - twelve
+instructions, one APB load - stamps a frame within 40 cycles.
+
+**Against the STM32G0B1CB** (`test_stm32_serial`'s second all-key `t`
+on that board, the H523's `usart_peer` its instrument, and `y` here
+against the STM32G0's `usart_peer`, 113 verdicts, twenty runs green; the
+bounds derived for each partner in the suites): what no pair of two STM32H5
+boards could measure - a FOREIGN receiver and sender, a divisor lattice
+of 64 MHz over a whole number against this one's 250 MHz (the rungs
+where they meet: 2, 3.05 and 6.4 Mbaud, 8 Mbaud the far receiver's
+ceiling, printed), a far time base that is an RC oscillator tracked
+against a 32.768 kHz crystal (the offset of this board's 8 MHz crystal
+against that LSE measured at every entry), the LSE kernel legs at 1200
+and 600 baud read by a ruler whose window is two seconds (both legs held
+to 1.94 s against it, their runs' errors 2 and 3 % wider than against an
+STM32H5 peer), and this end's IrDA, RS-485 and wake-up letters' far end: those run on
+the STM32G0 side, with this board's peer the far ENDEC, sender and
+staged line.
+
 ## Not covered yet
 
 Driver gaps:
@@ -388,6 +431,28 @@ Driver gaps:
   such an image would be refused at its link.
 
 Implemented but not bench-verified:
+
+- **The rungs past the STM32G0 partner's ceiling**: against the
+  STM32G0B1CB the rate ladder stops at 8 Mbaud, printed (its receiver's
+  64 MHz / 8), and letter `s`'s numbered stream at 10 Mbaud is not run;
+  both are measured against an STM32H5 partner alone.
+- **A polled stamp now and then a fraction of a bit late, the cause not
+  located**: timing a 9600 baud run frame by frame against the STM32G0
+  peer, one frame's stamp in some hundred on the STM32G0's receiver, and
+  one in some two hundred and fifty on this one, comes six or seven
+  sixteenths of a bit later than its neighbours - at the run's first
+  frame, its second or its last alike, on a quiet line and mid-stream,
+  the data clean, no noise flag. It is neither the far peer's LSE tracker
+  nor the flush before the window (the first frame's lead from the flush
+  was measured). Every rate span therefore takes each end as the median
+  of three stamps (`usart_link.hpp`'s `robust_span`), which one such
+  stamp does not move: on the 0.4 s span at 9600 a late end read some
+  100 ppm off before, none of 400 legs did after. Which side of the pin
+  the shift lives on wants a logic analyzer.
+- **The peer's refusals**: `usart_peer` refuses the synchronous roles (no
+  CK wire between the boards), the multiprocessor-mute and inverted-clock
+  flags, standby and hold_pad; a far suite's letters that need them
+  print a skip with the reason.
 
 - **A character of fewer than eight data bits, without its parity bit.**
   M counts the parity bit and the parity bit takes the word's most

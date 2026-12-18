@@ -17,27 +17,37 @@
 // The peer keeps both pads dark (inputs, no pull) until a frame checks out,
 // so the single-board letter walks them with its own pulls.
 //
-// THE PEER THE `y` SET NEEDS TODAY is an STM32H5 board on this family's
-// `usart_peer`, an STM32H562 or an STM32H523 one: the letters speak
-// usart_link_h5.hpp's additions, which another family's peer (the
-// STM32G0's `usart_peer` among them) does not serve. The letters against
-// another family's peer are not written yet.
+// THE PEER THE `y` SET NEEDS is the board file's partner
+// (board::pair_peer_kind): an STM32H5 board on this family's `usart_peer`
+// beside an STM32H562 board, the STM32G0B1CB on the STM32G0's `usart_peer`
+// (stm32g0/src/apps/usart_peer.cpp) beside the STM32H523CE. Both serve
+// usart_link.hpp's numbered stream and brk's sixteenths; every bound the
+// partner enters - its stamps, its divisor's lattice, its ceiling - is
+// derived for the partner the build names, beside the bound.
 //
-// THE TIME BASE, BOTH ENDS: PLL1 at 250 MHz from each board's 8 MHz
-// crystal, USART2's kernel clock its bus clock at the same rate, every span
-// on the DWT cycle counter. Neither end runs a SysTick (no Ticker here,
-// none in the peer), and every timed window opens with the console drained
-// and USART2's vector off, so a stamp is late by one turn of a polling loop
-// at most, never by a handler. What one end times of the other's frames is
+// THE TIME BASE: PLL1 at 250 MHz from this board's 8 MHz crystal, USART2's
+// kernel clock its bus clock at the same rate, every span on the DWT cycle
+// counter; no SysTick runs here, and every timed window opens with the
+// console drained and USART2's vector off, so a stamp here is late by one
+// turn of a polling loop at most, never by a handler. An STM32H5 peer runs
+// the same, from its own crystal. The STM32G0 peer runs its HSI16 through
+// its PLL at 64 MHz, measured all the time against its board's 32.768 kHz
+// LSE crystal (stm32g0/lse_tracker.hpp), every span and every stated rate
+// converted at the core's rate over that span's own window, and a SysTick
+// beside its stamps (far_end_ns_x10 below). What one end times of the other's frames is
 // the two crystals' offset beside the divisor's own error - letter p
 // measures the offset where both divisors are exact (1 Mbaud, 250 kernel
 // periods a bit on both ends) and every rate verdict after it is taken
 // against it.
 //
 // THE BOUND A RATE ACROSS THE WIRE IS JUDGED WITHIN, DERIVED (run_err_ppm).
-// A rate figure is the span from the first frame's stamp to the last's
-// against those frames' nominal time at the rate asked. Each stamp is late,
-// never early, by at most
+// A rate figure is the span between the run's two ends against the frames'
+// nominal time at the rate asked. Each end is the median of three stamps
+// (usart_link.hpp's robust_span): a receiver now and then stamps one frame
+// six or seven sixteenths of a bit late, on either USART, anywhere in the
+// run (cause not located), and the median of an end's three takes one
+// such stamp without moving. The stamps it keeps are late, never early,
+// by at most
 //  - the receiver's start detection, one sample of sixteen a bit (OVER16,
 //    RM0481 56.5.7);
 //  - one turn of the stamping loop: here_turn_cycles here (collect()),
@@ -46,13 +56,17 @@
 //  - at the peer, the span's conversion to 24 MHz ticks and the nominal
 //    span's rounding (usart_link.hpp's nominal_span()): two ticks.
 // Two stamps each late by [0, e] part by at most e, so a span of S errs by
-// e / S, rounded up, plus the figure's own whole ppm. The transmitter
-// adds nothing: its frames are gapless on its kernel clock (a FIFO eight
-// frames deep, topped up by a polled loop with no vector running).
+// e / S, rounded up, plus the figure's own whole ppm. The transmitters
+// add nothing: each run's frames are gapless on the sender's kernel
+// clock, a FIFO eight frames deep topped up by a polled loop - no vector
+// runs here, and the one that runs on the STM32G0 peer, its SysTick
+// (some 1 us), is shorter than the eight frames the FIFO holds at its
+// fastest rate (8 us at 8 Mbaud). A far sender's STATED rate carries its
+// own error (stated_err_ppm), charged where a verdict takes it.
 //
-// THE CRYSTALS: two commodity 8 MHz crystals, 50 ppm each (the bound the
-// clock suite holds them to, docs/stm32h5/clock.md), so their offset lies
-// within 100 ppm. The HSI and the CSI are bounded by DS14258 tables 45 and
+// THE CRYSTALS: two commodity crystals, 50 ppm each (the bound the clock
+// suite holds the 8 MHz ones to, docs/stm32h5/clock.md; the STM32G0 peer's
+// 32.768 kHz LSE is held to the same), so their offset lies within 100 ppm. The HSI and the CSI are bounded by DS14258 tables 45 and
 // 46 (1.6 % and 5.6 %), the LSE crystal by the same 50 ppm.
 //
 // What is exercised, letter by letter:
@@ -64,7 +78,8 @@
 //      after its length forgotten on a quiet line, two refusals; the crystals' offset three times at 1
 //      Mbaud (agreeing within the runs' error, within the crystals' 100
 //      ppm), and the far blast timed here at minus that offset
-//   r  the rate ladder on the bus clock, 9600 to 10 Mbaud, against the
+//   r  the rate ladder on the bus clock, 9600 to 10 Mbaud (6.4 against the
+//      STM32G0 peer, its 8 Mbaud ceiling printed), against the
 //      crystals' offset measured anew at its start: an echo, this
 //      transmitter timed by the far receiver, the far blast timed by this
 //      receiver, 1024 frames through the interrupt receiver and through the
@@ -84,7 +99,7 @@
 //   i  the idle line and the receiver time-out after the far bursts: one
 //      IDLE and one RTOF a burst, the time-out's 20 bits between RTO 10 and
 //      30 on the wire
-//   s  a numbered stream of 65536 frames at 10 Mbaud through the interrupt
+//   s  a numbered stream of 65536 frames at r's top rung through the interrupt
 //      receiver and the receive engine, every byte placed; the engine again
 //      under thirteen GPDMA copies at its own priority (item 7b)
 //   g  the receive-integrity contract: a consumer that stops reading while
@@ -92,6 +107,10 @@
 //      past the FIFO - every run handed out consecutive, every jump in the
 //      numbering behind a move of the skip epoch, the stream's end
 //      delivered
+// Outside both all-keys, by hand:
+//   X  r's 9600 rung, legs b and c twenty times each, each run's figure
+//      beside its plain first-to-last one and its frames' detail: the
+//      instrument of the late stamp the span's ends are robust to
 //
 // build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
@@ -120,6 +139,13 @@ using SysClock = board::Clock;
 constexpr SysClock clock{};
 
 namespace {
+
+/// The far board's peer, the board file's fact: an STM32H5 usart_peer, or
+/// the STM32G0B1CB's beside the STM32H523CE.
+constexpr uint8_t partner = board::pair_peer_kind;
+constexpr bool g0_partner = partner == link::peer_stm32g0;
+static_assert(partner == link::peer_stm32h5 || g0_partner,
+              "the y set's bounds are derived for an STM32H5 or the STM32G0 peer alone");
 
 using namespace brio;
 using link::Op;
@@ -283,7 +309,11 @@ struct Extra {
     uint32_t rto = 0;   ///< receiver time-out in bit times, 0 off
 };
 
+/// The cycle counter at the last flush (letter X's lead).
+uint32_t flush_at = 0;
+
 void rx_flush() {
+    flush_at = Ruler::now();
     L::request(UsartRequest::flush_receive);
     L::clear_flags(UsartClear::receive_errors | UsartClear::idle | UsartClear::lbdf | UsartClear::rtof);
 }
@@ -541,13 +571,17 @@ void dut_blast(uint32_t n, uint16_t mask) {
 }
 
 /// What this end's receiver made of a run, polled: frames, errors, the
-/// first and last word, the first-to-last span in cycles.
+/// first and last word, the span between the run's two ends in cycles
+/// (each the median of three stamps, usart_link.hpp's robust_span).
 struct Drain {
     uint32_t frames = 0;
     uint8_t fe = 0, pe = 0, ne = 0, ore = 0;
     uint16_t first = 0, last = 0;
     uint32_t span = 0;
     uint32_t wrong = 0;   ///< words not the counting sequence from the first (when asked)
+    /// Letter X's detail, in cycles: the plain first-to-last span, frames
+    /// 1 and 2 apart, the last two apart, the last flush to frame 1.
+    uint32_t plain = 0, d12 = 0, dlast = 0, lead = 0;
 };
 
 uint8_t sat_inc(uint8_t v) { return v == 0xFFu ? v : static_cast<uint8_t>(v + 1u); }
@@ -558,7 +592,13 @@ uint8_t sat_inc(uint8_t v) { return v == 0xFFu ? v : static_cast<uint8_t>(v + 1u
 Drain collect(uint32_t ms, uint32_t want, uint16_t mask = 0x1FFu) {
     Drain d{};
     USART_TypeDef& u = L::regs();
-    uint32_t c_first = 0, c_last = 0, frames = 0;
+    // The span's ends (usart_link.hpp's robust_span): the first three
+    // stamps, and the last three in a ring of three slots - a store and an
+    // index per frame, nothing carried around the idle turn.
+    uint32_t head[3] = {0, 0, 0};
+    uint32_t ring[3] = {0, 0, 0};
+    uint32_t slot = 0;
+    uint32_t frames = 0;
     uint16_t first = 0, last = 0;
     const uint32_t budget = ms * (SysClock::hz / 1000u);
     const uint32_t t0 = Ruler::now();
@@ -576,12 +616,13 @@ Drain collect(uint32_t ms, uint32_t want, uint16_t mask = 0x1FFu) {
             const uint16_t w = static_cast<uint16_t>(u.RDR & mask);
             if (frames == 0u) {
                 first = w;
-                c_first = stamp;
             } else if (w != static_cast<uint16_t>((first + frames) & mask)) {
                 ++d.wrong;
             }
+            if (frames < 3u) head[frames] = stamp;
+            ring[slot] = stamp;
+            slot = slot == 2u ? 0u : slot + 1u;
             last = w;
-            c_last = stamp;
             if (++frames >= want) {
                 break;
             }
@@ -598,7 +639,13 @@ Drain collect(uint32_t ms, uint32_t want, uint16_t mask = 0x1FFu) {
     d.frames = frames;
     d.first = first;
     d.last = last;
-    d.span = c_last - c_first;
+    // slot is the oldest of the three: newest first is slot + 2, + 1, + 0.
+    const uint32_t tail[3] = {ring[(slot + 2u) % 3u], ring[(slot + 1u) % 3u], ring[slot]};
+    d.span = frames >= 2u ? link::robust_span(head, tail, frames) : 0u;
+    d.plain = tail[0] - head[0];
+    d.d12 = head[1] - head[0];
+    d.dlast = tail[0] - tail[1];
+    d.lead = head[0] - flush_at;
     return d;
 }
 
@@ -635,22 +682,39 @@ const char* num(uint32_t v) {
 // =============================================================================
 
 /// One turn of each stamping loop, in cycles at 250 MHz, read in the
-/// release listings: collect()'s idle turn is eleven instructions (the ISR
+/// release listings: collect()'s idle turn is ten instructions (the ISR
 /// load, the RXFNE and ORE tests, the cycle counter's load, the deadline's
-/// subtraction and compare, three branches) and its stamp the third
-/// instruction after the ISR load; the peer's receive_window() turn is
-/// thirteen (two more, the count's loads from the stack), its stamp the
-/// same distance from the load. One APB load of a few cycles, one load from
-/// the private bus, the rest single-cycle or a taken branch's two or three,
-/// from the instruction cache: under 30 cycles for the turn and the stamp's
-/// distance, 40 charged.
+/// subtraction and compare, four taken branches); the peer's
+/// receive_window() turn is twelve (the count's load and compare against
+/// the want, one more branch, not taken); in both the stamp is the fourth
+/// instruction after the ISR load. One APB load of a few cycles, one load
+/// from the private bus, the rest single-cycle or a taken branch's two or
+/// three, from the instruction cache: under 30 cycles for the turn and the
+/// stamp's distance, 40 charged.
 constexpr uint32_t here_turn_cycles = 40;
 constexpr uint32_t far_turn_cycles = 40;
 constexpr uint32_t cycle_ns_x10 = 40;   ///< 4.0 ns a cycle at 250 MHz, in tenths
 constexpr uint32_t tick_ns_x10 = 417;   ///< a 24 MHz tick, 41.7 ns, in tenths
+/// THE STM32G0 PEER'S STAMPS (stm32g0/src/apps/usart_peer.cpp, run_echo()),
+/// in tenths of a nanosecond: its idle turn - fourteen instructions in its
+/// release listing, the ISR load, the RXFNE test, the millisecond's load
+/// and compare, two literal loads and three branches, some 35 counts at 64
+/// MHz behind the flash's two wait states - and its stamp, the TIM2 load
+/// four instructions after the ISR's: 48 counts charged (0.75 us);
+/// one SysTick handler on a stamp, 64 counts (1 us: test_stm32_serial's
+/// figure for the same core and flash); the conversion's two ticks; and
+/// its LSE tracker's error over the span's window, 0.47 us
+/// (test_stm32_serial's agree_tracker_ns, measured over 90 windows).
+constexpr uint32_t g0_turn_counts = 48;
+constexpr uint32_t g0_count_ns_x10 = 156;   ///< 15.6 ns a count at 64 MHz, in tenths
+constexpr uint32_t g0_systick_ns_x10 = 10'000;
+constexpr uint32_t g0_tracker_ns_x10 = 4'700;
 /// Each end's stamp lateness beside the start-detection sample, in tenths of
-/// a nanosecond: the far end's turn and two ticks, this end's turn.
-constexpr uint32_t far_end_ns_x10 = far_turn_cycles * cycle_ns_x10 + 2u * tick_ns_x10;
+/// a nanosecond: the far end's turn and two ticks (and, for the STM32G0
+/// peer, its SysTick and its tracker), this end's turn.
+constexpr uint32_t far_end_ns_x10 =
+    g0_partner ? g0_turn_counts * g0_count_ns_x10 + g0_systick_ns_x10 + 2u * tick_ns_x10 + g0_tracker_ns_x10
+               : far_turn_cycles * cycle_ns_x10 + 2u * tick_ns_x10;
 constexpr uint32_t here_end_ns_x10 = here_turn_cycles * cycle_ns_x10;
 
 /// The error of a span of `frames` frames of `half_bits` half bits at
@@ -667,8 +731,32 @@ constexpr int32_t run_err_ppm(uint32_t rate, uint32_t frames, uint32_t half_bits
     const uint64_t den = 10'000ull * (frames - 1u) * half_bits;
     return static_cast<int32_t>((num + den - 1u) / den) + 1;
 }
-static_assert(run_err_ppm(1'000'000, 40'000, 20, far_end_ns_x10) == 2,
-              "letter p's runs: 40000 frames at 1 Mbaud, 0.4 s, err 2 ppm - move the verdict text with it");
+static_assert(run_err_ppm(1'000'000, 40'000, 20, far_end_ns_x10) == (g0_partner ? 7 : 2),
+              "letter p's runs: 40000 frames at 1 Mbaud, 0.4 s, err 2 ppm (7 on the STM32G0 peer) - move the "
+              "verdict text with it");
+
+/// The error of the far end's STATED rate (a far blast's Report::aux16),
+/// in ppm, over a blast of `frames` frames of `half_bits` half bits at
+/// `rate`. The STM32H5 peer states its divisor's arithmetic on a crystal
+/// kernel: nothing beyond the whole ppm every verdict charges. The STM32G0
+/// peer states its LSE tracker's reading of its kernel over the blast's own
+/// window (stm32g0/src/apps/usart_peer.cpp, the blast's statement): the
+/// tracker's error, g0_tracker_ns_x10 over that window, rounded up, and
+/// one more for the statement's rounding to a whole ppm (an int16).
+constexpr int32_t stated_err_ppm(uint32_t rate, uint32_t frames, uint32_t half_bits) {
+    if (!g0_partner) {
+        return 0;
+    }
+    if (frames < 2u || half_bits == 0u) {
+        return 1'000'000;
+    }
+    const uint64_t num = uint64_t{g0_tracker_ns_x10} * rate * 2u;
+    const uint64_t den = 10'000ull * (frames - 1u) * half_bits;
+    return static_cast<int32_t>((num + den - 1u) / den) + 1;
+}
+static_assert(stated_err_ppm(9600, 384, 20) == (g0_partner ? 3 : 0),
+              "the 9600 rung's far blast: 0.4 s, the tracker's 0.47 us is 1.2 ppm, 2 rounded up, and the "
+              "statement's whole ppm");
 
 /// Frames enough for a span of 0.4 s at `rate`, from 64 to 40000.
 uint32_t span_frames(uint32_t rate) {
@@ -869,8 +957,13 @@ void tp_peer() {
     if (got) {
         print(serial, "  peer '", label, "' fw ", hex(d.version), " xtal=", d.xtal, crlf);
     }
-    bench.verdict("IDENT answered by the STM32H5's usart_peer",
-                  got && d.sanity == link::ident_sanity && link::peer_kind(d.version) == link::peer_stm32h5);
+    if constexpr (g0_partner) {
+        bench.verdict("IDENT answered by the STM32G0's usart_peer",
+                      got && d.sanity == link::ident_sanity && link::peer_kind(d.version) == partner);
+    } else {
+        bench.verdict("IDENT answered by the STM32H5's usart_peer",
+                      got && d.sanity == link::ident_sanity && link::peer_kind(d.version) == link::peer_stm32h5);
+    }
     const uint32_t w0 = DeviceUid::read().word[0];
     bool same = true;
     for (uint8_t i = 0; i < 8u; ++i) {
@@ -901,8 +994,8 @@ void tp_peer() {
                   command_once(Op::ping, no_payload, 0, 80));
 
     // THE REFUSAL PATH: a synchronous client (no CK wired on the pair) and
-    // a five-bit word (no word length for it, 56.5.5) are acked, reported
-    // refused, and the peer is back in command mode at once.
+    // a five-bit word (no word length for it, 56.5.5 here, RM0444 33.5.5 on
+    // the STM32G0: the same block) are acked, reported refused, and the peer is back in command mode at once.
     bool refused_both = true;
     for (uint8_t leg = 0; leg < 2u; ++leg) {
         link::Params a{};
@@ -940,10 +1033,20 @@ void tp_peer() {
         hi = x.ppm > hi ? x.ppm : hi;
     }
     bench.verdict("the far receiver timed three gapless runs of 40000 frames at 1 Mbaud", all);
-    bench.verdict("and the three agree within twice one run's derived error (4 ppm)",
-                  all && hi - lo <= 2 * offset_err);
-    bench.verdict("the two crystals' offset lies within their 50 ppm each (100, and the run's 2)",
-                  all && near(k[0].ppm, 0, crystals_ppm + offset_err));
+    if constexpr (g0_partner) {
+        // 2 x 7 = 14 ppm: two runs, each within offset_err.
+        bench.verdict("and the three agree within twice one run's derived error (14 ppm)",
+                      all && hi - lo <= 2 * offset_err);
+        // 50 + 50 = 100 ppm, this 8 MHz crystal's and the far LSE's, + 7
+        // the run's.
+        bench.verdict("the two crystals' offset lies within their 50 ppm each (100, and the run's 7)",
+                      all && near(k[0].ppm, 0, crystals_ppm + offset_err));
+    } else {
+        bench.verdict("and the three agree within twice one run's derived error (4 ppm)",
+                      all && hi - lo <= 2 * offset_err);
+        bench.verdict("the two crystals' offset lies within their 50 ppm each (100, and the run's 2)",
+                      all && near(k[0].ppm, 0, crystals_ppm + offset_err));
+    }
     if (all && hi - lo <= 2 * offset_err) {
         offset_ppm = (k[0].ppm + k[1].ppm + k[2].ppm) / 3;
         offset_known = true;
@@ -951,10 +1054,11 @@ void tp_peer() {
 
     // The other direction: the far crystal's 1 Mbaud blast on this ruler
     // reads minus the offset (against(), the far divisor exact), within this
-    // end's run error, the offset's and one whole ppm.
+    // end's run error, the offset's, the far statement's and one whole ppm.
     const FarBlast b = far_blast(c, offset_frames);
     const int32_t want = against(b.far, offset_ppm);
-    const int32_t tol = run_err_ppm(offset_rate, b.d.frames, 20, here_end_ns_x10) + offset_err + 1;
+    const int32_t tol = run_err_ppm(offset_rate, b.d.frames, 20, here_end_ns_x10) + offset_err +
+                        stated_err_ppm(offset_rate, offset_frames, 20) + 1;
     print(serial, "  the far blast on this ruler: ", b.d.frames, " frames, ");
     print_ppm(b.ppm);
     print(serial, "; expected ", want, " within ", tol, crlf);
@@ -971,8 +1075,20 @@ void tp_peer() {
 
 /// The judged rungs, and the two above them run and printed. 250 MHz over
 /// 26042, 2170, 271, 250, 125, 50 and 25; then 20 and 16, OVER16's last
-/// divisor.
-constexpr uint32_t judged_rates[] = {9600, 115'200, 921'600, 1'000'000, 2'000'000, 5'000'000, 10'000'000};
+/// divisor. AGAINST THE STM32G0 PEER the top rungs are where its lattice,
+/// its 64 MHz kernel over a whole n from 8 (RM0444 33.5.7: OVER8 adds no
+/// resolution), meets this one: 250 MHz / 82 and 64 MHz / 21 (3.05 Mbaud,
+/// 0.04 % apart), 250 MHz / 39 and 64 MHz / 10 (6.4 Mbaud, 0.16 %). Its
+/// ceiling is its receiver's: 64 MHz / 8, its divisor's floor - 8 Mbaud,
+/// 0.8 % from 250 MHz / 31 - run and printed; the 10 Mbaud past it is
+/// not run, a line printed in its place.
+constexpr uint32_t judged_rates[] = {9600,
+                                     115'200,
+                                     921'600,
+                                     1'000'000,
+                                     2'000'000,
+                                     g0_partner ? 3'047'619u : 5'000'000u,
+                                     g0_partner ? 6'400'000u : 10'000'000u};
 constexpr uint32_t printed_rates[] = {12'500'000, 15'625'000};
 
 uint32_t echo_mismatches(uint32_t n, uint16_t mask) {
@@ -1113,12 +1229,14 @@ void rung(uint32_t rate, bool judged) {
                 k.ok && offset_known && near(k.ppm, want, tol));
     }
     // c. The far blast on this ruler: the far divisor's stated error against
-    //    the offset.
+    //    the offset, within this end's run error, the offset's, the far
+    //    statement's (stated_err_ppm) and one whole ppm.
     {
         const uint32_t n = span_frames(rate);
         const FarBlast b = far_blast(c, n);
         const int32_t want = against(b.far, offset_ppm);
-        const int32_t tol = run_err_ppm(rate, b.d.frames, 20, here_end_ns_x10) + offset_err + 1;
+        const int32_t tol =
+            run_err_ppm(rate, b.d.frames, 20, here_end_ns_x10) + offset_err + stated_err_ppm(rate, n, 20) + 1;
         print(serial, "    the far blast on this ruler: ", b.d.frames, " of ", n, ", FE ", b.d.fe, " ORE ", b.d.ore,
               " out of order ", b.d.wrong, ", ");
         print_ppm(b.ppm);
@@ -1133,6 +1251,59 @@ void rung(uint32_t rate, bool judged) {
     verdict(" baud: 1024 frames whole through the interrupt receiver", irq);
     const bool dma = task_leg<LinkDma>(rate, "the receive engine", judged);
     verdict(" baud: 1024 frames whole through the receive engine", dma);
+}
+
+// X - letter r's 9600 rung, legs b and c, twenty times each (outside
+// both all-keys). A receiver's stamp is now and then late by six or seven
+// sixteenths of a bit (usart_link.hpp's robust_span); at 9600 that is some
+// 110 ppm on the 0.4 s span, so this rung is where it shows. Each run's
+// verdict figure is printed with this end's plain first-to-last figure,
+// frames 1 and 2 apart and the last two apart in sixteenths of a bit off
+// the mean, and the last flush to frame 1 - a far blast whose first frame
+// began before this end's flush reads a lead under one frame (1.04 ms).
+// The count of legs outside the bound closes it; its verdict is that count
+// at zero.
+void tX_first_frame() {
+    if (!need_peer() || !offset_ready()) {
+        bench.verdict("the peer and the crystals' offset", false);
+        link_release();
+        return;
+    }
+    link::Cfg c{};
+    c.rate = 9600;
+    const DutSetup s = *dut_setup(c);
+    const int32_t dp = div_ppm(s, c.rate);
+    const uint32_t n = span_frames(c.rate);
+    const uint16_t half = link::frame_half_bits(c.bits, c.parity, c.stop);
+    uint32_t red_b = 0, red_c = 0;
+    for (uint32_t i = 0; i < 20u; ++i) {
+        const Calib k = calibrate(c, n);
+        const int32_t want_b = compose(dp, offset_ppm);
+        const int32_t tol_b = run_err_ppm(c.rate, n, 20, far_end_ns_x10) + offset_err + 1;
+        const bool red = !(k.ok && near(k.ppm, want_b, tol_b));
+        red_b += red ? 1u : 0u;
+        print(serial, "  X b ", i, red ? " OUT" : " in", " ppm ", k.ppm, " want ", want_b, " tol ", tol_b, crlf);
+        const FarBlast b = far_blast(c, n);
+        const int32_t want_c = against(b.far, offset_ppm);
+        const int32_t tol_c =
+            run_err_ppm(c.rate, b.d.frames, 20, here_end_ns_x10) + offset_err + stated_err_ppm(c.rate, n, 20) + 1;
+        const bool red2 = !(b.up && b.have && b.stated && b.d.frames == n && b.d.wrong == 0u &&
+                            near(b.ppm, want_c, tol_c));
+        red_c += red2 ? 1u : 0u;
+        const int32_t plain = here_ppm(b.d.plain, c.rate, half, b.d.frames);
+        // The mean frame in cycles x 16, and each interval's distance from
+        // it in sixteenths of a bit (a bit at 9600 is 26042 cycles).
+        const int64_t mean16 = b.d.frames >= 2u ? static_cast<int64_t>(b.d.plain) * 16 / (b.d.frames - 1u) : 0;
+        const int32_t o12 = static_cast<int32_t>((static_cast<int64_t>(b.d.d12) * 16 - mean16) / 26042);
+        const int32_t olast = static_cast<int32_t>((static_cast<int64_t>(b.d.dlast) * 16 - mean16) / 26042);
+        print(serial, "  X c ", i, red2 ? " OUT" : " in", " ppm ", b.ppm, " want ", want_c, " tol ", tol_c,
+              " plain ", plain, " d12 ", o12, "/16 dlast ", olast, "/16 lead_us ", b.d.lead / 250u,
+              b.quiet ? "" : " NOISY", crlf);
+    }
+    print(serial, "  X outside the bound: b ", red_b, " of 20, c ", red_c, " of 20", crlf);
+    bench.verdict("the 9600 rung's legs b and c, twenty each, every one within its derived bound",
+                  red_b == 0u && red_c == 0u);
+    link_release();
 }
 
 void tr_rates() {
@@ -1150,8 +1321,13 @@ void tr_rates() {
     for (const uint32_t rate : judged_rates) {
         rung(rate, true);
     }
-    for (const uint32_t rate : printed_rates) {
-        rung(rate, false);
+    if constexpr (g0_partner) {
+        rung(8'000'000, false);
+        print(serial, "  10000000 baud and up: past the STM32G0 peer's ceiling (64 MHz / 8), not run", crlf);
+    } else {
+        for (const uint32_t rate : printed_rates) {
+            rung(rate, false);
+        }
     }
     link_release();
 }
@@ -1159,6 +1335,25 @@ void tr_rates() {
 // =============================================================================
 // k - the other kernel clocks, timed by the far crystal
 // =============================================================================
+
+/// THE LSE LEGS' LENGTH. Two seconds of frames against an STM32H5 peer
+/// (its cycle counter has no window to leave). The STM32G0 peer converts a
+/// span at its core's rate over the span's own window, walked back from the
+/// conversion through its tracker's ring: 8192 captures of eight LSE
+/// periods less the walk's guard and one, 8183 x 244.14 us = 1.9978 s
+/// (stm32g0/lse_tracker.hpp, `most`), and
+/// a span longer than that falls back to the rate before the action, the
+/// HSI16's wander left in it (measured: the 600 baud leg's 119 frame times,
+/// 1.9962 s, read -186 to +185 ppm over nine runs). So against it each leg
+/// keeps its span under 1.94 s: 235 frame times at 1214 baud (BRR 27) and
+/// 115 at 596 (BRR 55), 1.936 and 1.929 s. The runs' errors widen by the
+/// ratio, 239/235 and 119/115 (some 2 and 3 %, the agreement bound 92 ppm
+/// becoming 95).
+constexpr uint32_t lse_frames_1200 = g0_partner ? 236u : 240u;
+constexpr uint32_t lse_frames_600 = g0_partner ? 116u : 120u;
+static_assert(!g0_partner || ((lse_frames_1200 - 1u) * 10u * 1'000'000ull / 1214u < 1'940'000u &&
+                               (lse_frames_600 - 1u) * 10u * 1'000'000ull / 596u < 1'940'000u),
+              "each LSE leg's span under 1.94 s, inside the STM32G0 peer's 1.9978 s walk");
 
 struct KernelLeg {
     const char* name;
@@ -1173,6 +1368,22 @@ struct KernelLeg {
 /// OVER16 through the smallest prescaler whose divisor fits 16 bits, against
 /// the rate, in ppm.
 int32_t peer_divisor_ppm(uint32_t rate) {
+    if constexpr (g0_partner) {
+        // The STM32G0 peer divides its MEASURED kernel (its HSI16 through the
+        // PLL, a few tenths of a per cent off 64 MHz) by the nearest whole n,
+        // through the smallest prescaler whose n fits 16 bits (its
+        // rate_setup()): its error is half a step at most, 1 / (2n), with n
+        // read off the nominal 64 MHz less 1 % for the HSI16's trim.
+        constexpr uint32_t g0_hz = 63'360'000;
+        for (uint8_t code = 0; code <= static_cast<uint8_t>(UsartPrescaler::div256); ++code) {
+            const uint32_t div = usart_prescaler_divisor(static_cast<UsartPrescaler>(code));
+            const uint32_t n = g0_hz / div / rate;
+            if (n <= 0xFFFFu) {
+                return static_cast<int32_t>((1'000'000u + 2u * n - 1u) / (2u * (n == 0u ? 1u : n)));
+            }
+        }
+        return 0;
+    }
     for (uint8_t code = 0; code <= static_cast<uint8_t>(UsartPrescaler::div256); ++code) {
         const uint32_t div = usart_prescaler_divisor(static_cast<UsartPrescaler>(code));
         if (const std::optional<uint16_t> b = usart_brr(pclk_hz / div, rate)) {
@@ -1286,14 +1497,15 @@ void tk_kernels() {
                                 "oscillator's data-sheet accuracy",
                       osc.has_value() && near(*osc, 0, tol));
     }
-    // The LSE at two rates, two seconds of frames each: its error against
+    // The LSE at two rates, some two seconds of frames each (lse_frames_1200):
+    // its error against
     // the far crystal within the two crystals' 100 ppm, and the two rates
     // agreeing within their runs' errors - one crystal under both divisors.
     if (!lse) {
         bench.verdict("the LSE crystal started (3 s) for its legs", false);
     } else {
-        const KernelLeg l1{"the LSE (32768 Hz)", UsartClock::lse, 32'768, 1200, 240, 100};
-        const KernelLeg l2{"the LSE (32768 Hz)", UsartClock::lse, 32'768, 600, 120, 100};
+        const KernelLeg l1{"the LSE (32768 Hz)", UsartClock::lse, 32'768, 1200, lse_frames_1200, 100};
+        const KernelLeg l2{"the LSE (32768 Hz)", UsartClock::lse, 32'768, 600, lse_frames_600, 100};
         const KernelRead ra = kernel_leg(l1);
         const KernelRead rb = kernel_leg(l2);
         const std::optional<int32_t> a = ra.osc;
@@ -1436,7 +1648,8 @@ bool lin_detects(bool lbdl11, uint16_t bits, uint8_t sixteenths, bool& ran) {
         seen = wait_until<Ruler>([] { return L::flag(UsartFlag::lbdf); }, 30'000);
     }
     link::Report r{};
-    ran = ran && peer_report(r, 5) && r.count == 1u;
+    // usart_link.hpp's brk: the Report's count is the whole bit times held.
+    ran = ran && peer_report(r, 5) && r.count == bits;
     return seen;
 }
 
@@ -1640,7 +1853,7 @@ void te_errors() {
         const bool have = peer_report(r, 0);
         print(serial, "  a 20-bit break: ", d.frames, " frames, FE ", d.fe, ", the word ", d.first, crlf);
         judge("a far break: ", "one frame, flagged FE, its word 0",
-              up && have && r.count == 1u && d.frames == 1u && d.fe == 1u && d.first == 0u);
+              up && have && r.count == a.count && d.frames == 1u && d.fe == 1u && d.first == 0u);
     }
     // 5. LIN's detector (56.5.12): LBDL 11 takes a 20-bit break; a break of
     //    10 bits and 4 sixteenths covers the samples of ten bits and not the
@@ -1793,7 +2006,8 @@ void ti_idle() {
 // s - the numbered stream at the top judged rate
 // =============================================================================
 
-constexpr uint32_t top_rate = 10'000'000;
+/// The top judged rung of letter r (6.4 Mbaud against the STM32G0 peer).
+constexpr uint32_t top_rate = judged_rates[std::size(judged_rates) - 1u];
 constexpr uint16_t stream_chunk = 16'384;
 constexpr uint16_t stream_repeats = 4;   // 65536 frames, the numbered stream whole
 
@@ -1887,13 +2101,25 @@ void ts_stream() {
     }
     const Stream a = stream_leg<LinkIrq>(top_rate, stream_chunk, stream_repeats, false);
     print_stream("the interrupt receiver", a);
-    bench.verdict("65536 numbered frames at 10 Mbaud through the interrupt receiver, every byte in its place, no "
-                  "skip",
-                  stream_whole(a));
+    if constexpr (g0_partner) {
+        bench.verdict("65536 numbered frames at 6.4 Mbaud through the interrupt receiver, every byte in its place, "
+                      "no skip",
+                      stream_whole(a));
+    } else {
+        bench.verdict("65536 numbered frames at 10 Mbaud through the interrupt receiver, every byte in its place, no "
+                      "skip",
+                      stream_whole(a));
+    }
     const Stream b = stream_leg<LinkDma>(top_rate, stream_chunk, stream_repeats, false);
     print_stream("the receive engine", b);
-    bench.verdict("65536 numbered frames at 10 Mbaud through the receive engine, every byte in its place, no skip",
-                  stream_whole(b));
+    if constexpr (g0_partner) {
+        bench.verdict("65536 numbered frames at 6.4 Mbaud through the receive engine, every byte in its place, no "
+                      "skip",
+                      stream_whole(b));
+    } else {
+        bench.verdict("65536 numbered frames at 10 Mbaud through the receive engine, every byte in its place, no skip",
+                      stream_whole(b));
+    }
     // 7b: the engine at its own level (`high`, usart.md's traits) against
     // thirteen copies at the same level - the worst a program can arm
     // against it - every byte, every copy word, the engine's faults none.
@@ -2098,14 +2324,25 @@ int main() {
 
     bench.letter('a', "the link's pads and the instance: the pulls, FIFOEN, the kernel-clock field", ta_instance);
     bench.second_letter('p', "the peer, and the two crystals' offset at 1 Mbaud", tp_peer);
-    bench.second_letter('r', "the rate ladder on the bus clock, 9600 to 10 Mbaud, timed at both ends", tr_rates);
+    if constexpr (g0_partner) {
+        bench.second_letter('r', "the rate ladder on the bus clock, 9600 to 6.4 Mbaud, timed at both ends", tr_rates);
+    } else {
+        bench.second_letter('r', "the rate ladder on the bus clock, 9600 to 10 Mbaud, timed at both ends", tr_rates);
+    }
     bench.second_letter('k', "the HSI, CSI and LSE kernel clocks timed by the far crystal", tk_kernels);
     bench.second_letter('f', "the frame matrix: echoed, and each frame's length timed", tf_frames);
     bench.second_letter('e', "the receiver's errors from a foreign sender: PE, FE, ORE, the break, LIN", te_errors);
     bench.second_letter('i', "the idle line and the receiver time-out after far bursts", ti_idle);
-    bench.second_letter('s', "a numbered stream at 10 Mbaud through both receivers, and under thirteen copies",
-                        ts_stream);
+    if constexpr (g0_partner) {
+        bench.second_letter('s', "a numbered stream at 6.4 Mbaud through both receivers, and under thirteen copies",
+                            ts_stream);
+    } else {
+        bench.second_letter('s', "a numbered stream at 10 Mbaud through both receivers, and under thirteen copies",
+                            ts_stream);
+    }
     bench.second_letter('g', "the receive-integrity contract: the drop epoch and the jump", tg_integrity);
+    bench.letter('X', "letter r's 9600 rung, legs b and c twenty times each, with the span's detail",
+                 tX_first_frame, false);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1" : "FAILED",

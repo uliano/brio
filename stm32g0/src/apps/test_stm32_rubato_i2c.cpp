@@ -88,7 +88,7 @@
 // peer_answers(), and i last; x by name), each but i and x run as
 // seven passes (the shared body's control and six pressures):
 //   n  the command channel through the arbiter at 100 kHz: a ping, ident
-//      (the sanity byte and the F4 port's kind, 0x04), ten pings, every
+//      (the sanity byte and the partner port's kind, peer_kind), ten pings, every
 //      tenure i2c_ok.
 //   o  the tenure shapes at 400 kHz on both of the host's paths (I2cTraits
 //      below names each shape's), one counted serve a pass: every status
@@ -118,9 +118,14 @@
 //      set.
 //
 // ON THE STM32G0B1CB the partner is the STM32H523CE's twi_peer, peer kind
-// 0x0A (peer_kind below, which letter n's ident judges); the speeds and
-// the peer's behaviour above are the STM32F446RE's, and judging the suite
-// against the H523CE is not done yet.
+// 0x0A (the board file's pair_peer_kind, pair_peer.hpp; peer_kind below,
+// which letter n's ident judges), its I2C1 on PB6/PB7 to this board's
+// PB8/PB9 on the breadboard, the bus pulled up by the 1.5 kOhm the board
+// file states (board::i2c_pair_pullup_ohm on the H523CE). Its target
+// stretches as the F446's does, by construction and one byte buffered
+// (RM0481 53.4.8; stm32h5/src/apps/twi_peer.cpp), so I2cTraits' holds
+// and the speeds above hold for it; its holds are spins on its crystal
+// at 250 MHz.
 //
 // build: boards = g0b1re,g0b1cb
 // build: monitor_speed = 115200
@@ -155,6 +160,7 @@
 // compiles twi_link.hpp too, and the controller's end of it is one reviewed
 // file.
 #include "../../../avrxt/src/apps/twi_link_client.hpp"
+#include "pair_peer.hpp"
 
 /// The PLL on the HSI16 at 64 MHz, static: TIMINGR is solved once against
 /// one fixed PCLK = HCLK.
@@ -219,12 +225,16 @@ using H = I2c<1>;
 using SclPin = Pin<'B', 8>;
 using SdaPin = Pin<'B', 9>;
 
-/// The twi_peer letter n expects: the STM32H523CE's on the STM32G0B1CB
-/// (the LQFP48 is that board), the STM32F446RE's on the Nucleo-G0B1RE.
-constexpr uint8_t peer_kind =
-    package == Package::lqfp48 ? twilink::peer_stm32h5 : twilink::peer_stm32f4;
+/// The twi_peer letter n expects: the board file's partner (pair_peer.hpp)
+/// - the STM32H523CE's on the STM32G0B1CB, the STM32F446RE's on the
+/// Nucleo-G0B1RE.
+constexpr uint8_t peer_kind = pairing::peer_kind;
+static_assert(peer_kind == twilink::peer_stm32h5 || peer_kind == twilink::peer_stm32f4,
+              "the passes are written for these two partners alone");
 /// The F446's I2C1 serves Sm and Fm (RM0390 27.3.3), what test_stm32_i2c's
-/// letter q judges against it.
+/// letter q judges against it; the H523CE's serves Fm+ beside them, which
+/// test_stm32_i2c judges against it - this suite's subject is the stack
+/// under preemption, at the two speeds both partners serve.
 constexpr I2cSpeed speeds[] = {I2cSpeed::standard_100k, I2cSpeed::fast_400k};
 constexpr uint32_t speed_hz(I2cSpeed s) { return i2c_speed_hz(s); }
 
@@ -261,14 +271,17 @@ struct I2cTraits {
     /// Minor's writes of one: the pump's preload, so that letter w puts one
     /// requester on each path (the Client's read halves on the engines).
     static constexpr uint8_t w_minor_len = 1;
-    /// The F446 peer's holds inside the stretched tenures (its run_serve):
-    /// one at the address match and one before each byte it takes or
-    /// gives. A read of 8: the address and all eight gives fall inside the
+    /// The peer's holds inside the stretched tenures (run_serve on the
+    /// F446, the H523CE's serve loop alike: RM0481 53.4.8's ADDR, RXNE and
+    /// TXIS each hold SCL until the answer, one byte buffered as on the
+    /// F446): one at the address match and one before each byte it takes
+    /// or gives. A read of 8: the address and all eight gives fall inside the
     /// tenure (the controller NACKs the eighth after it), nine holds. A
     /// write of 8: the tenure ends once the eighth byte can complete, which
     /// needs DR emptied of the seventh - the take after the seventh hold -
     /// so the address and seven, eight holds. The peer's holds are spins on
-    /// its cycle counter, at least the hold on the crystal behind its PLL;
+    /// its cycle counter, at least the hold on the crystal behind its PLL
+    /// (180 MHz on the F446, 250 on the H523CE);
     /// this end's ruler (TIM2) runs on the HSI16, whose lowest is DS13560
     /// table 44's 15.88 MHz at 30 C less its drift row's 1 % over 0..85 C,
     /// -1.75 % in all: 158 us off nine milliseconds and 140 off eight. The
@@ -288,7 +301,7 @@ using Pulse = Tim<14>;
 constexpr uint32_t pulse_per_us = SysClock::hz / 1'000'000u;   // TIMPCLK = HCLK
 static_assert(389u * pulse_per_us - 1u <= 0xFFFFu, "the longest period fits TIM14's 16 bits");
 constexpr const char* pressure_name = "TIM14";
-constexpr const char* peer_name = package == Package::lqfp48 ? "the STM32H523CE" : "the STM32F446RE";
+constexpr const char* peer_name = pairing::h5 ? "the STM32H523CE" : "the STM32F446RE";
 
 // THE TARGET-FREE HALF IS SHARED, NOT COPIED: every family's I2C suite
 // compiles the same body around its own host.
@@ -354,7 +367,11 @@ bool host_ok = false;
 void console_banner() {
     print(serial, crlf, "boot: clk=", clock_ok ? "PLL64" : "FAILED", " tick=", tick_ok ? "SysTick" : "FAILED",
           " ruler=TIM2 i2c1=", host_ok ? "host" : "FAILED", crlf);
-    print(serial, "test_stm32_rubato_i2c - the I2C stack under Rubato against the STM32F446RE (twi_peer)", crlf);
+    if constexpr (pairing::h5) {
+        print(serial, "test_stm32_rubato_i2c - the I2C stack under Rubato against the STM32H523CE (twi_peer)", crlf);
+    } else {
+        print(serial, "test_stm32_rubato_i2c - the I2C stack under Rubato against the STM32F446RE (twi_peer)", crlf);
+    }
     bench.menu();
 }
 

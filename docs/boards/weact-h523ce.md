@@ -120,12 +120,13 @@ peer letters, and the peers their additions, for that partner alone.
 
 ## Not covered yet
 
-- The serial letters against a far board have not run. The SPI and I2C
-  letters that only an STM32H5 partner serves wait for one: RDY and the
+- The SPI and I2C letters that only an STM32H5 partner serves wait for
+  one: RDY and the
   client's underrun (SPI `r`, `u`), the automatic clears and the CSI
   (I2C `u`, `e`). Every single-board letter runs, the USB suites' with a
-  PC as the host among them, and the rest of the SPI and I2C sets run
-  against the STM32G0B1CB partner (the board file's `pair_peer_kind`).
+  PC as the host among them, and the rest of the SPI and I2C sets and
+  the serial set run against the STM32G0B1CB partner (the board file's
+  `pair_peer_kind`).
 - The STM32H523's 16-bit SPI class, SPI4, reaches no pad the suites may
   take here (PA0 is the key, PB7 and PA8 are the pair's wires): the SPI
   suite reads its registers and runs none of its transfers.

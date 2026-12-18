@@ -141,6 +141,22 @@ static_assert(engage_ms < rediscover_ms,
 /// first.
 inline constexpr uint16_t settle_ms = 3;
 
+/// THE PEER'S LEADS AFTER ITS ACK, what a DUT may build on with any peer:
+///  - a RECEIVE window (echo, sink, calibrate, onewire, collide) is open,
+///    the line flushed, no later than window_lead_ms after the ack, so a
+///    DUT that waited settle_ms, took up its end and sends a millisecond
+///    or more after window_lead_ms is heard whole;
+///  - the peer's own TRAFFIC (send, blast, send_mpcm, brk, autobaud_tx,
+///    bitbang, drive_rxd, glitch, stage) starts no EARLIER than
+///    traffic_lead_ms after the ack, so a DUT that waited settle_ms and
+///    then spent up to two frames at 9600 (2.1 ms) bringing its link up
+///    with the pads off it is listening first, a millisecond and more to
+///    spare. A peer on a millisecond tick waits one tick more than the
+///    figure, so the figure is a floor whatever the tick's phase.
+inline constexpr uint16_t window_lead_ms = settle_ms + 2u;
+inline constexpr uint16_t traffic_lead_ms = settle_ms + 4u;
+static_assert(traffic_lead_ms > settle_ms + 3u, "two frames at 9600 and a millisecond after settle_ms");
+
 /// The instrument's repertoire.
 enum class Op : uint8_t {
     ping = 0x01,         ///< rendezvous: ack only
@@ -352,6 +368,11 @@ inline constexpr uint8_t pattern_prbs = 2;       ///< an 8-bit LFSR seeded with 
 /// Parity errors at known places, for an even-parity receiver fed by an
 /// 8N2 sender: parity_hits_byte() below. Served by the avrxt peer alone.
 inline constexpr uint8_t pattern_parity_hits = 3;
+/// A stream whose every byte says where it stands: numbered_value() below.
+/// Served by the stm32h5 and the stm32g0 peers; another peer's generator
+/// sends its counting pattern in its place, which a consumer of the
+/// numbered stream reads as bytes off the stream.
+inline constexpr uint8_t pattern_numbered = 0x80;
 
 /// `Params::value` for `hold_pad`: which pad of the peer's link, by the
 /// role the pad plays in the link (its TXD, its RXD, its XCK), whatever
@@ -378,7 +399,14 @@ inline constexpr uint8_t pad_xck = 2;
 ///                               deadline, checked between repeats, and
 ///                               the Report counts every frame generated
 ///                               (modulo 2^16)
-///   brk                         count = bit times to hold TXD low
+///   brk                         count = bit times to hold TXD low,
+///                               aux8 = SIXTEENTHS of a bit added to them
+///                               (a break placed between LIN's two
+///                               detection lengths with a margin a
+///                               sixteenth-bit sampler sees; a peer that
+///                               draws whole bits ignores it); the
+///                               Report's count = the whole bit times
+///                               held (count)
 ///   autobaud_tx                 value = the sync character, aux8 = payload
 ///                               frames, aux16 = break bit times
 ///   bitbang                     count = frames, value = the byte, cell =
@@ -401,7 +429,8 @@ inline constexpr uint8_t pad_xck = 2;
 ///                               cfg.rate once settle_ms has passed after
 ///                               the ack, ms = deadline. The peer stamps
 ///                               each frame as it completes and reports
-///                               the first-to-last span (Report::span)
+///                               the first-to-last span (Report::span,
+///                               its ends as that field says)
 ///                               and the DUT's rate error against the
 ///                               peer's clock (Report::aux16, calibrate's
 ///                               entry). A peer whose Ident::xtal is 0
@@ -539,6 +568,22 @@ inline constexpr uint8_t peer_stm32h5 = 0x0A;
 /// Which implementation answered: the version's high byte.
 constexpr uint8_t peer_kind(uint16_t version) { return static_cast<uint8_t>(version >> 8); }
 
+/// THE IrDA WIRE (`Mode::ircom`) between two ST USARTs. The SIR ENDEC as
+/// the chapter draws it (RM0444 33.5.18, RM0481 56.5.18, RM0390 25.4.12)
+/// has opposite polarities at its two ends - the encoder's HIGH pulses on
+/// a LOW idle, for a transceiver's TXD; the decoder taking LOW pulses on a
+/// HIGH idle, from a transceiver's RXD - so two of them on a bare wire want
+/// one inversion each way, and THE DUT MAKES IT: its TXINV and RXINV are
+/// what its IrDA letter judges, against a peer at the chapter's own
+/// polarity. The STM32F4 peer is that by construction (its USART has no
+/// inversion bits), the STM32H5 peer by choice; the STM32G0 peer too,
+/// except against an STM32F4 DUT, which cannot invert: there the peer
+/// inverts both ways itself. This tells a suite or a peer which, by the
+/// peer's kind and the DUT's. Other families' peers state their own.
+constexpr bool ircom_peer_inverts(uint8_t peer, uint8_t dut) {
+    return peer == peer_stm32g0 && dut == peer_stm32f4;
+}
+
 constexpr void put_ident(uint8_t* p, const Ident& d) {
     for (uint8_t i = 0; i < 8; ++i) p[i] = static_cast<uint8_t>(d.label[i]);
     p[8] = d.xtal;
@@ -600,9 +645,56 @@ struct Report {
     /// complete), so (count - 1) frame times of the DUT's transmitter as
     /// a FOREIGN receiver measured them - on the peer's clock as it was
     /// before calibrate adopted anything. 0 = not measured (another op,
-    /// fewer than two characters, or a peer that cannot time them).
+    /// fewer than two characters, or a peer that cannot time them). The
+    /// STM32G0 and STM32H5 peers take each end as the median of three
+    /// stamps (robust_span below); the others take the two stamps plain.
     uint32_t span = 0;
 };
+
+/// THE SPAN'S ENDS, each the median of three aligned stamps. A receiver's
+/// stamp of a frame is now and then late by six or seven sixteenths of a
+/// bit - measured on both the STM32G0's and the STM32H5's USART at 9600,
+/// on a quiet line and inside a gapless run alike, about one frame in a
+/// hundred on the STM32G0 and one in two hundred and fifty on the STM32H5,
+/// the data and the noise flag clean; its cause is not located.
+/// A span read from the first stamp to the last carries it whole. So a
+/// ruler keeps its first three and last three stamps, aligns each to its
+/// end by the mean frame time, and takes the median at each end: one late
+/// stamp among three moves nothing. `head` holds frames 1, 2 and 3,
+/// `tail` the last, the one before and the one before that; fewer than
+/// six frames, the plain first-to-last span. The span is still the first
+/// frame's to the last's, (frames - 1) frame times. Wrap-safe on a 32-bit
+/// counter for spans under 2^31 counts.
+constexpr int64_t median_of_three(int64_t a, int64_t b, int64_t c) {
+    const int64_t lo = a < b ? a : b;
+    const int64_t hi = a < b ? b : a;
+    return c < lo ? lo : c > hi ? hi : c;
+}
+constexpr uint32_t robust_span(const uint32_t (&head)[3], const uint32_t (&tail)[3], uint32_t frames) {
+    const uint32_t plain = tail[0] - head[0];
+    if (frames < 6u) {
+        return plain;
+    }
+    // Every stamp relative to the first; k frame times from the plain span,
+    // rounded (a late end stamp moves them by under a count a frame).
+    const int64_t n1 = static_cast<int64_t>(frames - 1u);
+    const int64_t p = static_cast<int64_t>(plain);
+    auto rel = [&head](uint32_t x) { return static_cast<int64_t>(static_cast<uint32_t>(x - head[0])); };
+    auto frames_of = [p, n1](int64_t k) { return (k * p + n1 / 2) / n1; };
+    const int64_t start = median_of_three(0, rel(head[1]) - frames_of(1), rel(head[2]) - frames_of(2));
+    const int64_t end = median_of_three(p, rel(tail[1]) + frames_of(1), rel(tail[2]) + frames_of(2));
+    return static_cast<uint32_t>(end - start);
+}
+/// Frames of 300 counts, 100 of them: the first stamp late by 45 and the
+/// one before the last late by 45 move the span by under two counts; the
+/// plain span would have moved by 45.
+constexpr bool robust_span_takes_one_late_stamp_an_end() {
+    const uint32_t h[3] = {1000u + 45u, 1300u, 1600u};
+    const uint32_t t[3] = {1000u + 99u * 300u, 1000u + 98u * 300u + 45u, 1000u + 97u * 300u};
+    const uint32_t r = robust_span(h, t, 100u);
+    return r + 2u >= 99u * 300u && r <= 99u * 300u + 2u && robust_span(h, t, 5u) == t[0] - h[0];
+}
+static_assert(robust_span_takes_one_late_stamp_an_end(), "the span's ends: one late stamp of three moves nothing");
 
 /// calibrate's span had the DUT's clock been exact: `frames - 1` frames of
 /// `half_bits` half bit times at `rate`, in 24 MHz ticks.
@@ -840,5 +932,119 @@ constexpr bool parity_hits_checks() {
     return hits == 5u && 256u % parity_hits_period == 1u;
 }
 static_assert(parity_hits_checks(), "the parity-hit stream: odd ones but at its five hits a period");
+
+// ---- the numbered stream ---------------------------------------------------------
+//
+// A STREAM WHOSE EVERY BYTE SAYS WHERE IT STANDS (pattern_numbered), for a
+// DUT whose receive path must be judged by what it hands out. Frame i
+// carries one half of a 15-bit pair number k = i / 2: the even frame 0x80 |
+// (k >> 7), the odd one k & 0x7F. The top bit tells the half, so two
+// consecutive bytes - a high half and the low half after it - place a run in
+// the stream wherever it starts, and a stream of at most 65536 frames
+// repeats no pair: a loss of any length shows as a jump, where the counting
+// pattern hides a loss of 256 bytes (and every power-of-two ring lapped
+// whole) behind a sequence that still counts. A repeated blast runs the
+// numbering on across its repeats as every pattern does. A peer refuses a
+// numbered send or blast longer than numbered_frames_most.
+
+/// The longest numbered stream whose every pair is unique.
+inline constexpr uint32_t numbered_frames_most = 65536u;
+
+/// Frame i of the numbered stream.
+constexpr uint8_t numbered_value(uint32_t i) {
+    const uint32_t k = (i >> 1) & 0x7FFFu;
+    return (i & 1u) == 0u ? static_cast<uint8_t>(0x80u | (k >> 7)) : static_cast<uint8_t>(k & 0x7Fu);
+}
+static_assert(numbered_value(0) == 0x80u && numbered_value(1) == 0x00u && numbered_value(256) == 0x81u &&
+                  numbered_value(257) == 0x00u && numbered_value(65535) == 0x7Fu,
+              "the numbered stream: a high half with its top bit, the low half after it");
+
+/// A consumer of the numbered stream: it follows the stream byte by byte,
+/// counts the bytes that are not where the stream says, and after a
+/// resync() - a gap its transport reported - places the stream again from
+/// the first high half followed by its low half. `last` is the index of the
+/// last byte placed.
+class NumberedFollower {
+public:
+    /// Feed one byte; false when it is not the stream's next.
+    constexpr bool feed(uint8_t b) {
+        if (placed_) {
+            if (b == numbered_value(next_)) {
+                last_ = next_;
+                ++next_;
+                ++delivered_;
+                return true;
+            }
+            ++wrong_;
+            placed_ = false;   // a wrong byte: place the stream again
+            hi_ = false;
+            return false;
+        }
+        if ((b & 0x80u) != 0u) {
+            hi_ = true;
+            hi_byte_ = b;
+            ++unplaced_;
+            return true;
+        }
+        if (hi_) {
+            const uint32_t k = (static_cast<uint32_t>(hi_byte_ & 0x7Fu) << 7) | b;
+            last_ = 2u * k + 1u;
+            next_ = last_ + 1u;
+            placed_ = true;
+            hi_ = false;
+            delivered_ += 2u;    // the high half and this one
+            unplaced_ -= 1u;     // the high half counted unplaced, now placed
+            return true;
+        }
+        ++unplaced_;
+        return true;
+    }
+
+    /// The transport reported a gap: the next byte may be anywhere later.
+    constexpr void resync() {
+        placed_ = false;
+        hi_ = false;
+    }
+
+    /// A byte the stream should carry next, from a stream known to start at
+    /// frame 0 (the first byte of a whole stream is placed without a pair).
+    constexpr void start_at_zero() {
+        placed_ = true;
+        next_ = 0;
+        hi_ = false;
+    }
+
+    constexpr bool placed() const { return placed_; }
+    constexpr uint32_t next() const { return next_; }
+    constexpr uint32_t last() const { return last_; }
+    constexpr uint32_t delivered() const { return delivered_; }
+    constexpr uint32_t wrong() const { return wrong_; }
+    constexpr uint32_t unplaced() const { return unplaced_; }
+
+private:
+    bool placed_ = false;
+    bool hi_ = false;
+    uint8_t hi_byte_ = 0;
+    uint32_t next_ = 0;
+    uint32_t last_ = 0;
+    uint32_t delivered_ = 0;
+    uint32_t wrong_ = 0;
+    uint32_t unplaced_ = 0;
+};
+
+/// The follower places a stream after a jump and counts what it delivered.
+constexpr bool follower_places_after_a_jump() {
+    NumberedFollower f;
+    f.start_at_zero();
+    for (uint32_t i = 0; i < 10u; ++i) {
+        if (!f.feed(numbered_value(i))) return false;
+    }
+    f.resync();
+    for (uint32_t k = 0; k < 9u; ++k) {   // frames 1001..1009, from a low half: one byte unplaced
+        if (!f.feed(numbered_value(1001u + k))) return false;
+    }
+    return f.placed() && f.last() == 1009u && f.delivered() == 18u && f.unplaced() == 1u && f.wrong() == 0u;
+}
+static_assert(follower_places_after_a_jump(), "the follower: ten placed, a jump, eight placed after one unplaced");
 
 }  // namespace link

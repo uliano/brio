@@ -36,8 +36,8 @@
 //    - a few hundred ppm over seconds, measured - so it is measured
 //    against the LSE crystal ALL THE TIME, in hardware - the stratum's
 //    LseTracker: TIM16's TI1 is the LSE (TISEL), captured every eight
-//    periods, DMA1 channel 2 moving each capture into a ring of 4096
-//    (a second). Before every action the core's
+//    periods, DMA1 channel 2 moving each capture into a ring of 8192
+//    (two seconds). Before every action the core's
 //    rate over the last 250 ms becomes every divisor, tick and edge the
 //    action computes, and a span is converted at the rate over its own
 //    window (Ident::xtal = 1). Without the crystal it falls back to the
@@ -51,6 +51,10 @@
 //    >> 1 drops USARTDIV's last bit (33.5.7's own examples), so both
 //    oversamplings divide the kernel by a whole number n, OVER8 reaching
 //    n = 8..15; 8 Mbaud is the ceiling and a rate past it is REFUSED.
+//  - THE PRESCALER (USART_PRESC, 33.8.14) below the divisor's reach, 977
+//    baud at OVER16 on the 64 MHz kernel: the smallest code whose divisor
+//    fits BRR's 16 bits, so the rate keeps the finest step it can; the
+//    rate a send or blast states carries it.
 //  - FRAMES: CR1.M counts the parity bit (33.5.5), so the protocol's 6+P,
 //    7, 7+P, 8, 8+P and 9 are served (seven-, eight- and nine-bit words);
 //    5 and 6 data bits without parity and 9 with parity have no word
@@ -66,16 +70,23 @@
 //    caps it, GTPR.PSC from rxpl (the glitch filter: pulses under two PSC
 //    periods rejected); txpl != 0 asks for the low-power encoder, IRLP
 //    with PSC = txpl / 3 kernel periods (a pulse of three PSC periods).
-//    TXINV and RXINV are set, because two ST SIR ENDECs face each other
-//    with opposite polarities ("the transmit encoder output has the
-//    opposite polarity to the decoder input", 33.5.18) and both act on
-//    the SIR side of the ENDEC - measured: TXINV turns the encoder's
-//    high pulses on a low idle into low pulses on a high idle, RXINV lets
-//    the decoder take the far encoder's frames (test_stm32_serial letter
-//    r). BOTH, never one: an ENDEC is half duplex, and an encoder idling
-//    low into the far decoder is a standing pulse its receiver chews,
-//    which keeps the far transmitter from encoding.
-//  - THE WAVEFORM ENGINE for brk, autobaud_tx's break, bitbang, glitch,
+//    THE POLARITY is usart_link.hpp's (ircom_peer_inverts): the ENDEC as
+//    the chapter draws it, the DUT making the one inversion each way two
+//    ST SIR ENDECs need ("the transmit encoder output has the opposite
+//    polarity to the decoder input", 33.5.18) - except against an STM32F4
+//    DUT, whose USART cannot invert (the board file's partner,
+//    pair_peer.hpp): there TXINV and RXINV are set here, both acting on
+//    the SIR side of the ENDEC - measured: TXINV turns the encoder's high
+//    pulses on a low idle into low pulses on a high idle, RXINV lets the
+//    decoder take the far encoder's frames (test_stm32_serial letter r).
+//    BOTH, never one: an ENDEC is half duplex, and an encoder idling low
+//    into the far decoder is a standing pulse its receiver chews, which
+//    keeps the far transmitter from encoding.
+//  - THE GENERATOR (send, blast) serves every pattern of usart_link.hpp,
+//    the numbered stream among them (refused past numbered_frames_most),
+//    each pattern its own frame loop, no test of the pattern in it.
+//  - THE WAVEFORM ENGINE for brk (its count of bit times and aux8
+//    sixteenths of one more), autobaud_tx's break, bitbang, glitch,
 //    drive_rxd and collide: TIM1, whose CH2 is on PA9 and CH3 on PA10 (AF2,
 //    DS13560 table 13) - the link's own pads. The pad is re-muxed from
 //    the USART to the timer with the channel FORCED HIGH first (both idle
@@ -146,6 +157,7 @@
 // THE PROTOCOL HEADER IS SHARED, NOT COPIED: pure encoding, not one
 // register, and every architecture on this link compiles the same file.
 #include "../../../avrxt/src/apps/usart_link.hpp"
+#include "pair_peer.hpp"
 
 using SysClock = brio::Clock<brio::ClockSource::pll, 64'000'000>;
 constexpr SysClock clock{};
@@ -162,7 +174,7 @@ constexpr UartPins console_pins{
 using Console = Uart<2, console_pins>;
 constexpr Console console;
 
-constexpr uint16_t firmware_version = 0x0301;   ///< see usart_link.hpp's Ident
+constexpr uint16_t firmware_version = 0x0302;   ///< see usart_link.hpp's Ident
 
 // ---------------------------------------------------------------------------
 // The link's pads and instances
@@ -203,11 +215,18 @@ int32_t core_ppm = 0;   ///< the core against nominal, as last tracked
 /// base, and the core is measured against the LSE ALL THE TIME, by
 /// hardware: the stratum's LseTracker (stm32g0/lse_tracker.hpp, TIM16
 /// capturing the crystal every eight periods, DMA1 channel 2 filling a
-/// ring of 4096 - a second - with no CPU), read as the core's rate over
-/// any stretch of the last second; before every action the last 250 ms.
-/// A second of the crystal: a DUT's span is up to nine tenths of one, and
-/// is converted at the rate over its own window.
-using Tracker = LseTracker<1, 2, 4096>;
+/// ring of 8192 - two seconds, the stratum's largest - with no CPU), read
+/// as the core's rate over any stretch of the last two seconds; before
+/// every action the last 250 ms. A DUT's span is converted at the rate
+/// over its own window, so a timed span ends inside the walk's longest
+/// (8183 intervals, 1.9978 s, the conversion's own latency and the walk's
+/// guard behind the span's end): the STM32H5 suite's LSE legs at 1200 and
+/// 600 baud keep 1.94 s against this peer. The ring costs 16 KB of RAM,
+/// inside the G071RB's 36 KB.
+using Tracker = LseTracker<1, 2, 8192>;
+
+/// The IrDA polarity against this board's partner (usart_link.hpp).
+constexpr bool ir_inverts = link::ircom_peer_inverts(link::peer_stm32g0, pairing::peer_kind);
 bool tracking = false;
 
 /// The crystal started (the RTC domain's, behind its write gate), then
@@ -313,6 +332,7 @@ struct LinkSetup {
     /// CR2.STOP when it is a code UartFormat cannot name (0.5, 1.5).
     UartStop half_stop = UartStop::one;
     uint16_t brr = 0;
+    UsartPrescaler presc = UsartPrescaler::div1;   ///< USART_PRESC, below the divisor's reach (33.8.14)
     bool over8 = false;
     bool fifo = true;
     bool irda = false;
@@ -347,6 +367,20 @@ std::optional<LinkSetup> rate_setup(uint32_t rate, bool force8) {
         s.brr = *b8;
         s.over8 = true;
         return s;
+    }
+    // BELOW THE DIVISOR'S REACH: the measured kernel over 65535 at OVER16
+    // is 977 baud, and USART_PRESC (33.8.14) divides the kernel ahead of
+    // BRR - the smallest code whose divisor fits, so the rate keeps the
+    // finest step it can (600 baud is 64 MHz / 2 / 53333).
+    if (!force8 && rate < core_hz / 16u) {
+        for (uint8_t code = 1; code <= static_cast<uint8_t>(UsartPrescaler::div256); ++code) {
+            const UsartPrescaler p = static_cast<UsartPrescaler>(code);
+            if (const std::optional<uint16_t> bp = usart_brr(usart_kernel_hz(core_hz, p), rate)) {
+                s.brr = *bp;
+                s.presc = p;
+                return s;
+            }
+        }
     }
     return std::nullopt;
 }
@@ -459,10 +493,19 @@ uint16_t command_brr = 0;
 
 bool engaged() { return engaged_until != 0 && Ticker::millis() < engaged_until; }
 
-void settle() {
-    while (Ticker::millis() - ack_ms < static_cast<uint32_t>(link::settle_ms) + 2u) {
+/// The protocol's leads after the ack (usart_link.hpp), on the
+/// millisecond tick, whose phase against the ack is anything: a receive
+/// window opens at link::window_lead_ms on the tick, so between one tick
+/// short of it and it - no later; traffic waits one tick more than
+/// link::traffic_lead_ms, so it starts no earlier.
+/// `ms` after the ack: a lead of the protocol's, a few milliseconds the tick
+/// always reaches (no budget: the tick is the bound).
+[[gnu::always_inline]] inline void after_ack(uint32_t ms) {
+    while (Ticker::millis() - ack_ms < ms) {
     }
 }
+void settle() { after_ack(link::window_lead_ms); }
+void traffic_settle() { after_ack(link::traffic_lead_ms + 1u); }
 
 // ---------------------------------------------------------------------------
 // The pads, by the dark discipline
@@ -491,7 +534,10 @@ void flush_rx() {
 /// take a write only with UE = 0). False when a verb refused.
 bool link_apply(const LinkSetup& s, bool swap_hdsel = false) {
     Link::enable(false);
-    if (!Link::configure(s.format, s.brr)) {
+    if (!Link::configure(s.format, s.brr)) {   // PRESC back to 1
+        return false;
+    }
+    if (s.presc != UsartPrescaler::div1 && !Link::prescaler(s.presc)) {
         return false;
     }
     if (s.over8 && !Link::oversampling(true)) {
@@ -507,7 +553,12 @@ bool link_apply(const LinkSetup& s, bool swap_hdsel = false) {
         return false;
     }
     if (s.irda) {
-        if (!Link::invert(true, true, false) || !Link::irda(s.irda_cfg)) {
+        if constexpr (ir_inverts) {
+            if (!Link::invert(true, true, false)) {
+                return false;
+            }
+        }
+        if (!Link::irda(s.irda_cfg)) {
             return false;
         }
     }
@@ -864,7 +915,10 @@ uint32_t frame_edges(uint32_t at, uint32_t q, uint8_t value, int8_t cell, int8_t
     flush_rx();
     USART_TypeDef& u = Link::regs();
     volatile uint32_t& cnt = TIM2->CNT;
-    uint32_t first = 0, last = 0;
+    // The span's ends (usart_link.hpp's robust_span): the first three
+    // stamps and the last three.
+    uint32_t head[3] = {0, 0, 0};
+    uint32_t last = 0, prev = 0, prev2 = 0;
     uint16_t count = 0, sum = 0;
     const uint16_t want = a.count;
     const uint32_t ms = a.ms;
@@ -885,7 +939,9 @@ uint32_t frame_edges(uint32_t at, uint32_t q, uint8_t value, int8_t cell, int8_t
                     u.TDR = d;
                 }
             }
-            if (count == 0u) first = stamp;
+            if (count < 3u) head[count] = stamp;
+            prev2 = prev;
+            prev = last;
             last = stamp;
             sum = static_cast<uint16_t>(sum + (d & mask));
             if (++count >= want) {
@@ -901,7 +957,8 @@ uint32_t frame_edges(uint32_t at, uint32_t q, uint8_t value, int8_t cell, int8_t
     r.count = count;
     r.sum = sum;
     if (count >= 2u) {
-        r.span = span_ticks(last - first);
+        const uint32_t tail[3] = {last, prev, prev2};
+        r.span = span_ticks(link::robust_span(head, tail, count));
     }
     if (!sink && count != 0u) {
         wait_tx_done();
@@ -972,16 +1029,26 @@ std::optional<uint16_t> rate_report(uint32_t asked, uint32_t took) {
     }
     const uint32_t brr = Link::brr();
     const bool over8 = Link::oversampling();
-    const uint32_t div = over8 ? ((brr & 0xFFF0u) | ((brr & 0x7u) << 1)) : brr;
+    const uint32_t div = (over8 ? ((brr & 0xFFF0u) | ((brr & 0x7u) << 1)) : brr) *
+                         usart_prescaler_divisor(Link::prescaler());
     return static_cast<uint16_t>(link::rate_error_ppm(static_cast<uint64_t>(hz) * (over8 ? 2u : 1u), div, asked));
 }
 
+/// The numbered stream (usart_link.hpp) as a generator: frame i's value,
+/// the stream from frame 0 whatever the seed.
+struct Numbered {
+    uint32_t i = 0;
+    uint8_t next() { return link::numbered_value(i++); }
+};
+
 /// `send` leaves two bit times of idle after each frame ON THE WIRE (it
 /// waits for TC, the FIFO would otherwise close the gap); `blast` none, the
-/// transmit FIFO kept topped up. A blast's repeats run the pattern on.
-link::Report run_send(const link::Params& a, uint16_t mask, bool blast) {
+/// transmit FIFO kept topped up. A blast's repeats run the pattern on. The
+/// generator is a type, so the frame loop carries no test of the pattern.
+template <typename Gen>
+link::Report run_send_with(const link::Params& a, uint16_t mask, bool blast, Gen stream) {
     link::Report r{};
-    settle();
+    traffic_settle();
     if (!blast && a.aux16 != 0u) {
         // The lead-in on the nominal ruler; past half its wrap (33 s) the
         // wait saturates, inside the action's own 16-bit deadline.
@@ -990,7 +1057,6 @@ link::Report run_send(const link::Params& a, uint16_t mask, bool blast) {
     const uint32_t gap_counts = blast ? 0u : 2u * (core_hz / (a.cfg.rate ? a.cfg.rate : 1u));
     const uint16_t repeats = blast && a.aux16 > 1u ? a.aux16 : 1u;
     const uint32_t repeat_gap_us = static_cast<uint32_t>(a.aux8) * 100u;
-    link::Stream stream(a.pattern, a.value);
     USART_TypeDef& u = Link::regs();
     const uint16_t n = a.count;
     const uint32_t t0 = Ticker::millis();
@@ -1039,10 +1105,25 @@ link::Report run_send(const link::Params& a, uint16_t mask, bool blast) {
     return r;
 }
 
+/// A numbered send or blast past numbered_frames_most is refused (the
+/// pairs would repeat).
+link::Report run_send(const link::Params& a, uint16_t mask, bool blast) {
+    if (a.pattern == link::pattern_numbered) {
+        const uint32_t repeats = blast && a.aux16 > 1u ? a.aux16 : 1u;
+        if (uint32_t{a.count} * repeats > link::numbered_frames_most) {
+            link::Report r{};
+            r.flags |= link::report_cfg_failed;
+            return r;
+        }
+        return run_send_with(a, mask, blast, Numbered{});
+    }
+    return run_send_with(a, mask, blast, link::Stream(a.pattern, a.value));
+}
+
 /// Address frame (ninth bit set) and its data frames, per group.
 link::Report run_send_mpcm(const link::Params& a, const uint8_t* pairs) {
     link::Report r{};
-    settle();
+    traffic_settle();
     uint8_t seq = a.value;
     for (uint8_t g = 0; g < a.groups; ++g) {
         const uint16_t addr = static_cast<uint16_t>(0x100u | pairs[2 * g]);
@@ -1062,19 +1143,20 @@ link::Report run_send_mpcm(const link::Params& a, const uint8_t* pairs) {
     return r;
 }
 
-/// PA9 held low for `count` bit times by the engine: two bits of idle,
-/// the low, back to the USART.
+/// PA9 held low for `count` bit times and aux8 sixteenths of one more by
+/// the engine (usart_link.hpp's brk): two bits of idle, the low, back to
+/// the USART.
 link::Report run_break(const link::Params& a) {
     link::Report r{};
-    settle();
+    traffic_settle();
     const uint32_t q = bit_q4(a.cfg.rate);
-    if (!bits_fit(q, a.count + 4u)) {
+    if (!bits_fit(q, a.count + 1u + 4u)) {
         r.flags |= link::report_cfg_failed;
         return r;
     }
     edges_clear();
     edge_level(0, false);
-    edge_level(q4_counts(q * a.count), true);
+    edge_level(q4_counts(q * a.count + (q / 16u) * a.aux8), true);
     wait_tx_done();
     pad_to_timer<TxPad>();
     const bool ok = play<TxPad>(tx_channel, q4_counts(2u * q));
@@ -1091,7 +1173,7 @@ link::Report run_break(const link::Params& a) {
 /// USART at the commanded rate - every one timed by the measured kernel.
 link::Report run_autobaud_tx(const link::Params& a) {
     link::Report r{};
-    settle();
+    traffic_settle();
     const uint32_t q = bit_q4(a.cfg.rate);
     const uint32_t n = a.aux16 != 0u ? a.aux16 : 16u;
     if (!bits_fit(q, n + 6u)) {
@@ -1151,7 +1233,7 @@ link::Report run_bitbang(const link::Params& a, uint8_t ch) {
         r.flags |= link::report_cfg_failed;
         return r;
     }
-    settle();
+    traffic_settle();
     pad_to_timer<Pad>();
     if (!play<Pad>(ch, q4_counts(2u * q))) {
         r.flags |= link::report_mismatch;
@@ -1179,7 +1261,7 @@ link::Report run_glitch(const link::Params& a) {
         r.flags |= link::report_cfg_failed;
         return r;
     }
-    settle();
+    traffic_settle();
     pad_to_timer<TxPad>();
     if (!play<TxPad>(tx_channel, lead_floor_counts)) {
         r.flags |= link::report_mismatch;
@@ -1271,7 +1353,7 @@ link::Report run_stage(const link::Params& a) {
             return r;
         }
     }
-    settle();
+    traffic_settle();
     pad_to_timer<TxPad>();
     if (!play<TxPad>(tx_channel, q4_counts(2u * q))) {
         r.flags |= link::report_mismatch;
