@@ -8,11 +8,10 @@ board type `h523ce` (the example bench manifest names it `h523`,
 [README.md](README.md)). What it offers a brio program is the chip's
 clock tree on two crystals, a LED, a key, a USB-C connector and a
 four-pin debug header; the console is USART1 on two pads of the side
-header. Its board file is `boards/h523ce/board.hpp`. The board is in
-bring-up ([../../README.md](../../README.md)'s target table): every
-application of the project builds for it, every suite's single-board
-letters run on it, the USB suites' among them, and so do the SPI and
-I2C letters against an STM32G0B1CB, with either board the host.
+header. Its board file is `boards/h523ce/board.hpp`. Every application
+of the project builds for it, every suite's single-board letters run on
+it, the USB suites' among them, and so do the SPI, I2C and serial
+letters against an STM32G0B1CB, with either board the host.
 
 The documents of record are the STM32H523 data sheet DS14540 for
 the pins, RM0481 for the chip and ES0621 for its errata

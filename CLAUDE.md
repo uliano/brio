@@ -88,9 +88,9 @@ here is the roster alone.
 | `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/`, `st_wwdg/` | the IP STRATA: a peripheral design written once over a traits type the family supplies; born at the SECOND family whose register description is IDENTICAL |
 | `avrxt/` | AVR DA, DB and EA over the AVRxt core; bench chips AVR128DB48, AVR128DB64, AVR128DA48, AVR64EA48 |
 | `samc21/` | SAM C21, Cortex-M0+; bench chip ATSAMC21J18A |
-| `stm32g0/` | STM32G0, Cortex-M0+; bench chip STM32G0B1RE; compiles on all twelve G0 headers |
+| `stm32g0/` | STM32G0, Cortex-M0+; bench chips STM32G0B1RE and STM32G0B1CBT6; compiles on all twelve G0 headers |
 | `stm32f4/` | STM32F4, Cortex-M4F, hard-float; bench chips STM32F429ZI, F446RE, F411CE, F469NI |
-| `stm32h5/` | STM32H5, Cortex-M33, hard-float, Non-secure aliases (TrustZone off); bench chips STM32H562RGT6 and STM32H562VGT6 |
+| `stm32h5/` | STM32H5, Cortex-M33, hard-float, Non-secure aliases (TrustZone off); bench chips STM32H562RGT6, STM32H562VGT6 and STM32H523CET6 |
 | `stm32g4/` | STM32G4, Cortex-M4F, hard-float; bench chip STM32G474CEU6; compiles on all thirteen G4 headers |
 | `ch32v00x/` | CH32V006 and CH32V003, QingKe V2, RV32EC, no vendor header, WCH's gcc |
 | `ch32vx03/` | CH32V203 and CH32V303, QingKe V4B and V4F, two ISAs and ABIs |
@@ -304,8 +304,8 @@ posed to the user are `private/memory/`'s. One line per entry.
   and last part, tier open (docs/ch32v00x/README.md).
 - **The STM32F4 stratum**: supported on four boards (docs/stm32f4/
   README.md); Tenuto only, Rubato and BASEPRI another type and day.
-- **The STM32H5 stratum**: supported on two WeAct H562 boards, chapters
-  and gaps in docs/stm32h5/README.md.
+- **The STM32H5 stratum**: supported on three WeAct boards (two
+  STM32H562, one STM32H523), chapters and gaps in docs/stm32h5/README.md.
 - **The STM32G4 stratum**: in bring-up on the STM32G474CEU6 (platform,
   clock static and dynamic, pins, console); gaps in docs/stm32g4/README.md.
 - **The RP2040 stratum**: supported on two boards, a kernel per core
