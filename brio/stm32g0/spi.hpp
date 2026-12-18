@@ -2092,20 +2092,31 @@ public:
     // ---- lifecycle ----------------------------------------------------------
 
     /// What the bus is, beyond the clock it runs from: the SCK ceiling and
-    /// the slew classes (OSPEEDR, RM0444 7.5.3) of the two pads this end
-    /// drives - MISO and the select are inputs here, and an input has no
-    /// output speed. The classes are a property of the WIRE, written once
-    /// by init() and never per transaction. `very_high` is the default on
-    /// both, the class the data sheets characterize the SPI's timing at
-    /// (OSPEEDR = 11 at 30 pF: DS13560 table 76 and its DS12232 and
-    /// DS12992 twins); no erratum of ES0548 names a pad. A bus of
-    /// long wires asks one class or two DOWN, and on such a bus the class
-    /// is a correctness parameter of every pad (docs/stm32g0/spi.md, "The
-    /// pads").
+    /// the slew classes of the two pads this end drives - MISO and the
+    /// select are inputs here, and an input has no output speed. A class
+    /// is the pad's output stage, OSPEEDR (RM0444 7.5.3: very low, low,
+    /// high and very high, brio's `low`, `medium`, `high` and `very_high`),
+    /// a property of the WIRE, written once by init() and never per
+    /// transaction. `medium` is the default on both: OSPEEDR = 01, which
+    /// the data sheets rate at 2.7..3.6 V to 10 MHz at 50 pF and 15 MHz at
+    /// 10 pF, its edges within 30 ns at 50 pF (DS13560 table 58, DS12232
+    /// table 53), and on an FT_c pad, which obeys OSPEEDR's low bit alone,
+    /// that pad's fast class (RM0444 7.5.3's note, DS13560 table 59's
+    /// note 1). The SPI's timing table is characterized at OSPEEDR = 11
+    /// and 30 pF (DS13560 table 76, DS12232 table 72), so a program that
+    /// needs that table's figures - a rate above the medium class's reach
+    /// - names `very_high` for a bus that can carry it. The default is the lower class because
+    /// a development bus is wires, and on wires a fast edge is seen twice
+    /// at a far client or couples into the clock beside it: on 11 cm of
+    /// breadboard wire the far client is double-clocked in modes 1 and 2
+    /// at `very_high` and `high`, and not at `medium` (docs/stm32g0/spi.md,
+    /// "The pads"). Nothing checks a rate against the class: the program
+    /// names the class its wire can carry. No erratum of ES0548 names a
+    /// pad.
     struct Config {
         uint32_t max_sck_hz = 0;   ///< the ceiling; 0 = none
-        PinSpeed sck_speed = PinSpeed::very_high;
-        PinSpeed mosi_speed = PinSpeed::very_high;
+        PinSpeed sck_speed = PinSpeed::medium;
+        PinSpeed mosi_speed = PinSpeed::medium;
     };
 
     /// Bring the instance up as a host: bus clock, reset, configuration,
@@ -2195,7 +2206,8 @@ public:
         S::flush_rx();
         return true;
     }
-    /// The shared SpiHost surface: a ceiling alone, both pads `very_high`.
+    /// The shared SpiHost surface: a ceiling alone, both pads at the
+    /// Config's default class, `medium`.
     template <typename Clock>
     static bool init(Clock clock, uint32_t max_sck_hz = 0) {
         return init(clock, Config{.max_sck_hz = max_sck_hz});
@@ -2316,11 +2328,18 @@ public:
 
     /// The SCK pad's slew class, Config::sck_speed from init(); the verb
     /// moves it between transactions for a program that weighs the
-    /// wire's effect (the bus must be idle). The next init() writes the
-    /// Config's class again.
+    /// wire's effect (the bus must be idle), and moves a select handed to
+    /// the peripheral by claim_nss_pad() with it - the class is the clock
+    /// wire's, and the select runs on that wire. The next init() writes
+    /// the Config's class again.
     static void sck_speed(PinSpeed sp) {
         sck_speed_ = sp;
         apply_sck_pad();
+        if constexpr (pins.nss.valid()) {
+            if (nss_claimed_) {
+                NssPin::function(pins.nss.function, {.speed = sck_speed_});
+            }
+        }
     }
     static PinSpeed sck_speed() { return sck_speed_; }
     /// The MOSI pad's slew class, Config::mosi_speed from init(), moved
@@ -2578,11 +2597,19 @@ public:
     /// with it, and only for a program that has deliberately moved the
     /// resource to one of the hardware arrangements (SSOE, NSSP, or the
     /// multi-master input whose low level raises MODF). The task's own
-    /// transactions never use it.
+    /// transactions never use it. Driven, the select goes out at SCK's
+    /// class (Config::sck_speed, and a later sck_speed() moves it too):
+    /// its edges are timed in SCK periods (NSSP's pulse is one clock
+    /// period, RM0444 35.5.12) and it runs beside SCK on the same wires,
+    /// so the class that wire carries for the clock carries it. An FT_c
+    /// pad (PD0, SPI2_NSS on the G0B1) obeys OSPEEDR's low bit alone
+    /// (RM0444 7.5.3's note, DS13560 table 59's note 1): the default,
+    /// `medium`, gives it its fast class, 10 MHz at 50 pF.
     static void claim_nss_pad(bool on) {
         if constexpr (pins.nss.valid()) {
+            nss_claimed_ = on;
             if (on) {
-                NssPin::function(pins.nss.function, {.speed = PinSpeed::very_high});
+                NssPin::function(pins.nss.function, {.speed = sck_speed_});
             } else {
                 NssPin::release();
             }
@@ -3262,8 +3289,10 @@ private:
     static inline std::optional<SpiClock> ceiling_{};
     static inline DelayRate cs_rate_{};
     /// The two driven pads' classes (Config, the verbs).
-    static inline PinSpeed sck_speed_ = PinSpeed::very_high;
-    static inline PinSpeed mosi_speed_ = PinSpeed::very_high;
+    static inline PinSpeed sck_speed_ = PinSpeed::medium;
+    static inline PinSpeed mosi_speed_ = PinSpeed::medium;
+    /// Whether claim_nss_pad() holds the select for the peripheral.
+    static inline bool nss_claimed_ = false;
 
     static void apply_sck_pad() { SckPin::function(pins.sck.function, {.speed = sck_speed_}); }
     static void apply_mosi_pad() { MosiPin::function(pins.mosi.function, {.speed = mosi_speed_}); }
@@ -3366,12 +3395,15 @@ public:
         /// The answer line's slew class (OSPEEDR, RM0444 7.5.3), written
         /// wherever drive_output() hands the pad over - the one pad a
         /// client drives (SCK, MOSI and NSS are its inputs, and an input
-        /// has no output speed). `very_high` by default, the class the
-        /// data sheets characterize tv(SO) at (DS13560 table 76); on a
-        /// bus of wires the answer edge is an aggressor on the clock
-        /// beside it, and the class that cures it is the bus's
+        /// has no output speed). `medium` by default, the host's Config's
+        /// reasons: OSPEEDR = 01 reaches 10 MHz at 50 pF (DS13560 table
+        /// 58, DS12232 table 53); tv(SO) is characterized at OSPEEDR = 11
+        /// and 30 pF (DS13560 table 76, DS12232 table 72), so a client
+        /// that needs that figure names `very_high` for a bus that can
+        /// carry it; on a bus of wires the answer edge is an aggressor on
+        /// the clock beside it, which the lower class does not disturb
         /// (docs/stm32g0/spi.md, "The pads").
-        PinSpeed miso_speed = PinSpeed::very_high;
+        PinSpeed miso_speed = PinSpeed::medium;
     };
 
     /// Bring the instance up as a client: bus clock, reset, configuration,
@@ -3987,7 +4019,7 @@ private:
     }
 
     static inline SpiDataSize bits_ = SpiDataSize::bits8;
-    static inline PinSpeed miso_speed_ = PinSpeed::very_high;
+    static inline PinSpeed miso_speed_ = PinSpeed::medium;
     /// This client's hold on the instance's line (SpiLine), from init() to
     /// release().
     static inline bool line_held_ = false;

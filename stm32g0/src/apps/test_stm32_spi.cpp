@@ -47,9 +47,9 @@
 // - an stm32g0 peer answers on the SAME PIN NAMES this board hosts on,
 // an stm32f4 one on its SPI2 by function (SPI's own MOSI/MISO naming
 // carries the direction, so nothing is crossed), plus a dedicated GND,
-// both boards at 3.3 V. On the peer link the host's MOSI pad goes out
-// one class below the driver's default (peer_link_config(), with the
-// measurement that asks for it). The instrument
+// both boards at 3.3 V. On the peer link the host's pads go out at the
+// classes the partner's judged rates ask (peer_link_config(), with the
+// measurements behind them). The instrument
 // is commanded IN BAND over the bus under test, over
 // avrxt/src/apps/spi_link.hpp included by relative path - one source of
 // truth for the wire format, whatever the peer's architecture. Letters
@@ -207,11 +207,12 @@
 // spi_peer, peer kind 0x0A (the pair header's, stm32g0_pair.hpp):
 // the rates are judged to 10 MHz, the lower of its client's data-sheet
 // ceiling and the pads' on this wiring (peer_client_ceiling_hz()), the
-// faster rungs run and printed; the peer letters hand SCK the medium class
-// (peer_sck_speed) and letter y's unprimed pairs are judged by that client's
-// own behaviour (unprimed_h5_client()). The self-link probe drives PB3, PB4,
-// PB5 and PA15, the pair's SPI wires: it runs with the far board dark
-// (held in reset, its pads analog), where it must answer no.
+// faster rungs run and printed; the peer letters bring the host up at the
+// driver's default classes (peer_sck_speed) and letter y's unprimed pairs
+// are judged by that client's own behaviour (unprimed_h5_client()). The
+// self-link probe drives PB3, PB4, PB5 and PA15, the pair's SPI wires: it
+// runs with the far board dark (held in reset, its pads analog), where it
+// must answer no.
 //
 // build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: groups = abcdefghijklmnopqsK,rtuvwxySEBO
@@ -354,6 +355,26 @@ using S1 = Spi<1>;
 using S2 = Spi<2>;
 using Host = SpiHost<1, host_pins>;
 using Peer = SpiClient<2, client_pins>;
+
+/// THE SELF-LINK'S CLASS, NAMED: very_high on every pad its letters drive -
+/// the host's SCK and MOSI (self_link_host()), the client's MISO
+/// (self_link_client()) and the pads the raw letters hand over by hand. The
+/// self-link is short jumpers on one board, and its ladders judge every BR
+/// code up to PCLK/2 = 32 MHz (letters d, i and l; the block's own top in
+/// full duplex, DS13560 table 76), above the reach of the driver's default
+/// class, medium (10 MHz at 50 pF, 15 MHz at 10 pF: DS13560 table 58). So
+/// the fixture runs at the class the SPI timing table is characterized at
+/// (OSPEEDR = 11 at 30 pF, table 76), every letter of it at the one class it
+/// was measured at, whatever the driver's default.
+constexpr PinSpeed self_link_speed = PinSpeed::very_high;
+template <typename H>
+constexpr typename H::Config self_link_host(uint32_t max_sck_hz = 0) {
+    return {.max_sck_hz = max_sck_hz, .sck_speed = self_link_speed, .mosi_speed = self_link_speed};
+}
+Peer::Config self_link_client(Peer::Config cfg) {
+    cfg.miso_speed = self_link_speed;
+    return cfg;
+}
 
 // The engined host of letter i, over the SAME instance and the same
 // pads: a second set of statics, one live at a time. Half-word engines,
@@ -506,7 +527,7 @@ void peer_arm(const Peer::Config& cfg, const uint16_t* answers, uint16_t n,
     for (uint16_t i = 0; i < peer_cap; ++i) {
         peer_answers[i] = i < n ? answers[i] : filler;
     }
-    (void)Peer::init(clock, cfg);
+    (void)Peer::init(clock, self_link_client(cfg));
     Peer::rxne_interrupt(true);
     Peer::enable(peer_next_answer(), peer_next_answer());
 }
@@ -640,9 +661,9 @@ bool host_raw_config(const SpiConfig& c) {
     S1::reset();
     const bool ok = S1::configure(c);
     Pin<host_pins.sck.port, host_pins.sck.pin>::function(host_pins.sck.function,
-                                                         {.speed = PinSpeed::very_high});
+                                                         {.speed = self_link_speed});
     Pin<host_pins.mosi.port, host_pins.mosi.pin>::function(host_pins.mosi.function,
-                                                           {.speed = PinSpeed::very_high});
+                                                           {.speed = self_link_speed});
     Pin<host_pins.miso.port, host_pins.miso.pin>::function(host_pins.miso.function);
     S1::enable();
     S1::flush_rx();
@@ -791,28 +812,30 @@ bool link_quiet = false;
 void link_hold() { (void)delay_us(clock, 30); }
 
 /// SPI1 as the command channel's host, PA15 as its GPIO chip select.
-/// THE PEER LINK'S DATA PAD ONE NOTCH DOWN. The driver's default class is
-/// very-high, and on a bus of jumper wires that edge is an AGGRESSOR on
-/// the clock at the far end: against the stm32f4 peer, modes 0 and 3 -
-/// the two that SAMPLE on the rising edge, the host's MOSI changing while
-/// SCK is LOW - slipped one bit (both ends disagreeing from the same frame
-/// on) in 9 and 10 of 40 bursts of letter x, and in 0 of 40 with this pad
-/// at high, medium or low (docs/stm32g0/spi.md). The clock pad keeps its
-/// class: it is the edge the client samples on. The Config every peer
-/// letter's init() is handed; letter x moves the MOSI class for its
-/// back-to-back rung and puts it back.
-PinSpeed peer_mosi_speed = PinSpeed::high;
-/// The clock pad's class on the peer link. The driver's default, very_high,
-/// against the Nucleo peers; MEDIUM against the STM32H523CE on the
-/// breadboard beside the STM32G0B1CB, 11 cm of wire: at the driver's
-/// default the far client double-clocks in letter o's modes 1 and 2 - the
-/// two that SAMPLE on the falling edge - both ends wrong from the third
-/// frame on, every run, and at high in mode 2, five runs of five, both at
-/// the command rate, 250 kHz: the driver's default is wrong for this wiring
-/// (docs/stm32g0/spi.md, "The pads"). At medium the rate is judged to 10
-/// MHz, the class's reach at 50 pF (peer_client_ceiling_hz()); the rungs
-/// above it run and are printed.
-constexpr PinSpeed peer_sck_speed = stm32g0pair::h5 ? PinSpeed::medium : PinSpeed::very_high;
+/// THE PEER LINK'S PADS, by the partner (stm32g0_pair.hpp):
+///  - AGAINST THE STM32H523CE on the breadboard beside the STM32G0B1CB,
+///    11 cm of wire: both pads at the driver's default class, read from it
+///    (Host::Config{}, `medium`). The letters there judge rates to 10 MHz
+///    (peer_client_ceiling_hz()), inside that class's reach, and letter o's
+///    modes 1 and 2 - the two that SAMPLE on the falling edge - are where
+///    the default is proven on this wiring: at very_high the far client
+///    double-clocked there from the third frame on, every run, and at high
+///    in mode 2, five runs of five (docs/stm32g0/spi.md, "The pads").
+///  - AGAINST THE STM32F446RE beside the Nucleos: the letters judge PCLK/4
+///    = 16 MHz under that client's 22.5 MHz (peer_client_ceiling_hz()),
+///    above the medium class's reach (10 MHz at 50 pF, 15 MHz at 10 pF,
+///    DS13560 table 58), so both classes are NAMED. SCK very_high, the
+///    class the SPI timing table is characterized at (DS13560 table 76) and
+///    the edge the client samples on. MOSI high, 30 MHz at 50 pF: at
+///    very_high that edge is an AGGRESSOR on the clock at the far end -
+///    modes 0 and 3, the two that SAMPLE on the rising edge, the host's
+///    MOSI changing while SCK is LOW, slipped one bit (both ends
+///    disagreeing from the same frame on) in 9 and 10 of 40 bursts of
+///    letter x, and in 0 of 40 with this pad at high, medium or low.
+/// The Config every peer letter's init() is handed; letter x moves the
+/// MOSI class for its back-to-back rung and puts it back.
+PinSpeed peer_mosi_speed = stm32g0pair::h5 ? Host::Config{}.mosi_speed : PinSpeed::high;
+constexpr PinSpeed peer_sck_speed = stm32g0pair::h5 ? Host::Config{}.sck_speed : PinSpeed::very_high;
 Host::Config peer_link_config() { return {.sck_speed = peer_sck_speed, .mosi_speed = peer_mosi_speed}; }
 
 bool link_command_mode() {
@@ -1569,7 +1592,7 @@ void tb_link() {
     constexpr uint16_t n = 16;
     software_cs_pads();
     bench.verdict("the host comes up on SPI1 with the self-link's pads",
-                  Host::init(clock));
+                  Host::init(clock, self_link_host<Host>()));
     dma_host_live = false;
     bus_ao_live = false;
 
@@ -1594,7 +1617,7 @@ void tb_link() {
     // The same on the engined host's DMA engines.
     Dma<1>::bus_clock(true);
     bench.verdict("the ENGINED host comes up over the same instance and pads",
-                  DmaHost::init(clock));
+                  DmaHost::init(clock, self_link_host<DmaHost>()));
     dma_host_live = true;
     fill_link_fixture(n);
     peer_arm({.mode = SpiMode::mode0, .bits = SpiDataSize::bits8}, peer_answers, n);
@@ -1633,7 +1656,7 @@ void tb_link() {
                   cmd_ok);
     dma_host_live = false;
     DmaHost::release();
-    (void)Host::init(clock);
+    (void)Host::init(clock, self_link_host<Host>());
     peer_stop();
 }
 
@@ -1651,7 +1674,7 @@ void tc_matrix() {
     }
     constexpr uint16_t n = 8;
     software_cs_pads();
-    (void)Host::init(clock);
+    (void)Host::init(clock, self_link_host<Host>());
     dma_host_live = false;
 
     uint8_t modes_ok = 0;
@@ -1783,7 +1806,7 @@ void td_ladder() {
     }
     constexpr uint16_t n = 16;
     software_cs_pads();
-    (void)Host::init(clock);
+    (void)Host::init(clock, self_link_host<Host>());
     dma_host_live = false;
 
     // ---- the PACED ladder: the engine's own polled loop, its write-ahead
@@ -1982,7 +2005,7 @@ void td_ladder() {
                   answers_ok == 8u || !monotone);
 
     // The ceiling, and its arithmetic.
-    (void)Host::init(clock, 8'000'000);
+    (void)Host::init(clock, self_link_host<Host>(8'000'000));
     const auto ceiling = Host::ceiling_clock();
     const uint32_t clamped = Host::sck_hz(SpiClock::div2);
     print(serial, "  ceiling 8 MHz -> BR PCLK/",
@@ -2000,7 +2023,7 @@ void td_ladder() {
                   "request under an 8 MHz ceiling still runs at div256",
                   S1::clock() == SpiClock::div256 && judge_link(n).peer_ok);
     peer_stop();
-    (void)Host::init(clock);
+    (void)Host::init(clock, self_link_host<Host>());
 }
 
 // =============================================================================
@@ -2024,7 +2047,7 @@ volatile uint16_t nss_edges = 0;
 /// (156 us) leaves room for a SysTick and a console entry inside it, and the
 /// run straddles one tick at the most.
 void zero_budget_leg() {
-    (void)Peer::init(clock, {.mode = SpiMode::mode0, .bits = SpiDataSize::bits8});
+    (void)Peer::init(clock, self_link_client({.mode = SpiMode::mode0, .bits = SpiDataSize::bits8}));
     if (self_link) {
         CsPin::output(true);
     } else {
@@ -2063,7 +2086,7 @@ void te_nss() {
     }
     constexpr uint16_t n = 8;
     software_cs_pads();
-    (void)Host::init(clock);
+    (void)Host::init(clock, self_link_host<Host>());
     dma_host_live = false;
 
     // 1 - software at the host end (the engine's own arrangement).
@@ -2131,7 +2154,7 @@ void te_nss() {
     (void)S1::disable();
     S1::reset();
     (void)S1::configure(SpiConfig{.nss = SpiNss::hardware_output});
-    Pin<'A', 15>::function(PinFunction::af0, {.speed = PinSpeed::very_high});
+    Pin<'A', 15>::function(PinFunction::af0, {.speed = self_link_speed});
     const bool high_before = ClientNssPin::read();
     const uint32_t t_spe = Ruler::now();
     S1::enable();
@@ -2177,7 +2200,7 @@ void te_nss() {
     (void)S1::configure(SpiConfig{.mode = SpiMode::mode0,
                                   .clock = SpiClock::div256,
                                   .nss = SpiNss::hardware_pulse});
-    Pin<'A', 15>::function(PinFunction::af0, {.speed = PinSpeed::very_high});
+    Pin<'A', 15>::function(PinFunction::af0, {.speed = self_link_speed});
     S1::enable();
     for (uint16_t i = 0; i < 8u; ++i) {
         (void)raw_xfer(static_cast<uint16_t>(0x10u + i), SpiDataSize::bits8);
@@ -2202,7 +2225,7 @@ void te_nss() {
                                                .format = SpiFrameFormat::ti}));
     NssWatch::release();
     software_cs_pads();
-    (void)Host::init(clock);
+    (void)Host::init(clock, self_link_host<Host>());
 }
 
 // =============================================================================
@@ -2438,7 +2461,7 @@ void tf_crc() {
     peer_crc_arm = false;
     peer_stop();
     software_cs_pads();
-    (void)Host::init(clock);
+    (void)Host::init(clock, self_link_host<Host>());
 }
 
 // =============================================================================
@@ -2457,7 +2480,7 @@ void tg_ti() {
     peer_stop();
     // In TI mode NSS is the frame synchronization the master generates,
     // so the pad belongs to the peripheral at both ends.
-    Pin<'A', 15>::function(PinFunction::af0, {.speed = PinSpeed::very_high});
+    Pin<'A', 15>::function(PinFunction::af0, {.speed = self_link_speed});
 
     for (uint16_t i = 0; i < n; ++i) {
         peer_answers[i] = static_cast<uint16_t>(0x70u + i);
@@ -2537,7 +2560,7 @@ void tg_ti() {
     // and there is no clear sequence to judge.
     peer_stop();
     software_cs_pads();
-    (void)Host::init(clock);
+    (void)Host::init(clock, self_link_host<Host>());
 }
 
 // =============================================================================
@@ -2609,7 +2632,7 @@ void th_errata() {
         // hand, because the question is about the ORDER in which they
         // rise and an interrupt in between would answer it for us.
         peer_stop();
-        (void)Peer::init(clock, {.mode = SpiMode::mode0, .bits = SpiDataSize::bits8});
+        (void)Peer::init(clock, self_link_client({.mode = SpiMode::mode0, .bits = SpiDataSize::bits8}));
         Peer::enable(0x5A, 0xA5);
         (void)host_raw_config(SpiConfig{.mode = SpiMode::mode0,
                                         .clock = SpiClock::div64,
@@ -2645,7 +2668,7 @@ void th_errata() {
 
     // ---- OVR on an undrained client ----
     peer_stop();
-    (void)Peer::init(clock, {.mode = SpiMode::mode0, .bits = SpiDataSize::bits8});
+    (void)Peer::init(clock, self_link_client({.mode = SpiMode::mode0, .bits = SpiDataSize::bits8}));
     Peer::enable(0x00, 0x00);
     Peer::rxne_interrupt(false);   // nothing drains the RXFIFO
     (void)host_raw_config(SpiConfig{.mode = SpiMode::mode0,
@@ -2682,7 +2705,7 @@ void th_errata() {
 
     peer_stop();
     software_cs_pads();
-    (void)Host::init(clock);
+    (void)Host::init(clock, self_link_host<Host>());
 }
 
 // =============================================================================
@@ -2704,7 +2727,7 @@ void ti_dma() {
 
     bench.verdict("the ENGINED host comes up over the same instance and the "
                   "same pads (a second set of statics, one live at a time)",
-                  DmaHost::init(clock));
+                  DmaHost::init(clock, self_link_host<DmaHost>()));
     dma_host_live = true;
     dma_completions = 0;
     engined_line_off = false;
@@ -2878,7 +2901,7 @@ void ti_dma() {
         // The client, on its own two channels and nothing else.
         peer_stop();
         peer_pump_live = false;
-        (void)Peer::init(clock, {.mode = SpiMode::mode0, .bits = SpiDataSize::bits8});
+        (void)Peer::init(clock, self_link_client({.mode = SpiMode::mode0, .bits = SpiDataSize::bits8}));
         (void)S2::disable();
         (void)S2::dma_transmit(true);
         (void)S2::dma_receive(true);
@@ -2955,8 +2978,8 @@ void ti_dma() {
                                       .bits = SpiDataSize::bits8,
                                       .dma_transmit = true,
                                       .last_dma_transmit_odd = odd_declared});
-        Pin<'B', 3>::function(PinFunction::af0, {.speed = PinSpeed::very_high});
-        Pin<'B', 5>::function(PinFunction::af0, {.speed = PinSpeed::very_high});
+        Pin<'B', 3>::function(PinFunction::af0, {.speed = self_link_speed});
+        Pin<'B', 5>::function(PinFunction::af0, {.speed = self_link_speed});
         // Armed for its errors alone: the leg polls the client's count, and
         // the channel's vector belongs to the engined host's bookkeeping.
         HostTx::arm(S1::data_address(), S1::dma_tx_request(), DmaPriority::high, DmaIrq::error_only);
@@ -3001,7 +3024,7 @@ void ti_dma() {
                   "error_isr() could end one that lost a frame",
                   !engined_line_off);
     DmaHost::release();   // the engined host's hold on SPI1's line given back with it
-    (void)Host::init(clock);
+    (void)Host::init(clock, self_link_host<Host>());
 }
 
 // =============================================================================
@@ -3221,7 +3244,7 @@ void tj_kernel() {
     kl::rate = SpiClock::div64;
     software_cs_pads();
     Dma<1>::bus_clock(true);
-    bench.verdict("the engined host comes up for the kernel letter", DmaHost::init(clock));
+    bench.verdict("the engined host comes up for the kernel letter", DmaHost::init(clock, self_link_host<DmaHost>()));
     dma_host_live = true;
     engined_line_off = false;
 
@@ -3370,7 +3393,7 @@ void tj_kernel() {
                   "error_isr() could end one that lost a frame",
                   !engined_line_off);
     DmaHost::release();
-    (void)Host::init(clock);
+    (void)Host::init(clock, self_link_host<Host>());
     peer_stop();
 }
 
@@ -3417,9 +3440,9 @@ bool i2s_pair(const I2sConfig& master, const I2sConfig& slave) {
     const bool c1 = S1::i2s_configure(master);
     const bool c2 = S2::i2s_configure(slave);
     // CK, WS and SD at both ends; the master drives the first two.
-    Pin<'B', 3>::function(PinFunction::af0, {.speed = PinSpeed::very_high});    // I2S1_CK
-    Pin<'A', 15>::function(PinFunction::af0, {.speed = PinSpeed::very_high});   // I2S1_WS
-    Pin<'B', 5>::function(PinFunction::af0, {.speed = PinSpeed::very_high});    // I2S1_SD
+    Pin<'B', 3>::function(PinFunction::af0, {.speed = self_link_speed});    // I2S1_CK
+    Pin<'A', 15>::function(PinFunction::af0, {.speed = self_link_speed});   // I2S1_WS
+    Pin<'B', 5>::function(PinFunction::af0, {.speed = self_link_speed});    // I2S1_SD
     ClientSckPin::function(client_pins.sck.function);                           // I2S2_CK
     ClientNssPin::function(client_pins.nss.function);                           // I2S2_WS
     ClientMosiPin::function(client_pins.mosi.function);                         // I2S2_SD
@@ -3531,7 +3554,7 @@ void tk_i2s() {
     m_mck.master_clock_out = true;
     const uint32_t predicted_mck = i2s_sampling_hz(SysClock::hz(), m_mck);
     (void)i2s_pair(m_mck, s16);
-    Pin<'B', 4>::function(PinFunction::af0, {.speed = PinSpeed::very_high});   // I2S1_MCK
+    Pin<'B', 4>::function(PinFunction::af0, {.speed = self_link_speed});   // I2S1_MCK
     ClientMisoPin::function(client_pins.miso.function);                        // I2S2_MCK
     const uint32_t t1 = Ruler::now();
     const uint16_t got_mck = i2s_play(samples, 16);
@@ -3707,7 +3730,7 @@ void tk_i2s() {
     Pin<'B', 4>::release();
     ClientMisoPin::release();
     software_cs_pads();
-    (void)Host::init(clock);
+    (void)Host::init(clock, self_link_host<Host>());
 }
 
 // =============================================================================
@@ -3727,7 +3750,7 @@ void tl_dynamic() {
     // A stated ceiling is what makes a rate change mean anything: the BR
     // code must be re-resolved at every rung.
     bench.verdict("the host comes up under the dynamic clock with a 1 MHz SCK "
-                  "ceiling", Host::init(clock, 1'000'000));
+                  "ceiling", Host::init(clock, self_link_host<Host>(1'000'000)));
     dma_host_live = false;
 
     struct Rung {
@@ -3779,7 +3802,7 @@ void tl_dynamic() {
                   "moved (its kernel clock is HSI16, so its divisor is not a "
                   "function of what this letter switched)",
                   SysClock::rate_index() == r_fast && SysClock::hz() == 64'000'000u);
-    (void)Host::init(clock);
+    (void)Host::init(clock, self_link_host<Host>());
 }
 
 // =============================================================================
@@ -4359,10 +4382,10 @@ void to_peer_matrix() {
 ///    40 MHz at OSPEEDR 11. The peer's MISO runs at its driver's default,
 ///    medium, a class table 109 does not characterize, so its reach is the
 ///    I/O table's: DS14540 table 61, medium (01) at 30 pF, 50 MHz.
-///  - The pads: this end's SCK at medium (peer_sck_speed), DS13560 table 58,
-///    10 MHz at 50 pF; its MOSI at high (peer_mosi_speed), 30 MHz at 50 pF;
-///    the peer's MISO at medium, 50 MHz at 30 pF.
-/// The lowest of 40, 50, 10, 30 and 50 MHz: 10 MHz, this end's SCK pad.
+///  - The pads: this end's SCK and MOSI at the driver's default, medium
+///    (peer_sck_speed, peer_mosi_speed), DS13560 table 58, 10 MHz at 50 pF
+///    each; the peer's MISO at medium, 50 MHz at 30 pF.
+/// The lowest of 40, 50, 10, 10 and 50 MHz: 10 MHz, this end's two pads.
 /// PCLK/8 = 8 MHz is judged; PCLK/4 and PCLK/2 run and are printed.
 uint32_t peer_client_ceiling_hz(uint8_t kind) {
     if constexpr (stm32g0pair::h5) {

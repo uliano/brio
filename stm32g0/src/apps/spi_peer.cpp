@@ -74,10 +74,11 @@
 //    frames: the extended bits are an exchange's).
 //
 //  - THE ANSWER LINE'S EDGE RATE IS THIS APP'S, NOT THE DRIVER'S, AND IT
-//    DEPENDS ON THE MODE. SpiClient's default class for MISO is
-//    VERY-HIGH (its Config::miso_speed), and on this jumper-wire bus that
-//    edge is an
-//    AGGRESSOR on the clock beside it. Measured against the STM32F446RE
+//    DEPENDS ON THE MODE. Every init that drives MISO names its class in
+//    the client's Config (Config::miso_speed; the driver's default is
+//    medium), because the far host's ladder asks for both: on this
+//    jumper-wire bus a very-high edge is an AGGRESSOR on the clock beside
+//    it. Measured against the STM32F446RE
 //    host it is paired with (test_stm32f4_spi letter x, ten bursts a mode
 //    at the command rate, the host's SCK at medium): at very-high 11 of 40
 //    bursts slip and at high 8 and 11 of 40 - every one in mode 1 or mode
@@ -802,6 +803,9 @@ spilink::Report run_host_burst(const spilink::Params& a) {
     if (div < 2u) div = 2u;
     const uint32_t pclk = SysClock::pclk_hz;
     const auto code = spi_rate_for(pclk, pclk / div);
+    // SCK and MOSI at the driver's default class, medium: the far suites
+    // command divisions of 32 and more (2 MHz and below here), inside that
+    // class's 10 MHz at 50 pF (DS13560 table 58).
     if (!Host::init(clock) || !code) {
         r.flags |= spilink::report_cfg_failed;
         (void)go_dark();

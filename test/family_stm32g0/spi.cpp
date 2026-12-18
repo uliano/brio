@@ -308,6 +308,9 @@ void spi_tasks() {
                                          .sck_speed = PinSpeed::medium,
                                          .mosi_speed = PinSpeed::high});
     (void)Host::init(clock, {.mosi_speed = PinSpeed::low});
+    static_assert(Host::Config{}.sck_speed == PinSpeed::medium && Host::Config{}.mosi_speed == PinSpeed::medium &&
+                      Peer::Config{}.miso_speed == PinSpeed::medium,
+                  "the pads' default class is medium, the class of a bus of wires (docs/stm32g0/spi.md, \"The pads\")");
     Host::sck_speed(PinSpeed::high);
     (void)Host::sck_speed();
     Host::mosi_speed(PinSpeed::medium);

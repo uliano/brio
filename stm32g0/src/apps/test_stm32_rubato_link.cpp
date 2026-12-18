@@ -31,10 +31,10 @@
 //   the arbiter that holds the polled loop off for any length leaves a GAP
 //   ON THE BUS and never a lost frame; the host's one polled failure is
 //   spi_stalled, a wait budget counted in poll turns that a
-//   preemption does not spend (spi.hpp, "The host task"). MOSI goes out
-//   at `high`, one class below the driver's default (docs/stm32g0/spi.md,
-//   "The peer link": the very-high class slips the rising-edge modes at
-//   the F446's client). The clock is static - a DynamicClock must not
+//   preemption does not spend (spi.hpp, "The host task"). SCK and MOSI go
+//   out at the driver's default class, medium (docs/stm32g0/spi.md, "The
+//   pads"; main() says why it serves every judged rung). The clock is
+//   static - a DynamicClock must not
 //   switch with a transaction in flight - and the host stays InFlash.
 //   The engines' vectors are the arbiter's for the image's whole life
 //   (the host arms no interrupt of the block, so SPI1's vector is
@@ -182,7 +182,7 @@
 // usart_peer, peer kind 0x0A (the pair header's, stm32g0_pair.hpp;
 // expected_peer below, which the pass's ident verdict names), on the
 // breadboard's wires (SPI1 to its SPI1 on PA4..PA7, USART1 to its USART2
-// on PA2/PA3), SCK at the medium class (sck_speed below).
+// on PA2/PA3), SCK and MOSI at the driver's default class (main()).
 // Its arithmetic for t, u and v: the H523CE's echo HAS FIFOS
 // (stm32h5/src/apps/usart_peer.cpp: eight frames each way, the receive
 // FIFO drained polled and the transmit FIFO topped up), so what it holds
@@ -251,14 +251,6 @@ constexpr uint8_t expected_peer = stm32g0pair::peer_kind;
 static_assert(expected_peer == spilink::peer_stm32h5 || expected_peer == spilink::peer_stm32f4,
               "the passes are written for these two partners alone");
 constexpr uint32_t cycles_per_us = SysClock::hz / 1'000'000u;
-/// SCK's class: the driver's default against the Nucleo-F446RE, MEDIUM
-/// against the STM32H523CE on the breadboard, 11 cm of jumper wire - at
-/// the default the far client double-clocks in letter o's modes 1 and 2,
-/// the two that sample on the falling edge, every window wrong from the
-/// third frame on in every pass (test_stm32_spi's peer_sck_speed, the same
-/// finding; docs/stm32g0/spi.md, "The pads"). The judged ceiling, PCLK/8 =
-/// 8 MHz, is inside the class's 10 MHz at 50 pF (DS13560 table 58).
-constexpr brio::PinSpeed sck_speed = stm32g0pair::h5 ? brio::PinSpeed::medium : brio::PinSpeed::very_high;
 
 /// TIM2 free-running at HCLK: one load of CNT, a count a cycle; it runs
 /// masked too.
@@ -1242,7 +1234,11 @@ int main() {
     (void)Clock32::configure(brio::TimConfig{.prescaler = 0, .period = 0xFFFF'FFFFu});
     Clock32::enable(true);
     CsPin::output(true);
-    host_ok = Host::init(clock, Host::Config{.sck_speed = sck_speed, .mosi_speed = brio::PinSpeed::high});
+    // SCK and MOSI at the driver's default class, medium, against either
+    // partner: the ladders are judged to PCLK/8 = 8 MHz (judged_top), inside
+    // that class's 10 MHz at 50 pF (DS13560 table 58), and the rungs above
+    // it are printed, not judged.
+    host_ok = Host::init(clock);
     Pulse::init();
     (void)Pulse::configure(brio::TimConfig{.prescaler = 0, .period = 0xFFFFu});
     brio::Nvic::enable(Pulse::irq());

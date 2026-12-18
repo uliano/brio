@@ -419,9 +419,10 @@ The SPI's pads are GPIO pads in an alternate function, and what the
 silicon offers there that bears on a wire is the output stage's SLEW
 CLASS - OSPEEDR, four classes (RM0444 7.5.3 "very low, low, high, very
 high", brio's `PinSpeed` `low`, `medium`, `high`, `very_high`), their
-reach in the data sheet's output timing (DS13560 table 58, 2.7..3.6 V):
-2 MHz at 50 pF, 10 MHz at 50 pF, 30 MHz at 50 pF, 60 MHz at 30 pF. Each
-item used or declined:
+reach in the data sheet's output timing at 2.7..3.6 V (DS13560 table 58,
+DS12232 table 53, the same rows; the STM32G031's DS12992 is not read
+for them): 2 MHz at 50 pF, 10 MHz at 50 pF (15 MHz at 10 pF), 30 MHz at
+50 pF, 60 MHz at 30 pF. Each item used or declined:
 
 - **The class of every DRIVEN pad, as configuration** - USED.
   `SpiHost::Config` names `sck_speed` and `mosi_speed`,
@@ -430,22 +431,33 @@ item used or declined:
   re-applies its class wherever it hands the answer line back; no
   transaction touches OSPEEDR. The host's `sck_speed()` and
   `mosi_speed()` move a class between transactions for a program that
-  weighs it, and the next `init()` writes the `Config`'s again. The
-  default is `very_high` on all three, the class the SPI's timing is
-  characterized at (OSPEEDR = 11 at 30 pF: DS13560 table 76, DS12232 and
-  DS12992 the same); no erratum of ES0548 names a pad.
+  weighs it, and the next `init()` writes the `Config`'s again.
+- **The default, `medium` on all three** - the class of the bus a
+  development desk has, which is wires (below). The SPI's timing table is
+  characterized at OSPEEDR = 11 and 30 pF (DS13560 table 76, DS12232
+  table 72), so a program that needs that table's
+  figures - a rate above the medium class's reach, 10 MHz at 50 pF -
+  names `very_high` for a bus that can carry it, a short one. Nothing
+  checks a rate against the class: the program names the class its wire
+  can carry. No erratum of ES0548 names a pad.
 - **An input's class** - none to give: OSPEEDR acts on the output stage,
   so a host's MISO and a client's SCK, MOSI and NSS have no field, and a
   class named for one does not compile (two negative TUs).
 - **The select as a hardware output** - `claim_nss_pad()` hands it at
-  `very_high` and has no field: SSOE and NSSP are measured on the
-  self-link, where the default holds, and no program drives them on a
-  wire.
+  SCK's class and has no field of its own, and a later `sck_speed()`
+  moves a claimed select with SCK: its edges are timed in SCK periods
+  (NSSP's pulse is one, RM0444 35.5.12) and it runs beside SCK on the
+  same wires. SSOE and NSSP are measured on the self-link, which names
+  `very_high`.
 - **The FT_c pads** (RM0444 7.5.3's note: they "cannot be set to high
-  speed and to very high speed") - NOT CHECKED: which pad is one is the
-  data sheet's pin table (on the G0B1, PD0 and PD2, the UCPD's CC lines,
-  PD0 carrying SPI2_NSS), and no header of the pack carries it (the gap
-  list).
+  speed and to very high speed") obey OSPEEDR's low bit alone (DS13560
+  table 59's note 1, "The I/O speed is configured using the OSPEEDRy[0]
+  bit"; DS12232 table 54's the same): `low` and `high` give such a pad
+  its slow class, 2 MHz at 50 pF, `medium` and `very_high` its fast one,
+  10 MHz at 50 pF. Which pad is one is the data sheet's pin table (on the
+  G0B1, PD0 and PD2, the UCPD's CC lines, PD0 carrying SPI2_NSS), and no
+  header of the pack carries it, so a class named for one is NOT CHECKED
+  (the gap list).
 
 COST, read in the release listings: `init()` stores each class in the
 task's state (one byte store) and hands it to the pad's
@@ -457,23 +469,18 @@ ON A BUS OF WIRES THE CLASS IS A CORRECTNESS PARAMETER OF EVERY PAD, and
 which class is the BUS's: a fast edge on SCK is seen twice at a far
 client, a fast edge on MOSI or MISO couples into the clock beside it, and
 either puts the far client's stream one bit out of place from that frame
-on. On the desk's jumper wires to the STM32F446RE this host runs MOSI at
-`high`, and this board's `spi_peer` answers at `very_high` in modes 0
-and 3 and at `medium` in 1 and 2 ("The peer link"); the self-link's
-short wires keep the default.
-
-THE DEFAULT IS WRONG FOR 11 CM OF BREADBOARD WIRE. On the STM32G0B1CB,
-11 cm of breadboard wire from an STM32H523CE ("On the STM32G0B1CB"), the
-host's SCK at the driver's default class, `very_high`, double-clocks the
-far client in modes 1 and 2 at 250 kHz, every run; `high` does too (mode
-2, five runs of five), `medium` does not. A client's MISO at the default
-broke 3 answer windows of 48 at 4 MHz against the same board, and none of
-144 at `medium`. `test_stm32_rubato_link`'s host, at the default on the
-same wiring, broke letter `o`'s modes 1 and 2 at 2 MHz in every pass of
-its first run; handed `medium` against that partner, every pass exact.
-So a program on such a wiring that brings the host or
-the client up with `init(clock)` and no `Config` gets a link that slips;
-the default itself is in "Not covered yet".
+on. On 11 cm of breadboard wire from an STM32H523CE ("On the STM32G0B1CB")
+the host's SCK at `very_high` double-clocks the far client in modes 1 and
+2 at 250 kHz, every run, and at `high` too (mode 2, five runs of five);
+at `medium`, the default, it does not, and `test_stm32_spi` letter `o`
+runs both of those modes at the default against that client, twenty runs
+of twenty. A client's MISO at `very_high` broke 3 answer windows of 48 at
+4 MHz against the same board, and none of 144 at `medium`. On the desk's
+jumper wires to the STM32F446RE the suite's peer letters judge PCLK/4 =
+16 MHz, above the medium class's reach, so they name SCK `very_high` and
+MOSI `high` ("The peer link"), and this board's `spi_peer` names its
+answer line's class per mode against the same far end; the self-link's
+short wires, whose ladder judges to PCLK/2 = 32 MHz, name `very_high`.
 
 ## How to use it
 
@@ -493,9 +500,11 @@ using Arb = brio::SpiBus<Bus, P, 4>;
 using Cs  = brio::Pin<'A', 15>;
 
 Cs::output(true);                 // deasserted
-(void)Bus::init(clock, 8'000'000);   // 8 MHz ceiling for the whole bus
-// ... or, on a bus of long wires, the MOSI pad a class down:
-// (void)Bus::init(clock, {.max_sck_hz = 8'000'000, .mosi_speed = brio::PinSpeed::high});
+(void)Bus::init(clock, 8'000'000);   // 8 MHz ceiling for the whole bus, both pads medium
+// ... or, on a short bus at a rate above medium's reach, the class the SPI
+// timing table is characterized at:
+// (void)Bus::init(clock, {.max_sck_hz = 32'000'000, .sck_speed = brio::PinSpeed::very_high,
+//                         .mosi_speed = brio::PinSpeed::very_high});
 
 Bus::Request r{};
 r.cs      = Cs::ref();
@@ -1145,8 +1154,8 @@ way. The bit order is a BUS-level verb on this target
 that verb.
 
 **THE HOST'S DATA PAD IS AN AGGRESSOR ON THE CLOCK AT THE FAR END, AND
-THE RISING-EDGE MODES ARE ITS VICTIMS.** With MOSI at the very-high
-class `SpiHost`'s default gives it, letter `x` (the slip statistics,
+THE RISING-EDGE MODES ARE ITS VICTIMS.** With MOSI at `very_high`
+against the STM32F446RE's client, letter `x` (the slip statistics,
 outside `z`) slipped **9 and 10 bursts of 40** in two runs, every one in
 mode 0 or mode 3 - the two that SAMPLE on the rising edge, the host's
 MOSI changing while SCK is LOW - and always the same way: both ends
@@ -1156,9 +1165,11 @@ the command rate itself letter `p`'s first rung failed in three runs of
 four.
 With the pad ONE NOTCH DOWN, at `high`, the slip is gone - **0 of 40**
 in two runs, and 0 of 40 at `medium` and at `low` too - and the clock pad keeps its
-class, being the edge the client samples on. So every peer letter's
-init is handed MOSI at `high` (`peer_link_config`); the self-link
-letters and letter `s` keep the driver's very-high. x is 0 of 40, and
+class, being the edge the client samples on. So against that client
+every peer letter's init is handed MOSI at `high` and SCK at `very_high`,
+both named (`peer_link_config`: the letters judge PCLK/4 = 16 MHz, above
+the medium class's reach); the self-link letters name `very_high`, and
+letter `s`, wireless, runs at the default. x is 0 of 40, and
 letter p ten runs of ten exact at every judged rung. The BACK-TO-BACK
 rung - letter `x`'s second half, thirty bursts of 32 frames at PCLK/4 =
 16 MHz through the polled host, whose TXFIFO runs the frames without a
@@ -1229,7 +1240,7 @@ instrument's own: the command carries a DIVISION of the peer's clock, so
 the same 32 is 750 kHz from an AVR, 1.5 MHz from a SAM, 2 MHz from a G0
 and **1.406 MHz from the F446** (its PCLK1 of 45 MHz). Exact both ways,
 in 10 runs of 10 alone and in every run of `z` - with the far host's MOSI
-at `SpiHost`'s default very-high and its SCK at MEDIUM: at very-high
+at `very_high` and its SCK at MEDIUM: at very-high
 this client sees an SCK edge twice and slips a bit, both ends wrong from
 that frame on (5 runs of 5), at high in 1 run of 3 ([the STM32F4's SPI
 page](../stm32f4/spi.md), "`SpiClient` against the STM32G0B1RE host").
@@ -1536,22 +1547,22 @@ partner measures that the STM32F446RE could not:
   (DS13560 table 76) it is 1 / (2 x (11.5 + 1) ns) = 40 MHz, and the
   H523's MISO runs at its driver's default, `medium`, which table 109
   does not characterize, so its reach is DS14540 table 61's, 50 MHz at
-  30 pF. The pads: this host's SCK at `medium`, 10 MHz at 50 pF (DS13560
-  table 58); its MOSI at `high`, 30 MHz. The lowest is 10 MHz, this
-  host's SCK: letter `p` judges to PCLK/8 = 8 MHz and runs PCLK/4 and
-  PCLK/2 printed, and so do `u`, `v` and `w`; the letters that judge one
-  fast rung by name (`u`'s timed frames, `w`'s corrupted CRC, `S`'s
-  shortest request) judge PCLK/8 and print PCLK/4. Every rung, the
+  30 pF. The pads: this host's SCK and MOSI at the driver's default,
+  `medium`, 10 MHz at 50 pF each (DS13560 table 58). The lowest is 10
+  MHz, this host's two pads: letter `p` judges to PCLK/8 = 8 MHz and
+  runs PCLK/4 and PCLK/2 printed, and so do `u`, `v` and `w`; the
+  letters that judge one fast rung by name (`u`'s timed frames, `w`'s
+  corrupted CRC, `S`'s shortest request) judge PCLK/8 and print
+  PCLK/4. Every rung, the
   printed ones too, ran exact both ways twenty runs of twenty; no judged
   rung breaks, so `p`'s boundary verdict is a skip with its reason.
-- **THE CLOCK PAD AT `medium`, NOT THE DRIVER'S DEFAULT.** At the
-  driver's default, `very_high`, the far client double-clocks in letter
+- **THE PADS AT THE DRIVER'S DEFAULT.** Against this partner the peer
+  letters bring the host up at the driver's default class, `medium`, on
+  SCK and MOSI. At `very_high` the far client double-clocks in letter
   `o`'s modes 1 and 2 from the third frame, both ends, every run, and at
   `high` in mode 2, five runs of five - at the command rate, 250 kHz, so
-  an edge too fast for this wiring and not a rate too high ("The pads").
-  At `medium` the slip is gone. So against this partner the peer letters
-  hand SCK `medium` and MOSI `high`; the self-link letters keep the
-  driver's default.
+  an edge too fast for this wiring and not a rate too high ("The pads");
+  at the default letter `o`'s four modes are exact in every run.
 - **`prime()`'s absence seen by a second client**: every CPOL flip
   slips one bit, both ways by the landing phase - into CPHA = 0 (four
   of four) this host reads the answers one place early with the
@@ -1683,19 +1694,13 @@ must reach the registers itself:
   tasks - the last two frames in one burst and CRCNEXT after them, or
   the engines' own "CRC transfer managed by DMA" - is born with the first
   device that checksums its frames.
-- **the pads' default class is `very_high`, and on a wiring of
-  breadboard wires it slips** ("The pads"): `SpiHost::Config`'s
-  `sck_speed` and `mosi_speed` and `SpiClient::Config`'s `miso_speed`
-  default to the class the SPI's timing is characterized at, and on 11 cm
-  of breadboard wire that SCK edge double-clocks a far client and that
-  MISO edge breaks answer windows. Whether the default moves to `medium`,
-  as the STM32H5 driver's is, is not decided; until it is, a program on
-  such a wiring names its classes in the `Config`.
 - **no check that a pad can take the class asked.** RM0444 7.5.3's
-  FT_c pads take very low and low alone, and which pad is one is the
-  data sheet's pin table, which no header of the pack carries (on the
-  G0B1, PD0 - SPI2_NSS - and PD2): `claim_nss_pad()` on PD0 asks it for
-  very-high. The reserve knows which pads a package bonds
+  FT_c pads obey OSPEEDR's low bit alone (DS13560 table 59's note 1), and
+  which pad is one is the data sheet's pin table, which no header of the
+  pack carries (on the G0B1, PD0 - SPI2_NSS - and PD2): a `Config` that
+  names `high` for SCK puts PD0, through `claim_nss_pad()`, at its SLOW
+  class (2 MHz at 50 pF), and `very_high` at the same class as `medium`,
+  unrefused. The reserve knows which pads a package bonds
   ([port.md](port.md)) and not each pad's I/O structure; the check is
   born with that table.
 - **packed 8-bit DMA is a RESOURCE fact and not the task's.** LDMA_TX

@@ -1517,8 +1517,9 @@ this pair measures that the STM32F446RE could not:
   200-frame bursts at 921600, 0 gaps, against a far deadline that folds
   milliseconds past its cycle counter's 17 s.
 - **The SPI clock pad on breadboard wire** (`test_stm32_rubato_link`
-  letter `o`, [spi.md](spi.md)): the far client double-clocked at the
-  default `very_high` in modes 1 and 2, every pass; at `medium` exact.
+  letter `o`, [spi.md](spi.md)): the far client double-clocked at
+  `very_high` in modes 1 and 2, every pass; at `medium`, the driver's
+  default, exact.
 
 ## On the STM32G071RB
 
