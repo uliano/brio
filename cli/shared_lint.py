@@ -56,7 +56,7 @@ VECTOR_NAME = re.compile(r"^(?:isr|\w+_isr|isr_body|\w+_isr_body|tick|service)$"
 # with the interrupt attribute).
 BINDING = re.compile(r"\bISR\s*\([^)]*\)[^{;]*\{|extern\s+\"C\"[^;{]*?\b(?:\w+_(?:IRQ)?Handler|isr_\w+)\s*\([^)]*\)[^{;]*\{|"
                      r"gnu::interrupt[^;{]*?\)\s*[^;{]*\{")
-APPS_GLOB = ("avrxt", "samc21", "stm32g0", "stm32f4", "stm32h5", "ch32v00x", "ch32vx03", "ch32x035",
+APPS_GLOB = ("avrxt", "samc21", "stm32g0", "stm32f4", "stm32h5", "stm32g4", "ch32v00x", "ch32vx03", "ch32x035",
              "rp2040", "rp2350")
 SAFE_TYPE = re.compile(r"\b(?:Shared|SharedOf|SharedWord|InFlight|CrossCore|Ring|SkipRing|GapRing|"
                        r"HardwareRing|EventQueue)\b")

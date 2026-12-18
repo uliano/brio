@@ -159,12 +159,12 @@ proc brio_one_line {text} {
 
 # ----------------------------------------------------------------------------
 #  brio_start_image <family> - the last reset of a session that programmed
-#  an STM32F4, STM32G0 or STM32H5, and the debug-in-low-power bits taken
-#  down before the image runs. `brio flash` (cli/bench/flash.py) and each
+#  an STM32F4, STM32G0, STM32G4 or STM32H5, and the debug-in-low-power
+#  bits taken down before the image runs. `brio flash` (cli/bench/flash.py) and each
 #  of those families' <app>-upload targets call it after brio_end_legs, in
 #  place of `reset run`, so the two paths leave a board alike.
 #
-#  The three target scripts set the DBGMCU's debug-in-low-power bits in
+#  The four target scripts set the DBGMCU's debug-in-low-power bits in
 #  their examine-end hooks ("enable debug during low power modes"), the
 #  target is re-examined at every reset OpenOCD issues, and the register
 #  is reset by a power-on alone. With DBG_STOP set HCLK, SysTick and the
@@ -184,6 +184,16 @@ proc brio_one_line {text} {
 #             cleared through the access port the target script calls ap0
 #             (RM0481 66.12.4; no clock gate, read back 0 on both bench
 #             boards); the session connects under reset too.
+#    stm32g4  DBGMCU_CR (0xE0042004) to DBG_SLEEP alone and DBGMCU_APB1FZR1
+#             (0xE0042008) cleared (RM0440 47.16: reset by a power-on alone;
+#             no clock gate). DBG_SLEEP is kept so that HCLK runs in Sleep
+#             (47.16.3) and a later session can halt the idle WFI of every
+#             image; ES0430 2.2.7's wrong fetch after a WFI with it set is
+#             cured in the image (stm32g4/platform.hpp's idle()). Even so a
+#             read over the system bus while the image sleeps came back
+#             wrong on the bench (flash, GPIO and RCC alike; the private
+#             peripheral bus read right): docs/stm32g4/README.md, "Debug".
+#             The session connects under reset.
 #    stm32f4  DBG_STOP and DBG_STANDBY cleared, DBG_SLEEP left SET
 #             (0xE0042004 = 1): with it clear HCLK stops in Sleep (RM0390
 #             33.16.1, RM0383 23.16.1), the idle WFI of every image, and a
@@ -204,6 +214,10 @@ proc brio_start_image {family} {
         }
         stm32f4 {
             mww 0xE0042004 0x00000001
+        }
+        stm32g4 {
+            mww 0xE0042004 0x00000001
+            mww 0xE0042008 0x00000000
         }
         default {
             error "brio_start_image: no ending for family '$family'"

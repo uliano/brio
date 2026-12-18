@@ -1,4 +1,4 @@
-"""brio check [avrxt|samc21|stm32g0|ch32v00x|ch32vx03|ch32x035|rp2040|rp2350|stm32f4|stm32h5|all]
+"""brio check [avrxt|samc21|stm32g0|ch32v00x|ch32vx03|ch32x035|rp2040|rp2350|stm32f4|stm32h5|stm32g4|all]
 [filter] - the family compile fixtures: every smoke TU under
 test/family*/ compiles for every package or variant of the stratum, and
 every negative TU is REFUSED. The fixtures are the shell scripts under
@@ -11,8 +11,8 @@ EVERYTHING RUNS WITHIN ONE JOB LIMIT ($BRIO_JOBS, else the core count;
 cli/jobs.py): the scripts compile several fixtures at once and print them
 in the order of a serial run (cli/checks/par.sh), the link guard builds
 every preset at once, the external guard and the vector needs fixture
-every one of theirs, and `brio check all` runs the ten strata side by
-side as ten `brio check <stratum>`, each one's output held whole and
+every one of theirs, and `brio check all` runs the eleven strata side by
+side as eleven `brio check <stratum>`, each one's output held whole and
 printed in the order the strata are listed, the first one's as it comes -
 all of it sharing the same job pool, so no more than the limit compile at
 once. A stratum's
@@ -65,8 +65,10 @@ controller states the line in the image (util/vector_need.hpp: a name in
 the image's debug information), and the guard fails the check on an image
 that left such a line at the startup code's default handler, or that
 states one and holds no table the guard knows. On the strata whose
-recipes run the same guard after every link (rp2040, rp2350, ch32v00x,
-ch32vx03, ch32x035, stm32f4 and stm32g0, NEEDS_GUARDED) every input its link map shows linked must be a unit the
+recipes run the same guard after every link and whose fixture runs
+(rp2040, rp2350, ch32v00x, ch32vx03, ch32x035, stm32f4 and stm32g0,
+NEEDS_GUARDED; the stm32g4's recipe runs it too, its fixture waiting for
+a driver that states a line) every input its link map shows linked must be a unit the
 guard can read at the recipe's -g, or one the program names as unjudged,
 or it fails; and the guard's fixture,
 test/vector_needs/, is built for every release preset, form by form: the
@@ -147,6 +149,7 @@ SCRIPTS = {
     "rp2350": "check_rp2350.sh",
     "stm32f4": "check_stm32f4.sh",
     "stm32h5": "check_stm32h5.sh",
+    "stm32g4": "check_stm32g4.sh",
 }
 
 
@@ -158,7 +161,11 @@ GUARDED = ("ch32vx03",)
 # test/vector_needs/ runs on them. On the first five every driver states, in
 # the image, the lines it enables; on the STM32F4 and the STM32G0 the SPI host
 # with engines alone does today (NEEDS_SPI_ONLY). Every other stratum's images
-# are read too, for a need stated.
+# are read too, for a need stated. The STM32G4 is out though its recipe runs
+# the guard with --units after every link: the fixture's forms are an SPI
+# host with DMA engines leaving a stated line unbound, and the STM32G4 has
+# no SPI or DMA driver, so no driver of it states a line and no form has
+# anything to be refused for; it joins with its first such driver.
 NEEDS_GUARDED = ("rp2040", "rp2350", "ch32v00x", "ch32vx03", "ch32x035", "stm32f4", "stm32g0")
 # The guarded strata whose DMA engines state nothing yet: the fixture's
 # engine_default form - an engine armed through its plainest call, its line

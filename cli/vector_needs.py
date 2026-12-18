@@ -90,8 +90,9 @@ ELFCOMPRESS_ZLIB = 1
 # whether a slot holds a Thumb address (its bit 0 set, not compared).
 TABLES = (
     # rp2040/src/glue/startup_rp2040.cpp, rp2350/src/glue/
-    # startup_rp2350_arm.cpp, stm32f4/src/glue/startup_stm32f4*.cpp and
-    # stm32g0/src/glue/startup_stm32g0*.cpp: the Cortex-M table, sixteen
+    # startup_rp2350_arm.cpp, stm32f4/src/glue/startup_stm32f4*.cpp,
+    # stm32g0/src/glue/startup_stm32g0*.cpp and
+    # stm32g4/src/glue/startup_stm32g474.cpp: the Cortex-M table, sixteen
     # system words then the NVIC's lines, every unbound line a weak alias of
     # Default_Handler.
     {"table": ("_ZL12vector_table", "vector_table"), "first": 16, "default": "Default_Handler", "thumb": True},

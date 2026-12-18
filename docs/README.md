@@ -28,7 +28,7 @@ example by the route you prefer.
 
 The reference mirrors the strata of `brio/`: `design/` is the
 target-independent framework; one folder per target (`avrxt/`,
-`samc21/`, `stm32g0/`, `stm32f4/`, `stm32h5/`, `ch32v00x/`, `ch32vx03/`,
+`samc21/`, `stm32g0/`, `stm32f4/`, `stm32h5/`, `stm32g4/`, `ch32v00x/`, `ch32vx03/`,
 `ch32x035/`, `rp2040/`, `rp2350/`, `host/`) holds that target's
 operational page (`README.md`), one document per peripheral driver and
 its vendor documents; and one folder per stratum that is not a target
@@ -82,11 +82,12 @@ documents), and the strata that sit between `util/` and the families:
 | RP2350 (`brio/rp2350/`) | [rp2350/README.md](rp2350/README.md) - two processor architectures over one set of peripherals: the two toolchains, the four presets, the image block that decides which pair runs, the one OpenOCD that examines all four cores |
 | STM32F4 (`brio/stm32f4/`) | [stm32f4/README.md](stm32f4/README.md) - the hard-float ABI, the four boards, ST-LINK upload, the family coverage over twenty-three headers |
 | STM32H5 (`brio/stm32h5/`) | [stm32h5/README.md](stm32h5/README.md) - the Cortex-M33 with TrustZone off, the three WeAct boards (two STM32H562 packages and the STM32H523's LQFP48) and their package axis, the WeAct MiniDebug or an ST-LINK and the OpenOCD build the chip needs, the family coverage over twelve headers |
+| STM32G4 (`brio/stm32g4/`) | [stm32g4/README.md](stm32g4/README.md) - the Cortex-M4F at 170 MHz in range 1 boost, the WeAct board and its two 48-pin pinouts, the WeAct MiniDebug, a debugger's reads of a sleeping image, the family coverage over thirteen headers |
 | the Cortex-M core stratum (`brio/cortexm/`) | [cortexm/README.md](cortexm/README.md) - what the Cortex-M families share whatever the vendor, and what stays per family |
 | the QingKe core stratum (`brio/qingke/`) | [qingke/README.md](qingke/README.md) - what the three QingKe families share, the platform type's body among it, and the facts each family gives it |
 | the PL011 IP stratum (`brio/pl011/`) | [pl011/README.md](pl011/README.md) - ARM's PrimeCell UART written once: what is ARM's, what a family owes it, and the rule that births an IP stratum |
 | the PL022 IP stratum (`brio/pl022/`) | [pl022/README.md](pl022/README.md) - ARM's PrimeCell SSP the same way: the SPI host engine, the client, the framings |
-| the ST USART IP stratum (`brio/st_usart/`) | [st_usart/README.md](st_usart/README.md) - ST's USART and LPUART written once over the STM32G0 and the STM32H5: what is the IP's, what each family owes it |
+| the ST USART IP stratum (`brio/st_usart/`) | [st_usart/README.md](st_usart/README.md) - ST's USART and LPUART written once over the STM32G0, the STM32H5 and the STM32G4: what is the IP's, what each family owes it |
 | the ST WWDG IP stratum (`brio/st_wwdg/`) | [st_wwdg/README.md](st_wwdg/README.md) - ST's system window watchdog written once over the STM32G0 and the STM32H5: the comparison the factoring rests on, what each family owes it |
 | the DesignWare I2C IP stratum (`brio/dw_apb_i2c/`) | [dw_apb_i2c/README.md](dw_apb_i2c/README.md) - Synopsys's DW_apb_i2c the same way: the command FIFO, the host engine, the client |
 | the off-chip devices (`brio/devices/`) | [devices/README.md](devices/README.md) - what sits off the chip over a link the chip provides: the DCS vocabulary, a traits type per display controller, the 24Cxx EEPROM over the I2C bus, each driver judged against a simulator and against the bench |

@@ -62,7 +62,7 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STRATA = ("avrxt", "samc21", "stm32g0", "stm32f4", "stm32h5", "ch32v00x", "ch32vx03",
+STRATA = ("avrxt", "samc21", "stm32g0", "stm32f4", "stm32h5", "stm32g4", "ch32v00x", "ch32vx03",
           "ch32x035", "rp2040", "rp2350")
 
 VERDICT_CALL = re.compile(r"(?:\b\w+\s*(?:\.|->)\s*)\b(within|at_least|at_most|equals)\s*\(|\b(verdict)\s*\(")

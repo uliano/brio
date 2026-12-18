@@ -1,7 +1,7 @@
 # IP stratum: ST's USART and LPUART (`st_usart/`)
 
-This page is for a programmer who uses a serial port on the STM32G0 or
-the STM32H5 and wants to know what the driver under it does, for whoever reads or changes that driver, and for whoever
+This page is for a programmer who uses a serial port on the STM32G0, the
+STM32H5 or the STM32G4 and wants to know what the driver under it does, for whoever reads or changes that driver, and for whoever
 brings up another ST chip that carries the same block. It is both the
 stratum's operational page and the document of its two headers,
 `brio/st_usart/usart.hpp` and `brio/st_usart/lpuart.hpp`. A stratum is a
@@ -20,6 +20,7 @@ chip without including any of its headers:
 |-----|-------------|-------|------------------|
 | the STM32G0 | `Stm32g0Usart` | `brio/stm32g0/usart.hpp`, `brio/stm32g0/lpuart.hpp` | `Usart<n>` and `Lpuart<n>`, classes deriving from `StUsart<Stm32g0Usart, n>` and `StLpuart<Stm32g0Usart, n>`; `Uart<n, pins, ...>`, `Rs485<...>` and `LpUart<n, pins, ...>`, aliases of `UartTask<...>`; `SyncHost`, `IrdaLink`, `AutoBaud`, `Smartcard`, aliases of the `St...` personalities; `UartOptions`, a struct of the family's own with the members of `StUartOptions` |
 | the STM32H5 | `Stm32h5Usart` | `brio/stm32h5/usart.hpp` | the same names, all in that one header: `Usart<n>` and `Lpuart<n>`, classes deriving from the IP's resources; `Uart`, `Rs485`, `LpUart` and the four personalities, aliases; `UartOptions`, an alias of `StUartOptions<Stm32h5Usart>` |
+| the STM32G4 | `Stm32g4Usart` | `brio/stm32g4/usart.hpp` | the STM32H5's names, all in that one header, `UartOptions` an alias of `StUartOptions<Stm32g4Usart>`; the traits type's members and their reasons are that header's and [../stm32g4/usart.md](../stm32g4/usart.md)'s |
 | the host suite | `SimStUsart` | `brio/host/sim_st_usart.hpp` | none: the suite names the templates itself |
 
 The smallest use, the console on the STM32G0's Nucleo boards as that
@@ -92,7 +93,9 @@ both device headers, and every bit definition of CR1, CR2, CR3, BRR,
 GTPR, RTOR, RQR, ISR, ICR, RDR, TDR and PRESC sits at the same position
 (the STM32H562's header adds identification registers - HWCFGR1/2, VERR,
 IPIDR, SIDR - that this driver does not read, and spells the FIFO-off
-names of two bits on their own).
+names of two bits on their own). The STM32G4, the third family, has the
+same twelve words and bit positions in `stm32g474xx.h` (RM0440 ch. 40
+and 41), and the stratum took it with no line of its own changed.
 
 ## Documents of record
 
@@ -103,9 +106,11 @@ names of two bits on their own).
 | ES0548, STM32G0B1 errata | Rev 3 | 2.11.1 (a glitch in the stop bit), 2.11.2 (the prescaler split's documentation), 2.2.4 (no wake on a divided HSI16) |
 | ES0418, STM32G071 errata | Rev 5 | 2.12.4 (clearing ABREN during a reception) |
 | ES0565, STM32H562/563/573 errata | Rev 9, silicon revision X | 2.16.1 to 2.16.5 (USART), 2.17.1 and 2.17.2 (LPUART) |
+| RM0440, STM32G4 reference manual | Rev 9 | ch. 40 USART (40.4 the implementation, 40.5, 40.8), ch. 41 LPUART (41.3, 41.4, 41.7) |
+| ES0430, STM32G47x/G48x errata | Rev 10, silicon revision X | 2.16.1 to 2.16.4 (USART), 2.17.1 (LPUART) |
 
 The PDFs and their extracts are each family's (`docs/stm32g0/vendor/`,
-`docs/stm32h5/vendor/`). Where the headers cite a bare section it is
+`docs/stm32h5/vendor/`, `docs/stm32g4/vendor/`). Where the headers cite a bare section it is
 RM0444's. RM0481 carries the same text with one subsection more in each
 functional description - "USART clocks" (56.5.3) and "LPUART clocks"
 (57.4.3), which RM0444 folds into its block diagram's page - and one
@@ -166,10 +171,14 @@ became:
 - **The wake lines, the resets and gates, the vectors, the DMA
   requests, the pads: traits facts.** The EXTI lines are direct on both
   (RM0444 table 65; RM0481 table 157, lines 25 to 37).
-- **The errata: both families carry the stop-bit glitch** (ES0548
-  2.11.1, ES0565 2.16.1) **and the ABREN clear** (ES0418 2.12.4, ES0565
-  2.16.4), which the driver answers structurally (`auto_baud_off()`
-  refuses with UE set). The STM32H5 adds: DMAT cleared and set again
+- **The errata: all three families carry the stop-bit glitch** (ES0548
+  2.11.1, ES0565 2.16.1, ES0430 2.16.2) **and the ABREN clear** (ES0418
+  2.12.4, ES0565 2.16.4, ES0430 2.16.3), which the driver answers
+  structurally (`auto_baud_off()` refuses with UE set). The STM32G4 adds
+  NE set by noise on the start bit with ONEBIT set (2.16.4, as the
+  STM32H5's 2.16.5), TC early in synchronous slave mode (2.16.1: no
+  slave task here), and the LPUART's jitter at a kernel clock three to
+  four times the rate (2.17.1, as the STM32H5's 2.17.2). The STM32H5 adds: DMAT cleared and set again
   stops the requests (2.16.2, 2.17.1: the driver sets DMAT once a
   bring-up), 0.5 stop bits in smartcard reception (2.16.3, revision A
   only), NE set by noise on the start bit with ONEBIT set (2.16.5, not
@@ -223,7 +232,7 @@ The types:
 | `Platform` | the brio Platform the byte rings are built on |
 | `Wake` | the EXTI's mask for a wake line: `interrupt(line, on)` and `interrupt(line)` |
 | `Pins`, `PinSel`, `PinSpeed` | the family's pin set (members `tx` and `rx`), one pad's selection, and the output driver's slew class |
-| `KernelClock` | the multiplexer's codes, one of them named `pclk` (the instance's bus clock, the reset value on both families) |
+| `KernelClock` | the multiplexer's codes, one of them named `pclk` (the instance's bus clock, the reset value on every family) |
 | `DmaRequest`, `DmaPriority`, `NoEngine` | what the family's DMA calls a request and a level, and its empty engine slot (`present = false`) |
 | `Options` | the task's options type: `StUartOptions<Chip>`, or a struct of the family's own with the same members (`StUsartOptions` checks them) |
 
@@ -233,8 +242,8 @@ The constants:
 |--------|---------------|
 | `default_tx_speed` | the TX pad's slew class unless the options say otherwise |
 | `rx_dma_priority`, `tx_dma_priority` | the receive engine's level by default (the family's highest: a starved receive overruns) and the transmit engine's (a starved transmit idles the line and loses nothing) - docs/design/dma.md |
-| `fifo_depth` | the FIFOs' depth, eight on both families (RM0444 table 184, RM0481 table 625) |
-| `copy_crossover` | the run length from which `write_bulk()` copies with the runtime's `memcpy` rather than its byte loop: a fact of the core and the memory, measured per family (24 bytes on the STM32G0, 8 on the STM32H5) |
+| `fifo_depth` | the FIFOs' depth, eight on every family (RM0444 table 184, RM0481 table 625, RM0440 40.4) |
+| `copy_crossover` | the run length from which `write_bulk()` copies with the runtime's `memcpy` rather than its byte loop: a fact of the core and the memory, measured per family (24 bytes on the STM32G0, 8 on the STM32H5; 8 on the STM32G4, not measured there) |
 
 The per-instance answers, each `C::template name<kind, n>()`:
 
@@ -697,7 +706,9 @@ USART1's asynchronous task, its transmit FIFO refilled from its
 threshold and its cost measured (the platform suite's letter s), and a
 console both ways on the bench boards; the STM32G0's serial suite's
 letters - the error flags, the wake, the personalities - have not run
-there.
+there. The STM32G4's are [../stm32g4/usart.md](../stm32g4/usart.md):
+USART2 as the console and its transmit cost (the platform suite's letter
+s); no other instance, personality or engine has run there.
 
 ## Not covered yet
 

@@ -349,6 +349,32 @@
             "runToEntryPoint": "main"
         },
         {
+            // The STM32G474 board (the WeAct 48-pin core board, an
+            // STM32G474CEU6): cortex-debug over OpenOCD's own
+            // target/stm32g4x.cfg, a CMSIS-DAP probe (the WeAct MiniDebug)
+            // and the STM32G474's SVD. CMake Tools' Active Folder must be
+            // stm32g4/, its configure preset stm32g474ce-debug, its launch
+            // target the app. NAME THE PROBE when two are attached: add
+            // "adapter serial <s>" to openOCDPreConfigLaunchCommands.
+            // UNTESTED from the editor: docs/stm32g4/README.md says what
+            // a session through `brio flash` does.
+            "type": "cortex-debug",
+            "request": "launch",
+            "name": "Debug STM32G474 (OpenOCD, WeAct core board, MiniDebug)",
+            "cwd": "${workspaceFolder}",
+            "executable": "${command:cmake.launchTargetPath}",
+            "servertype": "openocd",
+            "serverpath": "/sw/openocd/bin/openocd",
+            "gdbPath": "/sw/arm-none-eabi/bin/arm-none-eabi-gdb",
+            "objdumpPath": "/sw/arm-none-eabi/bin/arm-none-eabi-objdump",
+            "configFiles": [
+                "interface/cmsis-dap.cfg",
+                "target/stm32g4x.cfg"
+            ],
+            "svdPath": "${workspaceFolder}/stm32g4/svd/STM32G474.svd",
+            "runToEntryPoint": "main"
+        },
+        {
             // The CH32V006 module over a WCH-Link: RISC-V, so cppdbg over a
             // gdb server, the AVR entry's shape - WCH's OpenOCD fork
             // (/sw/wch-openocd, the only one that speaks the probe's SDI

@@ -57,6 +57,9 @@
 #                       probe
 #      h523ce           STM32H523 core board (WeAct, 48 pins), written by
 #                       the same OpenOCD build over SWD through an ST-LINK
+#      g474ce           STM32G474 core board (WeAct "Long", 48 pins), written
+#                       by the release OpenOCD over SWD through a CMSIS-DAP
+#                       v2 probe (a WeAct MiniDebug), connected under reset
 #      v203c8 v303cb v303vc   CH32V203C8 / CH32V303CB / CH32V303VC,
 #                       written by WCH's OpenOCD fork through a WCH-Link
 #                       over this family's two-wire debug port
@@ -225,6 +228,18 @@ BOARDS = {
         "console": "/dev/serial/by-id/usb-STMicroelectronics_STLINK-V3_444444444444444444444444-if02",
         "programmer": {"type": "openocd_stlink", "serial": "444444444444444444444444",
                        "openocd": "/sw/openocd-h5-0967bbd-nocache/bin/openocd"},
+    },
+    "g474": {
+        # WeAct's STM32G4xx core board, Long (an STM32G474CEU6) on a WeAct
+        # MiniDebug, a CMSIS-DAP v2 probe: SWD through the release OpenOCD;
+        # the console the probe's virtual COM port wired to the board's
+        # USART2 (PA2/PA3). The probe carries a real USB serial, so its CDC
+        # port is addressed by-id.
+        "board": "g474ce",
+        "id": None,
+        "console": "/dev/serial/by-id/usb-Arm_DAPLink_CMSIS-DAP_888888888888888888888888-if00",
+        "programmer": {"type": "openocd_cmsisdap", "backend": "usb_bulk",
+                       "serial": "888888888888888888888888"},
     },
     "w006": {
         # A CH32V006K8 board on a WCH-Link: the probe's serial pins wired

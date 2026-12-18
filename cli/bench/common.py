@@ -107,6 +107,13 @@ BOARD_TYPES = {
     "h523ce": {"project": "stm32h5", "preset": "stm32h523ce-release",
                "mcu": "stm32h523ce", "flash": "openocd",
                "target_cfg": "target/st/stm32h5x.cfg"},
+    # WeAct's 48-pin STM32G474 core board (an STM32G474CEU6, UFQFPN48)
+    # behind a CMSIS-DAP probe (a WeAct MiniDebug): OpenOCD's own
+    # target/stm32g4x.cfg; flash.py connects under reset and takes the
+    # debug-in-low-power bits back down after.
+    "g474ce": {"project": "stm32g4", "preset": "stm32g474ce-release",
+               "mcu": "stm32g474ce", "flash": "openocd",
+               "target_cfg": "target/stm32g4x.cfg"},
     # The CH32V006K8 (QingKe V2C, RV32EC): the RISC-V target, written by
     # WCH's OpenOCD fork through a WCH-Link - a different program from
     # the SWD paths' OpenOCD, hence its own mechanism (flash.py's

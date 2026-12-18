@@ -1,0 +1,238 @@
+# Target: STM32G4 (`stm32g4/`)
+
+The operational page of brio's STM32G4 target, for a programmer who has
+the WeAct STM32G474 core board on the desk and wants to build, flash and
+debug a brio program on it, and then find the document of the
+peripheral the program needs. It says what the stratum is, which part it
+is proven on, how the build, the upload, the debugger and the console
+work and where each has a trap, what the stratum leaves out and why, and
+it ends with the map of the stratum's own documents, where the state of
+the driver work is read.
+
+A stratum is a directory of `brio/` holding one architectural layer;
+`brio/stm32g4/` holds everything that includes ST's device header
+`stm32g4xx.h`. The STM32G4 is ST's Cortex-M4 family with the
+single-precision FPU, up to 170 MHz, and the stratum includes the
+`cortexm/` core stratum unchanged
+([../cortexm/README.md](../cortexm/README.md)): the NVIC with its
+PRIMASK guard, the SysTick timebase, `delay_us`, the DWT cycle counter.
+Its USART is the block the `st_usart/` IP stratum is written over
+([../st_usart/README.md](../st_usart/README.md)), and this stratum
+supplies the chip's facts. The kernel (`kernel/`) and the services
+(`util/`) run here as written. The bench part is an STM32G474CEU6 on
+WeAct's 48-pin core board; the rest of the family is covered by a compile
+check over every device header ST ships ("Family coverage" below). The
+maintained example `blink` builds for the board. The documents of
+record, by revision, are in [vendor/README.md](vendor/README.md).
+
+## The board
+
+| Board | Part | Clock | Console | LED |
+|---|---|---|---|---|
+| [WeAct STM32G4xx Core Board Long V1.0](../boards/weact-g474ce.md) | STM32G474CEU6, UFQFPN48 (42 pads) | an 8 MHz crystal on HSE, the PLL to 170 MHz in range 1 boost; a 32.768 kHz crystal on LSE | USART2 PA2/PA3 through the probe's own virtual COM port | blue, PC6, lit high |
+
+The chip reads DBGMCU_IDCODE 0x20036469: DEV_ID 0x469 (category 3, the
+G471/G473/G474/G483/G484) and REV_ID 0x2003, revision X in ES0430. It
+has 512 KB of flash, in two banks of 64-bit lines as its option bytes
+set (FLASH_OPTR 0xFFEFF8AA, DBANK = 1), 96 KB of SRAM and 32 KB of CCM
+SRAM. Its board file, `boards/g474ce/board.hpp`, which the build puts on
+every app's include path, states the clock, the LED, the key and its
+pull, the crystals and the console's pads.
+
+## Toolchain
+
+The compiler is the self-built arm-none-eabi-gcc 16.2 at
+`/sw/arm-none-eabi`, with this family's core flags: `-mcpu=cortex-m4
+-mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard` - floats are passed in the
+FPU's registers, so the crt (`src/glue/startup_stm32g474.cpp`, the code
+that runs before `main()`) enables the coprocessor before the first C++
+instruction. The link takes brio's runtime and libgcc and no C library
+([../design/runtime.md](../design/runtime.md)).
+
+The device headers are vendored: `third_party/cmsis-device-g4/` holds
+ST's cmsis-device-g4 v1.2.6 (every G4 part) and the shared
+`third_party/cmsis-core/` the CMSIS-Core headers. The device is selected
+by a plain `-DSTM32G474xx` define, the package by
+`-DBRIO_STM32G4_PACKAGE_PINS` (and, for 48 pins, which of the two
+pinouts: `-DBRIO_STM32G4_PACKAGE_UFQFPN`), the flash size by
+`-DBRIO_STM32G4_FLASH_KB`.
+
+## Build
+
+`stm32g4/` is its own CMake project, a sibling and peer of the other
+cross projects and of `test/`; every CMake command runs from
+`stm32g4/`:
+
+```bash
+(cd stm32g4 && cmake --preset stm32g474ce-release)                 # configure once, or after adding an app
+(cd stm32g4 && cmake --build --preset stm32g474ce-release --target <app>)
+(cd stm32g4 && cmake --build --preset stm32g474ce-release --target <app>-upload)
+brio check stm32g4 [name]                                          # the family fixtures, no hardware ("Family coverage")
+```
+
+One configure targets one part. The cache variable `STM32G4_MCU` holds
+the part number down to its flash size, in lower case (`stm32g474ce`),
+and the part table (`cmake/stm32g4-parts.cmake`) derives from it the
+device define, the crt, the board type (`g474ce`), the pin count (the
+code `c`: 48) and the flash size (the code `e`: 512 KB). The pin count
+does not name the package - the UFQFPN48 and the LQFP48 bond different
+pads - so a 48-pin part also needs the cache variable `STM32G4_PACKAGE`
+(`ufqfpn48` or `lqfp48`), which the preset sets; a configure without it
+stops. The linker script is `ld/stm32g474ce.ld`. A release build is
+`-Os`, the one to flash for a measurement; a debug build is `-Og -g3
+-ggdb3 -fno-inline`.
+
+Applications are discovered at every configure from
+`stm32g4/src/apps/*.cpp` by the `// build:` lines in each file's header
+comment. Build outputs land in `build-cmake/<preset>/` at the repository
+root: `<app>.elf`, `.bin`, `.hex`, `firmware-<app>.map` and `<app>.lst`.
+After each link the vector needs guard reads the image
+(`cli/vector_needs.py`). `bin/brio` names a board by its entry in the
+bench manifest (`cli/bench/bench_boards.py` is the example a desk copies
+and fills with its probes' serials), and the example names this one
+`g474`: `brio flash g474 <app>` builds and flashes in one step, and `brio
+run g474 z` drives a suite (`z`: every letter, each letter one test of
+the suite's console menu) and judges it.
+
+The image uses SRAM1 and SRAM2 (80 and 16 KB, contiguous) as one 96 KB
+region, `.noinit` in the top 256 bytes of SRAM2 and the stack below it
+(`stm32g4/ld/stm32g474ce.ld` says why: the parity of SRAM1's first 32 KB
+when it is enabled, the CCM SRAM's erase on reset when its option bit
+asks for it). The CCM SRAM is not used.
+
+## Upload (OpenOCD, the WeAct MiniDebug)
+
+Flashing goes through OpenOCD's release build at `/sw/openocd` over a
+CMSIS-DAP probe, the WeAct MiniDebug
+([../probes/weact-minidebug.md](../probes/weact-minidebug.md)), with
+OpenOCD's own `target/stm32g4x.cfg`; an ST-LINK, a J-Link or a Black
+Magic Probe is configured (`cmake/probe.cmake`), not run. `brio flash`
+(`cli/bench/flash.py`), the path every image on the bench went through,
+does the following; the `<app>-upload` target is configured to do the
+same and was not run:
+
+1. **Connect under reset** (`reset_config srst_only srst_nogate
+   connect_assert_srst`): the probe drives NRST, so the port opens with
+   no program running, whatever the last image left.
+2. Program and verify, with the target script's 16 KB work area at the
+   bottom of SRAM1 backed up and written back.
+3. **The last reset** (`brio_start_image stm32g4`, `cmake/end_legs.tcl`):
+   OpenOCD's target script sets DBG_STOP, DBG_STANDBY and DBG_SLEEP in
+   DBGMCU_CR and freezes the watchdogs in DBGMCU_APB1FZR1 at every
+   attach; the ending writes DBGMCU_CR to DBG_SLEEP alone and clears the
+   freeze register (RM0440 47.16: reset by a power-on only), then lets
+   the image run. DHCSR is cleared last, so a `BKPT` in a panic
+   escalates to the HardFault handler instead of halting in silence.
+
+The bench chip's option bytes are as WeAct ships them; the upload writes
+none.
+
+## Debug
+
+`.vscode/launch.json` has "Debug STM32G474 (OpenOCD, WeAct core board,
+MiniDebug)": cortex-debug over `/sw/openocd` with
+`interface/cmsis-dap.cfg` and `target/stm32g4x.cfg`, and
+`stm32g4/svd/STM32G474.svd` for the Peripheral Viewer. It is configured,
+not run: no session was opened from VS Code on this board.
+
+**Read a sleeping image halted.** While an image sleeps in its idle
+WFI, a debugger's read over the system bus came back wrong on the bench
+chip - flash, GPIO and RCC alike (0x00030303, then zeros, where the
+halted core reads 0xFFFFDFFF for GPIOC_MODER), with DBGMCU_CR reading 7,
+DBG_SLEEP set; reads of the private peripheral bus (DBGMCU_IDCODE) were
+right, and every read was right under an image that polls instead of
+sleeping. With the core halted every read is right. RM0440 47.16.3 says
+DBG_SLEEP keeps HCLK running in Sleep, so the cause is not that bit's
+documented effect; it is not explained. A tool that samples a running
+image halts it for each read (`halt`, `mdw`, `resume`).
+
+## Serial console
+
+The probe's own virtual COM port is the console, bridged to USART2 on
+PA2 (the board's TX) and PA3 (RX), AF7, at 115200 8N1, addressed by
+`/dev/serial/by-id` (the probe has a real USB serial). Every program of
+the project that has a console runs it at 115200.
+
+## Family coverage
+
+The stratum is written for the whole STM32G4 family: thirteen device
+headers, the G411xB, G411xC, G414, G431, G441, G471, G473, G474, G483,
+G484, G491, G4A1 and GBK1CB, and `brio check stm32g4` compiles the
+family fixtures (`test/family_stm32g4/*.cpp`, files that name every
+driver's types and verbs and must compile, no hardware involved) on
+every one of them, and the G474's once more for each of its eight
+packages (the UFQFPN48, LQFP48, LQFP64, LQFP80, WLCSP81, LQFP100 and
+TFBGA100, UFBGA121, LQFP128); it also requires its negatives
+(`neg/*.cpp`, files that must fail to compile, each with the message it
+must fail with) to fail. What differs between the headers is read off
+the header where it can say it (`brio/stm32g4/device_tables.hpp`, the
+RESERVE: the one file that reads the device header's macros and states
+what each part and package has, as constants the drivers ask): the GPIO
+ports (A to G everywhere), the serial instances
+(USART1, USART2, UART4 and LPUART1 everywhere; USART3 not on the G411
+and G414; UART5 not on the G411, G431, G441 and GBK1CB; UART4 not on the
+GBK1CB), the dead-battery bit (absent on the G411 and G414). The package
+is the build's: the pads of the STM32G474's packages are DS12288's, and
+a package named for another part is refused
+(`neg/package_on_unread_header.cpp`).
+
+The frequency ladder and the flash's wait states are RM0440's, the
+manual of categories 2, 3 and 4; on the G411, G414 and GBK1CB, whose
+manuals were not read, only the reset state - the HSI16 in range 1 -
+compiles, and any other `Clock` is refused by name
+(`neg/clock_ladder_unknown.cpp`). The HSE's range and the PLL's windows
+are DS12288's, the STM32G474's data sheet; on every other part an HSE
+root or the PLL is refused by name and the HSI16 runs alone, in every
+range (`neg/clock_datasheet_unread.cpp`,
+`neg/clock_hse_datasheet_unread.cpp`). The bench proves the STM32G474 in
+the UFQFPN48; for the other twelve headers the sweep is the only check
+there is.
+
+## What is not in this stratum, and why
+
+This stratum holds the platform, the clock, the pins and the serial
+port; every other chapter of RM0440 is born with its first user and its
+bench letter - DMA and DMAMUX, EXTI, the timers and the HRTIM, the ADCs,
+DACs, comparators and op-amps, SPI, I2C, FDCAN, USB, UCPD, the RTC, the
+watchdogs, the CORDIC and FMAC, the RNG, the CRC, the flash's write and
+erase, the sleep modes, the tickless timebase. The order they come in
+is a decision for the project's plan, not this page.
+
+## Not covered yet
+
+Driver gaps:
+
+- **The vector needs fixture** (`test/vector_needs/`, run by `brio check`
+  on the strata listed in `cli/check.py`'s `NEEDS_GUARDED`): its forms
+  are an SPI host on DMA engines leaving a stated line unbound, and this
+  stratum has no SPI or DMA driver, so no driver here states a line and
+  no form has anything to be refused for. The guard itself runs with
+  `--units` after every link of this project. The fixture joins with the
+  first driver that states a line.
+- **Every chapter but the four of the documents below**: "What is not
+  in this stratum, and why" above.
+
+Implemented but not bench-verified:
+
+- **The `<app>-upload` target**, and the ST-LINK, J-Link and Black Magic
+  Probe kinds of `cmake/probe.cmake`: configured; every image on the
+  bench went through `brio flash`.
+- **The VS Code debug entry**: configured; no session was opened from
+  the editor.
+- **Every package but the UFQFPN48, every part but the STM32G474**:
+  compiled by `brio check stm32g4`, not run.
+
+## The documents
+
+One document per peripheral driver, in the shape
+[../README.md](../README.md) prescribes. The line beside each names what
+the document is about and the findings most worth knowing before using
+the driver.
+
+| Document | Content |
+|----------|---------|
+| [platform.md](platform.md) | What the kernel stands on: `Stm32g4Platform<TB>`, PRIMASK the one mask, a WFI idle followed by the ISB of ES0430 2.2.7, the 16 + 102-entry vector table from the device header with the FPU enabled and ES0430 2.2.6's SRAM workaround before a line of C++, SysTick at 1000 Hz, `delay_us`, the DWT's cycle counter, the panic record at the top of SRAM2; ES0430's core and system items inventoried, 2.1.3 not worked around (a decision pending); measured at 170 MHz, each against a bound derived from the release disassembly: a critical section 5 cycles, the tick's body 21, an `idle()` with SysTick pending 67, the tick it lets in included; the cooperative kernel, Tenuto, only |
+| [clock.md](clock.md) | RCC, the PLL, the core voltage range, the flash latency and the fetch aids: `Clock<src, hz, regime, hse_hz>` folded at compile time, every refusal a negative (above 170/150/26 MHz, no exact PLL ratio, an HSE without a rate or out of range, an unread manual or data sheet); RM0440 7.4.4's PLLM up to 16 where 7.2.4's prose says 8; `apply()` from any state through the HSI16, the AHB at /2 around a switch on 7.2.7's rule (above 80 MHz) and on 6.1.5's (into boost, at any rate), the decision proven at compile time; every rung (each rate the suite sets) counted against the LSE through TIM16's capture: the crystal's within +23..+34 ppm against a bound of 61 derived from the schematic and NDK's NX3215SA page (21 ppm of it assumed: the pulling), the HSI16's within +321..+1234 against DS12288's figures at the bench's temperature, a boost rate at 64 MHz entered and left; the fetch at 170 MHz in the dual-bank layout: 203 cycles a 256-byte pass uncached, 170 with the prefetch (the flash's limit 160), 68 from the I-cache, loads 197 against 100 from the D-cache; no dynamic clock |
+| [port.md](port.md) | GPIO: BSRR/BRR, the port clocks on AHB2 off at reset; the package a build axis, the two 48-pin pinouts told apart, a pad the named package does not bond refused at compile time; the pads that are not plain out of reset (the debug port, PB4/PB6's dead-battery pull-downs armed by PA10/PA9 and released by one verb, PB8-BOOT0, PG10-NRST, the crystals' pads, PC13 against the LSE); PC6 driven by `blink` and read back halted |
+| [usart.md](usart.md) | USART, UART, LPUART: ST's block, its engine in the `st_usart/` IP stratum and this family's facts in `Stm32g4Usart` (USART1..3 full, UART4/5 basic, LPUART1, eight-deep FIFOs, four kernel clocks per instance in RCC_CCIPR, ES0430 2.16.x and 2.17.1); the console measured at 115200: 34 interrupts for 256 bytes, 23 cycles a byte in the interrupt, the wire never waiting; no DMA engine, no wake from Stop |
+| [vendor/README.md](vendor/README.md) | The reference manual, the data sheet, the errata and the core manuals by revision, the vendored cmsis-device-g4 headers and the SVD |

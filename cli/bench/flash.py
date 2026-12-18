@@ -227,8 +227,9 @@ def openocd_args(prog, elffile, target_cfg):
     argv += ["-f", target_cfg]
     # THE TARGET'S RAM IS KEPT. `program` runs its loader and its verify
     # checksum in the target script's work area, and the scripts of the
-    # SAM C21, the STM32G0, the STM32F4 and the STM32H5 place it at the
-    # bottom of SRAM (0x20000000; 2, 4, 32 and 32 KB) with no backup, over
+    # SAM C21, the STM32G0, the STM32F4, the STM32H5 and the STM32G4 place
+    # it at the bottom of SRAM (0x20000000; 2, 4, 32, 32 and 16 KB) with no
+    # backup, over
     # the .noinit those images keep there - the panic record, the bench's
     # letter record, a suite's banked tally. With the backup OpenOCD reads
     # the area before the loader runs and writes it back after, so a
@@ -240,7 +241,7 @@ def openocd_args(prog, elffile, target_cfg):
         # Multidrop SWD at a rate the Debug Probe sustains; the 0.12.0
         # target script sets none.
         argv += ["-c", "adapter speed 5000"]
-    if "stm32g0" in target_cfg or "stm32h5" in target_cfg:
+    if "stm32g0" in target_cfg or "stm32h5" in target_cfg or "stm32g4" in target_cfg:
         # CONNECT UNDER RESET. This verb leaves a G0 as a power-on would
         # (DBGMCU_CR clear, brio_start_image below), so a program that then enters a Stop
         # or a Standby is a board the probe cannot attach to any more:
@@ -253,11 +254,11 @@ def openocd_args(prog, elffile, target_cfg):
     argv += end_legs_setup(elffile)
     argv += ["-c", "program %s verify" % elffile] + END_LEGS
     # THE LAST RESET, AND THE DEBUG-IN-LOW-POWER BITS DOWN before the image
-    # runs, on the three STM32 families whose target scripts set them:
+    # runs, on the four STM32 families whose target scripts set them:
     # cmake/end_legs.tcl's brio_start_image, the one implementation the
     # <app>-upload targets call too (that file says what each family's
     # ending writes and why).
-    family = next((f for f in ("stm32g0", "stm32h5", "stm32f4") if f in target_cfg), None)
+    family = next((f for f in ("stm32g0", "stm32h5", "stm32g4", "stm32f4") if f in target_cfg), None)
     if family is not None:
         argv += ["-c", "brio_start_image %s" % family]
     else:

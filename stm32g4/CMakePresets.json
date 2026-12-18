@@ -1,0 +1,31 @@
+{
+    "version": 6,
+    "configurePresets": [
+        {
+            "name": "stm32g474ce-release",
+            "displayName": "STM32G474CE UFQFPN48 (release, -Os)",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/../build-cmake/stm32g474ce-release",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "STM32G4_MCU": "stm32g474ce",
+                "STM32G4_PACKAGE": "ufqfpn48"
+            }
+        },
+        {
+            "name": "stm32g474ce-debug",
+            "displayName": "STM32G474CE UFQFPN48 (debug, -Og)",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/../build-cmake/stm32g474ce-debug",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "STM32G4_MCU": "stm32g474ce",
+                "STM32G4_PACKAGE": "ufqfpn48"
+            }
+        }
+    ],
+    "buildPresets": [
+        { "name": "stm32g474ce-release", "configurePreset": "stm32g474ce-release" },
+        { "name": "stm32g474ce-debug", "configurePreset": "stm32g474ce-debug" }
+    ]
+}

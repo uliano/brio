@@ -1,0 +1,7 @@
+# clangd config for the STM32G4 project: stm32g4/ is its OWN CMake project
+# (stm32g4/CMakeLists.txt) with its own compile_commands.json emitted at
+# ../build-cmake/stm32g474ce-release - point clangd straight at it. clang
+# parses -mcpu=cortex-m4 -mfpu=fpv4-sp-d16 natively and the device is a
+# plain -D define (STM32G474xx), so no macro-delta machinery.
+CompileFlags:
+  CompilationDatabase: ../build-cmake/stm32g474ce-release

@@ -91,6 +91,7 @@ here is the roster alone.
 | `stm32g0/` | STM32G0, Cortex-M0+; bench chip STM32G0B1RE; compiles on all twelve G0 headers |
 | `stm32f4/` | STM32F4, Cortex-M4F, hard-float; bench chips STM32F429ZI, F446RE, F411CE, F469NI |
 | `stm32h5/` | STM32H5, Cortex-M33, hard-float, Non-secure aliases (TrustZone off); bench chips STM32H562RGT6 and STM32H562VGT6 |
+| `stm32g4/` | STM32G4, Cortex-M4F, hard-float; bench chip STM32G474CEU6; compiles on all thirteen G4 headers |
 | `ch32v00x/` | CH32V006 and CH32V003, QingKe V2, RV32EC, no vendor header, WCH's gcc |
 | `ch32vx03/` | CH32V203 and CH32V303, QingKe V4B and V4F, two ISAs and ABIs |
 | `ch32x035/` | CH32X035 and CH32X033, QingKe V4C: one die in seven packages |
@@ -305,6 +306,8 @@ posed to the user are `private/memory/`'s. One line per entry.
   README.md); Tenuto only, Rubato and BASEPRI another type and day.
 - **The STM32H5 stratum**: supported on two WeAct H562 boards, chapters
   and gaps in docs/stm32h5/README.md.
+- **The STM32G4 stratum**: in bring-up on the STM32G474CEU6 (platform,
+  clock, pins, console); the dynamic clock next (docs/stm32g4/README.md).
 - **The RP2040 stratum**: supported on two boards, a kernel per core
   (docs/rp2040/README.md; design/kernel.md section 12).
 - **The RP2350 stratum**: in bring-up, written once and run twice (M33
@@ -356,6 +359,7 @@ brio check ch32x035 [name]      # same for ch32x035 (seven parts, both HPE ways)
 brio check rp2040 [name]        # same for rp2040 (one chip: every header's verbs, util_all.cpp)
 brio check stm32f4 [name]       # same for stm32f4 (ALL TWENTY-THREE F4 headers)
 brio check stm32h5 [name]       # same for stm32h5 (ALL TWELVE H5 headers, the H562/H563 per package read)
+brio check stm32g4 [name]       # same for stm32g4 (ALL THIRTEEN G4 headers, the G474 once more per package)
 brio check rp2350 [name]        # same for rp2350: every TU built four times (Cortex-M33 and Hazard3, QFN-80 and QFN-60)
 brio check all                  # every stratum side by side within one job limit ($BRIO_JOBS or the core
                                 # count); each ends with the noinit, link, vector, vector-needs and
@@ -385,6 +389,8 @@ brio gate --tokens [--strings] FILE...   # a source token-identical to REF? - th
 (cd stm32f4 && cmake --build --preset stm32f429zi-release --target <app>-upload) # flash (OpenOCD, ST-LINK)
 (cd stm32h5 && cmake --build --preset stm32h562rg-release --target <app>)
 (cd stm32h5 && cmake --build --preset stm32h562rg-release --target <app>-upload) # flash (the H5 OpenOCD build), connect under reset
+(cd stm32g4 && cmake --build --preset stm32g474ce-release --target <app>)
+(cd stm32g4 && cmake --build --preset stm32g474ce-release --target <app>-upload) # flash (OpenOCD, CMSIS-DAP), connect under reset
 (cd rp2350 && cmake --preset rp2350-arm-release)                                 # configure (once, or after adding an app)
 (cd rp2350 && cmake --build --preset rp2350-arm-release --target <app>)          # Cortex-M33
 (cd rp2350 && cmake --build --preset rp2350-riscv-release --target <app>)        # the SAME source, Hazard3 RISC-V
