@@ -305,7 +305,8 @@ difference. (It is also NOT a way round 2.2.4 - measured, usart.md.)
   and `rate_settled()` (false through the whole of a switch, and, from a
   Stop 0 or Stop 1 that `Stm32g0SleepSite::arm()` arms at a rate not on
   HSISYS - `stop_armed()`, the site's call - to the site's `disarm()`,
-  whenever SWS does not report the record's root: every wake under the
+  whenever SWS does not report the source of the recorded rate: every
+  wake under the
   arm, a handler's `restore()` between two of them notwithstanding; a
   `delay_us()` asked meanwhile is refused).
 - `Rcc` - `hsi_enable`/`hsi_ready`/`hsi_wait_ready`, `hsi_div` (code

@@ -28,7 +28,8 @@
 //      PB6 falls low each time the pull-downs are given back with PA9
 //      high, and comes back high when a verb configures it; every
 //      configuring verb on PB4 or PB6 - and none on another pad - sets
-//      PWR_CR3.UCPD1_DBDIS
+//      PWR_CR3.UCPD1_DBDIS; and once it stands, a configuring verb writes
+//      neither PWR_CR3 nor RCC_APB1ENR1 (two DWT comparators watch them)
 //
 // build: boards = g474ce
 // build: monitor_speed = 115200
@@ -103,6 +104,18 @@ void settle() { spin_us<Ruler>(20u); }
 // 2. WHICH VERBS RELEASE. The pull-downs given back, ONE verb run, and the
 //    bit read: set after every configuring verb on PB6 or PB4, still clear
 //    after a verb on PB5 and after the mask form naming neither.
+// 3. THE SECOND VERB WRITES NOTHING. The release reads first: with PWR's
+//    bus clock open and UCPD1_DBDIS set it writes no register at all
+//    (stm32g4/pin.hpp). Reading the registers before and after a verb
+//    cannot show that - a read-modify-write that finds the bit set writes
+//    back the very value it read - so the letter watches the WRITES: two
+//    DWT comparators on the words of PWR_CR3 and RCC_APB1ENR1, each
+//    raising its MATCHED bit on a write to its word and on nothing else.
+//    Two controls make the watch believable on this chip: a plain read of
+//    both registers must raise neither, and the first verb after the
+//    pull-downs are given back - which must write both, the gate's
+//    read-modify-write and the bit's - must raise both. Then each second
+//    verb on PB6 or PB4 must raise neither, and the bit still stands.
 using Arm = Pin<'A', 9>;
 using Cc1 = Pin<'B', 6>;
 using Cc2 = Pin<'B', 4>;
@@ -120,6 +133,50 @@ bool sets_dbdis(Verb verb) {
 }
 
 constexpr uint8_t rounds = 8;
+
+/// A DWT comparator that watches one word for WRITES (ARMv7-M, DDI 0403E
+/// C1.8.15 to C1.8.17): DWT_COMPn the word's address, DWT_MASKn 2 (the
+/// comparison ignores the address's two low bits, so any access inside the
+/// word matches), DWT_FUNCTIONn 0b1010, "ETM trigger on write" - which
+/// sets the comparator's MATCHED bit on a matching write and raises no
+/// debug event, so a probe left attached halts nothing. MATCHED clears
+/// when FUNCTION is read. The DWT needs DEMCR.TRCENA, which main()'s
+/// CycleCounter::init() sets. Comparator `n` of the four the M4 has
+/// (DWT_CTRL.NUMCOMP); this letter is the only user of either. Its three
+/// registers are reached from DWT_COMP0, four words apart (COMPn at 0xE0001020 + 16n):
+/// the device header's COMP1 and COMP2 are the analog comparators' names,
+/// which hide CMSIS's members of the same names.
+template <uint8_t n>
+struct WriteWatch {
+    static_assert(n == 1u || n == 2u, "the letter uses comparators 1 and 2");
+    static constexpr uint32_t etm_trigger_on_write = 0b1010u;
+    static volatile uint32_t& comp() { return (&DWT->COMP0)[4u * n]; }
+    static volatile uint32_t& word_mask() { return (&DWT->COMP0)[4u * n + 1u]; }
+    static volatile uint32_t& function() { return (&DWT->COMP0)[4u * n + 2u]; }
+    static void arm(const volatile uint32_t* word) {
+        function() = 0u;
+        comp() = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(word));
+        word_mask() = 2u;
+        function() = etm_trigger_on_write;
+        (void)hit();
+    }
+    /// Whether a write landed on the word since the last call.
+    static bool hit() { return (function() & DWT_FUNCTION_MATCHED_Msk) != 0u; }
+    static void disarm() { function() = 0u; }
+};
+using WatchCr3 = WriteWatch<1>;
+using WatchEnr = WriteWatch<2>;
+
+/// One second verb run under both watches: true when it wrote either word.
+template <class Verb>
+bool writes_either(Verb verb) {
+    (void)WatchCr3::hit();
+    (void)WatchEnr::hit();
+    verb();
+    const bool cr3 = WatchCr3::hit();
+    const bool enr = WatchEnr::hit();
+    return cr3 || enr;
+}
 
 void tt_dead_battery() {
     static_assert(ucpd_dead_battery_bit != 0u, "the STM32G474 has PWR_CR3.UCPD1_DBDIS");
@@ -175,7 +232,6 @@ void tt_dead_battery() {
     stray += sets_dbdis([] { Other::analog(); }) ? 1u : 0u;
     stray += sets_dbdis([] { Arm::output(true); }) ? 1u : 0u;
     stray += sets_dbdis([] { Port<'B'>::configure_mask(Other::mask, PinMode::analog, {}); }) ? 1u : 0u;
-    const bool released = ucpd_dead_battery(false);   // left set, as a release leaves it
     print(serial, "  verbs on PB4/PB6 that left UCPD1_DBDIS clear: ", missed, "; verbs on PB5 or PA9 that set it: ",
           stray, crlf);
     bench.equals("verbs on a CC pad that did not set UCPD1_DBDIS (output, output(level), input, analog, "
@@ -184,6 +240,47 @@ void tt_dead_battery() {
                  missed, uint8_t{0});
     bench.equals("verbs on PB5 or PA9, and the mask form naming PB5 alone, that set UCPD1_DBDIS", stray,
                  uint8_t{0});
+
+    // 3 - the second verb writes nothing.
+    (void)ucpd_dead_battery(true);   // given back: the next verb must write
+    WatchCr3::arm(&PWR->CR3);
+    WatchEnr::arm(&RCC->APB1ENR1);
+    (void)PWR->CR3;
+    (void)RCC->APB1ENR1;
+    const bool read_cr3 = WatchCr3::hit();
+    const bool read_enr = WatchEnr::hit();
+    Cc1::input(PinPull::none);
+    const bool first_cr3 = WatchCr3::hit();
+    const bool first_enr = WatchEnr::hit();
+    const bool first_set = dbdis();
+    uint8_t wrote = 0;
+    wrote += writes_either([] { Cc1::input(PinPull::up); }) ? 1u : 0u;
+    wrote += writes_either([] { Cc1::output(); }) ? 1u : 0u;
+    wrote += writes_either([] { Cc1::output(false); }) ? 1u : 0u;
+    wrote += writes_either([] { Cc1::function(PinFunction::af0); }) ? 1u : 0u;
+    wrote += writes_either([] { Cc1::pull(PinPull::none); }) ? 1u : 0u;
+    wrote += writes_either([] { Cc1::release(); }) ? 1u : 0u;
+    wrote += writes_either([] { Port<'B'>::configure_mask(Cc1::mask, PinMode::analog, {}); }) ? 1u : 0u;
+    wrote += writes_either([] { PinSet<Cc1>::configure(PinMode::analog); }) ? 1u : 0u;
+    wrote += writes_either([] { Cc2::input(PinPull::up); }) ? 1u : 0u;
+    wrote += writes_either([] { Cc2::analog(); }) ? 1u : 0u;
+    constexpr uint8_t second_verbs = 10;
+    const bool still_set = dbdis();
+    WatchCr3::disarm();
+    WatchEnr::disarm();
+    print(serial, "  a plain read seen as a write: PWR_CR3 ", read_cr3 ? "YES" : "no", ", RCC_APB1ENR1 ",
+          read_enr ? "YES" : "no", "; the first verb after the give-back wrote PWR_CR3 ", first_cr3 ? "yes" : "NO",
+          ", RCC_APB1ENR1 ", first_enr ? "yes" : "NO", "; second verbs that wrote either: ", wrote, " of ",
+          second_verbs, crlf);
+    bench.verdict("the watch's controls: a plain read of PWR_CR3 and RCC_APB1ENR1 seen by neither comparator, "
+                  "the first verb after the give-back seen writing both and leaving UCPD1_DBDIS set",
+                  !read_cr3 && !read_enr && first_cr3 && first_enr && first_set);
+    bench.equals("second verbs on PB6 or PB4 (input, output, output(level), function, pull, release, the mask "
+                 "form, PinSet; input and analog on PB4) that wrote PWR_CR3 or RCC_APB1ENR1",
+                 wrote, uint8_t{0});
+    bench.verdict("and UCPD1_DBDIS stands after them", still_set);
+
+    const bool released = ucpd_dead_battery(false);   // left set, as a release leaves it
     bench.verdict("and the explicit verb sets it", released && dbdis());
 
     Arm::analog();

@@ -267,8 +267,9 @@ park is what a switch costs, and it is measured.
   a failure's - by which a `delay_us()` that a move cuts starts again at
   the new rate; `rate_settled()`, false while a switch runs (the whole
   of `commit()`) and, while a Stop armed by the sleep site
-  (`stop_armed()`, its call) stands, whenever SYSCLK is off the record's
-  root - every wake under the arm, until the site's `disarm()` - while
+  (`stop_armed()`, its call) stands, whenever SYSCLK is off the source
+  of the recorded rate - every wake under the arm, until the site's
+  `disarm()` - while
   which a `delay_us()` is refused, false at once ([the Cortex-M stratum
   page](../cortexm/README.md), "A wait when the rate moves under it");
   `restore()` (the CURRENT rate again after a Stop, no switch) and
@@ -384,9 +385,10 @@ four boards:
 **The dynamic clock, walked** (`test_stm32f4_power` letter f, on the
 Nucleo-F446RE): a pack of nine rates from the top down to the HSI, the
 kernel ticker and the console among the users it commits; the table
-holds the eight the letter has measured, and the ninth, the 8 MHz
-crystal undivided that letter j's fall to a faster clock starts from, is
-not yet measured (below, "Implemented, not bench-verified"). Each rate
+holds the eight the letter has measured, and the ninth, the 8 MHz HSE
+undivided (on this board the ST-LINK's clock in bypass) that letter j's
+fall to a faster clock starts from, is not yet measured (below,
+"Implemented, not bench-verified"). Each rate
 weighed as 100 kernel ticks against the LSE crystal, which is what says
 the PLL, the prescalers and the ticker's reload all followed:
 
@@ -427,6 +429,22 @@ is the band the letter judges an HSI-rooted rate by, since a test cannot
 know the die's temperature; a program that needs the HSI within a percent on this part
 trims it (RCC_CR.HSITRIM, a gap below).
 
+**A `delay_us()` that a crystal's failure cuts** (`test_stm32f4_power`
+letter j, on the STM32F411CE): the fall staged from the tick's interrupt
+inside a `delay_us(clock, 500)` - SYSCLK to the HSI, the PLL and the
+crystal off, the failure body run through its flag's seam - from the top
+rate and from the 25 MHz crystal undivided, both falls to a slower clock
+(the part's pack has no rate under the HSI's 16 MHz), timed on the RTC's
+sub-seconds: the wait after the fall 518 or 549 us against the letter's
+478 to 558, twenty runs of twenty. The same letter against a wait that
+does not start again serves 244 to 274 us of the 500. The two refusals
+on the same board, twenty runs of twenty each: a wait asked from a
+handler inside a switch is refused and served outside one (letter k); a
+wait asked from the handler that wakes the chip from a Stop the sleep
+site armed is refused, served once that handler's `restore()` has put
+the rate back, refused again in the wake of a second Stop under the same
+arm, and served once `disarm()` has (letter l).
+
 **THE ART ACCELERATOR'S SWITCHES, EACH TIMED** (`test_stm32f4_flash`
 letter `m`, 180 MHz, 5 WS, interrupts masked): a flash-resident loop of
 2048 rotate-and-xor rounds over a 32-word table in the flash costs 21656
@@ -461,17 +479,13 @@ Driver gaps:
   chapter's controller enumerates on it at 168 MHz, which is its
   measurement ([usb.md](usb.md)).
 
-Implemented, not bench-verified: a `delay_us()` that a crystal's
-failure cuts (letter j of `test_stm32f4_power` stages the fall from the
-tick's interrupt inside a `delay_us(clock, 500)` - SYSCLK to the HSI,
-the PLL and the crystal off, the failure body run through its flag's
-seam - from the top rate and from the crystal undivided, timed on the
-RTC's sub-seconds: compiled, not run on a board; the STM32F411's pack
-has no rate under the HSI's 16 MHz, so its two falls are both to a
-slower clock), the 8 MHz crystal undivided that the STM32F429's,
-STM32F446's and STM32F469's packs name for that letter's fall to a
-faster clock (letter `f` walks it too, and no run has measured it: the
-table above is the pack without it), `Rcc::css`, `mco1`/`mco2` (no pad
+Implemented, not bench-verified: a crystal's real failure (letter j
+stages its effect by hand, "Bench findings"); the fall to a FASTER clock,
+from the 8 MHz HSE undivided (a crystal, or the ST-LINK's clock in bypass
+on the Nucleo-F446RE) that the STM32F429's, STM32F446's and STM32F469's
+packs name for letter j - no run on those boards (letter `f` walks the
+rate too, and no run has measured it: the table above is the pack
+without it); `Rcc::css`, `mco1`/`mco2` (no pad
 driven, no counter on the other end), `ahb2_clock`/`ahb3_clock` and the
 reset pulses (no letter of this chapter judges them; the drivers on
 those buses - [rng.md](rng.md), [fmc.md](fmc.md),

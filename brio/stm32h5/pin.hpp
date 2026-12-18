@@ -38,9 +38,21 @@
  * at a time by the kernel, kernel/active_object.hpp), never from an
  * interrupt handler that may interrupt another configuring call. None of
  * them waits beyond the port clock's enable readback, and none masks
- * interrupts. A verb on PB13 or PB14 (fact 6) also makes one
- * read-modify-write of PWR_UCPDR, which nothing else in brio writes, and
- * which only ever sets its bit, so no race on it loses anything.
+ * interrupts.
+ *
+ * A verb on PB13 or PB14 (fact 6) also READS PWR_UCPDR, which needs no
+ * clock gate, and writes it only while UCPD_DBDIS is clear - the first
+ * configuring verb on either pad, or the first after a program cleared
+ * the bit: the value read, with the bit set. After that a verb writes
+ * nothing. Nothing else in brio writes the register (its other bit,
+ * UCPD_STBY, belongs to a UCPD driver, which this stratum has not got). A
+ * handler's release landing inside main's sets the same bit twice and
+ * loses nothing. What a race can lose is a program's own write of the
+ * register - clearing the bit to give the behaviour back - against a
+ * release in another context: whichever store comes last stands. So such
+ * a write, like the first configuring verb on PB13 or PB14, is made in
+ * main context; a later verb, in any context, writes nothing and races
+ * nothing.
  *
  * The facts of this silicon that shape everything below (RM0481 13.3,
  * 13.4; DS14258 4.1 for the STM32H562 and H563, DS14540 4.1 for the
@@ -104,11 +116,16 @@
  *    on both pads, so configuring PB13 releases PB14 too. The value verbs
  *    never touch it. A pad no verb configures keeps the reset state;
  *    a system reset clears the bit and gives the behaviour back (a
- *    Standby exit leaves it, 10.11.10). That Rd is what a Type-C source
- *    powers a board through: on a board whose CC line reaches PB13 or
- *    PB14, configuring EITHER pad cuts the supply, and the board resets
- *    in a loop on its Type-C port (docs/stm32h5/port.md, "A board powered
- *    from its Type-C port resets in a loop").
+ *    Standby exit leaves it, 10.11.10). The cost, read in the release
+ *    listing: a call to a shared body of seven instructions, one load of
+ *    PWR_UCPDR and one branch, the store made only while the bit is
+ *    clear. That Rd is what a Type-C source powers a board through: on a
+ *    board whose only Rd on a CC line is this one - the line tied to PB13
+ *    or PB14 and to its arming pad (PA9 for CC1, while the option bit
+ *    USBPD_DIS reads 0; PC9 for CC2) - configuring EITHER pad cuts the
+ *    supply, and the board resets in a loop on its Type-C port
+ *    (docs/stm32h5/port.md, "A board powered from its Type-C port resets
+ *    in a loop").
  *
  * What this header declines, with the reason (docs/stm32h5/port.md has
  * the whole inventory): the I/O compensation cell (SBS, RM0481 14.3.4) - it
@@ -206,14 +223,21 @@ struct PinSel {
 
 // ---- the dead-battery release (fact 6) ----------------------------------------
 
-/// Set PWR_UCPDR.UCPD_DBDIS (stm32h5/device_tables.hpp's
-/// ucpd_dead_battery_bit): the dead-battery pull-down behaviour leaves
-/// PB13 and PB14 (RM0481 10.11.10). The register sits in PWR, which is
-/// always clocked. A read-modify-write, so configuration time, like the
-/// verbs that call it. Called only where ucpd_dead_battery_bit is not 0.
+/// See that PWR_UCPDR.UCPD_DBDIS (stm32h5/device_tables.hpp's
+/// ucpd_dead_battery_bit) stands set: the dead-battery pull-down
+/// behaviour leaves PB13 and PB14 (RM0481 10.11.10). The register sits
+/// in PWR, which is always clocked. The bit is READ first, and where it
+/// stands nothing is written; where it is clear it is set, the value
+/// read written back with the bit. So after the first configuring verb
+/// a later one costs a load and a branch and writes nothing (fact 6
+/// says what that buys). Called only where ucpd_dead_battery_bit is
+/// not 0.
 inline void ucpd_dead_battery_disable() {
     volatile uint32_t& ucpdr = *reinterpret_cast<volatile uint32_t*>(ucpd_dead_battery_register);
-    ucpdr = ucpdr | ucpd_dead_battery_bit;
+    const uint32_t now = ucpdr;
+    if ((now & ucpd_dead_battery_bit) == 0u) {
+        ucpdr = now | ucpd_dead_battery_bit;
+    }
 }
 
 // ---- the port resource ------------------------------------------------------

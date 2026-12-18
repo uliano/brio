@@ -119,7 +119,8 @@ because HSIDIV survives a Stop and SWS already reads what the task asked
 for. Under a dynamic clock at a rate not on HSISYS (a PLL rate) the
 site's `arm()` for the two Stop rungs marks the Stop (the clock's
 `stop_armed()`), and until `disarm()` the rate reads unsettled whenever
-SYSCLK is off the record's root: a `delay_us()` asked in the handler
+SYSCLK is off the source of the rate the clock has recorded: a
+`delay_us()` asked in the handler
 that woke the chip - after any wake under the arm, a handler's
 `restore()` between two of them notwithstanding - is refused, false at
 once, rather than counted at the recorded 64 MHz on a core at 16 MHz.

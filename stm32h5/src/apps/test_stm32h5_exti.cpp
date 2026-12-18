@@ -67,7 +67,9 @@
 //   t  THE TYPE-C DEAD-BATTERY PULL-DOWN released by the pin verbs: every
 //      configuring verb on PB13 or PB14 - and none on another pad - sets
 //      PWR_UCPDR.UCPD_DBDIS, and a pad whose pull-down stands once the
-//      behaviour is given back reads high again once a verb configures it
+//      behaviour is given back reads high again once a verb configures it;
+//      once the bit stands, a configuring verb does not write PWR_UCPDR (a
+//      DWT comparator watches it)
 //
 // build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
@@ -777,7 +779,7 @@ void tk_kernel() {
 // stm32h5/pin.hpp's fact 6: after a reset the dead-battery behaviour
 // may hold PB13 (UCPD1_CC1) and PB14 (UCPD1_CC2) down until
 // PWR_UCPDR.UCPD_DBDIS is set (RM0481 10.11.10), and every verb that
-// configures one of the two sets it first. Two questions:
+// configures one of the two sets it first. Three questions:
 //
 // 1. WHICH VERBS RELEASE. The bit is read-write and a system reset clears
 //    it, so the letter clears it - the reset state, the behaviour given
@@ -803,6 +805,17 @@ void tk_kernel() {
 //    14, DS14540 table 13), which the LQFP48 does not bond. The level
 //    verdict is judged only over the pads that staged; where none did it
 //    is a SKIP, since a pad that never fell cannot tell a release.
+// 3. THE SECOND VERB WRITES NOTHING. The release reads first: with
+//    UCPD_DBDIS set it writes nothing (stm32h5/pin.hpp). Reading the
+//    register before and after a verb cannot show that - a
+//    read-modify-write that finds the bit set writes back the very value
+//    it read - so the letter watches the WRITES: a DWT comparator on the
+//    word of PWR_UCPDR, raising its MATCHED bit on a write to that word and
+//    on nothing else. Two controls make the watch believable on this chip:
+//    a plain read of the register must not raise it, and the first verb
+//    after the behaviour is given back - which must write the register -
+//    must. Then each second verb on PB13 or PB14 must not raise it, and
+//    the bit still stands.
 volatile uint32_t& ucpdr() { return PWR->UCPDR; }
 bool dbdis() { return (ucpdr() & PWR_UCPDR_UCPD_DBDIS) != 0u; }
 void give_back() { ucpdr() = ucpdr() & ~PWR_UCPDR_UCPD_DBDIS; }
@@ -813,6 +826,38 @@ bool sets_dbdis(Verb verb) {
     give_back();
     verb();
     return dbdis();
+}
+
+/// A DWT comparator that watches one word for WRITES (ARMv8-M; the fields
+/// are RM0481 66.6.1's DWT_FUNCTR1, the MATCH codes the architecture
+/// manual's): DWT_COMP1 the word's address, DWT_FUNCTION1 with MATCH
+/// 0b0101, a data address matched on writes only, DATAVSIZE 0b10, the
+/// four bytes of the word, and ACTION 0b00, "trigger only" - which sets
+/// the comparator's MATCHED bit and raises no debug event, so a probe left
+/// attached halts nothing. MATCHED clears when FUNCTION1 is read.
+/// Comparator 1 is one that matches data addresses (its ID field,
+/// 0b11010); the DWT needs DEMCR.TRCENA, which main()'s
+/// CycleCounter::init() sets. This letter is its only user.
+struct WriteWatch {
+    static constexpr uint32_t data_address_write = 0b0101u;
+    static constexpr uint32_t word = 0b10u << DWT_FUNCTION_DATAVSIZE_Pos;
+    static void arm(const volatile uint32_t* w) {
+        DWT->FUNCTION1 = 0u;
+        DWT->COMP1 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(w));
+        DWT->FUNCTION1 = word | data_address_write;
+        (void)hit();
+    }
+    /// Whether a write landed on the word since the last call.
+    static bool hit() { return (DWT->FUNCTION1 & DWT_FUNCTION_MATCHED_Msk) != 0u; }
+    static void disarm() { DWT->FUNCTION1 = 0u; }
+};
+
+/// One second verb run under the watch: true when it wrote the word.
+template <class Verb>
+bool writes_ucpdr(Verb verb) {
+    (void)WriteWatch::hit();
+    verb();
+    return WriteWatch::hit();
 }
 
 struct CcReading {
@@ -905,7 +950,6 @@ void tt_dead_battery() {
     stray += sets_dbdis([] { Other::pull(PinPull::none); }) ? 1u : 0u;
     stray += sets_dbdis([] { Other::analog(); }) ? 1u : 0u;
     stray += sets_dbdis([] { Port<'B'>::configure_mask(Other::mask, PinMode::analog, {}); }) ? 1u : 0u;
-    const bool released = ucpd_dead_battery_release();   // left set, as a release leaves it
     print(serial, "  verbs on PB13/PB14 that left UCPD_DBDIS clear: ", missed,
           "; verbs on PB12 that set it: ", stray, crlf);
     bench.equals("verbs on a CC pad that did not set UCPD_DBDIS (output, output(level), input, analog, "
@@ -913,6 +957,42 @@ void tt_dead_battery() {
                  "naming PB14 and PB12)",
                  missed, uint8_t{0});
     bench.equals("verbs on PB12, and the mask form naming it alone, that set UCPD_DBDIS", stray, uint8_t{0});
+
+    // 3: the second verb writes nothing.
+    give_back();   // the next verb must write
+    WriteWatch::arm(&ucpdr());
+    const uint32_t plain_read = ucpdr();
+    (void)plain_read;
+    const bool read_seen = WriteWatch::hit();
+    Cc1::input(PinPull::none);
+    const bool first_seen = WriteWatch::hit();
+    const bool first_set = dbdis();
+    uint8_t wrote = 0;
+    wrote += writes_ucpdr([] { Cc1::input(PinPull::up); }) ? 1u : 0u;
+    wrote += writes_ucpdr([] { Cc1::output(); }) ? 1u : 0u;
+    wrote += writes_ucpdr([] { Cc1::output(false); }) ? 1u : 0u;
+    wrote += writes_ucpdr([] { Cc1::function(PinFunction::af0); }) ? 1u : 0u;
+    wrote += writes_ucpdr([] { Cc1::pull(PinPull::none); }) ? 1u : 0u;
+    wrote += writes_ucpdr([] { Cc1::release(); }) ? 1u : 0u;
+    wrote += writes_ucpdr([] { Port<'B'>::configure_mask(Cc1::mask, PinMode::analog, {}); }) ? 1u : 0u;
+    wrote += writes_ucpdr([] { PinSet<Cc1>::configure(PinMode::analog); }) ? 1u : 0u;
+    wrote += writes_ucpdr([] { Cc2::input(PinPull::up); }) ? 1u : 0u;
+    wrote += writes_ucpdr([] { Cc2::analog(); }) ? 1u : 0u;
+    constexpr uint8_t second_verbs = 10;
+    const bool still_set = dbdis();
+    WriteWatch::disarm();
+    print(serial, "  a plain read of PWR_UCPDR seen as a write: ", read_seen ? "YES" : "no",
+          "; the first verb after the give-back wrote it: ", first_seen ? "yes" : "NO",
+          "; second verbs that wrote it: ", wrote, " of ", second_verbs, crlf);
+    bench.verdict("the watch's controls: a plain read of PWR_UCPDR not seen, the first verb after the give-back "
+                  "seen writing it and leaving UCPD_DBDIS set",
+                  !read_seen && first_seen && first_set);
+    bench.equals("second verbs on PB13 or PB14 (input, output, output(level), function, pull, release, the mask "
+                 "form, PinSet; input and analog on PB14) that wrote PWR_UCPDR",
+                 wrote, uint8_t{0});
+    bench.verdict("and UCPD_DBDIS stands after them", still_set);
+
+    const bool released = ucpd_dead_battery_release();   // left set, as a release leaves it
     bench.verdict("and the explicit verb sets it and reads it back", released && dbdis());
 }
 

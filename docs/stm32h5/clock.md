@@ -456,10 +456,12 @@ nor of 2.2.9 or 2.2.18.
     and `follow_failure()` (the forced commit, main context);
     `rate_changes()`, the count of the rate record's writes, by which a
     `delay_us()` that a move cuts starts again at the new rate, and
-    `rate_settled()`, false while a switch runs and from a Stop armed
-    (`stop_armed()`, the sleep site's call) to the `restore()` that ends
-    it, while which a `delay_us()` is refused ([the Cortex-M stratum
-    page](../cortexm/README.md), "A wait when the rate moves under it").
+    `rate_settled()`, false while a switch runs and, from a Stop the
+    sleep site arms (`stop_armed()`, its call) to the site's `disarm()`,
+    whenever SYSCLK is off the source of the recorded rate - every wake
+    under the arm - while which a `delay_us()` is refused ([the Cortex-M
+    stratum page](../cortexm/README.md), "A wait when the rate moves
+    under it").
   - The sleep: `restore()` (nothing written after a Sleep, the rate in
     force again after a Stop, no user told; true at once while a switch is
     in progress) and `kernel_lost()` (a kernel PLL left stopped by a
@@ -1175,6 +1177,23 @@ fifteen times on each board, every run green:
   240 MHz) 47.8 to 50.3 us; PLL3 (8 MHz, 240 MHz) 44.0 to 51.9 us; PLL2 on
   the medium VCO (1 MHz, 192 MHz) 34.8 to 37.0 us - against DS14258's tLOCK
   of 100 us (table 48, wide) and 80 us (table 49, medium).
+- **A `delay_us()` a crystal's failure cuts** (letter i of
+  `test_stm32h5_clock`, on the STM32H523CE): what the security system does
+  staged from the tick's interrupt inside a `delay_us(clock, 500)` -
+  SYSCLK to the HSI, PLL1, PLL2, PLL3 and the crystal off, the failure
+  body run through its flag's seam - from 250 MHz (a fall to a slower
+  clock) and from the bare crystal's 8 MHz (to a faster one), timed on
+  LPTIM2 counting the LSE: the part after the fall 16 or 17 LSE periods
+  against the letter's 16 to 17, ten runs of ten and twenty of twenty in
+  the suite's `z`. The same letter against a wait that does not start
+  again reads 7 to 9 periods where 16 are due.
+- **The two refusals** (letters j and k, on the STM32H523CE, twenty runs
+  of twenty each): a wait asked from a handler inside a switch is
+  refused, and served outside one; a wait asked from the handler that
+  wakes the chip from a Stop the sleep site armed at 250 MHz is refused,
+  served once that handler's `restore()` has put the rate back, refused
+  again in the wake of a second Stop under the same arm, and served once
+  `disarm()` has put the rate back.
 
 ## Not covered yet
 
@@ -1206,12 +1225,9 @@ Implemented but not bench-verified:
 - **A crystal's failure under a `DynamicClock`** (`failure_isr()`,
   `follow_failure()`, `restore()` with a kernel PLL lost, a kernel PLL
   brought back after it): compiled; staging it wants the crystal stopped,
-  as below. Letter i of `test_stm32h5_clock` stages what the security
-  system does from the tick's interrupt inside a `delay_us(clock, 500)` -
-  SYSCLK to the HSI, PLL1, PLL2, PLL3 and the crystal off, the failure
-  body run through its flag's seam - from 250 MHz and from the bare
-  crystal's 8 MHz, timed on LPTIM2 counting the LSE; it is compiled and
-  has not been run on a board.
+  as below. What the security system does to a wait in progress is
+  staged by hand and measured ("Bench findings", letter i); a real
+  crystal stopped under the program is what remains unrun.
 
 - **The clock security system's fault** (`Rcc::css_arm()`,
   `Clock::failure_isr<P>()`): compiled on every header; firing it wants

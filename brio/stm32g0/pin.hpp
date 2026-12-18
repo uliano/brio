@@ -37,12 +37,31 @@
  * loop) can lose a field: call them from setup and from an active
  * object's handler, never from an interrupt handler that may interrupt
  * another configuring call. None of them waits beyond the port clock's
- * two-cycle enable readback, and none masks interrupts. A verb on one
- * of the four dead-battery pads (fact 4) also writes RCC_APBENR2 (with
- * its readback) and SYSCFG_CFGR1, which other ports' pads and other
- * drivers share; no race on them loses anything: the strobe bits are
- * write-only, so a stale write-back of CFGR1 writes them as 0, which
- * does nothing, and the release only ever sets the gate's bit.
+ * two-cycle enable readback, and none masks interrupts.
+ *
+ * A verb on one of the four dead-battery pads (fact 4) also WRITES two
+ * shared registers, at every call - the strobe is write-only, so there
+ * is nothing to read first: RCC_APBENR2, SYSCFG's clock gate opened by a
+ * read-modify-write with its read-back, and SYSCFG_CFGR1, the instance's
+ * strobe set by a read-modify-write. Who else writes them: APBENR2 is the
+ * clock gate of every driver on it (TIM1, TIM14 to TIM17, SPI1, USART1,
+ * the ADC, each from its init(), and SYSCFG's own gate from vref.hpp,
+ * comp.hpp, irtim.hpp and the I2C hosts' Fm+ verbs); CFGR1's other fields
+ * are irtim.hpp's and the I2C hosts' Fm+ drive bits - all from main
+ * context, and no brio handler body writes either register. What a race
+ * loses: the strobe bits read 0, so a write-back of CFGR1 writes them as
+ * 0, which does nothing, and no write-back undoes a release. Once
+ * SYSCFGEN stands - after the first release, and nothing in brio clears
+ * it - a release in a handler writes back to both registers what it read
+ * (the strobe aside), so a main-context read-modify-write it lands inside
+ * keeps its own result and nothing is lost. Before that, a handler's
+ * FIRST release landing inside main's read-modify-write of APBENR2 (a
+ * driver's init()) has SYSCFGEN cleared again by main's stale store - the
+ * strobe written and the pull-down released all the same, the gate opened
+ * again by the next release. And a handler's write of either register
+ * landing inside a main-context release is undone by the release's
+ * store. So the first configuring verb on a block's pad is made in main
+ * context, as every driver's init() makes it.
  *
  * Three facts of this silicon shape everything below.
  *
@@ -72,10 +91,12 @@
  *    the pin table at all. The bench is the check.
  * 4. Four pads come out of a power-on holding a Type-C pull-down. On a
  *    part with a UCPD (the G071, G081, G0B1 and G0C1) PA8 and PB15 are
- *    UCPD1's CC1 and CC2 and PD0 and PD2 are UCPD2's, and 7.3.16 connects
- *    a "dead battery" pull-down resistor Rd to them at power-on - a few
- *    kilohms against the tens of kilohms of the port's own pull - until
- *    SYSCFG_CFGR1's strobe bit of the instance lets go of it (8.1.1). The
+ *    UCPD1's CC1 and CC2 and PD0 and PD2 are UCPD2's, and a "dead
+ *    battery" pull-down resistor Rd is connected to them "upon power on"
+ *    (8.1.1) - a few kilohms against the tens of kilohms of the port's own
+ *    pull - while the pad's arming pad (PA9, PA10, PD1, PD3: DS13560 table
+ *    12, note 4) is high, until SYSCFG_CFGR1's strobe bit of the instance
+ *    lets go of it (8.1.1). The
  *    chapter's advice for a program without a UCPD driver is to release
  *    it at startup, and this stratum has no UCPD driver: so every verb
  *    here that CONFIGURES one of those pads - output, input, analog,
@@ -85,14 +106,20 @@
  *    other pad, or on a part with no UCPD, carries no code for it. The
  *    strobe acts on the instance, so configuring PA8 releases PB15 too
  *    (and PD0 releases PD2). The value verbs never touch it. A pad no
- *    verb configures keeps the reset state, pull-down included, and only
- *    a power-on connects a released pull-down again: a system reset does
- *    not (measured, docs/stm32g0/port.md, "Bench findings"). That Rd is
- *    what a Type-C source powers a board through: on a board whose CC
- *    line reaches one of these pads, configuring ANY pad of its instance
- *    cuts the supply, and the board resets in a loop on its Type-C port
- *    (docs/stm32g0/port.md, "A board powered from its Type-C port resets
- *    in a loop").
+ *    verb configures keeps the reset state, pull-down included. A
+ *    power-on connects a released pull-down again; DS13560 table 12's
+ *    note 4 says "upon reset", and after a system reset the pads read
+ *    high on the STM32G0B1CB (read so with no control yet,
+ *    docs/stm32g0/port.md, "Bench findings"). The cost, read in the
+ *    release listing: a call to a shared body of 13 instructions, three
+ *    loads and two stores of peripheral registers, at every configuring
+ *    verb on one of the pads - the strobe is write-only, so nothing can be
+ *    read first. That Rd is what a Type-C source powers a board through:
+ *    on a board whose only Rd on a CC line is this one - the line tied to
+ *    the CC pad and to its arming pad - configuring ANY pad of the
+ *    instance cuts the supply, and the board resets in a loop on its
+ *    Type-C port (docs/stm32g0/port.md, "A board powered from its Type-C
+ *    port resets in a loop").
  *
  * Which pads exist is two facts, both stm32g0/device_tables.hpp's. The
  * PORTS are the device header's: A, B, C, D and F on every part, E only

@@ -1457,7 +1457,7 @@ deferred report"). Letter `E` measures it here: the STM32H523CE's
 falling edge on PA10 (read from IDR: the pad is sampled there in its
 alternate function too, RM0444 7.3.12) and RXFNE (RXNE with the FIFO
 off), on TIM2, each stamp trailing its event by one turn of the loop at
-most (some 30 to 40 cycles, the release listing). Each leg first times
+most (some 30 cycles, the release listing). Each leg first times
 the sender's bit from its start edges, sets this receiver's divisor to
 that bit times the ratio asked (RM0444 33.5.7), and prints the ratio it
 measured: at 9600, 100 000 frames at the sender's bit, a thousandth and
@@ -1466,13 +1466,16 @@ thousandth slower for the contrasts (every frame 0xFF; the sender alone
 at 8N2; this receiver alone at 8N2; the FIFO off; OVER8, the
 oversampling the link at 9600 does not choose, there and at three
 thousandths); 4800, 19200 and 115200 at a thousandth slower. At 115200 a
-turn of the loop is some 0.3 of a sixteenth and SysTick's handler
-lengthens one, so that leg resolves nothing.
+turn of the loop is nearly a sixteenth of a bit (some 30 cycles at 64
+MHz, 0.47 us, against 0.54 us) and SysTick's handler lengthens one, so
+that leg resolves nothing.
 
-Near parity, where both rulers of the pair run - `usart_peer` sets its
-divisor from its kernel clock as measured, the STM32H523CE's from its
-crystal - letter `E` found some one frame in a hundred deferred on this
-USART1 (146 of 100 000 at -269 ppm, 911 at -35 ppm in an earlier run): the late first, second or
+Near parity - the pair's own operating point, where this board's
+`usart_peer` sets its divisor from its kernel clock as measured and the
+STM32H523CE sets its own from its crystal, so that the two bits differ
+by tens of ppm - letter `E` found between one frame in a thousand and
+one in a hundred deferred on this USART1 (146 of 100 000 at -269 ppm,
+911 of 100 000 at -35 ppm): the late first, second or
 next-to-last stamps this board's `usart_peer` read in ten of two hundred
 legs, timing the STM32H523CE suite's transmitter at 9600 (that suite's
 letter `X`), are of that size. What it costs a suite: every rate verdict

@@ -1313,11 +1313,12 @@ private:
     static inline volatile uint8_t idx_ = 0;
     /// rate_changes(): moved with every write of hz_ and idx_. Volatile, so
     /// that a wait's poll loads it each turn; one word, so a load sees
-    /// either side of a store. An increment that cuts another (a wake's
-    /// restore() from its handler over an entry in main context) can lose
-    /// one, which no reader minds: a wait compares the count with the value
-    /// it read itself, and every context that moves the rate under a wait
-    /// finishes its increment before the wait polls again.
+    /// either side of a store. No context writes it while another's entry
+    /// is open: every entry sets switching_ before its increment, and
+    /// restore(), the one verb a handler calls, returns at once while
+    /// switching_ stands. A wait compares the count with the value it read
+    /// itself, and every context that moves the rate under a wait finishes
+    /// its increment before the wait polls again.
     static inline volatile uint32_t changes_ = 0;
     static inline uint8_t pending_ = no_rate;
     static inline bool running_ = false;

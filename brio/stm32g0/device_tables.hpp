@@ -2594,12 +2594,12 @@ constexpr bool vrefbuf_present() { return vrefbuf_base() != 0u; }
 
 /// SYSCFG_CFGR1's strobe bit of UCPDn (n = 1..2) on a part that has the
 /// instance, 0 on every other part and for every other n. Setting it with
-/// the instance disabled lets go of the Type-C DEAD-BATTERY pull-down
-/// 7.3.16 connects to that instance's two CC pads out of a power-on
-/// (8.1.1, bits 9 and 10). The bit is write-only ("w" in 8.1.1's map).
-/// 7.3.16 connects the pull-down "upon power on"; a system reset does
-/// not connect it again (measured on the STM32G0B1CB, docs/stm32g0/port.md,
-/// "Bench findings").
+/// the instance disabled lets go of the Type-C DEAD-BATTERY pull-down on
+/// that instance's two CC pads (7.3.16; 8.1.1, bits 9 and 10). The bit is
+/// write-only ("w" in 8.1.1's map). 8.1.1 connects the pull-down "upon
+/// power on", DS13560 table 12's note 4 "upon reset"; after a system
+/// reset the pads read high on the STM32G0B1CB, a reading with no
+/// control yet (docs/stm32g0/port.md, "Bench findings").
 ///
 /// Two probes, both needed: the strobe bit, and UCPDn_BASE for the
 /// instance itself. The stm32g070xx.h and stm32g0b0xx.h headers declare

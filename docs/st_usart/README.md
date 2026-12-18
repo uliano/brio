@@ -728,8 +728,8 @@ MEASURED, by letter `E` of each family's serial suite
 report"). The far peer blasts frames back to back, and one polled loop
 stamps both the start bit's falling edge, read from the receive pad's
 input register, and RXFNE, on a counter of the USART's kernel clock,
-each stamp trailing its event by one turn of the loop (some 40 cycles at
-64 MHz on the STM32G0, 30 at 250 MHz on the STM32H5). Each leg first
+each stamp trailing its event by one turn of the loop (some 30 cycles at
+64 MHz on the STM32G0, 30 to 40 at 250 MHz on the STM32H5). Each leg first
 times the sender's bit from its start edges, then sets the receiver's
 divisor to that bit times the ratio asked, and prints the ratio as
 measured over all its frames, the divisor's quantization included. Every
@@ -752,7 +752,7 @@ under OVER8) is the rule the counts follow:
 | three thousandths slower, OVER8 | 20 000 | +2971 ppm, 4741 | +3093 ppm, 4932 | 80 x s: 23.8 %, 24.7 % |
 | 4800, a thousandth slower | 20 000 | +985 ppm, 3154 | +1036 ppm, 3311 | 15.8 %, 16.6 % |
 | 19200, a thousandth slower | 40 000 | +1193 ppm, 7630 | +892 ppm, 5699 | 19.1 %, 14.3 % |
-| 115200, a thousandth slower | 40 000 | not resolved: a turn of the loop is some 0.3 of a sixteenth there, SysTick's handler lengthens one, and the delays spread 624 to 679 64ths | +1153 ppm, 7351 | 18.5 % |
+| 115200, a thousandth slower | 40 000 | not resolved: a turn of the loop is nearly a sixteenth of a bit there (some 30 cycles at 64 MHz, 0.47 us, against 0.54 us), SysTick's handler lengthens one, and the delays spread 624 to 679 64ths | +1153 ppm, 7351 | 18.5 % |
 
 At every rate up to 19200 on both receivers, and at 115200 on the
 STM32H523CE: no frame came late on the wire (a start edge off its ten
@@ -770,11 +770,11 @@ deferred report fell 6.82 to 7.67 sixteenths of a bit after the next
 start edge under OVER16, 5.90 to 6.71 under OVER8. The deferred frames
 come regularly, some 1 / (160 x s) frames apart: 4 to 16, most 6, at
 +936 ppm on the STM32G0B1CB; 3 to 12, most 6, at +1000 ppm on the
-STM32H523CE; 1 to 3, most 2, at some +3000 ppm on both. So two of three
-consecutive frames are deferred near parity, where the gaps run from 2
-to thousands (5 and 14 windows of three in 99 900), and where the gaps
-shrink to two (41 015 and 44 246 in 99 900 at +2947 and +3016 ppm), and
-in no window at a thousandth, nor at three thousandths under OVER8.
+STM32H523CE; 1 to 3, most 2, at some +3000 ppm on both. Near parity
+the gaps run from 2 to thousands. Windows of three consecutive frames
+with two deferred: 5 and 14 in 99 900 near parity, 41 015 and 44 246 at
++2947 and +3016 ppm, none at a thousandth, none at three thousandths
+under OVER8.
 
 WHAT THE MANUALS STATE (RM0444 33.5.6 and RM0481 56.5.7, "USART
 receiver", the same text):
@@ -803,7 +803,8 @@ second. Under OVER8 the instant sits a sixteenth earlier, 6/16, which
 nothing in either chapter derives: unexplained.
 
 What it costs a program: a span between two stamps of RXFNE errs by up
-to half a bit, at any ratio where the receiver runs slower, in a share
+to half a bit, at any ratio where the receiver runs slower, or near
+parity, in a share
 that grows with the parting; the median of three stamps at each end
 (the serial suites' `robust_span`) takes it off when the deferred frames
 are sparse, and not when two of three are deferred. Both serial suites

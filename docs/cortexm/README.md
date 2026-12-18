@@ -58,8 +58,9 @@ ARMv6-M, ARMv7-M and ARMv8-M architectures.
   clock whose rate can move beneath it - a crystal's failure, or a clock
   round of a preempting dispatch - starts again at the new rate when the
   rate moves, and one asked while that clock's rate is not settled (a
-  switch in progress, a Stop's wake before `restore()`) is refused
-  (the next section).
+  switch in progress, a Stop's wake before the rate is back) is refused
+  (the next section). The form that takes a `DelayRate` a driver stored
+  is not watched (the same section, "What the stratum leaves alone").
 - **`cortexm/dwt.hpp`**, for the cores that have it: the DWT's cycle
   counter, `CycleCounter`. CYCCNT is the free-running count of processor
   cycles that ARMv7-M and ARMv8-M main define and ARMv6-M has not; it is
@@ -149,11 +150,14 @@ ARMv6-M, ARMv7-M and ARMv8-M architectures.
 
 ## A wait when the rate moves under it
 
-`delay_us(clock, us)` promises AT LEAST `us` microseconds. It counts
-CPU cycles on SysTick's VAL at the clock's rate, against the period
-SysTick's LOAD holds. On a clock fixed at compile time nothing can move
-either under a wait. Under a dynamic clock (docs/design/clock.md) two
-contexts can:
+A wait in progress can see the CPU's rate change under it; the clock
+tells it, and it starts again. `delay_us(clock, us)` promises AT LEAST
+`us` microseconds. It counts CPU cycles on SysTick's VAL at the clock's
+rate, against the period SysTick's LOAD holds. On a clock fixed at
+compile time nothing can move either under a wait. Under a dynamic
+clock (docs/design/clock.md: a clock that moves between the rates of a
+pack, each move a ROUND the program's power manager runs) two contexts
+can:
 
 - A crystal's failure. On the STM32F4, STM32G4 and STM32H5 the clock
   security system moves SYSCLK to the internal oscillator and raises the
@@ -162,25 +166,27 @@ contexts can:
   (`cortexm/ticker.hpp`) writes a new LOAD and clears VAL. The
   non-maskable interrupt lands inside any wait: one in main context, one
   in a handler, one with interrupts masked.
-- A clock round of a higher-priority dispatch over a wait of a lower one
+- A clock round run by a higher-priority dispatch (one event handled by
+  an active object, docs/design/kernel.md) over a wait in a lower one,
   under the preemptive kernel, Rubato. The STM32F4 and the STM32G0 have
   a Rubato platform; on the STM32G4 and the STM32H5 the failure is the
-  one move under a wait, and the STM32G0, which drives no crystal, has
-  no failure.
+  one move under a wait, and the STM32G0, whose clock builds no HSE
+  rate, has no failure to watch.
 
 Either move would make the wait end EARLY, for two reasons. VAL cleared
 under the wait reads as a whole period gone by. And on a fall to a
 faster clock, such as a bare 8 MHz crystal falling to a 16 MHz RC
 oscillator, the cycles still owed were counted at the slower rate.
 
-So each of these four clocks counts every write of its rate record. It
-answers the count with `rate_changes()`. The wait reads this count at
+So each of these four clocks counts every write of its RATE RECORD -
+the rate it believes the core runs, which `hz()` and `rate_index()`
+answer. It answers the count with `rate_changes()`. The wait reads this count at
 each poll, and when it has moved the wait STARTS AGAIN in full: at the
 rate then recorded and against the period LOAD then holds. That serves
 at least the time asked after the move, whichever way the rate went.
 The wait's entry reads the rate and LOAD between two reads of the count
 and reads again while the count moved, so it always judges the request
-on one rate's rate and period.
+on the rate and the period of one moment.
 
 The count catches a move UNDER a wait. It cannot catch a wait that
 BEGINS while the record names a rate the core is not running, because
@@ -191,11 +197,15 @@ record:
   internal oscillator and runs the new rate's sequence. A handler that
   waits during a switch in main context, or a dispatch that preempts a
   round, would count cycles at the new rate on a core still at another.
-- A Stop's wake. The chip wakes on the internal oscillator (the STM32F4's
-  16 MHz HSI, the STM32H5's HSI or CSI, the STM32G0's HSISYS at the
-  divider the rate left) with the record unchanged, and
-  handlers - the one that woke the chip among them - run before the
-  sleep site's `disarm()` calls the clock's `restore()`. A record at a
+- A Stop's wake. A SLEEP SITE is the family's sleep driver
+  (`stm32f4/sleep.hpp`, `stm32g0/sleep.hpp`, `stm32h5/sleep.hpp`;
+  docs/design/power.md): its `arm()` prepares a sleep, the kernel's idle
+  enters it, and its `disarm()` ends it. The chip wakes from a Stop on
+  the internal oscillator (the STM32F4's 16 MHz HSI, the STM32H5's HSI
+  or CSI, the STM32G0's HSISYS at the divider the rate left) with the
+  record unchanged, and handlers - the one that woke the chip among them
+  - run before the sleep site's `disarm()` calls the clock's
+  `restore()`. A record at a
   bare 8 MHz crystal's rate on a core at 16 MHz would serve half the
   time asked. On the STM32G0 the wake keeps HSIDIV, the range and
   low-power run (RM0444 4.3.6), so a rate on HSISYS is the silicon's
@@ -205,13 +215,19 @@ record:
 
 So each of the four clocks also answers `rate_settled()`: false from a
 switch's first store to its return (the whole of `commit()`, and the
-entries of `restore()` and `follow_failure()`), and, from the moment a
-sleep site's `arm()` arms a Stop (it calls the clock's `stop_armed()`)
-to the site's `disarm()`, whenever SWS does not report the record's
-root. That covers every wake under one arm: a handler that calls
-`restore()` after a first wake puts the rate back, but the kernel may
-idle into the same armed Stop again, and its wake leaves SYSCLK off the
-record once more. The wait's entry reads it
+entries of `restore()` and `follow_failure()`). On the STM32F4, STM32G0
+and STM32H5 it is false too, from the moment a sleep site's `arm()`
+arms a Stop (it calls the clock's `stop_armed()`, which sets the clock's
+STOP MARK) to the site's `disarm()` (which drops it), whenever SWS - the
+system clock switch's status in RCC_CFGR - does not report the record's
+source (the oscillator or PLL the recorded rate runs on). That covers
+every wake under one arm: a handler that calls `restore()` after a
+first wake puts the rate back, but the kernel may idle into the same
+armed Stop again, and its wake leaves SYSCLK off the record once more.
+The STM32G4 has no sleep site; its `stop_armed()` keeps a simpler mark,
+unsettled until the next `restore()` and no SWS read, which a site born
+on it must bring to the other three's form
+([docs/stm32g4/clock.md](../stm32g4/clock.md), "Not covered yet"). The wait's entry reads it
 inside the same consistent reading, and while it is false the wait
 REFUSES: it answers false and spends no time, as for a request past the
 cap. "Late, never early" holds for every wait the function serves; these
@@ -228,13 +244,17 @@ The cost and the bounds:
   to 80 cycles from the entry to the first VAL read, that read included,
   on the Cortex-M0+ (46 to 52 instructions, as the image's caller lets
   gcc drop the cap's test or keeps it), and 32 instructions before that
-  read on the Cortex-M4 and the Cortex-M33. While a Stop's mark stands the reading adds
-  SWS's read and a compare. The restart adds 7 instructions, once per
-  move.
-- A wait the move cuts lasts under the time asked twice: the part served
-  before the move, then the whole request again. Each part is late by
-  its rate's rounding up of the cycles per microsecond, and the moving
-  context's own time comes on top.
+  read on the STM32F4 and the STM32H5 (30 on the STM32G4, whose
+  `rate_settled()` reads two flags and no SWS). While a Stop's mark
+  stands the reading adds a read of SWS - a call to
+  `Rcc::sysclk_status()` where gcc keeps it out of line - and the
+  compare with the recorded rate's source. The restart adds 7
+  instructions, once per move.
+- A wait the move cuts lasts at least the time asked and at most about
+  twice it - the part served before the move, then the whole request
+  again - plus each part's rounding up of the cycles per microsecond and
+  the moving context's own time; a second move inside the same wait adds
+  another request.
 - The cap below one SysTick period is judged at the entry alone. A
   restart at a rate whose period the request no longer fits under is
   still served, and the 32-bit product still cannot wrap (65535 x 250).
@@ -249,6 +269,13 @@ What the stratum leaves alone:
   count.
 - A Stop entered other than through a sleep site's `arm()` is not seen:
   the record reads settled through its wake.
+- A wait on a `DelayRate` (`delay_us(DelayRate, us)`, the form a driver
+  uses with the rate it stored at its last commit: the SPI hosts'
+  chip-select setup, the I2C hosts' half-bit spins) is not watched: a
+  crystal's failure or a preempting clock round inside it can end it
+  early, and the driver's next commit puts the rate right. It is the form
+  for a caller whose rate cannot move under the wait; any other calls
+  the clock's form.
 
 What no software closes: the silicon moves SYSCLK before the handler's
 first instruction. A poll the core completes between the two counts its

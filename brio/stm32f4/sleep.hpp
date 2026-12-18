@@ -344,8 +344,10 @@ struct Stm32f4SleepSite {
                 if constexpr (!C::is_static) {
                     // The wake leaves SYSCLK on the HSI with the clock's
                     // record unchanged, and handlers run before disarm()
-                    // puts the rate back: the record is unsettled until
-                    // restore() (stm32f4/clock.hpp, rate_settled()), and a
+                    // puts the rate back: the record reads unsettled at
+                    // every wake under this arm until SYSCLK runs its
+                    // source again, the mark standing until disarm()
+                    // (stm32f4/clock.hpp, rate_settled()), and a
                     // delay_us() asked meanwhile refuses.
                     C::stop_armed();
                 }

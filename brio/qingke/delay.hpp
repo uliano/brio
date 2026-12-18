@@ -30,13 +30,20 @@
  * [[nodiscard]]: a caller that ignores a refusal waited for nothing, and
  * a program that means to ignore one says so with the (void).
  *
+ * One wait is early: a crystal's failure on the CH32V203, CH32V303 or
+ * CH32V00x restarts the STK from the non-maskable interrupt (the clock's
+ * failure body commits the ticker, and qingke/ticker.hpp's commit()
+ * zeroes CNT), and a wait in progress reads that as a whole period gone
+ * by. The wait does not watch the clock's rate; every wait begun after
+ * the failure body is "at least" again.
+ *
  * Who calls it: any context - main, an active object's handler, an
  * interrupt handler - with interrupts masked or not; it reads the STK's
  * registers and nothing else, and masks nothing itself. It spins for the
  * whole wait, so every other active object waits with it; an interrupt
  * taken during it counts toward the wait, which may then end later than
- * asked, never earlier. The spin is the time asked plus the polling
- * granularity: measured, delay_us(100) spends 4871 cycles for 4800 asked
+ * asked, never earlier (a crystal's failure aside, above). The spin is
+ * the time asked plus the polling granularity: measured, delay_us(100) spends 4871 cycles for 4800 asked
  * on the CH32V006K8U6 at 48 MHz (twenty delay_us(500) take exactly ten
  * ticks; test_ch32_platform letter d), some 40 cycles late on both
  * CH32V203 and CH32V303 bench parts at 144 MHz, and 108 to 140 cycles

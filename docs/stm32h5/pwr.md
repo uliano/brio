@@ -53,15 +53,17 @@ What decides correctness even there:
   console's divisor and SysTick's reload are wrong, and a peripheral on a
   PLL output has no kernel clock, until the site's `disarm()` (or
   `resume_clock()`, which a wake handler may call first thing) puts the
-  clock task's tree back. Under a dynamic clock a `delay_us()` asked in
-  that window is refused, false at once: the site's `arm()` marks a deep
-  rung's Stop (the clock's `stop_armed()`), and until the site's
-  `disarm()` the rate reads unsettled whenever SYSCLK is off the record's
-  root - every wake under the arm, a handler's `restore()` between two of
-  them notwithstanding. That takes the crystal's start, which grows with
-  the time the crystal was off: 0.2 ms after a Stop of 5 ms, 0.4 after
-  20 ms, 1.0 to 1.3 ms after a second ("The clock a Stop gives back", below,
-  with what each oscillator does and what the HSI48's users owe).
+  clock task's tree back. Putting the tree back takes the crystal's
+  start, which grows with the time the crystal was off: 0.2 ms after a
+  Stop of 5 ms, 0.4 after 20 ms, 1.0 to 1.3 ms after a second ("The
+  clock a Stop gives back", below, with what each oscillator does and
+  what the HSI48's users owe). Under a dynamic clock a `delay_us()`
+  asked before the rate is back is refused, false at once: the site's
+  `arm()` marks a deep rung's Stop (the clock's `stop_armed()`), and
+  until the site's `disarm()` the rate reads unsettled whenever SYSCLK
+  is off the source of the rate the clock has recorded - every wake
+  under the arm, a handler's `restore()` between two of them
+  notwithstanding.
 - **A probe leaves the clocks on.** DBGMCU_CR's DBG_STOP and DBG_STANDBY
   keep the core clocked through a deep sleep, OpenOCD's target script sets
   them at every examine, and only a power-on reset clears them: `brio

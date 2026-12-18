@@ -67,7 +67,7 @@ void led_on() {
 |---|---|---|
 | PA13, PA14 | SWDIO, SWCLK (AF0, pulls, 9.3.1) | nothing: the debug port stays; a program that takes them loses the probe |
 | PA15, PB3 | JTDI, JTDO (AF0) | nothing; free to configure |
-| PB4 | NJTRST (AF0, pull-up) and UCPD1_CC2: a 5.1 kOhm pull-down armed by a HIGH level on PA10 (UCPD1_DBCC2) | every verb that configures it sets PWR_CR3.UCPD1_DBDIS (6.4.3) first, which releases the pull-down |
+| PB4 | NJTRST (AF0, pull-up) and UCPD1_CC2: a 5.1 kOhm pull-down armed by a HIGH level on PA10 (UCPD1_DBCC2) | every verb that configures it sets PWR_CR3.UCPD1_DBDIS (6.4.3) first, which releases the pull-down; a program debugged over JTAG rather than SWD leaves PB4 to the debug port and calls `ucpd_dead_battery(false)` at boot, since with PA10 high the pull-down holds NJTRST low (47.4.3) |
 | PB6 | UCPD1_CC1: the same pull-down, armed by a high level on PA9 (UCPD1_DBCC1) | the same |
 | PB8 | BOOT0 at reset when FLASH_OPTR.nSWBOOT0 is set | nothing; on the WeAct board a key with 10 kOhm to ground |
 | PG10 | NRST unless FLASH_OPTR.NRST_MODE makes it a GPIO | nothing: the bench chip's option bytes keep it NRST |
@@ -83,10 +83,23 @@ PB6 or PB4.
 stratum has no UCPD driver, so `output()`, `output(level)`, `input()`,
 `analog()`, `function()`, `release()` and `pull()` on either pad, and
 `Port<'B'>::configure_mask()` and `PinSet::configure()` for a mask that
-names one, set UCPD1_DBDIS first: PWR's clock gate opened
-(`Pwr::clock_on()`, RCC_APB1ENR1.PWREN) and one read-modify-write of
-PWR_CR3 - configuration, never an operation: `set()`, `clear()`,
-`toggle()` and `read()` never touch it. For a `Pin`, the form every
+names one, see that UCPD1_DBDIS stands first: PWR's registers cannot
+be read with its clock gate shut (7.2.17), so the release reads
+RCC_APB1ENR1.PWREN and, where it stands, the bit, and writes nothing
+when both stand; otherwise it opens the gate (`Pwr::clock_on()`, a
+read-modify-write of RCC_APB1ENR1 and its read-back) and sets the bit
+by one read-modify-write of PWR_CR3. So the first configuring verb on
+either pad writes the two registers, and every later one writes none:
+in the release listing a call to a shared body of ten instructions,
+two loads of peripheral registers and two branches, against some twenty
+instructions, five loads and two stores the first time. The rule that
+makes that safe: the first configuring verb on PB4 or PB6 is made in
+main context, as every driver's `init()` makes it, and so is
+`ucpd_dead_battery()`; a handler's first release can cut a main-context
+read-modify-write of RCC_APB1ENR1 or PWR_CR3 (`stm32g4/pin.hpp`, the
+header comment, says what each race loses). This is configuration,
+never an operation: `set()`, `clear()`, `toggle()` and `read()` never
+touch it. For a `Pin`, the form every
 driver's pad takes, the choice is made when the program compiles
 (`Pin<L, n>::dead_battery`): a verb on any other pad carries no code for
 it. The mask form tests its mask when it runs on port B alone, a test
@@ -122,20 +135,24 @@ On such a board:
   supply, comes back with the bit cleared by the reset, and the program
   configures the pad again.
 
-Two histories reach it: a board with ONE CC line (a captive cable or a
-plug in place of a receptacle) wired to one CC pad, whose program uses
-the block's other pad - PB4 as SPI1's MISO with PB6 on the CC line; and
-a wrong pad number in a program. THE SYMPTOM: the board resets in a loop
-when it is powered from its Type-C port, and runs normally when it is
-powered from the probe or a bench supply.
+Two ways a board gets there: a board with ONE CC line (a captive cable
+or a plug in place of a receptacle) wired to one CC pad, whose program
+uses the block's other pad - PB4 as SPI1's MISO with PB6 on the CC line;
+and a wrong pad number in a program. THE SYMPTOM: the board resets in a
+loop when it is powered from its Type-C port, and runs normally when it
+is powered from the probe or a bench supply.
 
 What a program can do on this family: `ucpd_dead_battery(true)` clears
 UCPD1_DBDIS again, but by then the source may already have removed the
 supply; it is no remedy. Neither pad carries an analog function (DS12288
 table 12: no ADC channel, comparator or op-amp input, UCPD1_CC1 and
-UCPD1_CC2 their only additional functions), so a program on such a board
-has no reason to configure a pad of the block, and leaves both
-unconfigured. The WeAct STM32G474CEU6 board is not exposed: its
+UCPD1_CC2 their only additional functions), so nothing in brio reads a
+CC line, and a program has no reason to configure the pad its board
+wires to one: a board with both CC lines on the block leaves both pads
+unconfigured. On the one-line board above the block's other pad is
+lost with it: configuring it cuts the supply the same way, and nothing
+lets a program keep the pull-down while it uses that pad ("Not covered
+yet"). The WeAct STM32G474CEU6 board is not exposed: its
 receptacle's CC lines go to 5.1 kOhm resistors of their own, not to the
 chip ([../boards/weact-g474ce.md](../boards/weact-g474ce.md)).
 
@@ -167,16 +184,21 @@ LSE as a reference leaves PC13 alone while it measures.
 
 On the WeAct STM32G474CEU6 board: `blink` drives PC6, read back over the
 debug port with the core halted between samples (MODER bit 13:12 = 01,
-ODR bit 6 alternating across samples taken 150 ms apart). The
-non-plain pads above are stated from the documents. `test_stm32g4_port`
-is this chapter's suite (a menu of single-letter tests over the console).
-Its letter `t`, 20 runs of 20 on the STM32G474CEU6: with PA9 driven
-high, PB6 under its pull-up fell LOW within a microsecond each time
-`ucpd_dead_battery(true)` gave the pull-downs back (8 rounds a run), and
-read HIGH again once the verb configured it (8 of 8); every configuring
-verb on PB4 or PB6 set UCPD1_DBDIS, and none on PB5 or PA9 did. On the
-tree before the pin verbs released, the same letter read PB6 LOW after
-the verb in 8 rounds of 8, and 12 verbs of 12 left the bit clear.
+ODR bit 6 alternating across samples taken 150 ms apart.
+`test_stm32g4_port` is this chapter's suite (a menu of single-letter
+tests over the console). Its letter `t`, 20 runs of 20 on the
+STM32G474CEU6: with PA9 driven high, PB6 under its pull-up fell LOW
+within a microsecond each time `ucpd_dead_battery(true)` gave the
+pull-downs back (8 rounds a run), and read HIGH again once the verb
+configured it (8 of 8); every configuring verb on PB4 or PB6 set
+UCPD1_DBDIS, and none on PB5 or PA9 did; a verb that does not release
+leaves the bit clear and PB6 low, and the letter counts both. With the
+bit standing, ten second verbs on PB6 or PB4 wrote neither PWR_CR3 nor
+RCC_APB1ENR1: two DWT comparators watch the two words for writes, a
+plain read of both raises neither, and the first verb after the
+pull-downs are given back raises both - the watch's two controls, which
+held in every run. The other non-plain pads above are stated from the
+documents.
 
 ## Not covered yet
 
@@ -204,6 +226,6 @@ Implemented but not bench-verified:
 - **PB4's pull-down, staged**: its arming pad PA10 is the far board's
   TX on the pair, which this board does not drive, so letter `t` stages
   PB6 alone; PB4's release is judged by the register.
-- **Every pad but PC6, the four speeds, the pulls**: no pin-waving tool
-  or pin suite exists on this stratum; one with a jumper between two
-  pads would measure them.
+- **Every pad but PC6 and PB6, the four speeds, the pulls**:
+  `test_stm32g4_port` has the one letter `t`; a letter with a jumper
+  between two pads would measure them.

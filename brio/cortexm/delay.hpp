@@ -82,9 +82,11 @@
  * poll: when it moved, the wait STARTS AGAIN in full at the rate then in
  * force, against the period LOAD then holds. That serves at least the
  * time asked after the move whatever its direction, and the time served
- * before it is the price - a wait the move cuts lasts under the time
- * asked twice (each half late by its rate's rounding up), plus the
- * moving context's own time; the cap is judged at
+ * before it is the price - a wait the move cuts lasts at least the time
+ * asked and at most about twice it (the part served before the move, then
+ * the whole request again, each part late by its rate's rounding up),
+ * plus the moving context's own time, and a second move inside the same
+ * wait adds another request; the cap is judged at
  * the request alone, so a restart at a rate whose period the request no
  * longer fits under is still served. The poll costs a load, a compare
  * and a branch more than the plain form's, and keeps the cycles still
@@ -106,18 +108,20 @@
  * writes the record first and then parks SYSCLK on the internal
  * oscillator and runs the new rate's sequence; a Stop wakes on the
  * internal oscillator with the record unchanged, and handlers - the one
- * that woke the chip among them - run before the power manager's
- * restore() puts the rate back. A wait begun there would count cycles at
- * the record's rate on a core running another, short where the record's
- * is the slower. So these clocks also answer `rate_settled()` - false
- * from a switch's first store to its return, and, while a Stop the
- * sleep site armed stands, whenever SYSCLK is off the record's root (every
- * wake under the arm) - and the wait REFUSES to
- * begin while it is false: false, and no time spent, as for the cap. A
- * wait asked from a handler during a main-context switch, from a
- * dispatch that preempts a round, or before the manager's restore()
- * after a Stop, gets that refusal, never a short wait. A Stop entered
- * other than through the sleep site's arm() is not seen.
+ * that woke the chip among them - run before the rate is put back (the
+ * sleep site's disarm(), or a handler's own restore()). A wait begun
+ * there would count cycles at the record's rate on a core running
+ * another, short where the record's is the slower. So these clocks also
+ * answer `rate_settled()` - false from a switch's first store to its
+ * return, and, from a Stop the sleep site arms to the site's disarm(),
+ * whenever SYSCLK is off the record's source (every wake under the arm,
+ * a second Stop under it included) - and the wait REFUSES to begin while
+ * it is false: false, and no time spent, as for the cap. A wait asked
+ * from a handler during a main-context switch, from a dispatch that
+ * preempts a round, or in a Stop's wake before the rate is back, gets
+ * that refusal, never a short wait. A Stop entered other than through
+ * the sleep site's arm() is not seen. The STM32G4, which has no sleep
+ * site, keeps a simpler Stop mark (stm32g4/clock.hpp, rate_settled()).
  *
  * WHAT THIS FILE DOES NOT SERVE, stated: a program with SysTick not
  * running (neither a BasicTicker nor a SysTickCounter started it) gets
@@ -161,13 +165,21 @@ constexpr DelayRate delay_rate(uint32_t hz) {
     return {static_cast<uint32_t>((hz + 999'999UL) / 1'000'000UL)};
 }
 
-/// Busy-wait AT LEAST `us` microseconds on the SysTick counter.
+/// Busy-wait AT LEAST `us` microseconds on the SysTick counter, at the
+/// rate `rate` was made from.
 ///
 /// True when the time was served; false - AND NO TIME IS SPENT - when
 /// SysTick is not running (nothing started it in this program) or when
 /// the request is one SysTick period - one millisecond - or more (the
 /// cap: such waits belong to TimeEvents, and a refused misuse beats a
 /// served one).
+///
+/// NOT WATCHED: this form knows no clock, so a rate change under it - a
+/// crystal's failure, or a preempting dispatch's clock round under Rubato
+/// (the header comment) - can end it early, and it is not refused while a
+/// clock's rate is unsettled. It is the form for a caller whose rate
+/// cannot move under the wait; any other calls delay_us(clock, us) below,
+/// which watches.
 ///
 /// Callable with interrupts masked (pure VAL reads, wrap folded in) and
 /// from any context that is allowed to spend the time. The elapsed time

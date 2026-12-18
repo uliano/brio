@@ -75,9 +75,10 @@ Nucleo-G031K8" below; what the STM32G0B1CB board changes is in "The
 WeAct STM32G0B1CB" below.
 
 A board of your own that resets in a loop when powered from its Type-C
-port, and runs from the probe or a bench supply, has its CC line on PA8,
-PB15, PD0 or PD2: [port.md](port.md), "A board powered from its Type-C
-port resets in a loop".
+port, and runs from the probe or a bench supply, may have its CC line on
+PA8, PB15, PD0 or PD2, tied to the pad's arming pad (PA9, PA10, PD1 or
+PD3): [port.md](port.md), "A board powered from its Type-C port resets
+in a loop".
 
 ## Toolchain
 

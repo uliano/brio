@@ -133,9 +133,16 @@ This stratum has no UCPD driver, so **every verb that configures PB13 or
 PB14 sets PWR_UCPDR.UCPD_DBDIS first**: `output()`, `output(level)`,
 `input()`, `analog()`, `function()`, `release()` and `pull()` on the pad,
 and `Port<'B'>::configure_mask()` and `PinSet::configure()` for a mask
-that names one. The release is one read-modify-write of PWR_UCPDR (PWR
-has no clock gate on this family) - configuration, never an operation:
-`set()`, `clear()`, `toggle()` and `read()` never touch it. For a `Pin`,
+that names one. The release reads PWR_UCPDR (PWR has no clock gate on
+this family) and writes it only while the bit is clear, the value read
+with the bit set: the first configuring verb on either pad writes the
+register, and every later one writes nothing - in the release listing a
+call to a shared body of seven instructions, one load of a peripheral
+register and one branch, the store skipped. Nothing else in brio writes
+the register; a program's own write of it (clearing the bit to put the
+behaviour back) is main context's, as the first configuring verb is
+(`stm32h5/pin.hpp`, the header comment). This is configuration, never an
+operation: `set()`, `clear()`, `toggle()` and `read()` never touch it. For a `Pin`,
 the form every driver's pad takes, the choice is made when the program
 compiles (`Pin<L, n>::dead_battery`): a verb on any other pad carries no
 code for it. The mask form tests its mask when it runs on port B alone,
@@ -168,10 +175,10 @@ PB14 with PC9 (UCPD1_DB2) (DS14258 table 14, DS14540 table 13; RM0481
   supply, comes back with the bit cleared by the reset, and the program
   configures the pad again.
 
-Two histories reach it: a board with ONE CC line (a captive cable or a
-plug in place of a receptacle) wired to one CC pad, whose program uses
-the block's other pad - PB14 as SPI2's MISO with PB13 on the CC line;
-and a wrong pad number in a program. THE SYMPTOM: the board resets in a
+Two ways a board gets there: a board with ONE CC line (a captive cable
+or a plug in place of a receptacle) wired to one CC pad, whose program
+uses the block's other pad - PB14 as SPI2's MISO with PB13 on the CC
+line; and a wrong pad number in a program. THE SYMPTOM: the board resets in a
 loop when it is powered from its Type-C port, and runs normally when it
 is powered from the probe or a bench supply.
 
@@ -180,8 +187,12 @@ program can clear it again (no brio verb does), but by then the source
 may already have removed the supply; clearing it is no remedy. Neither
 pad carries an analog function (DS14258 table 14, DS14540 table 13: no
 ADC channel and no comparator input, UCPD1_CC1 and UCPD1_CC2 their only
-additional functions), so a program on such a board has no reason to
-configure a pad of the block, and leaves both unconfigured. Where
+additional functions), so nothing in brio reads a CC line, and a
+program has no reason to configure the pad its board wires to one: a
+board with both CC lines on the block leaves both pads unconfigured. On
+the one-line board above the block's other pad is lost with it:
+configuring it cuts the supply the same way, and nothing lets a program
+keep the pull-down while it uses that pad ("Not covered yet"). Where
 USBPD_DIS reads 1, as on every bench chip, CC1's behaviour is off from
 the start, and the LQFP48 bonds no PC9 for CC2's. The three WeAct boards
 are not exposed: their receptacles' CC lines go to 5.1 kOhm resistors of
@@ -282,8 +293,12 @@ On the two boards (the STM32H562RGT6 and the STM32H562VGT6), PLL1 at
 - **The release the pin verbs make** (`test_stm32h5_exti` letter `t`, 20
   runs of 20 on the STM32H523CET6): every configuring verb on PB13 or
   PB14 set PWR_UCPDR.UCPD_DBDIS, none on PB12 did, and the explicit verb
-  set it and read it back; on the tree before the pin verbs released, 11
-  verbs of 11 left it clear. The letter printed FLASH_OPTSR2_CUR
+  set it and read it back; a verb that does not release leaves the bit
+  clear, and the letter counts it. With the bit standing, ten second
+  verbs on PB13 or PB14 did not write PWR_UCPDR: a DWT comparator
+  watches the register's word for writes, a plain read does not raise
+  it, and the first verb after the bit is cleared does - the watch's two
+  controls, which held in every run. The letter printed FLASH_OPTSR2_CUR
   0xC300015C (USBPD_DIS 1) and skipped its level verdict, neither pad
   staging on this chip.
 

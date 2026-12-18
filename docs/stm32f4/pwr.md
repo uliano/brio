@@ -60,9 +60,10 @@ that woke the chip among it - which is why the timed site's `isr()`
 restores the clock first. Under a dynamic clock the site's `arm()`
 marks a deep rung's Stop (the clock's `stop_armed()`), and until the
 site's `disarm()` the rate reads unsettled whenever SYSCLK is off the
-record's root - every wake under the arm, a handler's `restore()`
-between two of them notwithstanding: a `delay_us()` asked there is refused, false at once, rather than counted at the
-recorded rate on a core at 16 MHz. The timed site's `init()` answers false when
+source of the rate the clock has recorded - every wake under the arm, a
+handler's `restore()` between two of them notwithstanding: a
+`delay_us()` asked there is refused, false at once, rather than counted
+at the recorded rate on a core at 16 MHz. The timed site's `init()` answers false when
 the RTC domain refuses (another clock source already selected, an
 oscillator that never started), and the site then works as the plain
 one, so the caller looks at the answer; its vector `RTC_WKUP_IRQHandler`

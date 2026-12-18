@@ -264,8 +264,10 @@ So a switch asks first, waits for nobody, and tells after:
 - a failed switch (an oscillator that did not start, a PLL that did not
   lock) goes back to the rate it left, tells nobody but the kernel tick,
   and answers `failed`; where the rate left does not come back either,
-  the clock lands on the internal oscillator's undivided rate and tells
-  every user that rate, the one the silicon is at. On the STM32F4,
+  the clock lands on the internal oscillator's rate the pack names -
+  undivided on the STM32F4, STM32G0 and STM32G4 (16 MHz), the HSI at the
+  pack's HSIDIV on the STM32H5 - and tells every user that rate, the one
+  the silicon is at. On the STM32F4,
   STM32G0, STM32G4 and STM32H5 the pack must name that rate (the build
   refuses a pack without it: the STM32G4's wherever its type is used,
   the others' at the switch, `commit()`), so the index
@@ -587,13 +589,20 @@ fixed and dynamic clocks both take the CSS's fall over an HSE boot.
   not). Where a dynamic clock counts its rate's moves (`rate_changes()`),
   a wait that a move cuts starts again at the new rate. The move can be
   a crystal's failure, or a preempting dispatch's clock round under
-  Rubato. The wait then lasts under the time asked twice, never less
-  than it. Such a clock also answers `rate_settled()`, false while its
-  record names a rate the core is not running - a switch from its first
-  store to its return, a Stop from the sleep site's `arm()` to the
-  clock's `restore()` - and a wait asked then is refused, false at
-  once: a wait the function serves is never early, and these are the
-  waits it does not serve.
+  Rubato. The wait then lasts at least the time asked and at most about
+  twice it - the part served before the move, then the whole request
+  again - plus each part's rounding and the moving context's own time; a
+  second move inside the same wait adds another request. Such a clock
+  also answers `rate_settled()`, false while its record (the rate it
+  believes the core runs) names a rate the core is not running: a switch
+  from its first store to its return, and every wake of a Stop the sleep
+  site armed until the system clock runs the record's source again (the
+  mark stands from the site's `arm()` to its `disarm()`, so a second Stop
+  under one arm is covered too; the STM32G4, which has no sleep site,
+  keeps a simpler mark, [the Cortex-M stratum page](../cortexm/README.md)
+  says how). A wait asked then is refused, false at once: a wait the
+  function serves is never early, and these are the waits it does not
+  serve.
 
 ## The other targets: the SAM C21's static clock, the STM32G0's tuple
 

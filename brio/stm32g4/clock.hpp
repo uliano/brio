@@ -900,16 +900,22 @@ public:
     [[gnu::always_inline]] static uint32_t rate_changes() { return changes_; }
     /// Whether the rate record names the rate the silicon runs: false from
     /// a switch's first store to its return (commit(), and the entries of
-    /// restore() and follow_failure()), and from a Stop the sleep site arms
-    /// (stop_armed()) to the restore() that brings the rate back - a Stop
-    /// leaves SYSCLK on the HSI16 with the record unchanged. A busy-wait
+    /// restore() and follow_failure()), and from a Stop a sleep site arms
+    /// (stop_armed(); no sleep site in this stratum yet) to the next
+    /// restore() - a Stop leaves SYSCLK on the HSI16 with the record
+    /// unchanged. This is the simpler mark: no read of SWS, and dropped by
+    /// any restore() that succeeds, so the wake of a second Stop under one
+    /// arm would read settled; the STM32F4's, STM32G0's and STM32H5's keep
+    /// the mark to their site's disarm(), and a site written here brings
+    /// this clock to that form (docs/stm32g4/clock.md, "Not covered yet").
+    /// A busy-wait
     /// (cortexm/delay.hpp) refuses to begin while it is false, because the
     /// record would count its cycles at a rate the core is not running.
     /// Any context; two loads.
     [[gnu::always_inline]] static bool rate_settled() { return !switching_ && !stopped_; }
-    /// The sleep site's call as it arms a Stop (its arm() for the deep
-    /// rungs): the rate is unsettled from here to the restore() that puts
-    /// it back. Main context.
+    /// A sleep site's call as it arms a Stop (its arm() for the deep
+    /// rungs; nothing calls it in this stratum yet): the rate is unsettled
+    /// from here to the next restore(). Main context.
     static void stop_armed() { stopped_ = true; }
     static constexpr SysclkSource rate_source(uint8_t i) { return rate_source_[i]; }
     static constexpr PowerRegime rate_regime(uint8_t i) { return rate_regime_[i]; }

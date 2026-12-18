@@ -344,9 +344,10 @@ struct Stm32h5SleepSite {
                     // The wake leaves SYSCLK on the HSI (the CSI under
                     // STOPWUCK) with the clock's record unchanged, and
                     // handlers run before disarm() puts the rate back: the
-                    // record is unsettled until restore() (stm32h5/clock.hpp,
-                    // rate_settled()), and a delay_us() asked meanwhile
-                    // refuses.
+                    // record reads unsettled at every wake under this arm
+                    // until SYSCLK runs its source again, the mark standing
+                    // until disarm() (stm32h5/clock.hpp, rate_settled()),
+                    // and a delay_us() asked meanwhile refuses.
                     C::stop_armed();
                 }
                 if constexpr (pauses_tick) {

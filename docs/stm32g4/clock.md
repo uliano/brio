@@ -503,11 +503,13 @@ the silicon left (SWS, the PLL, HPRE), counts that write of the record
 the failure cut sees the count move and starts again in full at the
 HSI16's rate, so it ends late, never early ([the Cortex-M stratum
 page](../cortexm/README.md), "A wait when the rate moves under it").
-What it does not serve it refuses: a `delay_us()` asked while a switch is
-in progress (`rate_settled()` false, from the switch's first store to its
-return: the record names the new rate before SYSCLK runs it) answers
-false at once. The STM32G4 has no sleep site, so no Stop's wake window
-arises here; `stop_armed()` is the verb a site would call. The
+A `delay_us()` asked while a switch is in progress (a handler inside the
+power manager's round) is refused, false at once: from the switch's
+first store to its return the clock's record names the new rate before
+SYSCLK runs it (`rate_settled()` false). The STM32G4 has no sleep site,
+so no Stop's wake window arises here: the clock keeps the simpler Stop
+mark - set by `stop_armed()`, cleared by the next `restore()`, no read of
+SWS - and nothing calls `stop_armed()` ("Not covered yet"). The
 core runs on at the HSI16 with the flash latency it had, never
 under the HSI16's floor. `failure_isr()` answers false when CSSF is
 down: the NMI came from elsewhere (an SRAM parity error, RM0440 2.4.1;
@@ -708,6 +710,21 @@ crystals between 15 and 35 degrees C, VDD 3.3 V.
   and the silicon's own times (g); the shared letters u and v of
   `util/test_rate.hpp`, the console's tail from the dry ring 693 us
   against 1016.
+- **A `delay_us()` the failure cuts** (letter h of `test_stm32g4_clock`):
+  the fall staged from the tick's interrupt inside a
+  `delay_us(clock, 500)` - SYSCLK to the HSI16, the PLL and the crystal
+  off, the failure body run whole through its flag's seam - from 170 MHz
+  (a fall to a slower clock) and from the bare crystal's 8 MHz (to a
+  faster one), timed on `LseCounter`: at least 500 us, and the part after
+  the fall 16 or 17 LSE periods against the letter's 16 to 18, twenty
+  runs of twenty. The same letter against a wait that does not start
+  again reads 7 to 9 periods where 16 are due. The fall staged is the
+  security system's effect, not its detection: a real crystal's failure
+  stays under "Implemented but not bench-verified".
+- **A wait asked inside a switch** (letter i): a handler made pending by
+  a clock user inside `commit()` asks `delay_us(clock, 20)` and is
+  refused, false at once; the same wait from main context with no switch
+  is served. Twenty runs of twenty.
 
 ## Not covered yet
 
@@ -772,7 +789,12 @@ Driver gaps:
   widens it.
 - **Low-power run, Stop, Standby and Shutdown**: no sleep site on this
   stratum yet; ES0430 2.2.9 (no Standby with the HSE in bypass as SYSCLK)
-  is that site's.
+  is that site's. The day a Stop site is written it gives this clock the
+  other three families' Stop mark: kept from the site's `arm()` to its
+  `disarm()`, unsettled whenever SWS does not report the source of the
+  recorded rate. Today's mark, set by `stop_armed()` and cleared by the
+  next `restore()`, would read settled at the wake of a second Stop under
+  one arm; nothing calls it.
 - **Code in RAM** (the CCM SRAM as a home for a fast path) and **the
   flash's write and erase** (ES0430 2.2.2 and 2.2.3 are that driver's):
   born with their first users.
@@ -799,15 +821,6 @@ Implemented but not bench-verified:
   stops the crystal; a board whose crystal can be shorted or removed
   under a running program would run it. What letter g runs is the
   crystal's wait running out, its bound timed.
-- **A `delay_us()` the failure cuts** (letter h of `test_stm32g4_clock`):
-  the letter stages the fall from the tick's interrupt inside a
-  `delay_us(clock, 500)` - SYSCLK to the HSI16, the PLL and the crystal
-  off, the failure body run whole through its flag's seam - from 170 MHz
-  and from the bare crystal's 8 MHz. It times the wait on `LseCounter`
-  and judges it at least 500 us, and the part after the fall 16 to 18
-  LSE periods. It is compiled and has not been run on a board; the
-  wait's loop under a staged move is proven on the host
-  (`test/test_cortexm_delay`).
 - **The AHB /2 step and its 1 us hold inside a rate's sequence**, on
   either rule: a transient no letter sees, and no pin shows (the MCO outputs
   SYSCLK and the oscillators, not HCLK, RM0440 7.2.15); the decision is

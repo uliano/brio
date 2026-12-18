@@ -252,8 +252,14 @@ BKPT with no debugger escalates to the crt's distinct
   microseconds on SysTick's VAL, CAPPED BELOW ONE SYSTICK PERIOD - one
   millisecond, one kernel tick on the SysTick timebase and 1.024 on the
   LPTIM one (a millisecond or more is TimeEvent territory and is
-  refused with `false`, spending nothing), and `false` with no time
-  spent when SysTick is not running at all. No division runs at wait
+  refused with `false`, spending nothing); `false` with no time spent
+  when SysTick is not running at all; and, under a dynamic clock, while
+  its rate is not settled - a switch in progress, which a handler or a
+  dispatch preempting the power manager's round can meet, or a Stop's
+  wake before the rate is back ([the Cortex-M stratum
+  page](../cortexm/README.md), "A wait when the rate moves under it").
+  The `DelayRate` form is not watched (the same section). No division
+  runs at wait
   time: the cycles-per-microsecond factor is rounded UP at compile time
   so every error lands late. SysTick's one writer (the ticker, or the
   counter) owns it IN WRITING; this file only reads VAL, and folds the

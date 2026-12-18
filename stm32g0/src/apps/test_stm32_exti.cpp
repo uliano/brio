@@ -1279,11 +1279,13 @@ void tu_button() {
 //    is on the pad (the far board dark, its PA8 analog), so it sits at
 //    least at VDD - (2 uA + 2 uA) x 55 kOhm = 3.3 - 0.22 = 3.08 V, against
 //    VIH = 0.7 x 3.3 = 2.31 V (an FT_c pad's leakage 2000 nA, the far
-//    pad's as much again). A pull-down stands only after a POWER-ON and
-//    until a strobe is spent: a system reset does not connect it again
-//    (docs/stm32g0/port.md, "Bench findings"). So the pads stage on the
-//    first run after a power-on, and only then is this verdict judged; on
-//    every other run it is a SKIP, the levels printed.
+//    pad's as much again). A pull-down stands after a POWER-ON until a
+//    strobe is spent; RM0444 8.1.1 says "upon power on", DS13560 table
+//    12's note 4 "upon reset", and after a system reset the bench read the
+//    pads high, a reading with no control yet (docs/stm32g0/port.md,
+//    "Bench findings"). So the pads stage on the first run after a
+//    power-on, and only then is this verdict judged; on every other run
+//    it is a SKIP, the levels printed.
 // 2. WHICH VERBS RELEASE. The strobe bits are write-only (RM0444 8.1.1's
 //    map), so CFGR1 reads back nothing of them; the one trace a release
 //    leaves in a register is SYSCFG's clock gate, RCC_APBENR2.SYSCFGEN,
@@ -1396,8 +1398,8 @@ void tt_dead_battery() {
             static_cast<uint8_t>((a8.staged && a8.high_after ? 1u : 0u) + (b15.staged && b15.high_after ? 1u : 0u) +
                                  (d0.staged && d0.high_after ? 1u : 0u) + (d2.staged && d2.high_after ? 1u : 0u));
         if (staged == 0u) {
-            bench.skip("no CC pad staged: its pull-down was released earlier in this power cycle (only a power-on "
-                       "connects it again, and this letter run first after one stages it)");
+            bench.skip("no CC pad staged: no pull-down stands (a power-on connects it, and this letter run first "
+                       "after one stages it; whether a system reset does is not established)");
         } else {
             bench.equals("staged CC pads (LOW under the raw pull-up: Rd under 10.7 kOhm) that read HIGH once the "
                          "verb configured them (3.08 V against VIH 2.31 V)",

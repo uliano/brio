@@ -332,8 +332,9 @@ switches, if any:
 
     // Excerpt. Assumed: Top and Low are two rates of the family's clock,
     // one of them the rate a failed switch lands on (on the STM32F4 the
-    // HSI at 16 MHz: Clock<ClockSource::hsi, 16'000'000>), Serial the console, Bus a bus object and Probe an active object of
-    // the program's, both accepting PrepareSleep, PrepareRate and Resume.
+    // HSI at 16 MHz: Clock<ClockSource::hsi, 16'000'000>), Serial the
+    // console, Bus a bus object and Probe an active object of the
+    // program's, both accepting PrepareSleep, PrepareRate and Resume.
     using SysClock = brio::DynamicClock<brio::Rates<Top, Low>, brio::Ticker, Serial>;
     using P = brio::Managed<brio::Stm32f4Platform<>, SysClock>;   // Managed<Base> for sleep alone
     using Pm = brio::PowerManager<P, brio::Stm32f4SleepSite<SysClock>, brio::PowerConfig{}, Bus, Probe>;

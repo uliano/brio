@@ -42,12 +42,30 @@
  * (a handler and the loop) can lose a field: call them from setup and
  * from an active object's handler, never from an interrupt handler that
  * may interrupt another configuring call. None of them waits beyond the
- * port clock's enable readback, and none masks interrupts. A verb on PB4
- * or PB6 (below) also writes RCC_APB1ENR1 (with its readback) and
- * PWR_CR3; no race on them loses anything: the release only ever sets
- * the gate's bit and UCPD1_DBDIS, and nothing else in brio's drivers
- * writes PWR_CR3 but ucpd_dead_battery(true), a configuring call of the
- * same kind.
+ * port clock's enable readback, and none masks interrupts.
+ *
+ * A verb on PB4 or PB6 (below) also READS RCC_APB1ENR1 and PWR_CR3, and
+ * writes them only while PWR's clock gate (APB1ENR1.PWREN) or
+ * UCPD1_DBDIS is clear - the first configuring verb on either pad, or the
+ * first after ucpd_dead_battery(true): the gate opened by a
+ * read-modify-write of APB1ENR1 with its read-back, the bit set by one of
+ * PWR_CR3. After that a verb writes neither. Who else writes them:
+ * APB1ENR1 is the clock gate of every driver on that bus (USART2 to 5,
+ * TIM2 to 7, SPI2 and SPI3, the I2Cs, each from its init()) and of the
+ * power verbs (stm32g4/pwr.hpp, the clock task's), all from main context;
+ * no brio handler body writes it (the clock's restore(), which a wake's
+ * handler may call, reaches Pwr's verbs, and sets PWREN alone, which the
+ * release sets too). PWR_CR3 is written by the release and
+ * ucpd_dead_battery() alone. What a race loses: a handler's FIRST release
+ * landing inside main's read-modify-write of APB1ENR1 (a driver's init())
+ * has PWREN cleared again by main's stale store - the bit already set and
+ * kept, and every PWR verb opens the gate again; one landing inside
+ * main's ucpd_dead_battery(true) is undone, the pull-downs back; and a
+ * handler's write of either register landing inside main's first release
+ * is undone by the release's store. So the first configuring verb on PB4
+ * or PB6 is made in main context, as every driver's init() makes it, and
+ * so is ucpd_dead_battery(); a later verb, in any context, writes no
+ * shared register and races nothing.
  *
  * Three facts of this silicon shape everything below.
  *
@@ -110,11 +128,21 @@
  * code for it. The bit acts on both pads, so configuring PB6 releases PB4
  * too. The value verbs never touch it. A pad no verb configures keeps
  * the reset state; a system reset clears the bit and gives the
- * pull-downs back (a Standby exit leaves it, 6.4.3). That Rd is what a
- * Type-C source powers a board through: on a board whose CC line reaches
- * PB4 or PB6, configuring EITHER pad cuts the supply, and the board
- * resets in a loop on its Type-C port (docs/stm32g4/port.md, "A board
- * powered from its Type-C port resets in a loop").
+ * pull-downs back (a Standby exit leaves it, 6.4.3). The cost, read in
+ * the release listing: the first verb calls a shared body that reads the
+ * gate and the bit, opens the gate and sets the bit - some twenty
+ * instructions, five loads and two stores of peripheral registers; every
+ * later verb calls it to two loads and two branches, ten instructions,
+ * and no store. PB4 is also the JTAG's NJTRST (AF0 out of reset): a
+ * program debugged over JTAG rather than SWD leaves PB4 to the debug
+ * port and so never configures it, and with PA10 high the pull-down holds
+ * the TAP in reset - such a program calls ucpd_dead_battery(false) at
+ * boot (RM0440 47.4.3). That Rd is what a Type-C source powers a board
+ * through: on a board whose only Rd on a CC line is this one - the line
+ * tied to PB4 or PB6 and to its arming pad - configuring EITHER pad cuts
+ * the supply, and the board resets in a loop on its Type-C port
+ * (docs/stm32g4/port.md, "A board powered from its Type-C port resets in
+ * a loop").
  */
 
 #pragma once
@@ -206,12 +234,21 @@ struct PinSel {
 
 // ---- the dead-battery release (the header comment's last paragraph) ---------------
 
-/// Set PWR_CR3.UCPD1_DBDIS (stm32g4/device_tables.hpp's
-/// ucpd_dead_battery_bit): the dead-battery pull-downs leave PB4 and PB6
-/// (RM0440 6.4.3). PWR's bus clock is opened first, with its read-back
-/// (stm32g4/pwr.hpp). A read-modify-write, so configuration time, like
-/// the verbs that call it. Called only where the bit is not 0.
+/// See that PWR_CR3.UCPD1_DBDIS (stm32g4/device_tables.hpp's
+/// ucpd_dead_battery_bit) stands set: the dead-battery pull-downs leave
+/// PB4 and PB6 (RM0440 6.4.3). The bit is READ first, and where it
+/// stands nothing is written; PWR's registers cannot be read with its
+/// bus clock off (7.2.17), so the read is made only where
+/// RCC_APB1ENR1.PWREN stands too. Where either is clear, PWR's clock is
+/// opened, with its read-back (stm32g4/pwr.hpp), and the bit set by a
+/// read-modify-write. So after the first configuring verb a later one
+/// costs two loads and two branches and writes no shared register (the
+/// header comment says what that buys). Called only where the bit is
+/// not 0.
 inline void ucpd_dead_battery_disable() {
+    if ((RCC->APB1ENR1 & RCC_APB1ENR1_PWREN) != 0u && (PWR->CR3 & ucpd_dead_battery_bit) != 0u) {
+        return;
+    }
     Pwr::clock_on();
     PWR->CR3 = PWR->CR3 | ucpd_dead_battery_bit;
 }

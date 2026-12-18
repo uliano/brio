@@ -535,14 +535,12 @@ no pad.
   the console printing the verdict is the witness.
 - **PB15 is UCPD1_CC2 and comes out of a power-on holding a Type-C
   dead-battery pull-down.** 7.3.16 and SYSCFG_CFGR1's UCPD1_STROBE say
-  so ("upon power on, internal pull-down resistors on UCPD1 CC1 and CC2
-  pins are enabled"), and the bench agrees: PB15 does NOT follow its own
-  internal pull-up until the strobe releases it, and does afterwards.
-  Letter `k` finds the pad following its own pull; the pin verb that
-  configures PB15 as the reference's input releases the pull-down
-  first, and the runs on record came after an earlier release in the
-  same power cycle, so they do not tell the two apart. The same is true
-  of PA8, which is CC1 - see [port.md](port.md).
+  so (8.1.1: "upon power on, internal pull-down resistors on UCPD1 CC1
+  and CC2 pins are enabled"). Letter `k` configures PB15 through the pin
+  verb, which releases the pull-down first, and judges the pad following
+  its own pull; whether the pull-down stood before is
+  [port.md](port.md)'s, "Bench findings". The same is true of PA8, which
+  is CC1.
 
 ## On the STM32G071RB
 
