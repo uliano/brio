@@ -204,7 +204,7 @@
 // and fails on "no peer answered" without it.
 //
 // ON THE STM32G0B1CB the peer letters' partner is the STM32H523CE's
-// spi_peer, peer kind 0x0A (the board file's pair_peer_kind, pair_peer.hpp):
+// spi_peer, peer kind 0x0A (the pair header's, stm32g0_pair.hpp):
 // the rates are judged to 10 MHz, the lower of its client's data-sheet
 // ceiling and the pads' on this wiring (peer_client_ceiling_hz()), the
 // faster rungs run and printed; the peer letters hand SCK the medium class
@@ -252,7 +252,7 @@
 // would be a second source of truth for a wire format, which is exactly
 // the thing that drifts.
 #include "../../../avrxt/src/apps/spi_link.hpp"
-#include "pair_peer.hpp"
+#include "stm32g0_pair.hpp"
 
 namespace {
 
@@ -812,7 +812,7 @@ PinSpeed peer_mosi_speed = PinSpeed::high;
 /// (docs/stm32g0/spi.md, "The pads"). At medium the rate is judged to 10
 /// MHz, the class's reach at 50 pF (peer_client_ceiling_hz()); the rungs
 /// above it run and are printed.
-constexpr PinSpeed peer_sck_speed = pairing::h5 ? PinSpeed::medium : PinSpeed::very_high;
+constexpr PinSpeed peer_sck_speed = stm32g0pair::h5 ? PinSpeed::medium : PinSpeed::very_high;
 Host::Config peer_link_config() { return {.sck_speed = peer_sck_speed, .mosi_speed = peer_mosi_speed}; }
 
 bool link_command_mode() {
@@ -4365,7 +4365,7 @@ void to_peer_matrix() {
 /// The lowest of 40, 50, 10, 30 and 50 MHz: 10 MHz, this end's SCK pad.
 /// PCLK/8 = 8 MHz is judged; PCLK/4 and PCLK/2 run and are printed.
 uint32_t peer_client_ceiling_hz(uint8_t kind) {
-    if constexpr (pairing::h5) {
+    if constexpr (stm32g0pair::h5) {
         if (kind == spilink::peer_stm32h5) {
             return 10'000'000u;
         }
@@ -4381,7 +4381,7 @@ uint32_t peer_client_ceiling_hz(uint8_t kind) {
 /// board's pair, for the letters that judge one fast rung by name: PCLK/4
 /// (16 MHz) under the F446's 22.5 MHz, PCLK/8 (8 MHz) under the STM32H523CE
 /// pair's 10 MHz (peer_client_ceiling_hz()).
-constexpr SpiClock fast_judged_rung = pairing::h5 ? SpiClock::div8 : SpiClock::div4;
+constexpr SpiClock fast_judged_rung = stm32g0pair::h5 ? SpiClock::div8 : SpiClock::div4;
 
 void tp_peer_rates() {
     if (!need_peer()) {
@@ -4391,7 +4391,7 @@ void tp_peer_rates() {
     const uint32_t ceiling = peer_ident(id) ? peer_client_ceiling_hz(spilink::peer_kind(id.version))
                                             : 0u;
     if (ceiling != 0u) {
-        if constexpr (pairing::h5) {
+        if constexpr (stm32g0pair::h5) {
             print(serial, "  the peer (fw ", hex(id.version), ") is judged to ", ceiling / 1000u,
                   " kHz on this wiring (its client's data sheet and the pads', peer_client_ceiling_hz()): "
                   "a rung above it is printed, not judged",
@@ -5078,7 +5078,7 @@ void learn_ceiling() {
     spilink::Ident id{};
     ceiling = peer_ident(id) ? peer_client_ceiling_hz(spilink::peer_kind(id.version)) : 0u;
     if (ceiling != 0u) {
-        if constexpr (pairing::h5) {
+        if constexpr (stm32g0pair::h5) {
             print(serial, "  the peer (fw ", hex(id.version), ") is judged to ", ceiling / 1000u,
                   " kHz on this wiring (its client's data sheet and the pads', peer_client_ceiling_hz()): "
                   "a rung above it is printed, not judged",
@@ -5239,7 +5239,7 @@ void tu_wide() {
     if (!drained) {
         bench.skip("the console did not drain: the timed windows would carry its interrupt");
     } else {
-        bench.verdict(pairing::h5 ? "THE ENGINES' 16-BIT FRAMES RUN AT THE WIRE'S TIME: a frame inside the window is its "
+        bench.verdict(stm32g0pair::h5 ? "THE ENGINES' 16-BIT FRAMES RUN AT THE WIRE'S TIME: a frame inside the window is its "
                                     "sixteen SCK periods, within one empty turn of the wait that ends a window "
                                     "(window_ok()), at PCLK/16 and PCLK/8"
                                   : "THE ENGINES' 16-BIT FRAMES RUN AT THE WIRE'S TIME: a frame inside the window is its "
@@ -5680,7 +5680,7 @@ void tw_crc() {
                      r.o.r.mism == 0u && r.o.mism == 0u && (r.frame & mask) == r.peer_ref;
         }
     }
-    bench.verdict(pairing::h5 ? "A WRONG CRC FRAME IS CAUGHT BY THE FOREIGN UNIT: one flipped bit in the "
+    bench.verdict(stm32g0pair::h5 ? "A WRONG CRC FRAME IS CAUGHT BY THE FOREIGN UNIT: one flipped bit in the "
                                 "frame where the CRC belongs and the peer reports CRCERR (report_crcerr), "
                                 "every data frame still exact, its own CRC frame still the arithmetic - both "
                                 "widths, both serves, at the command rate and at PCLK/8"
@@ -6008,7 +6008,7 @@ bool mode_exchange(uint8_t prev, uint8_t next, bool primed, Verify& v, spilink::
 }   // namespace simplex
 
 
-/// Section 6 of letter y against the STM32H523CE's client (pairing::h5).
+/// Section 6 of letter y against the STM32H523CE's client (stm32g0pair::h5).
 /// The flip's edge reaches that client as one edge more, and the client
 /// takes it by the NEW mode's phase as its shifter would any edge: landing
 /// in CPHA = 0 (modes 0 and 2) the flip is a trailing edge, the one its
@@ -6241,7 +6241,7 @@ void ty_simplex() {
     print(serial, "  6. prime() BY ITS ABSENCE: every ordered pair of modes, the select "
                   "falling before the second is applied",
           crlf);
-    if constexpr (pairing::h5) {
+    if constexpr (stm32g0pair::h5) {
         unprimed_h5_client();
     } else {
         uint8_t slips_as_said = 0, exact_as_said = 0;
@@ -7100,7 +7100,7 @@ void tS_named() {
     for (const SpiClock rate : {SpiClock::div4, SpiClock::div8}) {
         // Against the STM32H523CE PCLK/4 is above the pair's judged ceiling
         // (peer_client_ceiling_hz()): run and printed, not judged.
-        const bool above = pairing::h5 && rate == SpiClock::div4;
+        const bool above = stm32g0pair::h5 && rate == SpiClock::div4;
         if (above) {
             print(serial, "    [informational, above the peer's ceiling]", crlf);
         }
@@ -7113,7 +7113,7 @@ void tS_named() {
         }
         seed = static_cast<uint8_t>(seed + 23u);
     }
-    bench.verdict(pairing::h5 ? "A REQUEST NAMING THE ENGINES RUNS ON THEM AT THE SHORTEST LENGTH: one frame, read "
+    bench.verdict(stm32g0pair::h5 ? "A REQUEST NAMING THE ENGINES RUNS ON THEM AT THE SHORTEST LENGTH: one frame, read "
                                 "and written, at PCLK/8 - start() false, dma_isr() the end, one block, one "
                                 "completion, byte-exact at both ends"
                               : "A REQUEST NAMING THE ENGINES RUNS ON THEM AT THE SHORTEST LENGTH: one frame, read "

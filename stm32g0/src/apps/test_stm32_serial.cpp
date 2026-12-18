@@ -206,9 +206,8 @@
 // the G0B1RE builds one.
 //
 // ON THE STM32G0B1CB the two-board set's partner is the STM32H523CE's
-// usart_peer, peer kind 0x0A (the board file's pair_peer_kind,
-// pair_peer.hpp; expected_peer below, which letter t's ident verdict
-// names); every bound the partner enters - its stamps, its clock's
+// usart_peer, peer kind 0x0A (the pair header's, stm32g0_pair.hpp;
+// expected_peer below, which letter t's ident verdict names); every bound the partner enters - its stamps, its clock's
 // lattice, its refusals, its SIR ceiling - is derived for the partner the
 // build names, beside the bound. The single-board letters that drive PA9, PA10, PB3, PB4 and
 // PB9 drive the pair's wires on that board as on the Nucleos: they run
@@ -260,7 +259,7 @@
 // THE PROTOCOL HEADER IS SHARED, NOT COPIED: the far board's usart_peer
 // compiles the same file.
 #include "../../../avrxt/src/apps/usart_link.hpp"
-#include "pair_peer.hpp"
+#include "stm32g0_pair.hpp"
 
 using SysClock = brio::Clock<brio::ClockSource::pll, 64'000'000>;
 constexpr SysClock clock;
@@ -330,10 +329,10 @@ using U4Pin = Pin<'A', 0>;
 // (has_lpuart_own_pad below).
 constexpr bool lpuart_pads_on_port_b = package == Package::lqfp48;
 
-/// The usart_peer the two-board set expects across the link: the board
-/// file's partner (pair_peer.hpp) - the STM32H523CE's on the STM32G0B1CB,
+/// The usart_peer the two-board set expects across the link: the pair's
+/// partner (stm32g0_pair.hpp) - the STM32H523CE's on the STM32G0B1CB,
 /// the STM32F446RE's on every other board (the file header).
-constexpr uint8_t expected_peer = pairing::peer_kind;
+constexpr uint8_t expected_peer = stm32g0pair::peer_kind;
 static_assert(expected_peer == link::peer_stm32h5 || expected_peer == link::peer_stm32f4,
               "the two-board set's bounds are derived for these two partners alone");
 constexpr PinSel lp1_tx = lpuart_pads_on_port_b ? PinSel{'B', 11, PinFunction::af1}
@@ -5686,9 +5685,10 @@ constexpr uint8_t mode_link_dma8 = 10;
 // board running usart_peer: the STM32F446RE's (stm32f4/src/apps/
 // usart_peer.cpp, its USART1 on PA9/PA10) beside the Nucleos, the
 // STM32H523CE's (stm32h5/src/apps/usart_peer.cpp, its USART2 on PA2/PA3)
-// beside the STM32G0B1CB - the board file's partner. Driven IN BAND
-// over the link under test with usart_link.hpp's protocol: an ack before
-// every action, a bounded action, the peer back in command mode by itself.
+// beside the STM32G0B1CB - the pair's partner (stm32g0_pair.hpp). Driven
+// IN BAND over the link under test with usart_link.hpp's protocol: an ack
+// before every action, a bounded action, the peer back in command mode by
+// itself.
 // The letters run under the second all-key alone: without the peer they
 // FAIL, and the single-board letters above run with the far board dark.
 // The far peer's time base is a crystal (the ST-LINK's 8 MHz under the
@@ -6267,12 +6267,12 @@ constexpr uint16_t agree_frames = Tracker::entries_ms >= 500u ? 40'000u : 4'000u
 /// the span's conversion to 24 MHz ticks with the nominal span's rounding,
 /// two ticks (84 ns): 310 ns. That peer runs no SysTick and no vector in
 /// an action: no handler on a stamp.
-constexpr uint32_t agree_far_ns = pairing::h5 ? 310 : 190, agree_isr_ns = pairing::h5 ? 0 : 250,
+constexpr uint32_t agree_far_ns = stm32g0pair::h5 ? 310 : 190, agree_isr_ns = stm32g0pair::h5 ? 0 : 250,
                    agree_tracker_ns = 470;
 constexpr uint32_t agree_span_us = (agree_frames - 1u) * 10u;   // 8N1 at 1 Mbaud
 constexpr int32_t agree_ppm = static_cast<int32_t>(
     (2u * (agree_far_ns + agree_isr_ns + agree_tracker_ns) * 1000u + agree_span_us - 1u) / agree_span_us + 2u);
-static_assert(agree_ppm == (pairing::h5 ? 6 : SRAM_SIZE_MAX >= 0x4000UL ? 7 : 48),
+static_assert(agree_ppm == (stm32g0pair::h5 ? 6 : SRAM_SIZE_MAX >= 0x4000UL ? 7 : 48),
               "letter 1's verdict states the derived bound: move its text with it");
 int32_t hsi_ppm = 0;                         ///< letter 1's figure: this HSI against the far crystal
 bool hsi_known = false;
@@ -6308,7 +6308,7 @@ constexpr int32_t run_err_ppm(uint32_t rate, uint32_t span_half_bits, uint32_t e
 }
 /// The far receiver's stamps (its poll and its SysTick, or the H523CE's
 /// poll and tick) and the tracker.
-constexpr uint32_t far_end_ns = (pairing::h5 ? 160u + 84u : 122u + 250u) + agree_tracker_ns;
+constexpr uint32_t far_end_ns = (stm32g0pair::h5 ? 160u + 84u : 122u + 250u) + agree_tracker_ns;
 /// This receiver's stamps (collect()'s poll and the SysTick) and the tracker.
 constexpr uint32_t here_end_ns = 625u + 1000u + agree_tracker_ns;
 static_assert(run_err_ppm(9600, 863u * 20u, far_end_ns) == 48, "864 frames at 9600: 0.4 bit in 0.9 s");
@@ -6325,7 +6325,7 @@ int32_t crystal_offset_ppm = 0;
 bool crystal_offset_known = false;
 constexpr int32_t crystal_offset_err = run_err_ppm(calib_rate, (agree_frames - 1u) * 20u, far_end_ns) + 3;
 static_assert(run_err_ppm(calib_rate, (calib_frames - 1u) * 20u, here_end_ns) + 3 + crystal_offset_err ==
-                  (pairing::h5 ? 72 : SRAM_SIZE_MAX >= 0x4000UL ? 73 : 101),
+                  (stm32g0pair::h5 ? 72 : SRAM_SIZE_MAX >= 0x4000UL ? 73 : 101),
               "letter 1's far-blast verdict states the derived bound: move its text with it");
 
 // ---------------------------------------------------------------------------
@@ -6358,7 +6358,7 @@ void t1_link() {
         same = same && label[i] == static_cast<char>(nib < 10 ? '0' + nib : 'a' + nib - 10);
     }
     bench.verdict("and it is another die: its label is not this chip's unique ID", got && !same);
-    if constexpr (pairing::h5) {
+    if constexpr (stm32g0pair::h5) {
         bench.verdict("its time base is crystal-referenced (the board's 8 MHz HSE crystal)", got && d.xtal == 1u);
     } else {
         bench.verdict("its time base is crystal-referenced (the ST-LINK's 8 MHz in bypass)", got && d.xtal == 1u);
@@ -6391,7 +6391,7 @@ void t1_link() {
         if (leg == 0u) {
             a.cfg.mode = link::Mode::sync_client;
         } else {
-            a.cfg.bits = pairing::h5 ? 6 : 7;
+            a.cfg.bits = stm32g0pair::h5 ? 6 : 7;
         }
         a.ms = 50;
         link::Report r{};
@@ -6399,7 +6399,7 @@ void t1_link() {
                        (r.flags & link::report_ran) == 0u;
     }
     leg_refused = false;
-    if constexpr (pairing::h5) {
+    if constexpr (stm32g0pair::h5) {
         bench.verdict("the peer refuses a synchronous client and a six-bit word, and answers at once after",
                       refused_both && command(link::Op::ping));
     } else {
@@ -6445,7 +6445,7 @@ void t1_link() {
     }
     print(serial, "  the far crystal against this LSE: ", k[0].ppm - k[0].hsi, ", ", k[1].ppm - k[1].hsi,
           ", ", k[2].ppm - k[2].hsi, " ppm", crlf);
-    if constexpr (pairing::h5) {
+    if constexpr (stm32g0pair::h5) {
         // 2 x (310 + 0 + 470) ns over a 0.4 s span = 3.9 ppm, rounded up,
         // + 2: agree_ppm = 6.
         bench.verdict("and this board's LSE reads the three windows as the far crystal does, within 6 ppm "
@@ -6515,7 +6515,7 @@ void t1_link() {
               crlf);
         const bool blast_ok = up && have && stated && dr.frames == calib_frames && dr.fe == 0u &&
                               hsi.has_value() && crystal_offset_known && quiet && near(ppm, want, tol);
-        if constexpr (pairing::h5) {
+        if constexpr (stm32g0pair::h5) {
             bench.verdict("the far blast arrives whole, and this ruler reads its rate within 72 ppm (derived) "
                           "of the far divisor's less the HSI's and the crystals' offset",
                           blast_ok);
@@ -6581,9 +6581,9 @@ constexpr uint32_t matrix_rates[] = {9600,
                                      1'000'000,
                                      1'500'000,
                                      2'000'000,
-                                     pairing::h5 ? 2'909'091u : 2'560'000u,
-                                     pairing::h5 ? 3'047'619u : 3'200'000u,
-                                     pairing::h5 ? 5'818'182u : 4'266'667u,
+                                     stm32g0pair::h5 ? 2'909'091u : 2'560'000u,
+                                     stm32g0pair::h5 ? 3'047'619u : 3'200'000u,
+                                     stm32g0pair::h5 ? 5'818'182u : 4'266'667u,
                                      6'400'000};
 
 /// Frames enough for a span of some 25 ms at `rate`, and a thousand at
@@ -9254,7 +9254,7 @@ void tr_rs485_irda() {
         print(serial, "  SIR at 230400 asked of the far chip: ",
               (r.flags & link::report_cfg_failed) != 0u ? "refused" : "SERVED", crlf);
         leg_refused = false;
-        if constexpr (pairing::h5) {
+        if constexpr (stm32g0pair::h5) {
             bench.verdict("the far STM32H523CE refuses SIR above 115200, its chapter's ceiling",
                           reported && (r.flags & link::report_cfg_failed) != 0u);
         } else {

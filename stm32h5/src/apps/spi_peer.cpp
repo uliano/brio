@@ -31,7 +31,7 @@
 //  - host_burst, sink_slow, ss_pulse and mspi are answered
 //    report_cfg_failed: the STM32H5 suite exercises this family's client in
 //    this peer, judged from the host's side, and asks none of them.
-//  - FOR AN STM32G0 HOST (board::pair_peer_kind names the STM32G0 peer: the
+//  - FOR AN STM32G0 HOST (stm32h5_pair.hpp names the STM32G0 peer: the
 //    far board runs the STM32G0 suite), three things the STM32G0 suite asks
 //    and the STM32H5 suite does not, decided at compile time so no other
 //    board's image carries them. host_burst: this end becomes the bus host
@@ -77,6 +77,7 @@
 #include "util/test_wait.hpp"
 
 #include "spi_link_h5.hpp"
+#include "stm32h5_pair.hpp"
 
 using SysClock = board::Clock;
 constexpr SysClock clock{};
@@ -132,7 +133,7 @@ using NssPin = Pin<'A', 4>;
 using SckPin = Pin<'A', 5>;
 
 /// The far board runs the STM32G0 suite (the file header).
-constexpr bool g0_host = board::pair_peer_kind == spilink::peer_stm32g0;
+constexpr bool g0_host = stm32h5pair::peer_kind == spilink::peer_stm32g0;
 /// The STM32H5 peer's revision 5: the three additions for an STM32G0 host.
 constexpr uint16_t firmware_version =
     g0_host ? static_cast<uint16_t>((spilink::peer_stm32h5 << 8) | 0x05u) : h5link::firmware_version;

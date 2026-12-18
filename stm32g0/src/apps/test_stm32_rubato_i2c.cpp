@@ -118,10 +118,10 @@
 //      set.
 //
 // ON THE STM32G0B1CB the partner is the STM32H523CE's twi_peer, peer kind
-// 0x0A (the board file's pair_peer_kind, pair_peer.hpp; peer_kind below,
-// which letter n's ident judges), its I2C1 on PB6/PB7 to this board's
-// PB8/PB9 on the breadboard, the bus pulled up by the 1.5 kOhm the board
-// file states (board::i2c_pair_pullup_ohm on the H523CE). Its target
+// 0x0A (the pair header's, stm32g0_pair.hpp; peer_kind below, which letter
+// n's ident judges), its I2C1 on PB6/PB7 to this board's PB8/PB9 on the
+// breadboard, the bus pulled up by the 1.5 kOhm the STM32H5 end's pair
+// header states (stm32h5/src/apps/stm32h5_pair.hpp). Its target
 // stretches as the F446's does, by construction and one byte buffered
 // (RM0481 53.4.8; stm32h5/src/apps/twi_peer.cpp), so I2cTraits' holds
 // and the speeds above hold for it; its holds are spins on its crystal
@@ -160,7 +160,7 @@
 // compiles twi_link.hpp too, and the controller's end of it is one reviewed
 // file.
 #include "../../../avrxt/src/apps/twi_link_client.hpp"
-#include "pair_peer.hpp"
+#include "stm32g0_pair.hpp"
 
 /// The PLL on the HSI16 at 64 MHz, static: TIMINGR is solved once against
 /// one fixed PCLK = HCLK.
@@ -225,10 +225,10 @@ using H = I2c<1>;
 using SclPin = Pin<'B', 8>;
 using SdaPin = Pin<'B', 9>;
 
-/// The twi_peer letter n expects: the board file's partner (pair_peer.hpp)
+/// The twi_peer letter n expects: the pair's partner (stm32g0_pair.hpp)
 /// - the STM32H523CE's on the STM32G0B1CB, the STM32F446RE's on the
 /// Nucleo-G0B1RE.
-constexpr uint8_t peer_kind = pairing::peer_kind;
+constexpr uint8_t peer_kind = stm32g0pair::peer_kind;
 static_assert(peer_kind == twilink::peer_stm32h5 || peer_kind == twilink::peer_stm32f4,
               "the passes are written for these two partners alone");
 /// The F446's I2C1 serves Sm and Fm (RM0390 27.3.3), what test_stm32_i2c's
@@ -301,7 +301,7 @@ using Pulse = Tim<14>;
 constexpr uint32_t pulse_per_us = SysClock::hz / 1'000'000u;   // TIMPCLK = HCLK
 static_assert(389u * pulse_per_us - 1u <= 0xFFFFu, "the longest period fits TIM14's 16 bits");
 constexpr const char* pressure_name = "TIM14";
-constexpr const char* peer_name = pairing::h5 ? "the STM32H523CE" : "the STM32F446RE";
+constexpr const char* peer_name = stm32g0pair::h5 ? "the STM32H523CE" : "the STM32F446RE";
 
 // THE TARGET-FREE HALF IS SHARED, NOT COPIED: every family's I2C suite
 // compiles the same body around its own host.
@@ -367,7 +367,7 @@ bool host_ok = false;
 void console_banner() {
     print(serial, crlf, "boot: clk=", clock_ok ? "PLL64" : "FAILED", " tick=", tick_ok ? "SysTick" : "FAILED",
           " ruler=TIM2 i2c1=", host_ok ? "host" : "FAILED", crlf);
-    if constexpr (pairing::h5) {
+    if constexpr (stm32g0pair::h5) {
         print(serial, "test_stm32_rubato_i2c - the I2C stack under Rubato against the STM32H523CE (twi_peer)", crlf);
     } else {
         print(serial, "test_stm32_rubato_i2c - the I2C stack under Rubato against the STM32F446RE (twi_peer)", crlf);

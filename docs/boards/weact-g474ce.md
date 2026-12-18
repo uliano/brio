@@ -71,7 +71,7 @@ trusted to be the same (an `mdw 0x40022020`, RM0440 3.7.8).
 The board shares a breadboard with an STM32F411CE black pill
 ([blackpill-f411ce.md](blackpill-f411ce.md)), nine wires between them:
 PA9 and PA10 (USART1), PA4 to PA7 (SPI1), PA15 and PB7 (I2C1, with
-1.5 kOhm pull-ups, the board file's `board::i2c_pair_pullup_ohm`), PA8.
+1.5 kOhm pull-ups, a fact of the pair: no program reads it yet), PA8.
 PA9 and PA10 are also UCPD1_DBCC1 and UCPD1_DBCC2: a high level there -
 the far board's idle UART line - arms the dead-battery pull-down on PB6
 and PB4 until `ucpd_dead_battery(false)` releases it

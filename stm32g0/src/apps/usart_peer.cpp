@@ -74,8 +74,8 @@
 //    the chapter draws it, the DUT making the one inversion each way two
 //    ST SIR ENDECs need ("the transmit encoder output has the opposite
 //    polarity to the decoder input", 33.5.18) - except against an STM32F4
-//    DUT, whose USART cannot invert (the board file's partner,
-//    pair_peer.hpp): there TXINV and RXINV are set here, both acting on
+//    DUT, whose USART cannot invert (the pair's partner,
+//    stm32g0_pair.hpp): there TXINV and RXINV are set here, both acting on
 //    the SIR side of the ENDEC - measured: TXINV turns the encoder's high
 //    pulses on a low idle into low pulses on a high idle, RXINV lets the
 //    decoder take the far encoder's frames (test_stm32_serial letter r).
@@ -157,7 +157,7 @@
 // THE PROTOCOL HEADER IS SHARED, NOT COPIED: pure encoding, not one
 // register, and every architecture on this link compiles the same file.
 #include "../../../avrxt/src/apps/usart_link.hpp"
-#include "pair_peer.hpp"
+#include "stm32g0_pair.hpp"
 
 using SysClock = brio::Clock<brio::ClockSource::pll, 64'000'000>;
 constexpr SysClock clock{};
@@ -226,7 +226,7 @@ int32_t core_ppm = 0;   ///< the core against nominal, as last tracked
 using Tracker = LseTracker<1, 2, 8192>;
 
 /// The IrDA polarity against this board's partner (usart_link.hpp).
-constexpr bool ir_inverts = link::ircom_peer_inverts(link::peer_stm32g0, pairing::peer_kind);
+constexpr bool ir_inverts = link::ircom_peer_inverts(link::peer_stm32g0, stm32g0pair::peer_kind);
 bool tracking = false;
 
 /// The crystal started (the RTC domain's, behind its write gate), then

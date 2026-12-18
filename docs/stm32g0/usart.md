@@ -1485,8 +1485,8 @@ single-board letters and the two-board set, as on the G071RB (its
 groups lines). The console is USART2 on PA2/PA3 through a standalone
 ST-LINK's virtual COM port.
 
-THE PARTNER IS AN STM32H523CE (the board file's `pair_peer_kind`, 0x0A,
-read by the suite through `pair_peer.hpp`): its USART2 on PA2/PA3 crossed
+THE PARTNER IS AN STM32H523CE (peer kind 0x0A, read by the suite from
+the pair header `stm32g0_pair.hpp`): its USART2 on PA2/PA3 crossed
 to PA9/PA10 on a breadboard, its `usart_peer` the instrument
 ([../stm32h5/usart.md](../stm32h5/usart.md), "The peer's engine"), and
 this board's `usart_peer` the instrument of the STM32H5 suite in turn.

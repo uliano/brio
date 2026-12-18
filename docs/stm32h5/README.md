@@ -71,15 +71,13 @@ of its class (DS14540): SPI1 to SPI4, I2C1 to I2C3, LPTIM1 and LPTIM2,
 no TIM13, TIM14, TIM16 or TIM17; its board file is
 `boards/h523ce/board.hpp`. Every suite's single-board letters run on it,
 the USB suites' among them, and the SPI, I2C and serial letters against
-its partner on the desk, an STM32G0B1CB (the board file's
-`pair_peer_kind`; [spi.md](spi.md) and [i2c.md](i2c.md), "The
-STM32H523CE against an STM32G0B1CB", and [usart.md](usart.md)).
+its partner, an STM32G0B1CB ([spi.md](spi.md) and [i2c.md](i2c.md),
+"The STM32H523CE against an STM32G0B1CB", and [usart.md](usart.md)).
 
 The two boards are a pair for the suites that need a peer: PA4..PA8
 straight between them (the SPI letters), PB6/PB7 with 1.5 kOhm pull-ups
-(the I2C letters; the value is the board file's
-`board::i2c_pair_pullup_ohm`, from which the I2C suite derives its rate
-bounds), PA2/PA3 crossed (the serial letters) and the grounds joined.
+(the I2C letters, which derive their rate bounds from that value),
+PA2/PA3 crossed (the serial letters) and the grounds joined.
 The DAC and
 ADC letters that read PA4 and PA5 ([dac.md](dac.md), [adc.md](adc.md))
 derive their bounds for those pads free; with the pair's wires in place

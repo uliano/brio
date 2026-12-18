@@ -104,18 +104,19 @@ trusted to be the same (an `mdw 0x40022070`, RM0481 7.11.23).
 The board joins a pair on the pads the STM32H562 boards use for theirs:
 PA2/PA3 for the serial link (USART2, AF7), PA4 to PA8 for the SPI link
 (SPI1 at AF5, PA8 its ready line or a GPIO), PB6/PB7 for the I2C link
-(I2C1 at AF4, with 1.5 kOhm pull-ups on the bus, the board file's
-`board::i2c_pair_pullup_ohm`, from which the I2C suite derives its rate
-bounds). The peer programs `spi_peer`,
+(I2C1 at AF4, with 1.5 kOhm pull-ups on the bus, from which the I2C
+suite derives its rate bounds). The peer programs `spi_peer`,
 `twi_peer` and `usart_peer` build for it and serve on those pads; a
 request for what the part lacks (SPI6, I2C4) is answered with a report
 that says the leg did not run (`report_cfg_failed` from `spi_peer`, no
 `report_ran` from `twi_peer`), and the peer's boot line names the
 instance it lacks. PB3 and PB5 carry FDCAN2 at AF9 and
-are kept free of the pair's wires. The partner is a board fact: the
-board file's `pair_peer_kind` names the peer the far board runs (0x03,
-the STM32G0B1CB on the desk), and the SPI and I2C suites compile their
-peer letters, and the peers their additions, for that partner alone.
+are kept free of the pair's wires. The partner, an STM32G0B1CB running
+the STM32G0 peers, and the pull-ups' value are facts of the pair, not of
+the board: the pair header beside the apps,
+`stm32h5/src/apps/stm32h5_pair.hpp`, states them keyed on the board type,
+and the SPI, I2C and serial suites compile their peer letters, and the
+peers their additions, for that partner alone.
 
 ## Not covered yet
 
@@ -124,8 +125,7 @@ peer letters, and the peers their additions, for that partner alone.
   client's underrun (SPI `r`, `u`), the automatic clears and the CSI
   (I2C `u`, `e`). Every single-board letter runs, the USB suites' with a
   PC as the host among them, and the rest of the SPI and I2C sets and
-  the serial set run against the STM32G0B1CB partner (the board file's
-  `pair_peer_kind`).
+  the serial set run against the STM32G0B1CB partner.
 - The STM32H523's 16-bit SPI class, SPI4, reaches no pad the suites may
   take here (PA0 is the key, PB7 and PA8 are the pair's wires): the SPI
   suite reads its registers and runs none of its transfers.

@@ -530,8 +530,8 @@ void tw_event() {
 // =============================================================================
 // THE FREE PADS: every pad the build's package bonds but those with a job on
 // the board or a wire of the pair - PA2..PA8, PB6 and PB7 (the pair's
-// wires, docs/stm32h5/README.md: a pad of the other board, or a pull-up of
-// board::i2c_pair_pullup_ohm, sits on each), PA9/PA10 (the console), PA13/PA14 (SWD), PB2 (the
+// wires, docs/stm32h5/README.md: a pad of the other board, or a pull-up
+// stm32h5_pair.hpp states, sits on each), PA9/PA10 (the console), PA13/PA14 (SWD), PB2 (the
 // LED, 5.1 kOhm and 10 kOhm to ground), PC8..PC12 and PD2 (the microSD
 // socket), PC13 (the key; ES0565 2.2.1), PC14/PC15 and PH0/PH1 (the
 // crystals). PA11/PA12 (the USB-C connector) are driven but their pulls

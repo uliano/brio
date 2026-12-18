@@ -677,8 +677,8 @@ are those runs'. Figures cover both STM32H562 boards.
 
 ### The STM32H523CE against an STM32G0B1CB
 
-The STM32H523CE board's partner is an STM32G0B1CB (its board file's
-`pair_peer_kind`, 0x03), running the stm32g0 `twi_peer` on its I2C1 (PB8
+The STM32H523CE board's partner is an STM32G0B1CB (peer kind 0x03, the
+pair header `stm32h5_pair.hpp`'s), running the stm32g0 `twi_peer` on its I2C1 (PB8
 SCL, PB9 SDA at AF6), 11 cm of wire and the 1.5 kOhm pull-ups: `y` green
 twenty runs of twenty with the H523 the host. The STM32G0's I2C has no
 ADDRACLR, no STOPFACLR and no CSI (RM0444 ch. 32 and 5), so letters `u`

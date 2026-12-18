@@ -35,7 +35,7 @@
 // DUT's single-board letters do can wake this board.
 //
 // Bus: PB6 SCL, PB7 SDA, straight to the DUT's same pads, with the pair's
-// external pull-ups (board::i2c_pair_pullup_ohm): I2C1 at AF4, I2C4 at
+// external pull-ups (stm32h5_pair.hpp): I2C1 at AF4, I2C4 at
 // AF6 under opt_i2c4 (a serve asked on I2C4 reports it never ran on a part
 // with none, the STM32H523). The kernel clock is the HSI's 32 MHz (the
 // CSI's 4 MHz under opt_csi). The GPDMA options take GPDMA1 channels 0

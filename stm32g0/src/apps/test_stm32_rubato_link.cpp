@@ -179,10 +179,10 @@
 //      with none has a chance of e^-48.
 //
 // ON THE STM32G0B1CB the partner is the STM32H523CE's spi_peer and
-// usart_peer, peer kind 0x0A (the board file's pair_peer_kind,
-// pair_peer.hpp; expected_peer below, which the pass's ident verdict
-// names), on the breadboard's wires (SPI1 to its SPI1 on PA4..PA7, USART1
-// to its USART2 on PA2/PA3), SCK at the medium class (sck_speed below).
+// usart_peer, peer kind 0x0A (the pair header's, stm32g0_pair.hpp;
+// expected_peer below, which the pass's ident verdict names), on the
+// breadboard's wires (SPI1 to its SPI1 on PA4..PA7, USART1 to its USART2
+// on PA2/PA3), SCK at the medium class (sck_speed below).
 // Its arithmetic for t, u and v: the H523CE's echo HAS FIFOS
 // (stm32h5/src/apps/usart_peer.cpp: eight frames each way, the receive
 // FIFO drained polled and the transmit FIFO topped up), so what it holds
@@ -230,7 +230,7 @@
 // instruments compile the same files.
 #include "../../../avrxt/src/apps/spi_link.hpp"
 #include "../../../avrxt/src/apps/usart_link.hpp"
-#include "pair_peer.hpp"
+#include "stm32g0_pair.hpp"
 
 /// The PLL on the HSI16 at 64 MHz, static: the SPI host's BR and the
 /// USART's divisor divide one fixed PCLK = HCLK.
@@ -244,10 +244,10 @@ using namespace brio;
 using P = Stm32g0RubatoPlatform<>;
 constexpr uint32_t core_hz = SysClock::hz;
 
-/// The spi_peer the passes expect across the link: the board file's
-/// partner (pair_peer.hpp) - the STM32H523CE's on the STM32G0B1CB, the
+/// The spi_peer the passes expect across the link: the pair's partner
+/// (stm32g0_pair.hpp) - the STM32H523CE's on the STM32G0B1CB, the
 /// STM32F446RE's on the Nucleo-G0B1RE (the file header).
-constexpr uint8_t expected_peer = pairing::peer_kind;
+constexpr uint8_t expected_peer = stm32g0pair::peer_kind;
 static_assert(expected_peer == spilink::peer_stm32h5 || expected_peer == spilink::peer_stm32f4,
               "the passes are written for these two partners alone");
 constexpr uint32_t cycles_per_us = SysClock::hz / 1'000'000u;
@@ -258,7 +258,7 @@ constexpr uint32_t cycles_per_us = SysClock::hz / 1'000'000u;
 /// third frame on in every pass (test_stm32_spi's peer_sck_speed, the same
 /// finding; docs/stm32g0/spi.md, "The pads"). The judged ceiling, PCLK/8 =
 /// 8 MHz, is inside the class's 10 MHz at 50 pF (DS13560 table 58).
-constexpr brio::PinSpeed sck_speed = pairing::h5 ? brio::PinSpeed::medium : brio::PinSpeed::very_high;
+constexpr brio::PinSpeed sck_speed = stm32g0pair::h5 ? brio::PinSpeed::medium : brio::PinSpeed::very_high;
 
 /// TIM2 free-running at HCLK: one load of CNT, a count a cycle; it runs
 /// masked too.
@@ -329,7 +329,7 @@ using Pulse = Tim<14>;
 constexpr uint32_t pulse_per_us = SysClock::hz / 1'000'000u;   // TIMPCLK = HCLK
 static_assert(389u * pulse_per_us - 1u <= 0xFFFFu, "the longest period fits TIM14's 16 bits");
 constexpr const char* pressure_name = "TIM14";
-constexpr const char* peer_name = pairing::h5 ? "the STM32H523CE" : "the STM32F446RE";
+constexpr const char* peer_name = stm32g0pair::h5 ? "the STM32H523CE" : "the STM32F446RE";
 
 // THE TARGET-FREE HALF IS SHARED, NOT COPIED: every family's link suite
 // compiles the same body around its own engines.
@@ -543,7 +543,7 @@ bool ensure() {
     }
     quiet = false;
     if (!found) {
-        if constexpr (pairing::h5) {
+        if constexpr (stm32g0pair::h5) {
             print(serial, "  THE PEER DID NOT ANSWER: the STM32H523CE must be running `usart_peer`", crlf);
         } else {
             print(serial, "  THE PEER DID NOT ANSWER: the STM32F446RE must be running `usart_peer`", crlf);
@@ -1164,7 +1164,7 @@ bool host_ok = false;
 void console_banner() {
     print(serial, crlf, "boot: clk=", clock_ok ? "PLL64" : "FAILED", " tick=", tick_ok ? "SysTick" : "FAILED",
           " ruler=TIM2 spi1=", host_ok ? "host" : "FAILED", crlf);
-    if constexpr (pairing::h5) {
+    if constexpr (stm32g0pair::h5) {
         print(serial, "test_stm32_rubato_link - the SPI and UART stacks under Rubato against the STM32H523CE "
                       "(y: spi_peer, t u v: usart_peer)",
               crlf);

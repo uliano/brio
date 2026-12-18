@@ -760,8 +760,8 @@ runs', on both STM32H562 boards.
 
 ### The STM32H523CE against an STM32G0B1CB
 
-The STM32H523CE board's partner is an STM32G0B1CB (its board file's
-`pair_peer_kind`, 0x03), running the stm32g0 `spi_peer` on its SPI1
+The STM32H523CE board's partner is an STM32G0B1CB (peer kind 0x03, the
+pair header `stm32h5_pair.hpp`'s), running the stm32g0 `spi_peer` on its SPI1
 (PB3 SCK, PB4 MISO, PB5 MOSI, PA15 NSS at AF0, PA8 the D/C line), 11 cm
 of wire: `y` green twenty runs of twenty with the H523 the host. The
 STM32G0's SPI has no RDY output and no underrun

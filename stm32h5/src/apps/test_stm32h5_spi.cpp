@@ -34,8 +34,8 @@
 // both classes of table 645 serve both roles. The roles swap by flashing
 // the two images the other way round.
 //
-// THE PEER THE `y` SET NEEDS is the board file's partner
-// (board::pair_peer_kind, `partner` below) on `spi_peer`. An STM32H5 peer,
+// THE PEER THE `y` SET NEEDS is the pair's partner
+// (stm32h5pair::peer_kind, `partner` below) on `spi_peer`. An STM32H5 peer,
 // for every leg an STM32H562 one: letter p judges its ident, and the
 // letters past it speak spi_link_h5.hpp's additions. On an STM32H523 build
 // with an STM32H5 partner letter q asks the peer's SPI6 client; the partner
@@ -151,6 +151,7 @@
 #include "copy_load_h5.hpp"
 
 #include "spi_link_h5.hpp"
+#include "stm32h5_pair.hpp"
 
 /// The board's clock, 250 MHz from the 8 MHz crystal, with two kernel
 /// outputs for letter w: PLL2's P at 80 MHz (SPI1..3's) and PLL3's Q at
@@ -177,12 +178,12 @@ TwoKeyTestBench<Serial, 'y'> bench;
 
 bool drain_console() { return console_drain<Ruler, Serial>(); }
 
-/// THE PARTNER (board::pair_peer_kind): the peer the far board runs, decided
+/// THE PARTNER (stm32h5pair::peer_kind): the peer the far board runs, decided
 /// at compile time. The STM32H5 peer (kind 0x0A) serves every leg here; the
 /// STM32G0 peer (kind 0x03, the STM32G0B1CB beside the STM32H523CE) has no
 /// SPI6, no RDY output and no underrun pattern (RM0444 ch. 35), so those
 /// legs are compiled out for it, each with a line saying so.
-constexpr uint8_t partner = board::pair_peer_kind;
+constexpr uint8_t partner = stm32h5pair::peer_kind;
 constexpr bool partner_g0 = partner == spilink::peer_stm32g0;
 static_assert(partner == spilink::peer_stm32h5 || partner_g0,
               "test_stm32h5_spi: the peer letters are written for an STM32H5 or an STM32G0 partner");

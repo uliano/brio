@@ -10,9 +10,9 @@
 // alone, `y` the letters that need the peer.
 //
 // THE BUS: PB6 (SCL) and PB7 (SDA), straight to the other board's same
-// pads, with pull-ups to one board's 3.3 V (board::i2c_pair_pullup_ohm,
-// 1.5 kOhm on every pair of this desk): I2C1 at AF4, I2C4 at
-// AF6, on both boards. The single-board letters put tenures on the same
+// pads, with pull-ups to one board's 3.3 V (stm32h5pair::i2c_pullup_ohm,
+// stm32h5_pair.hpp, 1.5 kOhm on every pair): I2C1 at AF4, I2C4 at AF6, on
+// both boards. The single-board letters put tenures on the same
 // wires, addressed to nobody (twi_link's deaf_addr, 0x5D), with the other
 // board on its console or on `twi_peer` in command mode, whose client
 // answers 0x6B alone; no letter drives B6/B7 push-pull or walks their
@@ -25,7 +25,7 @@
 // I2C1's hosts alone.
 //
 // THE DERIVED BUS FACTS every rate bound below uses, from the pull-up R the
-// board file states (board::i2c_pair_pullup_ohm). 1.5 kOhm to 3.3 V sinks
+// pair header states (stm32h5pair::i2c_pullup_ohm). 1.5 kOhm to 3.3 V sinks
 // (3.3 - 0.4) / 1.5 kOhm = 1.93 mA at VOL = 0.4 V; the
 // bus capacitance is estimated at most 100 pF (two boards' pads, about 10
 // pF, and some 40 cm of flying wire and breadboard). What the SCL period
@@ -36,8 +36,8 @@
 // Fm+'s 120 ns below 94 pF under 1.5 kOhm.
 // Letter c prints the bound its PCLK periods put on the capacitance.
 //
-// THE PEER THE `y` SET NEEDS is the board file's partner
-// (board::pair_peer_kind, `partner` below) on `twi_peer`. An STM32H5 peer,
+// THE PEER THE `y` SET NEEDS is the pair's partner
+// (stm32h5pair::peer_kind, `partner` below) on `twi_peer`. An STM32H5 peer,
 // for every leg an STM32H562 one: letter p judges its ident, and the
 // letters past it speak twi_link_h5.hpp's additions. On an STM32H523
 // build with an STM32H5 partner letters q and v ask the peer's I2C4 client
@@ -143,6 +143,7 @@
 #include "util/testbench.hpp"
 
 #include "copy_load_h5.hpp"
+#include "stm32h5_pair.hpp"
 #include "twi_link_h5.hpp"
 
 /// The board's clock, 250 MHz from the 8 MHz crystal, with PLL3's R output
@@ -167,13 +168,13 @@ using Serial = Uart<board::console_usart, console_pins>;
 constexpr Serial serial;
 TwoKeyTestBench<Serial, 'y'> bench;
 
-/// THE PARTNER (board::pair_peer_kind): the peer the far board runs,
+/// THE PARTNER (stm32h5pair::peer_kind): the peer the far board runs,
 /// decided at compile time. The STM32H5 peer (kind 0x0A) serves every leg
 /// here; the STM32G0 peer (kind 0x03, the STM32G0B1CB beside the
 /// STM32H523CE) has no I2C4, no ADDRACLR or STOPFACLR and no CSI (RM0444
 /// ch. 32 and 5), so the legs that ask for them are compiled out for it,
 /// each with a line saying so.
-constexpr uint8_t partner = board::pair_peer_kind;
+constexpr uint8_t partner = stm32h5pair::peer_kind;
 constexpr bool partner_g0 = partner == twilink::peer_stm32g0;
 static_assert(partner == twilink::peer_stm32h5 || partner_g0,
               "test_stm32h5_i2c: the peer letters are written for an STM32H5 or an STM32G0 partner");
@@ -286,7 +287,7 @@ void release_all() {
 /// row, since one statement serves the three speeds. It makes Sm on the 250
 /// MHz PCLK: 100 + 250 ns of tSCLDEL fit the field's 1024.
 constexpr uint32_t pair_rise_ns =
-    ((85u * board::i2c_pair_pullup_ohm * 67u / 100u + 999u) / 1000u + 24u) / 25u * 25u;
+    ((85u * stm32h5pair::i2c_pullup_ohm * 67u / 100u + 999u) / 1000u + 24u) / 25u * 25u;
 constexpr I2cBusTiming pair_bus{.rise_ns = pair_rise_ns, .fall_ns = 120, .setup_ns = 250, .sync_ns = 0};
 
 /// Host H up on the pair's pads on kernel k (with the pair's stated bus when
@@ -715,11 +716,11 @@ constexpr uint32_t kernel_tolerance_permille(I2cClock k) {
 /// tolerance on them only widens the bound).
 /// The file header's rise from 0 V to VIH at the 100 pF estimate,
 /// 1.2 x R x C rounded up: 180 ns under 1.5 kOhm.
-constexpr uint32_t rise_to_vih_ns = (12u * board::i2c_pair_pullup_ohm * 100u / 10u + 999u) / 1000u;
+constexpr uint32_t rise_to_vih_ns = (12u * stm32h5pair::i2c_pullup_ohm * 100u / 10u + 999u) / 1000u;
 /// 1.2 x R in tenths of a nanosecond per picofarad, rounded down (so the
 /// capacitance judge_rate() prints from it is never understated): 18
 /// under 1.5 kOhm.
-constexpr uint32_t rise_tenth_ns_per_pf = 12u * board::i2c_pair_pullup_ohm / 1000u;
+constexpr uint32_t rise_tenth_ns_per_pf = 12u * stm32h5pair::i2c_pullup_ohm / 1000u;
 
 template <typename H>
 Rate rate_bounds(I2cSpeed s) {

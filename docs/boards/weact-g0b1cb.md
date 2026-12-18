@@ -95,9 +95,9 @@ pins, the data sheet DS13560 ([../stm32g0/vendor/README.md](../stm32g0/vendor/RE
   and PB8/PB9 (I2C1). A letter is one test of a suite, run by its key on
   the suite's console; a single-board letter that drives one of those pads
   runs with the far board dark, held in reset with its pads analog. The
-  SPI and I2C two-board sets are judged against that partner, the serial
-  and Rubato ones not yet ([../stm32g0/README.md](../stm32g0/README.md),
-  "The WeAct STM32G0B1CB").
+  SPI, I2C, serial and Rubato two-board sets are judged against that
+  partner ([../stm32g0/README.md](../stm32g0/README.md), "The WeAct
+  STM32G0B1CB").
 
 ## Flashing
 

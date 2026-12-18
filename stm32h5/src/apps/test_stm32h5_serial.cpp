@@ -17,8 +17,8 @@
 // The peer keeps both pads dark (inputs, no pull) until a frame checks out,
 // so the single-board letter walks them with its own pulls.
 //
-// THE PEER THE `y` SET NEEDS is the board file's partner
-// (board::pair_peer_kind): an STM32H5 board on this family's `usart_peer`
+// THE PEER THE `y` SET NEEDS is the pair's partner
+// (stm32h5pair::peer_kind, stm32h5_pair.hpp): an STM32H5 board on this family's `usart_peer`
 // beside an STM32H562 board, the STM32G0B1CB on the STM32G0's `usart_peer`
 // (stm32g0/src/apps/usart_peer.cpp) beside the STM32H523CE. Both serve
 // usart_link.hpp's numbered stream and brk's sixteenths; every bound the
@@ -133,6 +133,7 @@
 #include "util/testbench.hpp"
 
 #include "copy_load_h5.hpp"
+#include "stm32h5_pair.hpp"
 #include "usart_link_h5.hpp"
 
 using SysClock = board::Clock;
@@ -140,9 +141,9 @@ constexpr SysClock clock{};
 
 namespace {
 
-/// The far board's peer, the board file's fact: an STM32H5 usart_peer, or
+/// The far board's peer, the pair's fact (stm32h5_pair.hpp): an STM32H5 usart_peer, or
 /// the STM32G0B1CB's beside the STM32H523CE.
-constexpr uint8_t partner = board::pair_peer_kind;
+constexpr uint8_t partner = stm32h5pair::peer_kind;
 constexpr bool g0_partner = partner == link::peer_stm32g0;
 static_assert(partner == link::peer_stm32h5 || g0_partner,
               "the y set's bounds are derived for an STM32H5 or the STM32G0 peer alone");

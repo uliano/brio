@@ -1514,7 +1514,8 @@ the package the build names. SPI1's four pads are the pair's wires, as on
 the Nucleo-64s, so the self-link letters skip on the probe's answer there;
 `spi_peer` runs on the same four pads.
 
-THE PARTNER IS AN STM32H523CE (the board file's `pair_peer_kind`, 0x0A)
+THE PARTNER IS AN STM32H523CE (peer kind 0x0A, the pair header
+`stm32g0_pair.hpp`'s)
 running the stm32h5 `spi_peer` on its SPI1 (PA5 SCK, PA6 MISO, PA7 MOSI,
 PA4 NSS at AF5, PA8 the D/C line), 11 cm of wire. Both images' `P` sets
 ran green twenty times of twenty, and letters `t` and `x` once. What this

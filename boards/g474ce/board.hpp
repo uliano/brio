@@ -86,14 +86,4 @@ inline constexpr bool has_boot0_key = true;
 /// The USB-C connector on PA11/PA12.
 inline constexpr bool has_usb_c = true;
 
-/// The pair's wires on the breadboard: nine pads leave this board for the
-/// STM32F411CE beside it - PA9 and PA10 (USART1), PA4 to PA7 (SPI1), PA15
-/// and PB7 (I2C1), PA8 (MCO) - so none of them reads as an open pad. The
-/// I2C pair is pulled up to one board's 3.3 V by resistors on the bus,
-/// stated here so that every program on the pair derives its bus figures
-/// from one number. PA9 and PA10 are also UCPD1_DBCC1 and UCPD1_DBCC2: a
-/// high level on either switches on a dead-battery pull-down on PB6 or
-/// PB4 until brio::ucpd_dead_battery(false) removes it (stm32g4/pin.hpp).
-inline constexpr uint32_t i2c_pair_pullup_ohm = 1'500u;
-
 }  // namespace board

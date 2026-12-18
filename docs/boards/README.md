@@ -240,9 +240,11 @@ on the STM32G0, `brio::package` on the RP2350 and on the STM32H5; the
 STM32G0's and the STM32H5's board files also refuse any device header but
 the part they name), so a board file compiled for another part is a
 compile error. Nor does the wiring between two boards go in: the plan of a
-pair (which pads of each end carry the SPI, I2C and serial links) belongs
-to the pair, and stays in a header beside the apps that use it
-(`ch32v00x/src/apps/ch32_pair.hpp`, `rp2350/src/apps/rp2350_pair.hpp`),
+pair (which pads of each end carry the SPI, I2C and serial links, which
+peer the far board runs, the pull-ups on the pair's bus) belongs to the
+pair, and stays in a header beside the apps that use it
+(`ch32v00x/src/apps/ch32_pair.hpp`, `rp2350/src/apps/rp2350_pair.hpp`,
+`stm32g0/src/apps/stm32g0_pair.hpp`, `stm32h5/src/apps/stm32h5_pair.hpp`),
 which keys on `board::is()`.
 
 **Where it sits.** Above the target strata, beside the apps: a board

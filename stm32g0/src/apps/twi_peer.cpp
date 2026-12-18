@@ -41,7 +41,7 @@
 //    which rung is coming, so it is solved for Fm+ - the fastest of the
 //    three - and the same delays serve the slower rungs.
 //
-// FOR AN STM32H5 HOST (the board file's pair_peer_kind names the STM32H5
+// FOR AN STM32H5 HOST (the pair header, stm32g0_pair.hpp, names the STM32H5
 // peer: the far board runs test_stm32h5_i2c, the STM32G0B1CB beside the
 // STM32H523CE), what that suite asks beyond the base repertoire, decided at
 // compile time so no other board's image carries it:
@@ -118,7 +118,7 @@
 // file.
 #include "../../../avrxt/src/apps/twi_link.hpp"
 #include "../../../stm32h5/src/apps/twi_link_h5.hpp"
-#include "pair_peer.hpp"
+#include "stm32g0_pair.hpp"
 
 using SysClock = brio::Clock<brio::ClockSource::pll, 64'000'000>;
 constexpr SysClock clock{};
@@ -161,7 +161,7 @@ using SclPin = Pin<bus_pins.scl.port, bus_pins.scl.pin>;
 using SdaPin = Pin<bus_pins.sda.port, bus_pins.sda.pin>;
 
 /// The far host is the STM32H5 suite (the file header).
-constexpr bool h5_host = pairing::h5;
+constexpr bool h5_host = stm32g0pair::h5;
 
 /// See twi_link.hpp's Ident; revision 1 serves the STM32H5 host's ops.
 constexpr uint16_t firmware_version = h5_host ? 0x0301 : 0x0300;

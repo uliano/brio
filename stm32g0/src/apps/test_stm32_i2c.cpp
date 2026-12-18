@@ -218,7 +218,7 @@
 // is pure encoding - it names no register and includes nothing of brio -
 // so every architecture on this link compiles the same file.
 #include "../../../avrxt/src/apps/twi_link.hpp"
-#include "pair_peer.hpp"
+#include "stm32g0_pair.hpp"
 
 namespace {
 
@@ -4515,7 +4515,7 @@ void tq_peer_speeds() {
         // the row `target` names, and the row of Sm stretches each byte it
         // acknowledges by its SCLDEL: against it, served on Sm, the Fm+
         // write ran at 419 thousandths, on its own row at 730.
-        if constexpr (pairing::h5) {
+        if constexpr (stm32g0pair::h5) {
             a.target = i;
         }
         if (!peer_act(Op::serve, a)) {

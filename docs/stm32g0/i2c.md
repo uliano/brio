@@ -1452,7 +1452,8 @@ cannot be fitted and its letters skip on the probe's answer, and so do
 the peer letters `s`, `t` and `E`, whose node is I2C2; the other peer
 letters run over I2C1's PB8/PB9, the pair's wires.
 
-THE PARTNER IS AN STM32H523CE (the board file's `pair_peer_kind`, 0x0A)
+THE PARTNER IS AN STM32H523CE (peer kind 0x0A, the pair header
+`stm32g0_pair.hpp`'s)
 running the stm32h5 `twi_peer` on its I2C1 (PB6 SCL, PB7 SDA at AF4),
 11 cm of wire and 1.5 kOhm pull-ups. The `w` set ran green twenty
 times of twenty. What this partner measures

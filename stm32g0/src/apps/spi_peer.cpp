@@ -162,7 +162,7 @@
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
 
-#include "pair_peer.hpp"
+#include "stm32g0_pair.hpp"
 
 // THE PROTOCOL HEADER IS SHARED, NOT COPIED: pure encoding, not one
 // register, and every architecture on this link compiles the same
@@ -216,9 +216,9 @@ using NssPin = Pin<link_pins.nss.port, link_pins.nss.pin>;
 
 /// The instrument ops (spi_link.hpp's Op::watch and Op::framed) are served
 /// where the far host is the STM32H5 suite that asks for them - the
-/// STM32G0B1CB paired with the STM32H523CE (pair_peer.hpp); elsewhere
+/// STM32G0B1CB paired with the STM32H523CE (stm32g0_pair.hpp); elsewhere
 /// they are unknown ops, dropped in silence, and the revision is 2.
-constexpr bool instrument = pairing::h5;
+constexpr bool instrument = stm32g0pair::h5;
 
 constexpr uint16_t firmware_version = instrument ? 0x0303 : 0x0302;   ///< see spi_link.hpp's Ident
 
@@ -227,7 +227,7 @@ constexpr uint16_t firmware_version = instrument ? 0x0303 : 0x0302;   ///< see s
 /// the falling one - where this edge lands on an SCK just settled high.
 /// Every init that drives the output names it in the client's Config
 /// (miso_class()); the console's 's' and 'f' cycle the two for the bench.
-/// ON THE BREADBOARD beside the STM32H523CE (pairing::h5) the class is
+/// ON THE BREADBOARD beside the STM32H523CE (stm32g0pair::h5) the class is
 /// MEDIUM in every mode, the bench's rule for flying wires: at very-high in
 /// mode 0 that host's letter q read 3 of 48 windows at its /8 (4 MHz)
 /// broken at both ends from one frame on - a slip, the edge coupling into

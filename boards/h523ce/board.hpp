@@ -94,20 +94,4 @@ inline constexpr bool has_boot0_key = true;
 inline constexpr bool has_microsd = false;
 inline constexpr bool has_usb_c = true;
 
-/// The pair's I2C wiring: PB6 (SCL) and PB7 (SDA) pulled up to one board's
-/// 3.3 V by resistors on the bus - not on the board, a fact of the pair's
-/// wires, stated here so that every program on the pair (the I2C and power
-/// suites, `twi_peer`) derives its bus figures from one number.
-inline constexpr uint32_t i2c_pair_pullup_ohm = 1'500u;
-
-/// The pair's partner: the implementation of the bench protocols' peer
-/// (spi_link.hpp, twi_link.hpp, usart_link.hpp under avrxt/src/apps) that
-/// the far board of this board's two-board letters runs, by the kind those
-/// protocols allocate in Ident::version's high byte - 0x03, the STM32G0
-/// peer, run by the STM32G0B1CB. The board's pairing, like its pads a
-/// board fact: the two-board letters read it to decide at compile time which
-/// legs the partner's silicon can serve and whose clocks their bounds are
-/// derived from.
-inline constexpr uint8_t pair_peer_kind = 0x03u;
-
 }  // namespace board
