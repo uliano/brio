@@ -6,8 +6,9 @@
  * the backup domain the LSE lives in, and the USB Type-C dead-battery
  * pull-downs on two pads. A program meets the first through the clock
  * task (stm32g4/clock.hpp), which moves the range around a rate change;
- * the second through Rcc::lse_enable(); the third through
- * ucpd_dead_battery() in stm32g4/pin.hpp. Main-context setup verbs: none
+ * the second through Rcc::lse_enable(); the third through the pin
+ * verbs of stm32g4/pin.hpp, which release them when they configure PB4
+ * or PB6, and its ucpd_dead_battery(). Main-context setup verbs: none
  * masks interrupts, and the one wait (VOSF) is bounded.
  *
  * THE CORE VOLTAGE (6.1.5). Range 1 runs up to 150 MHz in its normal mode

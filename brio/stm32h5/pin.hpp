@@ -38,7 +38,9 @@
  * at a time by the kernel, kernel/active_object.hpp), never from an
  * interrupt handler that may interrupt another configuring call. None of
  * them waits beyond the port clock's enable readback, and none masks
- * interrupts.
+ * interrupts. A verb on PB13 or PB14 (fact 6) also makes one
+ * read-modify-write of PWR_UCPDR, which nothing else in brio writes, and
+ * which only ever sets its bit, so no race on it loses anything.
  *
  * The facts of this silicon that shape everything below (RM0481 13.3,
  * 13.4; DS14258 4.1 for the STM32H562 and H563, DS14540 4.1 for the
@@ -87,6 +89,26 @@
  *    package does not bond is "configured as an output tied to VSS"
  *    (DS14258 table 14, note 2; DS14540 table 13, note 1) - the reason
  *    fact 4 refuses it.
+ * 6. Two pads can come out of a reset holding a Type-C pull-down. PB13
+ *    and PB14 are UCPD1's CC1 and CC2 (DS14258 table 14, DS14540 table
+ *    13), and after every reset the "dead battery" behaviour is enabled,
+ *    which "may have a pull-down effect" on them (RM0481 10.11.10),
+ *    stronger than the port's own 30..50 kOhm pull (DS14258 table 58),
+ *    until PWR_UCPDR.UCPD_DBDIS is set; 10.11.10 recommends setting it in
+ *    every case, and this stratum has no UCPD driver. So every verb here
+ *    that CONFIGURES one of those pads - output, input, analog, function,
+ *    release, pull, and configure_mask and PinSet for a mask that names
+ *    one - sets UCPD_DBDIS first. Where the pad is a type the choice is
+ *    made when the program compiles: a Pin on any other pad, or on the
+ *    H503, whose header has no UCPD, carries no code for it. The bit acts
+ *    on both pads, so configuring PB13 releases PB14 too. The value verbs
+ *    never touch it. A pad no verb configures keeps the reset state;
+ *    a system reset clears the bit and gives the behaviour back (a
+ *    Standby exit leaves it, 10.11.10). That Rd is what a Type-C source
+ *    powers a board through: on a board whose CC line reaches PB13 or
+ *    PB14, configuring EITHER pad cuts the supply, and the board resets
+ *    in a loop on its Type-C port (docs/stm32h5/port.md, "A board powered
+ *    from its Type-C port resets in a loop").
  *
  * What this header declines, with the reason (docs/stm32h5/port.md has
  * the whole inventory): the I/O compensation cell (SBS, RM0481 14.3.4) - it
@@ -182,6 +204,18 @@ struct PinSel {
     constexpr bool valid() const { return pad_bonded(port, pin); }
 };
 
+// ---- the dead-battery release (fact 6) ----------------------------------------
+
+/// Set PWR_UCPDR.UCPD_DBDIS (stm32h5/device_tables.hpp's
+/// ucpd_dead_battery_bit): the dead-battery pull-down behaviour leaves
+/// PB13 and PB14 (RM0481 10.11.10). The register sits in PWR, which is
+/// always clocked. A read-modify-write, so configuration time, like the
+/// verbs that call it. Called only where ucpd_dead_battery_bit is not 0.
+inline void ucpd_dead_battery_disable() {
+    volatile uint32_t& ucpdr = *reinterpret_cast<volatile uint32_t*>(ucpd_dead_battery_register);
+    ucpdr = ucpdr | ucpd_dead_battery_bit;
+}
+
 // ---- the port resource ------------------------------------------------------
 
 /// Port<'A'>: one GPIOx block - the mask operations a single pin cannot
@@ -199,6 +233,10 @@ struct Port {
     /// The pads of this port the build's package bonds (all sixteen where
     /// the package was not read).
     static constexpr uint16_t bonded = package_port_pads(L);
+
+    /// The pads of this port that carry the Type-C dead-battery pull-down
+    /// (fact 6): PB13 and PB14 on a part with a UCPD, none anywhere else.
+    static constexpr uint16_t dead_battery_pads = ucpd_dead_battery_pads(L);
 
     static GPIO_TypeDef& regs() { return *reinterpret_cast<GPIO_TypeDef*>(gpio_port_base(L)); }
 
@@ -219,9 +257,34 @@ struct Port {
         regs().BSRR = ((odr & m) << 16) | (~odr & m & 0xFFFFu);
     }
 
-    // ---- the field engine -------------------------------------------------------
+    // ---- the configuration of a mask --------------------------------------------
+    /// The whole configuration of a mask of pins in `mode`: the AF nibble
+    /// first (so the pad never spends a cycle on the wrong function once
+    /// the mode switches), then type, speed, pull, and the mode LAST - the
+    /// store that hands the pad over. Turns the port clock on first. A
+    /// mask that names PB13 or PB14 releases their dead-battery pull-down
+    /// before any of that (fact 6). The mask is a value here, so on port B
+    /// of a part with a UCPD the test is made when the verb runs - a test
+    /// and a branch, gone where the call is inlined with a constant mask;
+    /// on every other port the test is not compiled at all.
+    [[gnu::always_inline]] static void configure_mask(uint32_t pins, PinMode mode, const PinConfig& cfg,
+                                                      PinFunction fn = PinFunction::af0) {
+        if constexpr (dead_battery_pads != 0u) {
+            if ((pins & dead_battery_pads) != 0u) {
+                ucpd_dead_battery_disable();
+            }
+        }
+        configure_fields(pins, mode, cfg, fn);
+    }
+
+private:
+    template <char, uint8_t>
+    friend struct Pin;
+
     /// Write a 2-bit field (MODER/OSPEEDR/PUPDR layout) for every pin in
-    /// `pins`. One read-modify-write per register.
+    /// `pins`. One read-modify-write per register. Private, as the field
+    /// writes below are: a pad is configured through the verbs, which
+    /// release its dead-battery pull-down (fact 6).
     static void write_field2(volatile uint32_t& reg, uint32_t pins, uint8_t code) {
         uint32_t clear = 0, set = 0;
         for (uint8_t p = 0; p < 16; ++p) {
@@ -233,12 +296,9 @@ struct Port {
         reg = (reg & ~clear) | set;
     }
 
-    /// The whole configuration of a mask of pins in `mode`: the AF nibble
-    /// first (so the pad never spends a cycle on the wrong function once
-    /// the mode switches), then type, speed, pull, and the mode LAST - the
-    /// store that hands the pad over. Turns the port clock on first.
-    static void configure_mask(uint32_t pins, PinMode mode, const PinConfig& cfg,
-                               PinFunction fn = PinFunction::af0) {
+    /// configure_mask() without the release: the field writes alone, which
+    /// Pin<L, n> reaches after it has decided the release at compile time.
+    static void configure_fields(uint32_t pins, PinMode mode, const PinConfig& cfg, PinFunction fn) {
         clock(true);
         GPIO_TypeDef& g = regs();
         if (mode == PinMode::alternate) {
@@ -312,12 +372,22 @@ struct Pin {
         return ((port().MODER >> (2u * PinNum)) & 0x3u) == static_cast<uint32_t>(PinMode::output);
     }
 
+    /// Whether this pad carries the Type-C dead-battery pull-down (fact 6):
+    /// every configuring verb below then releases it first, and on every
+    /// other pad that release is not compiled.
+    static constexpr bool dead_battery = (P::dead_battery_pads & mask) != 0u;
+
     // ---- configuration (setup / kernel time) ------------------------------------
     /// Push-pull output, low speed, no pull, driving whatever ODR holds.
     /// Opens the port's clock; a read-modify-write of the port's registers,
     /// so setup or an active object's handler, not an interrupt handler
     /// racing another configuring call (the header comment says why).
-    static void output(const PinConfig& cfg = {}) { P::configure_mask(mask, PinMode::output, cfg); }
+    static void output(const PinConfig& cfg = {}) {
+        if constexpr (dead_battery) {
+            ucpd_dead_battery_disable();
+        }
+        P::configure_fields(mask, PinMode::output, cfg, PinFunction::af0);
+    }
     /// Output that starts at a known level: the port's clock is opened
     /// first, then the value is written before the mode switches, so the
     /// pad never glitches through the old ODR.
@@ -327,25 +397,43 @@ struct Pin {
         output(cfg);
     }
     static void input(PinPull p = PinPull::none) {
-        P::configure_mask(mask, PinMode::input, {.pull = p});
+        if constexpr (dead_battery) {
+            ucpd_dead_battery_disable();
+        }
+        P::configure_fields(mask, PinMode::input, {.pull = p}, PinFunction::af0);
     }
     /// Analog mode: input buffer off, the reset and lowest-power state.
-    static void analog() { P::configure_mask(mask, PinMode::analog, {}); }
+    static void analog() {
+        if constexpr (dead_battery) {
+            ucpd_dead_battery_disable();
+        }
+        P::configure_fields(mask, PinMode::analog, {}, PinFunction::af0);
+    }
     /// Hand the pad to a peripheral: AF `fn`, with the driver options in
     /// `cfg`. The number is the data sheet's for that signal on that pad
     /// and nothing here can check it; a peripheral's input reads a pad that
     /// is not in this mode as low, whatever its level.
     static void function(PinFunction fn, const PinConfig& cfg = {}) {
-        P::configure_mask(mask, PinMode::alternate, cfg, fn);
+        if constexpr (dead_battery) {
+            ucpd_dead_battery_disable();
+        }
+        P::configure_fields(mask, PinMode::alternate, cfg, fn);
     }
-    /// Give the pad back to its reset state (analog, no pull).
+    /// Give the pad back to its reset state (analog, no pull). A
+    /// dead-battery pull-down released before stays released until the
+    /// next reset (fact 6).
     static void release() { analog(); }
     static bool has_function() {
         return ((port().MODER >> (2u * PinNum)) & 0x3u) == static_cast<uint32_t>(PinMode::alternate);
     }
+    /// The pad's pull alone (PUPDR), on a port already configured.
     static void pull(PinPull p) {
+        if constexpr (dead_battery) {
+            ucpd_dead_battery_disable();
+        }
         P::write_field2(port().PUPDR, mask, static_cast<uint8_t>(p));
     }
+
 };
 
 /// A compile-time set of pins of possibly different ports - the mask form
@@ -359,34 +447,31 @@ struct PinSet {
 };
 
 /**
- * The dead-battery pull-downs, and why a GPIO header carries them.
+ * The explicit release, for a pad no verb configures.
  *
- * RM0481 10.11.10: "After exiting reset, the USB Type-C dead battery
- * behavior is enabled, which may have a pull-down effect on CC1 and CC2
- * pins. It is recommended to disable it in all case" - by setting
- * PWR_UCPDR.UCPD_DBDIS. On the STM32H562 and the STM32H523 those pads are
- * PB13 (UCPD1_CC1) and PB14 (UCPD1_CC2) (DS14258 table 14, DS14540 table
- * 13), two ordinary-looking GPIOs
- * that can come out of a reset with a Type-C sink's pull-down on them,
- * stronger than the port's own pull of 30..50 kOhm (DS14258 table 58's
- * RPU and RPD) - its value is the UCPD chapter's. The option bit USBPD_DIS
- * (FLASH_OPTSR2, programmed through 7.11.24 and read back in 7.11.23)
- * stops the behaviour on CC1 alone; the bench chips read it 1. This verb
- * releases both.
+ * Every configuring verb above releases the pull-down of the pad it
+ * configures (fact 6). This verb is for the program that wants it gone
+ * from PB13 or PB14 while it does NOT configure them - left analog, their
+ * reset state. It sets PWR_UCPDR.UCPD_DBDIS and answers whether the bit
+ * reads back set; false, and nothing written, on a part whose header has
+ * no UCPD. The option bit USBPD_DIS (FLASH_OPTSR2, programmed through
+ * RM0481 7.11.24 and read back in 7.11.23) is a second switch, kept
+ * across resets and power-ons until the option bytes are programmed
+ * again, that stops the behaviour on CC1 (PB13) alone; this stratum
+ * reads and writes no option byte for it.
  *
- * It lives here because its SUBJECT is a pad and this stratum has no UCPD
- * driver to own it; the day one is built, this verb moves there (the
- * UCPD's own sequence programs its Rd/Rp before the release, RM0481
- * 62.4.6). The register sits in PWR, which is always clocked. False on a
- * part whose header has no UCPD.
+ * The verb lives with the pads because this stratum has no UCPD driver.
+ * The day one is built, the UCPD's own sequence takes these pads - its
+ * Rd or Rp programmed BEFORE the bit is set, RM0481 62.4.6 - and the
+ * release moves there (docs/stm32h5/port.md, "Not covered yet").
  */
 inline bool ucpd_dead_battery_release() {
-#if defined(PWR_UCPDR_UCPD_DBDIS)
-    PWR->UCPDR |= PWR_UCPDR_UCPD_DBDIS;
-    return (PWR->UCPDR & PWR_UCPDR_UCPD_DBDIS) != 0u;
-#else
-    return false;
-#endif
+    if constexpr (ucpd_dead_battery_bit == 0u) {
+        return false;
+    } else {
+        ucpd_dead_battery_disable();
+        return (*reinterpret_cast<volatile uint32_t*>(ucpd_dead_battery_register) & ucpd_dead_battery_bit) != 0u;
+    }
 }
 
 } // namespace brio

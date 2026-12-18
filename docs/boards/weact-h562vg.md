@@ -75,4 +75,6 @@ checked over the debug port before it is trusted to be the same (an
   pull-up, so PA8 serves as a pushed-pulled output or an input driven
   hard (the pair's SPI ready line) and not as I2C3's SCL.
 - **USB**: a USB-C connector on PA11/PA12 (the chip's full-speed USB),
-  with no driver in the stratum yet.
+  with no driver in the stratum yet. Its CC lines end in 5.1 kOhm to
+  ground on the connector side (the V1.0 drawing); the chip's UCPD pads,
+  PB13 and PB14, are not wired to it.

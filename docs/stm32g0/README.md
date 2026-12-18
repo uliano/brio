@@ -74,6 +74,11 @@ and what the suites measure on them, is in "The Nucleo-G071RB" and "The
 Nucleo-G031K8" below; what the STM32G0B1CB board changes is in "The
 WeAct STM32G0B1CB" below.
 
+A board of your own that resets in a loop when powered from its Type-C
+port, and runs from the probe or a bench supply, has its CC line on PA8,
+PB15, PD0 or PD2: [port.md](port.md), "A board powered from its Type-C
+port resets in a loop".
+
 ## Toolchain
 
 The compiler is a self-built arm-none-eabi-gcc 16.2 at
@@ -476,9 +481,9 @@ clock, its FIFO and its wake with it. What the package does not bond is
 the reserve's too, from the package the build names
 ([port.md](port.md)): PB10..PB15, PC0..PC5, PC7, PC13, PD0..PD3, PF0 and
 PF1 (GPIOD is declared by the header and reaches no pin at all). One per-part fact in the reserve covers that
-difference: `ucpd_present(n)`, probed on SYSCFG's own dead-battery strobe
-bit, so a pad that will not follow its pull can be told from one that
-never had an Rd on it.
+difference: `ucpd_present(n)`, probed on the UCPD instance and SYSCFG's
+own dead-battery strobe bit, which decides whether the pin verbs carry
+the release at all.
 
 ## The WeAct STM32G0B1CB
 
@@ -501,7 +506,7 @@ the leg is compiled out and prints a SKIP line with its reason:
 | `test_stm32_spi` | SPI2's MISO and MOSI to PB14 and PB11 at AF0 | nothing |
 | `test_stm32_serial` | LPUART1's single wire to PB11 (AF1), LPUART2's to PB6 (AF10) - PC6 is the LED | nothing |
 | `test_stm32_lptim` | LPTIM2's OUT, IN1 and ETR to PA4, PB1 and PA5 at AF5, as on the LQFP32 | nothing |
-| `test_stm32_fdcan` | FDCAN1 to PD0/PD1, UCPD2's dead-battery pull-down on PD0 released first | nothing |
+| `test_stm32_fdcan` | FDCAN1 to PD0/PD1, UCPD2's dead-battery pull-down on PD0 released by the pin verb that claims it | nothing |
 | `test_stm32_exti` | the port-D letter to PD1, line 1 and EXTI0_1; the user key read as pressed-high | the Nucleo's B1 verdict (a board pull-up), replaced by the key's own |
 | `test_stm32_analog` | the ADC pad walk's twelve rows to PA0, PA1, PA4..PA7, PB0..PB2 and PB10..PB12 (PC4/PC5 are not bonded) | COMP3's INPSEL 1 (PC1, unbonded); EXTI line 9 as the DAC trigger (PC9 unbonded, PA9 and PB9 the pair's wires); letter `e`, the LED dimmer, and letter `a`'s LD4 verdict (the LED is on PC6, no DAC output) |
 | `test_stm32_rtc` | the tamper letter's level from the precharge, as on the LQFP32 | the two legs that prove a board pull-up on PC13 (the key leaves it floating) |
@@ -568,7 +573,7 @@ in the document.
 | [platform.md](platform.md) | What the kernel stands on: `Stm32g0Platform<TB>` (TB the timebase) and `Stm32g0RubatoPlatform<TB>`, the preemptive kernel's (PendSV at the lowest of the four levels returning into the scheduler in thread mode, SVC the way back, `cortexm/schedule.hpp`), the PRIMASK critical section, WFI idle, the vector table with its shared lines, the start-up code, and its two timebases - the SysTick `Ticker` (1000 Hz, stops in Stop) and `LptimTicker` (the LPTIM on the LSE crystal, 1024 Hz), which makes a program tickless: no periodic interrupt, every deadline placed in the compare, kernel time running through a Stop. Measured to the cycle: the idle contract (no edge position of 400 loses its wake, one kernel turn per tick, a wake from Sleep 36 cycles to the handler) and the LPTIM compare's latency, the finding that put the counter undivided; and the preemptive kernel by `test_stm32_rubato` (road 1 in 205 cycles from a handler's last statement to the preempting dispatch's first, a quiet post 108, a road-2 post 575, a post under PRIMASK served when the section ends, 500 to 520 bytes of stack for the suite's deepest chain; the PendSV body without its DSB, the barrier about one cycle and the four bytes' move of the code after it about three) and by `test_stm32_rubato_link` (244 verdicts: the SPI and UART stacks under Rubato against the STM32F446RE's peers with an object preempting at prime periods, byte-exact; the polled SPI loop held off for any length leaves a gap on the bus and loses no frame) and `test_stm32_rubato_i2c` (202 verdicts: the I2C stack the same way against the STM32F446RE's `twi_peer`, a preemption inside the host's start() a later START and never a stretch). "Code in SRAM": the opt-in `InRam` placement of the SPI host's and the UART task's hot paths, with its gain and its cost per path |
 | [reset.md](reset.md) | The reset flags of RCC_CSR as the accumulating history they are, the independent and the window watchdog with their traps (keyed registers that do not update until the start key clocks the block; a window counter that free-runs), the deliberate resets, and the panic breadcrumb proven across six real resets including a HardFault |
 | [clock.md](clock.md) | One SYSCLK, shared bus prescalers, per-peripheral enable bits, the kernel-clock multiplexers and the MCO clock output; HSI16 and the PLL to 64 MHz, the flash latency sequence, the three voltage regimes as static rates; the dynamic clock over a pack of rates, every rung measured and a switch 48..384 us; `LseTracker`, the core tracked against the LSE crystal with no CPU |
-| [port.md](port.md) | GPIO: a port has a clock and it is off at reset, analog is the reset state, the package the build names decides which pads are pins and a `Pin` on any other does not compile, the AF numbers are the datasheet's, BSRR/BRR are atomic, and four pads (PA8/PB15, PD0/PD2) are not ordinary GPIOs out of a power-on until SYSCFG's strobe releases the UCPD dead-battery pull-downs |
+| [port.md](port.md) | GPIO: a port has a clock and it is off at reset, analog is the reset state, the package the build names decides which pads are pins and a `Pin` on any other does not compile, the AF numbers are the datasheet's, BSRR/BRR are atomic, and four pads (PA8/PB15, PD0/PD2) come out of a power-on holding a UCPD dead-battery pull-down, which every verb that configures one of them releases first |
 | [exti.md](exti.md) | Where this family keeps its pin interrupts: sixteen lines whose number is the pin number and whose port is the one choice (PA3 and PB3 cannot both be armed), edges only, rising and falling in separate pending registers, three shared vectors; a pending bit is set only for an unmasked interrupt, so a line cannot be polled without arming it |
 | [nvm.md](nvm.md) | The flash program/erase engine (page 2048, row 256, double word 8), the option bytes as a read-only decode, the ECC status; the storage design that gives bank 2 to the NV heap and journal while the image stays in bank 1, refused at compile time on a part of another size (the 128 KB STM32G0B1CB has one bank); a malformed program found to wedge CFGBSY until the next reset |
 | [tim.md](tim.md) | Ten timers behind one register struct, so what a timer is comes from the documents' table and every verb naming a feature an instance lacks refuses; the `rc_w0` status register (the one register of this stratum where the write-one-to-clear reflex is wrong); the input multiplexer that makes a capture measurable with no pad; PWM, complementary pairs with dead time, the util contracts `PwmChannel` and `MeterSampler`, the DMA requests and the burst engine |

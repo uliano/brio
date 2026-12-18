@@ -89,6 +89,11 @@ a peer asked for one (SPI6, I2C4) answers with a report that says the
 leg did not run (`report_cfg_failed` from `spi_peer`, no `report_ran`
 from `twi_peer`), and its boot line names the instance it lacks.
 
+A board of your own that resets in a loop when powered from its Type-C
+port, and runs from the probe or a bench supply, has its CC line on PB13
+or PB14: [port.md](port.md), "A board powered from its Type-C port
+resets in a loop".
+
 ## Toolchain
 
 The compiler is the self-built arm-none-eabi-gcc 16.2 at

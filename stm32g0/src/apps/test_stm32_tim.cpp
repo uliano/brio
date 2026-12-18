@@ -54,13 +54,12 @@
 // takes TIM2_CH1. Everything else this suite drives - PA6, PA7, PA8,
 // PB6..PB9 - is bonded on all three parts and carries the same functions.
 // AND PA8 IS UCPD1_CC1 (PB15 is UCPD1_CC2) ON A PART THAT HAS A UCPD,
-// and the pads come out of reset already loaded: RM0444 7.3.16 connects a
-// Type-C DEAD-BATTERY pull-down to both out of a power-on until
-// SYSCFG_CFGR1's strobe releases them, a few kilohms against the port's
-// own forty. Letter a spends that strobe once, before it asks either pad
-// to follow its own pull - and on a part the reserve reports as having no
-// UCPD at all the verb REFUSES instead, which is what letter a judges
-// there.
+// and the pads come out of a power-on already loaded: RM0444 7.3.16
+// connects a Type-C DEAD-BATTERY pull-down to both, a few kilohms against
+// the port's own forty, until SYSCFG_CFGR1's strobe releases them. The
+// pin verbs that configure either pad spend that strobe first
+// (stm32g0/pin.hpp, fact 4), so a pad this suite configures follows its
+// own pull with nothing asked of the suite.
 // Avoided on purpose: PA2/PA3 (the console), PA13/PA14 (SWD), PC13 (B1),
 // PC14/PC15 (the LSE pads), PF0/PF1 (the HSE pads).
 //
@@ -635,22 +634,6 @@ constexpr bool expect_tim7 = !package_lqfp32;
 constexpr bool expect_tim15 = !package_lqfp32;
 
 void ta_block() {
-    // PA8 IS UCPD1_CC1 ON A PART WITH A UCPD, AND WITHOUT THE STROBE
-    // BELOW ITS PULL CHECK FAILS ABOUT ONE RUN IN THREE. RM0444 7.3.16:
-    // the Type-C
-    // DEAD-BATTERY pull-downs on UCPD1_CC1 (PA8) and UCPD1_CC2 (PB15) are
-    // CONNECTED out of a power-on and stay connected until SYSCFG_CFGR1's
-    // strobe releases them - a few kilohms against the port's own forty,
-    // so a pad asked to follow its 40 k pull-up sits somewhere between the
-    // rails and reads whichever way the threshold falls that minute. The
-    // strobe is ONE-WAY for the power cycle, so this is done once, here,
-    // before anything asks PA8 a question. (Measured on PB15; the
-    // release is what makes PA8's leg below repeatable.) On a part the
-    // reserve reports as having no UCPD
-    // there is no Rd and no strobe bit, and the verb answers false: which
-    // of the two this die is, is what ucpd_present() says.
-    const bool rd_released = ucpd_dead_battery(1, false);
-
     print(serial, "  present: TIM1=", tim_present(1), " TIM2=", tim_present(2),
           " TIM3=", tim_present(3), " TIM4=", tim_present(4), " TIM6=", tim_present(6),
           " TIM7=", tim_present(7), " TIM14=", tim_present(14), " TIM15=", tim_present(15),
@@ -776,21 +759,11 @@ void ta_block() {
     bench.verdict("PA6 is electrically free (it follows its own pull)",
                   pad_follows_pull<PadCap>());
     bench.verdict("so is PA7", pad_follows_pull<PadPairN>());
-    const bool pa8_free = pad_follows_pull<PadPair>();
-    print(serial, "  PA8 on a part with a UCPD is UCPD1_CC1: this one ",
-          ucpd_present(1) ? "HAS one" : "has none",
-          ", SYSCFG's dead-battery strobe ",
-          rd_released ? "released the Rd" : "answered false (nothing to release)",
-          " before the check, and the pad ", pa8_free ? "follows" : "DOES NOT follow",
-          " its own pull", crlf);
-    bench.verdict("and so does PA8 - on a part with a UCPD only ONCE THE "
-                  "TYPE-C DEAD-BATTERY PULL-DOWN IS RELEASED (7.3.16 connects "
-                  "an Rd to UCPD1_CC1 out of a power-on, and the strobe this "
-                  "letter spends first is what makes the pad's own 40 k "
-                  "pull-up the strongest thing on it), and on a part with no "
-                  "UCPD with nothing on the pad to release and the verb "
-                  "REFUSING rather than writing a bit that is not there",
-                  pa8_free && rd_released == ucpd_present(1));
+    // PA8 is UCPD1_CC1 on a part with a UCPD: the pin verb that
+    // configures it releases the dead-battery pull-down first
+    // (stm32g0/pin.hpp, fact 4), which is what lets its own 40 k pull be
+    // the strongest thing on it.
+    bench.verdict("and so is PA8", pad_follows_pull<PadPair>());
     // NOTHING OPENS THE LED'S PORT CLOCK HERE ON PURPOSE: `output(bool)`
     // must do it itself (port.md's rule - a configuring verb opens the
     // port clock before any store, the level store included), and on a
@@ -2664,17 +2637,13 @@ void tl_six_instances() {
 
     // THE PADS FIRST, as every pull-walked letter of this stratum does.
     // PA7 is letter a's already (TIM1_CH1N); the port-B pads are new and
-    // are asked the same question here. PB15 is UCPD1_CC2 and needs the
-    // same dead-battery release letter a spends for PA8 - it is one
-    // strobe for both pads and it is one-way for the power cycle, so
-    // spending it again here costs nothing and makes this letter stand on
-    // its own when it is run alone; on a part with no UCPD there is
-    // nothing to spend and the verb says so.
+    // are asked the same question here. PB15 is UCPD1_CC2: the pin verb
+    // that configures it releases its dead-battery pull-down first
+    // (stm32g0/pin.hpp, fact 4).
     // AND THE PACKAGE DECIDES HOW MANY PADS THERE ARE TO WALK: PB13, PB14
     // and PB15 are pins on the LQFP48/64 and on nothing of the LQFP32,
     // where port B stops at PB9 (DS12992 table 12). An unbonded pad has
     // no level to read, so it is not walked and not judged.
-    const bool rd_released = ucpd_dead_battery(1, false);
     Rcc::io_clock('B', true);
     const bool b6 = pad_follows_pull<PadB6>();
     const bool b7 = pad_follows_pull<PadB7>();
@@ -2694,26 +2663,18 @@ void tl_six_instances() {
     print(serial, "  pull-walk: PB6 ", b6, " PB7 ", b7, " PB8 ", b8, " PB9 ", b9);
     if constexpr (pb_high_bonded) {
         print(serial, " PB13 ", b13, " PB14 ", b14, " PB15 ", b15,
-              " (PB8/PB9 judged drivable under the desk's I2C pull-ups; PB15 is "
-              "UCPD1_CC2; the dead-battery strobe ",
-              rd_released ? "was spent first" : "answered false (nothing to release)",
-              ")", crlf);
+              " (PB8/PB9 judged drivable under the desk's I2C pull-ups)", crlf);
     } else {
         print(serial,
               " (PB10..PB15 are bonded to no pin of this package - DS12992 "
-              "table 12 - so this census stops at PB9; the dead-battery strobe ",
-              rd_released ? "was spent first" : "answered false (nothing to release)",
-              ")", crlf);
+              "table 12 - so this census stops at PB9)", crlf);
     }
     bench.verdict("the port-B pads this letter drives are electrically free - "
                   "they follow their own internal pull between the rails, or "
                   "(PB8/PB9 on the Nucleo-64 bench) are held up by the desk's "
                   "I2C pull-ups and sink when driven; PB13/PB14/PB15 are asked "
-                  "only where the package bonds them, and the Type-C "
-                  "dead-battery strobe PB15 shares with PA8 is spent first on "
-                  "a part that has one and REFUSED on a part that has not",
-                  rd_released == ucpd_present(1) && b6 && b7 && b8 && b9 &&
-                      b13 && b14 && b15);
+                  "only where the package bonds them",
+                  b6 && b7 && b8 && b9 && b13 && b14 && b15);
 
     // QUESTIONS 1 AND 2, instance by instance.
     tl_tim4_counts();

@@ -538,7 +538,11 @@ no pad.
   so ("upon power on, internal pull-down resistors on UCPD1 CC1 and CC2
   pins are enabled"), and the bench agrees: PB15 does NOT follow its own
   internal pull-up until the strobe releases it, and does afterwards.
-  The same is true of PA8, which is CC1 - see [port.md](port.md).
+  Letter `k` finds the pad following its own pull; the pin verb that
+  configures PB15 as the reference's input releases the pull-down
+  first, and the runs on record came after an earlier release in the
+  same power cycle, so they do not tell the two apart. The same is true
+  of PA8, which is CC1 - see [port.md](port.md).
 
 ## On the STM32G071RB
 

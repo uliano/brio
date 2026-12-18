@@ -804,16 +804,10 @@ void tc_alone() {
     // SPI5 has no SCK on either package (PF7 and PH6 are not bonded).
     // PB13 and PB14 are UCPD1's CC1 and CC2, which can leave the reset with
     // the Type-C dead-battery pull-down on them, stronger than the pad's own
-    // pull (docs/stm32h5/port.md; on the bench chips the option bit clears
-    // it from CC1 alone, so PB14, SPI2's MISO, still carries it): released
-    // first, and the matrix runs only once the release reads back - with the
-    // pull-down standing every pull-up run would read zeros over a sound host.
-    const bool released = ucpd_dead_battery_release();
-    bench.verdict("UCPD1's dead-battery pull-downs on PB13 and PB14 released (PWR_UCPDR.UCPD_DBDIS reads back)",
-                  released);
-    if (released) {
-        solo_matrix<Solo2, 32, Solo2Sck, Solo2Miso>(" (SPI2)");
-    }
+    // pull: the pin verbs that configure them release it first
+    // (stm32h5/pin.hpp, fact 6), so the matrix's pull-up runs read the
+    // host's bytes and not the pull-down's zeros.
+    solo_matrix<Solo2, 32, Solo2Sck, Solo2Miso>(" (SPI2)");
     solo4_matrix();
     print(serial, "  SPI5: its SCK pads (PF7, PH6) are bonded on neither package", crlf);
 

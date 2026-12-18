@@ -39,6 +39,40 @@ static_assert(rm0440_category != 3 ||
                package_code(Package::lqfp64) == 0x00 && package_code(Package::lqfp100) == 0x02));
 static_assert(rm0440_category == 3 || package_code(Package::ufqfpn48) == 0xFF);
 
+// THE DEAD-BATTERY PADS (stm32g4/pin.hpp's header comment): the
+// configuring verbs release the UCPD1 pull-downs on exactly PB6
+// (UCPD1_CC1) and PB4 (UCPD1_CC2) - DS12288 table 12, note 6 - on a part
+// whose header has PWR_CR3.UCPD1_DBDIS (every G4 but the G411 and the
+// G414), and on no other pad of any port. The pads below are written from
+// the data sheet, not from the reserve, so a pad the reserve got wrong
+// fails here.
+constexpr int dead_battery_pads_selected() {
+    int n = 0;
+    for (char l = 'A'; l <= 'G'; ++l) {
+        for (uint8_t p = 0; p < 16u; ++p) {
+            if (ucpd_dead_battery_pad(l, p)) {
+                if (l != 'B' || (p != 4u && p != 6u) || !pad_bonded(l, p)) {
+                    return -1;   // a pad that is not a CC pad of this package
+                }
+                ++n;
+            }
+        }
+    }
+    return n;
+}
+#if defined(UCPD1_BASE)
+inline constexpr bool part_has_ucpd = true;
+#else
+inline constexpr bool part_has_ucpd = false;
+#endif
+// Every package read bonds port B whole.
+static_assert((ucpd_dead_battery_bit != 0u) == part_has_ucpd);
+static_assert(dead_battery_pads_selected() == (part_has_ucpd ? 2 : 0));
+static_assert(Pin<'B', 6>::dead_battery == part_has_ucpd && Pin<'B', 4>::dead_battery == part_has_ucpd);
+static_assert(!Pin<'B', 5>::dead_battery && !Pin<'B', 7>::dead_battery && !Pin<'A', 9>::dead_battery &&
+              !Pin<'A', 10>::dead_battery);
+static_assert(Port<'A'>::dead_battery_pads == 0u && Port<'C'>::dead_battery_pads == 0u);
+
 void pin_verbs() {
     using Pa2 = Pin<'A', 2>;
     using Pc13 = Pin<'C', 13>;
@@ -52,5 +86,11 @@ void pin_verbs() {
     Pin<'B', 8>::analog();
     Pin<'F', 0>::input(PinPull::none);
     Pin<'A', 3>::function(PinFunction::af7);
+    using Cc1 = Pin<'B', 6>;
+    Cc1::input(PinPull::up);
+    Cc1::pull(PinPull::none);
+    Cc1::analog();
+    Port<'B'>::configure_mask(Cc1::mask | 0x3u, PinMode::input, {});
     (void)ucpd_dead_battery(false);
+    (void)ucpd_dead_battery(true);
 }

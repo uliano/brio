@@ -41,9 +41,9 @@
 // mode afterwards. The STM32G0B1CB's LQFP48 bonds neither (DS13560 table
 // 12), and there the pair is PD0 (FDCAN1_RX) and PD1 (FDCAN1_TX), AF3
 // too (table 18): PD0 is UCPD2's CC1, which comes out of a power-on
-// holding the Type-C dead-battery pull-down (RM0444 7.3.16), so the suite
-// releases it with SYSCFG's strobe before it asks the pad to follow its
-// own pull. THE CHOICE OF PADS IS ELECTRICAL: a pad an external
+// holding the Type-C dead-battery pull-down (RM0444 7.3.16), which the
+// pin verbs release before they configure the pad (stm32g0/pin.hpp, fact
+// 4). THE CHOICE OF PADS IS ELECTRICAL: a pad an external
 // pull-up holds up cannot be pulled dominant by its own 40 k, and this
 // suite's error machine needs exactly that, so a pad carrying a wired
 // bus with its own pull-ups will not serve (the I2C suite's self-link
@@ -3114,11 +3114,6 @@ int main() {
     FreeTimer::enable(true);
 
     const bool wd = arm_backstop();
-    if constexpr (pads_on_port_d) {
-        // PD0's dead-battery pull-down released once, before any letter
-        // asks the pad to follow its own pull (the file header).
-        (void)ucpd_dead_battery(2, false);
-    }
     brio::enable_interrupts();
 
     bench.letter('a', "the subsystem: one enable, one reset, one divider, "

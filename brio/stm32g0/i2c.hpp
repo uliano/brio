@@ -1728,7 +1728,7 @@ struct I2c {
      * control is IGNORED.
      *
      * The SYSCFG clock gate is opened here for the same reason
-     * vref.hpp's init() and pin.hpp's ucpd_dead_battery() open it: the
+     * vref.hpp's init() and pin.hpp's ucpd_strobe() open it: the
      * register is behind it.
      *
      * A COLLISION WORTH KNOWING: PB9's bit is also irtim.hpp's

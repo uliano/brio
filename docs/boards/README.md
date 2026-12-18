@@ -227,7 +227,14 @@ which the compiler decides whatever the optimization level (it is
 build either. A fact that something is absent is a fact
 too (`board::xosc32k` false, no 32 kHz crystal), so that a program
 reads the same names on every board of its project. The file holds
-constants only and forms no code.
+constants only and forms no code. One fact of the assembly decides
+whether a program may touch some pads at all: a Type-C receptacle whose
+CC lines reach the chip's own CC pads (an STM32G0's PA8, PB15, PD0 or
+PD2, an STM32G4's PB4 or PB6, an STM32H5's PB13 or PB14) powers the
+board through the chip's dead-battery pull-down, which any pin verb on
+those pads releases ([../stm32g0/port.md](../stm32g0/port.md),
+"A board powered from its Type-C port resets in a loop", and the same
+section of the STM32G4's and the STM32H5's port pages).
 
 **What never goes in.** The chip's own facts - its package, the pads it
 bonds, its instances, its errata - stay in the target stratum under

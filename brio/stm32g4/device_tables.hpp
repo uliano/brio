@@ -497,4 +497,22 @@ inline constexpr uint32_t ucpd_dead_battery_bit = PWR_CR3_UCPD_DBDIS;
 inline constexpr uint32_t ucpd_dead_battery_bit = 0u;
 #endif
 
+/// The pads of port `letter` that carry the dead-battery pull-down, one
+/// bit per pin: PB4 (UCPD1_CC2) and PB6 (UCPD1_CC1) (DS12288 table 12 and
+/// its note 6; RM0440 47.4.3 for PB4) on a part with the bit, in the
+/// build's package; 0 on every other port and part. stm32g4/pin.hpp
+/// releases the pull-down when it configures one of them.
+constexpr uint16_t ucpd_dead_battery_pads(char letter) {
+    if (ucpd_dead_battery_bit == 0u || letter != 'B') {
+        return 0u;
+    }
+    return static_cast<uint16_t>(((1u << 4) | (1u << 6)) & package_port_pads(letter));
+}
+
+/// Whether pad P<letter><pin> carries the dead-battery pull-down on this
+/// part and package.
+constexpr bool ucpd_dead_battery_pad(char letter, uint8_t pin) {
+    return pin < 16u && (ucpd_dead_battery_pads(letter) & (1u << pin)) != 0u;
+}
+
 } // namespace brio

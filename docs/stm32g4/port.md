@@ -67,8 +67,8 @@ void led_on() {
 |---|---|---|
 | PA13, PA14 | SWDIO, SWCLK (AF0, pulls, 9.3.1) | nothing: the debug port stays; a program that takes them loses the probe |
 | PA15, PB3 | JTDI, JTDO (AF0) | nothing; free to configure |
-| PB4 | NJTRST (AF0, pull-up) and UCPD1_CC2: a 5.1 kOhm pull-down armed by a HIGH level on PA10 (UCPD1_DBCC2) | `ucpd_dead_battery(false)` releases it (PWR_CR3.UCPD1_DBDIS, 6.4.3), once, before the program relies on the pad's level |
-| PB6 | UCPD1_CC1: the same pull-down, armed by a high level on PA9 (UCPD1_DBCC1) | the same call |
+| PB4 | NJTRST (AF0, pull-up) and UCPD1_CC2: a 5.1 kOhm pull-down armed by a HIGH level on PA10 (UCPD1_DBCC2) | every verb that configures it sets PWR_CR3.UCPD1_DBDIS (6.4.3) first, which releases the pull-down |
+| PB6 | UCPD1_CC1: the same pull-down, armed by a high level on PA9 (UCPD1_DBCC1) | the same |
 | PB8 | BOOT0 at reset when FLASH_OPTR.nSWBOOT0 is set | nothing; on the WeAct board a key with 10 kOhm to ground |
 | PG10 | NRST unless FLASH_OPTR.NRST_MODE makes it a GPIO | nothing: the bench chip's option bytes keep it NRST |
 | PF0, PF1 | the HSE's pads when it runs | the clock task takes them |
@@ -77,21 +77,77 @@ void led_on() {
 
 PA9 and PA10 are USART1's pads (AF7) as well as the dead-battery
 commands: a UART's idle line, high, is enough to arm the pull-down on
-PB6 or PB4. Nothing in the stratum sets UCPD1_DBDIS on its own: it is a
-power-domain bit a UCPD driver will own (46.4.6 programs the UCPD before
-setting it), and no such driver exists yet; `ucpd_dead_battery()` lives
-in `pin.hpp` because its subject is the pad. On the G411 and G414
-headers the bit does not exist and the call answers false.
+PB6 or PB4.
+
+**The verbs that configure PB4 or PB6 release the pull-down.** This
+stratum has no UCPD driver, so `output()`, `output(level)`, `input()`,
+`analog()`, `function()`, `release()` and `pull()` on either pad, and
+`Port<'B'>::configure_mask()` and `PinSet::configure()` for a mask that
+names one, set UCPD1_DBDIS first: PWR's clock gate opened
+(`Pwr::clock_on()`, RCC_APB1ENR1.PWREN) and one read-modify-write of
+PWR_CR3 - configuration, never an operation: `set()`, `clear()`,
+`toggle()` and `read()` never touch it. For a `Pin`, the form every
+driver's pad takes, the choice is made when the program compiles
+(`Pin<L, n>::dead_battery`): a verb on any other pad carries no code for
+it. The mask form tests its mask when it runs on port B alone, a test
+and a branch that fold away where the call is inlined with a constant
+mask. The bit acts on both pads, so configuring one releases the other.
+A pad no verb configures keeps its reset state, pull-down included, as
+every other pad does. The bit is read-write and a system reset clears
+it (6.4.3: reset value 0x0000 8000; a Standby exit and RCC's PWRRST
+leave it), so the release is made anew by each program's set-up, and `ucpd_dead_battery(true)` gives the pull-downs back
+until a verb configures one of the pads again. `ucpd_dead_battery(false)`
+releases them without configuring a pad. On the G411 and G414 headers
+the bit does not exist: no verb carries the release and the call answers
+false.
+
+### A board powered from its Type-C port resets in a loop
+
+The dead-battery pull-down is the Rd of a USB Type-C sink: the resistor
+on a CC line that tells a source to turn VBUS on. The chip shows it on a
+CC pad while that pad's arming pad is high, so a board designer who
+wants the chip to be its own sink before any program runs ties each CC
+line to its CC pad AND to its arming pad - PB6 with PA9 (UCPD1_DBCC1),
+PB4 with PA10 (UCPD1_DBCC2) (DS12288 table 12, note 6; RM0440 46.4.6).
+On such a board:
+
+- A pad nobody configures keeps the pull-down, so a board powered from
+  that port keeps its supply while its program leaves the block's pads
+  alone.
+- Configuring ANY pad of the block releases the pull-down of the WHOLE
+  block, PB4 and PB6 (UCPD1, the one instance): a `Pin` verb,
+  `Port<'B'>::configure_mask()` or `PinSet::configure()` with a mask
+  naming the pad, or `ucpd_dead_battery(false)`.
+- The source then sees a detach and removes VBUS: the board loses its
+  supply, comes back with the bit cleared by the reset, and the program
+  configures the pad again.
+
+Two histories reach it: a board with ONE CC line (a captive cable or a
+plug in place of a receptacle) wired to one CC pad, whose program uses
+the block's other pad - PB4 as SPI1's MISO with PB6 on the CC line; and
+a wrong pad number in a program. THE SYMPTOM: the board resets in a loop
+when it is powered from its Type-C port, and runs normally when it is
+powered from the probe or a bench supply.
+
+What a program can do on this family: `ucpd_dead_battery(true)` clears
+UCPD1_DBDIS again, but by then the source may already have removed the
+supply; it is no remedy. Neither pad carries an analog function (DS12288
+table 12: no ADC channel, comparator or op-amp input, UCPD1_CC1 and
+UCPD1_CC2 their only additional functions), so a program on such a board
+has no reason to configure a pad of the block, and leaves both
+unconfigured. The WeAct STM32G474CEU6 board is not exposed: its
+receptacle's CC lines go to 5.1 kOhm resistors of their own, not to the
+chip ([../boards/weact-g474ce.md](../boards/weact-g474ce.md)).
 
 ## Types and verbs
 
 | name | what it is |
 |---|---|
-| `Port<L>` | the port's clock gate and its whole-mask stores |
-| `Pin<L, n>` | `output()`, `output(level)`, `input(pull)`, `analog()`, `function(fn, config)`, `pull()`, `release()`, `set()`, `clear()`, `toggle()`, `read()` |
+| `Port<L>` | the port's clock gate and its whole-mask stores, `configure_mask()`, `dead_battery_pads` (the port's pads that carry the Type-C pull-down on this part and package) |
+| `Pin<L, n>` | `output()`, `output(level)`, `input(pull)`, `analog()`, `function(fn, config)`, `pull()`, `release()`, `set()`, `clear()`, `toggle()`, `read()`; `dead_battery` (whether its configuring verbs release the pull-down) |
 | `PinMode`, `PinPull`, `PinSpeed`, `PinFunction`, `PinConfig` | the vocabulary of 9.4 |
 | `PinSel` | a pad named by value (port, pin, function), what a driver takes |
-| `ucpd_dead_battery(on)` | the dead-battery pull-downs on PB4 and PB6, released with `false` |
+| `ucpd_dead_battery(on)` | the dead-battery pull-downs on PB4 and PB6, released with `false` and given back with `true`, without configuring either pad |
 | `port_exists()`, `pad_bonded()`, `package_port_pads()` | the reserve: `stm32g4/device_tables.hpp`, the one file that reads the device header's macros and states what each part and package has, as constants the drivers ask |
 
 Refused at compile time, each with a negative: a port the header does
@@ -103,8 +159,8 @@ pinout, a pin count no package has.
 ## How to use it
 
 Name pads in the board file (`boards/g474ce/board.hpp`) and take them
-from there. A program that uses PB4 or PB6 calls
-`brio::ucpd_dead_battery(false)` once at boot. A program that keeps the
+from there. A program that uses PB4 or PB6 configures them as any other
+pad, and the verb releases the pull-down. A program that keeps the
 LSE as a reference leaves PC13 alone while it measures.
 
 ## Bench findings
@@ -112,13 +168,30 @@ LSE as a reference leaves PC13 alone while it measures.
 On the WeAct STM32G474CEU6 board: `blink` drives PC6, read back over the
 debug port with the core halted between samples (MODER bit 13:12 = 01,
 ODR bit 6 alternating across samples taken 150 ms apart). The
-non-plain pads above are stated from the documents; none has a test of
-its own in the platform's bench suite.
+non-plain pads above are stated from the documents. `test_stm32g4_port`
+is this chapter's suite (a menu of single-letter tests over the console).
+Its letter `t`, 20 runs of 20 on the STM32G474CEU6: with PA9 driven
+high, PB6 under its pull-up fell LOW within a microsecond each time
+`ucpd_dead_battery(true)` gave the pull-downs back (8 rounds a run), and
+read HIGH again once the verb configured it (8 of 8); every configuring
+verb on PB4 or PB6 set UCPD1_DBDIS, and none on PB5 or PA9 did. On the
+tree before the pin verbs released, the same letter read PB6 LOW after
+the verb in 8 rounds of 8, and 12 verbs of 12 left the bit clear.
 
 ## Not covered yet
 
 Driver gaps:
 
+- **A UCPD driver.** No brio program can use USB Power Delivery on this
+  stratum. The day a driver exists, it takes PB4 and PB6 through its own
+  sequence - the UCPD programmed before UCPD1_DBDIS is set (46.4.6) - and
+  a pad given both to it and to a pin verb is to be refused at compile
+  time.
+- **Keeping the pull-down while the block's other pad is used.** A board
+  whose supply needs the chip's Rd on one CC pad while its program
+  configures the other pad of the block has no way to say so: the verb
+  releases the whole block (above, "A board powered from its Type-C port
+  resets in a loop").
 - **An EXTI driver**, and the SYSCFG multiplexer it needs: born with its
   first user.
 - **The pads' alternate-function table**: a function number is the
@@ -128,9 +201,9 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
-- **The dead-battery pull-down and its release**: a test that drives
-  PA10 high and reads PB4's pull would measure it; on the pair PA10 is
-  the far board's TX.
+- **PB4's pull-down, staged**: its arming pad PA10 is the far board's
+  TX on the pair, which this board does not drive, so letter `t` stages
+  PB6 alone; PB4's release is judged by the register.
 - **Every pad but PC6, the four speeds, the pulls**: no pin-waving tool
   or pin suite exists on this stratum; one with a jumper between two
   pads would measure them.

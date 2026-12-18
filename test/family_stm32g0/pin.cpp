@@ -35,6 +35,56 @@ static_assert(PinSel{'A', 2, PinFunction::af1}.valid());
 static_assert(!PinSel{'A', 16, PinFunction::af1}.valid());
 static_assert(!PinSel{'G', 0, PinFunction::af1}.valid());
 
+// THE DEAD-BATTERY PADS (stm32g0/pin.hpp, fact 4): the configuring verbs
+// release a Type-C pull-down on exactly PA8 and PB15 (UCPD1) and PD0 and
+// PD2 (UCPD2) - DS13560 and DS12232 table 12 - on a part with the UCPD
+// (the G071, G081, G0B1 and G0C1: the device header's UCPD1_BASE), where the build's package
+// bonds them, and on no other pad of any port. The list below is written
+// from the data sheets, not from the reserve, so a pad the reserve got
+// wrong fails here.
+constexpr bool cc_pad(char l, uint8_t p) {
+    return (l == 'A' && p == 8u) || (l == 'B' && p == 15u) || (l == 'D' && (p == 0u || p == 2u));
+}
+constexpr int dead_battery_pads_selected() {
+    int n = 0;
+    for (char l = 'A'; l <= 'F'; ++l) {
+        for (uint8_t p = 0; p < 16u; ++p) {
+            if (ucpd_dead_battery_pad(l, p)) {
+                if (!cc_pad(l, p) || !pad_bonded(l, p)) {
+                    return -1;   // a pad that is not a CC pad of this package
+                }
+                ++n;
+            }
+        }
+    }
+    return n;
+}
+#if defined(UCPD1_BASE)
+inline constexpr bool part_has_ucpd = true;
+#else
+inline constexpr bool part_has_ucpd = false;
+#endif
+// The G0 parts have both instances or neither (every header that
+// declares UCPD1_BASE declares UCPD2_BASE), and every package read bonds
+// all four pads where the part has them (the LQFP64's PD0 and PD2, the
+// LQFP48's PD0..PD3; the LQFP32 is the G031's, which has no UCPD). The
+// stm32g070xx.h and stm32g0b0xx.h headers declare the strobe bits and no
+// UCPD1_BASE: nothing is selected there.
+static_assert(ucpd_present(1) == part_has_ucpd && ucpd_present(2) == part_has_ucpd);
+static_assert(dead_battery_pads_selected() == (part_has_ucpd ? 4 : 0));
+static_assert(Pin<'A', 8>::dead_battery == part_has_ucpd);
+static_assert(!Pin<'A', 9>::dead_battery && !Pin<'A', 10>::dead_battery && !Pin<'A', 5>::dead_battery);
+static_assert(Port<'C'>::dead_battery_pads == 0u && Port<'F'>::dead_battery_pads == 0u);
+// WHICH STROBE a port's pads set, written from RM0444 8.1.1 (SYSCFG_CFGR1:
+// bit 9 UCPD1_STROBE, the strobe of PA8 and PB15; bit 10 UCPD2_STROBE, of
+// PD0 and PD2) as numbers, not from the header's macros: a port mapped to
+// the wrong instance, or an instance to the wrong bit, fails here.
+static_assert(ucpd_strobe_bit(ucpd_dead_battery_instance('A')) == (part_has_ucpd ? (1u << 9) : 0u));
+static_assert(ucpd_strobe_bit(ucpd_dead_battery_instance('B')) == (part_has_ucpd ? (1u << 9) : 0u));
+static_assert(ucpd_strobe_bit(ucpd_dead_battery_instance('D')) == (part_has_ucpd ? (1u << 10) : 0u));
+static_assert(ucpd_dead_battery_instance('C') == 0u && ucpd_dead_battery_instance('E') == 0u &&
+              ucpd_dead_battery_instance('F') == 0u);
+
 void pin_verbs() {
     Led::output();
     // The level-first output: its contract is that the PORT CLOCK is
@@ -73,13 +123,15 @@ void pin_verbs() {
     Port<'A'>::configure_mask(0x3, PinMode::alternate, {.pull = PinPull::up}, PinFunction::af1);
     PinSet<Led, B0>::configure(PinMode::input);
 
-    // The Type-C dead-battery pull-down, from both sides: the reserve's
-    // presence probe (a constant on every header) and the verb, which
-    // REFUSES on a part with no UCPD rather than writing a strobe bit
-    // that is not there.
-    static_assert(ucpd_present(1) || !ucpd_present(1));
-    (void)ucpd_present(1);
-    (void)ucpd_present(2);
+    // The configuring verbs on a dead-battery pad (the release compiled
+    // in where the part has the UCPD), the mask form naming one, and the
+    // explicit verb, which REFUSES on a part with no UCPD rather than
+    // writing a strobe bit that is not there.
+    using Cc1 = Pin<'A', 8>;
+    Cc1::input(PinPull::up);
+    Cc1::pull(PinPull::none);
+    Cc1::analog();
+    Port<'A'>::configure_mask(Cc1::mask | 0x3u, PinMode::input, {});
     (void)ucpd_dead_battery(1, false);
     (void)ucpd_dead_battery(2, false);
 }

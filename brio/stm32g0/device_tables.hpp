@@ -2592,27 +2592,75 @@ constexpr bool vrefbuf_present() { return vrefbuf_base() != 0u; }
 
 // ---- UCPD, from the one side a GPIO cares about ----------------------------
 
-/// Whether this device has UCPDn (n = 1..2) - and with it the Type-C
-/// DEAD-BATTERY pull-down 7.3.16 connects to that instance's CC pads out
-/// of a power-on and holds there until SYSCFG's strobe releases it.
+/// SYSCFG_CFGR1's strobe bit of UCPDn (n = 1..2) on a part that has the
+/// instance, 0 on every other part and for every other n. Setting it with
+/// the instance disabled lets go of the Type-C DEAD-BATTERY pull-down
+/// 7.3.16 connects to that instance's two CC pads out of a power-on
+/// (8.1.1, bits 9 and 10). The bit is write-only ("w" in 8.1.1's map).
+/// 7.3.16 connects the pull-down "upon power on"; a system reset does
+/// not connect it again (measured on the STM32G0B1CB, docs/stm32g0/port.md,
+/// "Bench findings").
 ///
-/// The probe is SYSCFG's strobe bit and not a UCPD_BASE, because this is
-/// the fact a program with no UCPD driver has to know: the pad's reset
-/// state and the register that lets go of it travel together, and a
-/// header that declares no strobe describes a part with no Rd to
-/// release. pin.hpp's ucpd_dead_battery() is the verb; this is what a
-/// caller asks BEFORE it, so a pad that will not follow its own pull can
-/// be told from one that never had anything on it.
-constexpr bool ucpd_present(uint8_t n) {
-    bool have = false;
-#if defined(SYSCFG_CFGR1_UCPD1_STROBE)
-    have = have || n == 1u;
+/// Two probes, both needed: the strobe bit, and UCPDn_BASE for the
+/// instance itself. The stm32g070xx.h and stm32g0b0xx.h headers declare
+/// the strobe bits and no UCPD1_BASE: those parts have no UCPD, and a
+/// strobe macro alone would write a bit their device has no use for.
+constexpr uint32_t ucpd_strobe_bit(uint8_t n) {
+    uint32_t bit = 0u;
+#if defined(UCPD1_BASE) && defined(SYSCFG_CFGR1_UCPD1_STROBE)
+    if (n == 1u) {
+        bit = SYSCFG_CFGR1_UCPD1_STROBE;
+    }
 #endif
-#if defined(SYSCFG_CFGR1_UCPD2_STROBE)
-    have = have || n == 2u;
+#if defined(UCPD2_BASE) && defined(SYSCFG_CFGR1_UCPD2_STROBE)
+    if (n == 2u) {
+        bit = SYSCFG_CFGR1_UCPD2_STROBE;
+    }
 #endif
     (void)n;
-    return have;
+    return bit;
+}
+
+/// Whether this device has UCPDn (n = 1..2) - and with it the Type-C
+/// dead-battery pull-down on that instance's CC pads out of a power-on.
+constexpr bool ucpd_present(uint8_t n) { return ucpd_strobe_bit(n) != 0u; }
+
+/// Which UCPD instance owns the CC pads of port `letter` on this family:
+/// PA8 (UCPD1_CC1) and PB15 (UCPD1_CC2), PD0 (UCPD2_CC1) and PD2
+/// (UCPD2_CC2) (DS13560 table 12, DS12232 table 12). One instance per
+/// port, so a port's pads release with one strobe. 0 for a port with
+/// none.
+constexpr uint8_t ucpd_dead_battery_instance(char letter) {
+    switch (letter) {
+        case 'A':
+        case 'B': return 1u;
+        case 'D': return 2u;
+        default: return 0u;
+    }
+}
+
+/// The pads of port `letter` that carry a dead-battery pull-down on this
+/// part, one bit per pin: the CC pads of an instance the part has, in
+/// the build's package. 0 on every other port and on a part with no UCPD.
+/// stm32g0/pin.hpp releases the pull-down when it configures one of them.
+constexpr uint16_t ucpd_dead_battery_pads(char letter) {
+    uint16_t cc = 0u;
+    switch (letter) {
+        case 'A': cc = 1u << 8; break;
+        case 'B': cc = 1u << 15; break;
+        case 'D': cc = (1u << 0) | (1u << 2); break;
+        default: return 0u;
+    }
+    if (!ucpd_present(ucpd_dead_battery_instance(letter))) {
+        return 0u;
+    }
+    return static_cast<uint16_t>(cc & package_port_pads(letter));
+}
+
+/// Whether pad P<letter><pin> carries a dead-battery pull-down on this
+/// part and package.
+constexpr bool ucpd_dead_battery_pad(char letter, uint8_t pin) {
+    return pin < 16u && (ucpd_dead_battery_pads(letter) & (1u << pin)) != 0u;
 }
 
 // ---- PWR: what the low-power chapter's option space costs per part ---------

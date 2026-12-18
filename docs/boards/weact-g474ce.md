@@ -74,8 +74,10 @@ PA9 and PA10 (USART1), PA4 to PA7 (SPI1), PA15 and PB7 (I2C1, with
 1.5 kOhm pull-ups, a fact of the pair: no program reads it yet), PA8.
 PA9 and PA10 are also UCPD1_DBCC1 and UCPD1_DBCC2: a high level there -
 the far board's idle UART line - arms the dead-battery pull-down on PB6
-and PB4 until `ucpd_dead_battery(false)` releases it
-([../stm32g4/port.md](../stm32g4/port.md)). No two-board test (a test
+and PB4, which every pin verb that configures one of them releases
+([../stm32g4/port.md](../stm32g4/port.md)); `test_stm32g4_port`'s
+letter `t` drives PA9 high itself, so the far board's PA3 is left an
+input while it runs. No two-board test (a test
 of a bench suite that needs a peer board on the wires) runs on this
 stratum yet.
 

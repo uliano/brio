@@ -33,8 +33,9 @@
 // PC13 (the key: its toggling disturbs the LSE, ES0565 2.2.1), PC14/PC15
 // and PH0/PH1 (the crystals), PC8..PC12 and PD2 (the microSD socket). No
 // letter drives a pad the far board reaches, so the far board may run any
-// image. Letter p releases the dead-battery pull-down on PB13/PB14 first
-// (stm32h5/pin.hpp, ucpd_dead_battery_release()).
+// image. PB13 and PB14 can come out of a reset with a Type-C dead-battery
+// pull-down on them, which the pin verbs release before they configure
+// either (stm32h5/pin.hpp, fact 6); letter t judges that.
 //
 // What is exercised, letter by letter:
 //   a  the block: the header's geometry, the reset masks this boot found,
@@ -63,6 +64,10 @@
 //   k  AN EDGE POSTED INTO A RUNNING KERNEL: EXTI5's handler posts each of
 //      PB5's driven edges to an active object, one at a time and in a burst
 //      of six that waits in its queue, every one dispatched in order
+//   t  THE TYPE-C DEAD-BATTERY PULL-DOWN released by the pin verbs: every
+//      configuring verb on PB13 or PB14 - and none on another pad - sets
+//      PWR_UCPDR.UCPD_DBDIS, and a pad whose pull-down stands once the
+//      behaviour is given back reads high again once a verb configures it
 //
 // build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
@@ -633,16 +638,13 @@ void sweep_port(uint16_t drive, uint16_t pull, PadTally& t) {
 }
 
 void tp_pads() {
-    // PB13 and PB14 come out of reset with the Type-C dead-battery
-    // pull-down (RM0481 10.11.10; the bench chips' USBPD_DIS leaves it on
-    // PB14), stronger than the pad's own pulls: released first, and where
-    // the release is refused their pulls and open drain are not judged.
-    const bool released = ucpd_dead_battery_release();
-    bench.verdict("the dead-battery pull-downs released (PWR_UCPDR.UCPD_DBDIS reads 1)", released);
-    const uint16_t pull_b = released ? free_b : static_cast<uint16_t>(free_b & ~(bit16(13) | bit16(14)));
+    // PB13 and PB14 can come out of a reset with the Type-C dead-battery
+    // pull-down (RM0481 10.11.10), stronger than the pad's own pulls: the
+    // mask form that configures them below releases it first
+    // (stm32h5/pin.hpp, fact 6), so their pulls are judged as any other.
     PadTally t;
     sweep_port<'A'>(drive_a, pull_a, t);
-    sweep_port<'B'>(free_b, pull_b, t);
+    sweep_port<'B'>(free_b, free_b, t);
     sweep_port<'C'>(free_c, free_c, t);
     if constexpr (port_exists('D')) {
         sweep_port<'D'>(free_d, free_d, t);
@@ -769,6 +771,151 @@ void tk_kernel() {
                   Catcher::out_of_order == 0u && refused == 0u && posted == Catcher::seen && Catcher::seen == 22u);
 }
 
+// =============================================================================
+// t - the Type-C dead-battery pull-down, released by the pin verbs
+// =============================================================================
+// stm32h5/pin.hpp's fact 6: after a reset the dead-battery behaviour
+// may hold PB13 (UCPD1_CC1) and PB14 (UCPD1_CC2) down until
+// PWR_UCPDR.UCPD_DBDIS is set (RM0481 10.11.10), and every verb that
+// configures one of the two sets it first. Two questions:
+//
+// 1. WHICH VERBS RELEASE. The bit is read-write and a system reset clears
+//    it, so the letter clears it - the reset state, the behaviour given
+//    back - runs ONE verb, and reads it: set after every configuring verb
+//    on PB13 or PB14, still clear after a verb on PB12 (a free pad of the
+//    same port) and after the mask form naming neither.
+// 2. THE PADS. Each CC pad under its own pull-up, the behaviour given back
+//    with the pad left configured: where a pull-down stands the pad falls
+//    LOW (staged), and the verb that configures it again must bring it
+//    back HIGH. The bounds: with the pull-down gone the pad sits at least
+//    at VDD - 200 nA x 50 kOhm = 3.29 V against VIH = 0.7 x 3.3 = 2.31 V
+//    (DS14540 table 56: RPU 30..50 kOhm, an FT pad's leakage 200 nA, and
+//    nothing else on these pads on the bench boards); with one standing,
+//    VDD x Rd / (Rd + RPU) is under VIL = 0.3 x VDD for any Rd up to 0.3 x
+//    30 / 0.7 = 12.9 kOhm. How long the behaviour takes to switch the
+//    pull-down in is not documented, so the fall is waited for with a
+//    budget of 1000 us - a thousand time constants of the pull-up against
+//    the pad's 5 pF and the board's (50 kOhm x 20 pF = 1 us) - and its
+//    time printed. A pad that stays high has nothing standing to release
+//    on this chip, and the letter says why: CC1's behaviour is stopped by
+//    the option bit USBPD_DIS where it reads 1 (RM0481 7.11.23, read and
+//    printed here), and CC2's is armed by UCPD1_DB2 on PC9 (DS14258 table
+//    14, DS14540 table 13), which the LQFP48 does not bond. The level
+//    verdict is judged only over the pads that staged; where none did it
+//    is a SKIP, since a pad that never fell cannot tell a release.
+volatile uint32_t& ucpdr() { return PWR->UCPDR; }
+bool dbdis() { return (ucpdr() & PWR_UCPDR_UCPD_DBDIS) != 0u; }
+void give_back() { ucpdr() = ucpdr() & ~PWR_UCPDR_UCPD_DBDIS; }
+
+/// The bit cleared, `verb` run, the bit asked: true when the verb set it.
+template <class Verb>
+bool sets_dbdis(Verb verb) {
+    give_back();
+    verb();
+    return dbdis();
+}
+
+struct CcReading {
+    bool staged = false;          ///< fell low once the behaviour was given back
+    uint32_t fall_cycles = 0;     ///< how long the fall took
+    bool high_after = false;      ///< high again once the verb configured the pad
+};
+
+template <class Pad>
+CcReading stage(uint32_t& high_before) {
+    CcReading r{};
+    Pad::input(PinPull::up);
+    settle();
+    high_before += Pad::read() ? 1u : 0u;
+    give_back();
+    const auto fall = cycles_until<Ruler>([] { return !Pad::read(); }, 1'000u);
+    r.staged = fall.has_value();
+    r.fall_cycles = fall.value_or(0u);
+    Pad::input(PinPull::up);
+    settle();
+    r.high_after = Pad::read();
+    Pad::analog();
+    return r;
+}
+
+void tt_dead_battery() {
+    using Cc1 = Pin<'B', 13>;
+    using Cc2 = Pin<'B', 14>;
+    using Other = Pin<'B', 12>;
+
+    // 2 first: the pads.
+    uint32_t high_before = 0;
+    const CcReading r1 = stage<Cc1>(high_before);
+    const CcReading r2 = stage<Cc2>(high_before);
+    const auto show = [](const char* name, const CcReading& r) {
+        if (r.staged) {
+            print(serial, "  ", name, ": STAGED, fell low in ", r.fall_cycles / (SysClock::hz / 1'000'000u), " us",
+                  crlf);
+        } else {
+            print(serial, "  ", name, ": not staged (stayed high)", crlf);
+        }
+    };
+    show("PB13 (CC1)", r1);
+    show("PB14 (CC2)", r2);
+    // RM0481 7.11.23: OPTSR2's bit 8, USBPD_DIS, 1 = CC1's dead-battery
+    // behaviour disabled. Read, not assumed.
+    const bool usbpd_dis = (FLASH->OPTSR2_CUR & FLASH_OPTSR2_USBPD_DIS) != 0u;
+    print(serial, "  FLASH_OPTSR2_CUR ", hex(FLASH->OPTSR2_CUR), ": USBPD_DIS ", usbpd_dis ? 1 : 0, crlf);
+    if (!r1.staged) {
+        print(serial, "  CC1 not staged: ",
+              usbpd_dis ? "USBPD_DIS reads 1, which stops its behaviour"
+                        : "USBPD_DIS reads 0 - its arming pad PA9 (UCPD1_DB1) was not high",
+              crlf);
+    }
+    if (!r2.staged) {
+        print(serial, "  CC2 not staged: ",
+              pad_bonded('C', 9) ? "its arming pad PC9 (UCPD1_DB2) is not held high on this board"
+                                 : "its arming pad PC9 (UCPD1_DB2) is not bonded in this package",
+              crlf);
+    }
+    print(serial, "  CC pads high under their own pull-up once configured: ", high_before, " of 2", crlf);
+    const uint8_t staged = static_cast<uint8_t>((r1.staged ? 1u : 0u) + (r2.staged ? 1u : 0u));
+    const uint8_t back_high = static_cast<uint8_t>((r1.staged && r1.high_after ? 1u : 0u) +
+                                                  (r2.staged && r2.high_after ? 1u : 0u));
+    if (staged == 0u) {
+        bench.skip("neither CC pad staged on this chip (the reasons above): the levels cannot tell a release");
+    } else {
+        bench.equals("staged CC pads that read high again once a verb configured them (3.29 V against VIH "
+                     "2.31 V released; one that stays low is a verb that did not release)",
+                     back_high, staged);
+    }
+
+    // 1: the bit, verb by verb.
+    uint8_t missed = 0;
+    missed += sets_dbdis([] { Cc1::output(); }) ? 0u : 1u;
+    missed += sets_dbdis([] { Cc1::output(false); }) ? 0u : 1u;
+    missed += sets_dbdis([] { Cc1::input(PinPull::none); }) ? 0u : 1u;
+    missed += sets_dbdis([] { Cc1::analog(); }) ? 0u : 1u;
+    missed += sets_dbdis([] { Cc1::function(PinFunction::af0); }) ? 0u : 1u;
+    missed += sets_dbdis([] { Cc1::release(); }) ? 0u : 1u;
+    missed += sets_dbdis([] { Cc1::pull(PinPull::none); }) ? 0u : 1u;
+    missed += sets_dbdis([] { Port<'B'>::configure_mask(Cc1::mask, PinMode::analog, {}); }) ? 0u : 1u;
+    missed += sets_dbdis([] { PinSet<Cc1>::configure(PinMode::analog); }) ? 0u : 1u;
+    missed += sets_dbdis([] { Cc2::analog(); }) ? 0u : 1u;
+    missed += sets_dbdis([] { Port<'B'>::configure_mask(Cc2::mask | Other::mask, PinMode::analog, {}); })
+                  ? 0u
+                  : 1u;
+    uint8_t stray = 0;
+    stray += sets_dbdis([] { Other::input(PinPull::none); }) ? 1u : 0u;
+    stray += sets_dbdis([] { Other::pull(PinPull::none); }) ? 1u : 0u;
+    stray += sets_dbdis([] { Other::analog(); }) ? 1u : 0u;
+    stray += sets_dbdis([] { Port<'B'>::configure_mask(Other::mask, PinMode::analog, {}); }) ? 1u : 0u;
+    const bool released = ucpd_dead_battery_release();   // left set, as a release leaves it
+    print(serial, "  verbs on PB13/PB14 that left UCPD_DBDIS clear: ", missed,
+          "; verbs on PB12 that set it: ", stray, crlf);
+    bench.equals("verbs on a CC pad that did not set UCPD_DBDIS (output, output(level), input, analog, "
+                 "function, release, pull, the mask form, PinSet on PB13; analog on PB14; the mask form "
+                 "naming PB14 and PB12)",
+                 missed, uint8_t{0});
+    bench.equals("verbs on PB12, and the mask form naming it alone, that set UCPD_DBDIS", stray, uint8_t{0});
+    bench.verdict("and the explicit verb sets it and reads it back", released && dbdis());
+}
+
 void banner() {
     print(serial, crlf, "test_stm32h5_exti - the STM32H5's EXTI: senses, pending registers, the multiplexer, "
           "sixteen vectors, the latency, the CPU event", crlf);
@@ -826,6 +973,7 @@ int main() {
     bench.letter('w', "a CPU event ends a WFE", tw_event);
     bench.letter('p', "every free pad: pulls, open drain, both levels, its line through the multiplexer", tp_pads);
     bench.letter('k', "an edge posted into a running kernel", tk_kernel);
+    bench.letter('t', "the Type-C dead-battery pull-down, released by the pin verbs", tt_dead_battery);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1" : "FAILED", " tick=",

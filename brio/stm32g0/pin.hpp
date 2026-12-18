@@ -37,7 +37,12 @@
  * loop) can lose a field: call them from setup and from an active
  * object's handler, never from an interrupt handler that may interrupt
  * another configuring call. None of them waits beyond the port clock's
- * two-cycle enable readback, and none masks interrupts.
+ * two-cycle enable readback, and none masks interrupts. A verb on one
+ * of the four dead-battery pads (fact 4) also writes RCC_APBENR2 (with
+ * its readback) and SYSCFG_CFGR1, which other ports' pads and other
+ * drivers share; no race on them loses anything: the strobe bits are
+ * write-only, so a stale write-back of CFGR1 writes them as 0, which
+ * does nothing, and the release only ever sets the gate's bit.
  *
  * Three facts of this silicon shape everything below.
  *
@@ -65,6 +70,29 @@
  *    claim names the AF and the app's static_asserts cannot check it
  *    against a header symbol, because the device header does not carry
  *    the pin table at all. The bench is the check.
+ * 4. Four pads come out of a power-on holding a Type-C pull-down. On a
+ *    part with a UCPD (the G071, G081, G0B1 and G0C1) PA8 and PB15 are
+ *    UCPD1's CC1 and CC2 and PD0 and PD2 are UCPD2's, and 7.3.16 connects
+ *    a "dead battery" pull-down resistor Rd to them at power-on - a few
+ *    kilohms against the tens of kilohms of the port's own pull - until
+ *    SYSCFG_CFGR1's strobe bit of the instance lets go of it (8.1.1). The
+ *    chapter's advice for a program without a UCPD driver is to release
+ *    it at startup, and this stratum has no UCPD driver: so every verb
+ *    here that CONFIGURES one of those pads - output, input, analog,
+ *    function, release, pull, and configure_mask and PinSet for a mask
+ *    that names one - sets its instance's strobe first. Where the pad is
+ *    a type the choice is made when the program compiles: a Pin on any
+ *    other pad, or on a part with no UCPD, carries no code for it. The
+ *    strobe acts on the instance, so configuring PA8 releases PB15 too
+ *    (and PD0 releases PD2). The value verbs never touch it. A pad no
+ *    verb configures keeps the reset state, pull-down included, and only
+ *    a power-on connects a released pull-down again: a system reset does
+ *    not (measured, docs/stm32g0/port.md, "Bench findings"). That Rd is
+ *    what a Type-C source powers a board through: on a board whose CC
+ *    line reaches one of these pads, configuring ANY pad of its instance
+ *    cuts the supply, and the board resets in a loop on its Type-C port
+ *    (docs/stm32g0/port.md, "A board powered from its Type-C port resets
+ *    in a loop").
  *
  * Which pads exist is two facts, both stm32g0/device_tables.hpp's. The
  * PORTS are the device header's: A, B, C, D and F on every part, E only
@@ -166,6 +194,21 @@ struct PinSel {
     constexpr bool valid() const { return port_exists(port) && pin < 16u; }
 };
 
+// ---- the dead-battery release (fact 4) ----------------------------------------
+
+/// Set SYSCFG_CFGR1's UCPD strobe `bit` (stm32g0/device_tables.hpp's
+/// ucpd_strobe_bit()): with the UCPD disabled - always, in this stratum -
+/// it lets go of the instance's two dead-battery pull-downs (8.1.1). It
+/// opens SYSCFG's clock gate first, since the register is behind it
+/// (5.2.17), and leaves it open, as vref.hpp's init() does. A
+/// read-modify-write of CFGR1, so configuration time, like the verbs that
+/// call it. The strobe bits are write-only: they read back nothing, and
+/// writing them as 0 in a later read-modify-write does nothing.
+inline void ucpd_strobe(uint32_t bit) {
+    Rcc::apb2_clock(RCC_APBENR2_SYSCFGEN, true);
+    SYSCFG->CFGR1 = SYSCFG->CFGR1 | bit;
+}
+
 // ---- the port resource ------------------------------------------------------
 
 /// Port<'A'>: one GPIOx block - the mask operations a single pin cannot
@@ -184,6 +227,11 @@ struct Port {
     /// The pads of this port the build's package bonds (all sixteen where
     /// the package was not read).
     static constexpr uint16_t bonded = package_port_pads(L);
+
+    /// The pads of this port that carry a Type-C dead-battery pull-down
+    /// out of a power-on (fact 4): PA8, PB15, PD0 and PD2 on a part with
+    /// a UCPD and a package that bonds them, none anywhere else.
+    static constexpr uint16_t dead_battery_pads = ucpd_dead_battery_pads(L);
 
     static GPIO_TypeDef& regs() { return *reinterpret_cast<GPIO_TypeDef*>(gpio_port_base(L)); }
 
@@ -204,9 +252,39 @@ struct Port {
         regs().BSRR = ((odr & m) << 16) | (~odr & m & 0xFFFFu);
     }
 
-    // ---- the field engine -------------------------------------------------------
+    // ---- the configuration of a mask --------------------------------------------
+    /// The whole configuration of a mask of pins in `mode`: AF nibble
+    /// first (7.4.9's note: the AF is selected before the mode switches,
+    /// so the pad never spends a cycle on the wrong function), then
+    /// type, speed, pull, and the mode LAST - the store that hands the
+    /// pad over. Turns the port clock on first. A mask that names one of
+    /// this port's dead-battery pads releases its pull-down before any
+    /// of that (fact 4). The mask is a value here, so on port A, B or D of
+    /// a part with a UCPD the test is made when the verb runs - a test
+    /// and a branch, gone where the call is inlined with a constant mask;
+    /// on every other port the test is not compiled at all.
+    [[gnu::always_inline]] static void configure_mask(uint32_t pins, PinMode mode, const PinConfig& cfg,
+                                                      PinFunction fn = PinFunction::af0) {
+        if constexpr (dead_battery_pads != 0u) {
+            if ((pins & dead_battery_pads) != 0u) {
+                release_dead_battery();
+            }
+        }
+        configure_fields(pins, mode, cfg, fn);
+    }
+
+private:
+    template <char, uint8_t>
+    friend struct Pin;
+
+    /// The strobe of the UCPD instance this port's dead-battery pads
+    /// belong to (one instance per port, stm32g0/device_tables.hpp).
+    static void release_dead_battery() { ucpd_strobe(ucpd_strobe_bit(ucpd_dead_battery_instance(L))); }
+
     /// Write a 2-bit field (MODER/OSPEEDR/PUPDR layout) for every pin in
-    /// `pins`. One read-modify-write per register.
+    /// `pins`. One read-modify-write per register. Private, as the field
+    /// writes below are: a pad is configured through the verbs, which
+    /// release its dead-battery pull-down (fact 4).
     static void write_field2(volatile uint32_t& reg, uint32_t pins, uint8_t code) {
         uint32_t clear = 0, set = 0;
         for (uint8_t p = 0; p < 16; ++p) {
@@ -218,13 +296,9 @@ struct Port {
         reg = (reg & ~clear) | set;
     }
 
-    /// The whole configuration of a mask of pins in `mode`: AF nibble
-    /// first (7.4.9's note: the AF is selected before the mode switches,
-    /// so the pad never spends a cycle on the wrong function), then
-    /// type, speed, pull, and the mode LAST - the store that hands the
-    /// pad over. Turns the port clock on first.
-    static void configure_mask(uint32_t pins, PinMode mode, const PinConfig& cfg,
-                               PinFunction fn = PinFunction::af0) {
+    /// configure_mask() without the release: the field writes alone, which
+    /// Pin<L, n> reaches after it has decided the release at compile time.
+    static void configure_fields(uint32_t pins, PinMode mode, const PinConfig& cfg, PinFunction fn) {
         clock(true);
         GPIO_TypeDef& g = regs();
         if (mode == PinMode::alternate) {
@@ -299,13 +373,23 @@ struct Pin {
         return ((port().MODER >> (2u * PinNum)) & 0x3u) == static_cast<uint32_t>(PinMode::output);
     }
 
+    /// Whether this pad carries a Type-C dead-battery pull-down out of a
+    /// power-on (fact 4): every configuring verb below then releases it
+    /// first, and on every other pad that release is not compiled.
+    static constexpr bool dead_battery = (P::dead_battery_pads & mask) != 0u;
+
     // ---- configuration (setup / kernel time) ------------------------------------
     /// Push-pull output, low speed, no pull, driving whatever ODR holds.
     /// Opens the port's clock; a read-modify-write of the port's
     /// registers, so setup or an active object's handler, not an
     /// interrupt handler racing another configuring call (the header
     /// comment says why).
-    static void output(const PinConfig& cfg = {}) { P::configure_mask(mask, PinMode::output, cfg); }
+    static void output(const PinConfig& cfg = {}) {
+        if constexpr (dead_battery) {
+            P::release_dead_battery();
+        }
+        P::configure_fields(mask, PinMode::output, cfg, PinFunction::af0);
+    }
     /// Output that starts at a known level: the port's clock is opened
     /// first (a BSRR/BRR store into an unclocked port is dropped in
     /// silence, 5.2.17 - fact 1 above), then the value is written before
@@ -317,70 +401,68 @@ struct Pin {
         output(cfg);
     }
     static void input(PinPull p = PinPull::none) {
-        P::configure_mask(mask, PinMode::input, {.pull = p});
+        if constexpr (dead_battery) {
+            P::release_dead_battery();
+        }
+        P::configure_fields(mask, PinMode::input, {.pull = p}, PinFunction::af0);
     }
     /// Analog mode: input buffer off, the reset and lowest-power state.
-    static void analog() { P::configure_mask(mask, PinMode::analog, {}); }
+    static void analog() {
+        if constexpr (dead_battery) {
+            P::release_dead_battery();
+        }
+        P::configure_fields(mask, PinMode::analog, {}, PinFunction::af0);
+    }
     /// Hand the pad to a peripheral: AF `fn`, with the driver options in
     /// `cfg` (an open-drain I2C line, a fast SPI clock). The number is
     /// the datasheet's for that signal on that pad and nothing here can
     /// check it; a peripheral's input reads a pad that is not in this
     /// mode as low, whatever its level (docs/stm32g0/port.md).
     static void function(PinFunction fn, const PinConfig& cfg = {}) {
-        P::configure_mask(mask, PinMode::alternate, cfg, fn);
+        if constexpr (dead_battery) {
+            P::release_dead_battery();
+        }
+        P::configure_fields(mask, PinMode::alternate, cfg, fn);
     }
-    /// Give the pad back to its reset state (analog, no pull).
+    /// Give the pad back to its reset state (analog, no pull). A
+    /// dead-battery pull-down released before stays released (fact 4).
     static void release() { analog(); }
     static bool has_function() {
         return ((port().MODER >> (2u * PinNum)) & 0x3u) == static_cast<uint32_t>(PinMode::alternate);
     }
+    /// The pad's pull alone (PUPDR), on a port already configured.
     static void pull(PinPull p) {
+        if constexpr (dead_battery) {
+            P::release_dead_battery();
+        }
         P::write_field2(port().PUPDR, mask, static_cast<uint8_t>(p));
     }
+
 };
 
 /**
- * The dead-battery pull-downs, and why a GPIO header carries them.
+ * The explicit release, for a pad no verb configures.
  *
- * 7.3.16 and 5.x's SYSCFG_CFGR1: "Upon power on, internal pull-down
- * resistors on UCPD1 CC1 and CC2 pins are enabled (connected)", and the
- * only way to let go of them is the strobe bit. On this family those
- * pads are PA8 and PB15 for UCPD1 and PD0 and PD2 for UCPD2 - four
- * ordinary-looking GPIOs that come out of a power-on with a Type-C Rd on
- * them, some kilohms against the tens of kilohms of the port's own
- * pull-up. So a pad that will not follow its own pull is not always a
- * desk fault; on exactly these four it is the reset state, and the
- * chapter's own advice is "in applications that do not use the UCPD
- * peripheral, disable the internal pull-down resistor Rd at startup".
- *
- * It lives here because its SUBJECT is a pad and this stratum has no
- * UCPD driver to own it; the day one is built, this verb is its
- * strobe's first half and moves there. It opens SYSCFG's clock gate for
- * the same reason vref.hpp's init() does - the register is behind it.
- *
- * `instance` is the manual's own 1-based UCPD numbering. False for an
+ * Every configuring verb above releases the pull-down of the pad it
+ * configures (fact 4). This verb is for the program that wants the
+ * pull-down gone from a pad it does NOT configure - left analog, its
+ * reset state, with nothing on it. `instance` is the manual's own
+ * 1-based UCPD numbering; `on` false sets that instance's strobe. False,
+ * and nothing written, for `on` true (the strobe only ever releases: only
+ * a power-on connects the pull-down again, 7.3.16 and 8.1.1) and for an
  * instance this part has not got.
+ *
+ * The verb lives with the pads because this stratum has no UCPD driver.
+ * The day one is built, the UCPD's own sequence takes these pads - its
+ * Rd or Rp programmed BEFORE the strobe, 7.3.16 - and the strobe moves
+ * there (docs/stm32g0/port.md, "Not covered yet").
  */
 inline bool ucpd_dead_battery(uint8_t instance, bool on) {
-    if (on || instance < 1u || instance > 2u) {
-        return false;   // the strobe only ever releases; see 5.x's CFGR1
-    }
-    uint32_t bit = 0;
-#if defined(SYSCFG_CFGR1_UCPD1_STROBE)
-    if (instance == 1u) {
-        bit = SYSCFG_CFGR1_UCPD1_STROBE;
-    }
-#endif
-#if defined(SYSCFG_CFGR1_UCPD2_STROBE)
-    if (instance == 2u) {
-        bit = SYSCFG_CFGR1_UCPD2_STROBE;
-    }
-#endif
-    if (bit == 0u) {
+    const uint32_t bit = ucpd_strobe_bit(instance);
+    if (on || bit == 0u) {
         return false;
     }
-    Rcc::apb2_clock(RCC_APBENR2_SYSCFGEN, true);
-    SYSCFG->CFGR1 |= bit;
+    ucpd_strobe(bit);
     return true;
 }
 

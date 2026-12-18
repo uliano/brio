@@ -116,17 +116,78 @@ on these packages a toggling PC13 may disturb the LSE (ES0565 2.2.1,
 ES0621 2.2.1). The 48-pin board's LED is on PC13, lit by a low pad, so
 the pad sinks its current.
 
-**The dead-battery pull-downs.** After a reset the USB Type-C
-"dead battery" behaviour is enabled and may pull PB13 (UCPD1_CC1) and
-PB14 (UCPD1_CC2) down (RM0481 10.11.10, DS14258 table 14), harder than
-the pads' own 30..50 kOhm pulls (DS14258 table 58). The option bit
-USBPD_DIS, set to 1, removes it from CC1 alone (RM0481 7.11.23); every
-bench chip reads it 1, so on them only PB14 still carries it. The
-STM32H523's LQFP48 bonds PB13 and PB14 as UCPD1's CC1 and CC2 too
-(DS14540 table 13).
-`ucpd_dead_battery_release()` sets PWR_UCPDR.UCPD_DBDIS, which releases
-both. A program that uses PB13 or
-PB14 as plain GPIOs calls it at boot.
+**The dead-battery pull-downs, and the verbs that release them.** After
+a reset the USB Type-C "dead battery" behaviour is enabled and may
+pull PB13 (UCPD1_CC1) and PB14 (UCPD1_CC2) down (RM0481 10.11.10,
+DS14258 table 14), harder than the pads' own 30..50 kOhm pulls (DS14258
+table 58), while the arming pad is high: UCPD1_DB1 on PA9 for CC1,
+UCPD1_DB2 on PC9 for CC2. The option bit USBPD_DIS, set to 1, removes
+the behaviour from CC1 alone (RM0481 7.11.23); it reads 1 on the
+STM32H523CET6 (FLASH_OPTSR2_CUR 0xC300015C, printed by
+`test_stm32h5_exti`'s letter `t`) and in the STM32H562s' option word on
+record (0xC300017C). The STM32H523's LQFP48 bonds PB13 and PB14 as UCPD1's CC1 and CC2 too
+but not PC9 (DS14540 table 13). The H503 has no UCPD, and nothing below
+is compiled for it.
+
+This stratum has no UCPD driver, so **every verb that configures PB13 or
+PB14 sets PWR_UCPDR.UCPD_DBDIS first**: `output()`, `output(level)`,
+`input()`, `analog()`, `function()`, `release()` and `pull()` on the pad,
+and `Port<'B'>::configure_mask()` and `PinSet::configure()` for a mask
+that names one. The release is one read-modify-write of PWR_UCPDR (PWR
+has no clock gate on this family) - configuration, never an operation:
+`set()`, `clear()`, `toggle()` and `read()` never touch it. For a `Pin`,
+the form every driver's pad takes, the choice is made when the program
+compiles (`Pin<L, n>::dead_battery`): a verb on any other pad carries no
+code for it. The mask form tests its mask when it runs on port B alone,
+a test and a branch that fold away where the call is inlined with a
+constant mask. The bit acts on both pads, so configuring one releases the
+other. A pad no verb configures keeps its reset state, pull-down
+included, as every other pad does; `ucpd_dead_battery_release()` sets the
+bit without configuring a pad and answers whether it reads back. A
+system reset clears the bit again (a Standby exit leaves it, 10.11.10),
+and the release is made anew by the program's own set-up.
+
+### A board powered from its Type-C port resets in a loop
+
+The dead-battery pull-down is the Rd of a USB Type-C sink: the resistor
+on a CC line that tells a source to turn VBUS on. The chip shows it on a
+CC pad while that pad's arming pad is high, so a board designer who
+wants the chip to be its own sink before any program runs ties each CC
+line to its CC pad AND to its arming pad - PB13 with PA9 (UCPD1_DB1),
+PB14 with PC9 (UCPD1_DB2) (DS14258 table 14, DS14540 table 13; RM0481
+10.11.10). On such a board:
+
+- A pad nobody configures keeps the pull-down, so a board powered from
+  that port keeps its supply while its program leaves the block's pads
+  alone.
+- Configuring ANY pad of the block releases the pull-down of the WHOLE
+  block, PB13 and PB14 (UCPD1, the one instance): a `Pin` verb,
+  `Port<'B'>::configure_mask()` or `PinSet::configure()` with a mask
+  naming the pad, or `ucpd_dead_battery_release()`.
+- The source then sees a detach and removes VBUS: the board loses its
+  supply, comes back with the bit cleared by the reset, and the program
+  configures the pad again.
+
+Two histories reach it: a board with ONE CC line (a captive cable or a
+plug in place of a receptacle) wired to one CC pad, whose program uses
+the block's other pad - PB14 as SPI2's MISO with PB13 on the CC line;
+and a wrong pad number in a program. THE SYMPTOM: the board resets in a
+loop when it is powered from its Type-C port, and runs normally when it
+is powered from the probe or a bench supply.
+
+What a program can do on this family: UCPD_DBDIS is read-write, so a
+program can clear it again (no brio verb does), but by then the source
+may already have removed the supply; clearing it is no remedy. Neither
+pad carries an analog function (DS14258 table 14, DS14540 table 13: no
+ADC channel and no comparator input, UCPD1_CC1 and UCPD1_CC2 their only
+additional functions), so a program on such a board has no reason to
+configure a pad of the block, and leaves both unconfigured. Where
+USBPD_DIS reads 1, as on every bench chip, CC1's behaviour is off from
+the start, and the LQFP48 bonds no PC9 for CC2's. The three WeAct boards
+are not exposed: their receptacles' CC lines go to 5.1 kOhm resistors of
+their own, not to the chip ([../boards/weact-h523ce.md](../boards/weact-h523ce.md),
+[../boards/weact-h562rg.md](../boards/weact-h562rg.md),
+[../boards/weact-h562vg.md](../boards/weact-h562vg.md)).
 
 The silicon's offer, each item used or declined:
 
@@ -140,7 +201,7 @@ The silicon's offer, each item used or declined:
 | LCKR, the configuration lock | declined | born with its first user |
 | SECCFGR | declined | TrustZone is out of this stratum |
 | the EXTI's pin interrupts | not here | the EXTI is a chapter of its own (RM0481 ch. 18) |
-| UCPD's dead-battery release | used, as one verb | above; it moves to the UCPD driver when one exists |
+| UCPD's dead-battery release | used, by every verb that configures PB13 or PB14, and as one verb | above; a UCPD driver, when one exists, takes the two pads through its own sequence |
 
 ## Types and verbs
 
@@ -154,14 +215,17 @@ The silicon's offer, each item used or declined:
   the build's package does not bond.
 - `Port<L>` - `regs()`, `clock(on)`, `clock()`, `in()`, `out()`,
   `out_set(mask)`, `out_clear(mask)`, `out_toggle(mask)`,
-  `write_field2`, `configure_mask(pins, mode, cfg, fn)`, `bonded` (the
-  package's pads of the port).
+  `configure_mask(pins, mode, cfg, fn)`, `bonded` (the package's pads of
+  the port), `dead_battery_pads` (the port's pads that carry the Type-C
+  pull-down on this part and package).
 - `PinConfig{pull, open_drain, speed}`; `PinMode`, `PinPull`,
   `PinSpeed::low | medium | high | very_high`, `PinFunction::af0 ..
   af15`; `PinSel{port, pin, function}` with `valid()` (false on a pad
   the package does not bond); `PinRef{port, mask}` with `set`, `clear`,
   `valid`; `PinSet<Pins...>::configure(mode, cfg)`.
-- `ucpd_dead_battery_release()`; `port_exists(letter)`.
+- `ucpd_dead_battery_release()`; `port_exists(letter)`. `Pin<L,
+  n>::dead_battery` says whether the pad carries the pull-down its
+  configuring verbs release.
 
 ## How to use it
 
@@ -210,14 +274,33 @@ On the two boards (the STM32H562RGT6 and the STM32H562VGT6), PLL1 at
   board): every bonded pad with no job on the board and no wire of the
   pair - 24 on the LQFP64, 55 on the LQFP100 - follows its pull up and
   down, floats to its pull and sinks low in open drain and reads both
-  driven levels, after `ucpd_dead_battery_release()` (UCPD_DBDIS reads
-  back 1) so that PB13 and PB14 follow their pulls too; PA11 and PA12, on
-  the USB-C connector, are driven but their pulls not judged.
+  driven levels, PB13 and PB14 among them, their dead-battery pull-downs
+  released; PA11 and PA12, on the USB-C connector, are driven but their
+  pulls not judged. On the STM32H523CET6 the letter sweeps 17 pads, PB13
+  and PB14 among them; there the pull-downs never stand (USBPD_DIS reads
+  1, PC9 is not bonded), so the run tells nothing of a release.
+- **The release the pin verbs make** (`test_stm32h5_exti` letter `t`, 20
+  runs of 20 on the STM32H523CET6): every configuring verb on PB13 or
+  PB14 set PWR_UCPDR.UCPD_DBDIS, none on PB12 did, and the explicit verb
+  set it and read it back; on the tree before the pin verbs released, 11
+  verbs of 11 left it clear. The letter printed FLASH_OPTSR2_CUR
+  0xC300015C (USBPD_DIS 1) and skipped its level verdict, neither pad
+  staging on this chip.
 
 ## Not covered yet
 
 Driver gaps:
 
+- **A UCPD driver.** No brio program can use USB Power Delivery on this
+  stratum. The day a driver exists, it takes PB13 and PB14 through its
+  own sequence - its Rd or Rp programmed into the UCPD before UCPD_DBDIS
+  is set (RM0481 10.11.10) - and a pad given both to it and to a pin
+  verb is to be refused at compile time.
+- **Keeping the pull-down while the block's other pad is used.** A board
+  whose supply needs the chip's Rd on one CC pad while its program
+  configures the other pad of the block has no way to say so: the verb
+  releases the whole block (above, "A board powered from its Type-C port
+  resets in a loop").
 - **The pads of the packages not read** (the LQFP144, the UFBGA169, the
   LQFP176 and the other classes' packages; the STM32H523's UFQFPN48
   bonds the LQFP48's pads, DS14540 figures 5 and 6, and is built as it): a build for one of them is
@@ -228,6 +311,11 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
+- **The pin verbs' release of a pad that stands staged**: on the bench
+  chips the pads cannot be staged low - USBPD_DIS stops CC1's behaviour,
+  and CC2's arming pad PC9 is unbonded on the LQFP48 and unwired on the
+  LQFP64 boards - so `test_stm32h5_exti`'s letter `t` skips its level
+  verdict; its register verdicts are measured (above).
 - **The STM32H523CET6's pads beyond the suites' wires**: the package code
   (5, RM0481 67.3) and the flash size are read and judged on the board by
   the platform suite, and the pin suites run there; the pads no letter

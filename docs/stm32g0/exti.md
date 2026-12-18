@@ -246,8 +246,14 @@ afterwards.
 
 ## Bench findings
 
-`test_stm32_exti`, 10 letters, 94 verdicts, wireless (a letter is one
-command key of the suite's console and the group of verdicts it runs).
+`test_stm32_exti`, 11 letters, wireless (a letter is one command key of
+the suite's console and the group of verdicts it runs); the ten below
+give the 94 verdicts the tables of [README.md](README.md) count, and
+letter `t`, the Type-C dead-battery pull-downs the pin verbs release,
+is measured in [port.md](port.md), "Bench findings". Letter `t` drives
+PA9 (and PD1 and PD3 where UCPD2 exists) high, the arming pads of the
+four CC pads, so on the desk it runs with the paired board's PA3 an
+input or analog.
 Pads PA0/PB0 (line
 0), PB3 (line 3), PD4 (line 4), PB7 (line 7), PA8 (line 8), PC13 (the
 user button, read only); the console (PA2/PA3), LD4 (PA5), SWD (PA13/PA14), the LSE
@@ -355,10 +361,9 @@ implemented mask and means nothing. The verdict is the rule over the
 implemented bits; what a die holds above them is printed beside it.
 
 **PA8 IS NOT UCPD1_CC1 HERE**, this part having no UCPD at all: the
-dead-battery Rd is absent, `ucpd_dead_battery()` REFUSES instead of
-writing a strobe bit that does not exist, and letter `b` claims the pad
-follows its own pull AND that the verb answers exactly
-`ucpd_present(1)` - a reserve fact probed on SYSCFG's own strobe bit.
+dead-battery Rd is absent, no pin verb carries the release
+([port.md](port.md)), letter `b` claims the pad follows its own pull as
+on any part, and letter `t` is a SKIP.
 
 ## Not covered yet
 

@@ -1690,24 +1690,16 @@ void tk_refin() {
                    "12): 30.3.12's half is out of reach on this board");
         return;
     }
-    // THE PAD, AND WHY IT NEEDS A WORD FIRST. PB15 is RTC_REFIN and it
-    // is ALSO UCPD1_CC2, and 7.3.16 says the Type-C dead-battery Rd on
-    // CC1 and CC2 is CONNECTED OUT OF A POWER-ON - some kilohms against
-    // the port's own tens of kilohms - so the pad does not reliably
-    // follow its own pull-up until the SYSCFG strobe lets go of it.
-    // Released, it walks; and either way a push-pull driver wins, which
-    // is what this letter's reference actually needs.
-    const bool walked_before = pad_free(PadRefin::input, PadRefin::read);
-    const bool released = ucpd_dead_battery(1, false);
-    const bool walked_after = pad_free(PadRefin::input, PadRefin::read);
-    print(serial, "  PB15 with the dead-battery Rd connected: follows its "
-                  "pull ", walked_before ? "yes" : "NO",
-          "; once SYSCFG's UCPD1 strobe has released it: ",
-          walked_after ? "yes" : "NO", crlf);
-    bench.verdict("PB15 is UCPD1_CC2 and carries the dead-battery pull-down "
-                  "until the strobe releases it - after which it follows its "
-                  "own pull like any other pad",
-                  released && walked_after);
+    // THE PAD. PB15 is RTC_REFIN and it is ALSO UCPD1_CC2, and 7.3.16
+    // CONNECTS the Type-C dead-battery Rd to CC1 and CC2 out of a
+    // power-on - some kilohms against the port's own tens of kilohms. The
+    // pin verb that configures the pad releases it first
+    // (stm32g0/pin.hpp, fact 4), so the pad follows its own pull like any
+    // other; and either way a push-pull driver wins, which is what this
+    // letter's reference actually needs.
+    bench.verdict("PB15 (UCPD1_CC2, its dead-battery pull-down released by "
+                  "the pin verb) follows its own pull like any other pad",
+                  pad_free(PadRefin::input, PadRefin::read));
     PadRefin::output(true);
     (void)delay_us(clock, 300);
     const bool drives_high = PadRefin::read();

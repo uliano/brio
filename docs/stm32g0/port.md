@@ -41,7 +41,8 @@ has its own driver and document; the AF-number-to-signal tables are the
 DATASHEET's,
 DS13560 tables 13..24), errata ES0548 Rev 3 item 2.3.1 (GPIO after a
 Standby wake-up - revision A only, so not this silicon's; the Standby
-itself is [pwr.md](pwr.md)'s). Driver:
+itself is [pwr.md](pwr.md)'s); 7.3.16 and 8.1.1 with DS13560 table 12's
+note 4 for the Type-C dead-battery pull-downs. Driver:
 `stm32g0/pin.hpp`; the port-presence facts come from
 `stm32g0/device_tables.hpp`, and so do the packages' bonded pads, from
 the data sheets' pin tables: DS13560 table 12 (the G0B1), DS12232
@@ -134,23 +135,92 @@ INPUT, which stays live in input, output and alternate modes alike
 peripheral owns - measured. Only ANALOG mode, with the input buffer
 off, hides a pad from its line.
 
-**Four pads are not ordinary GPIOs out of a power-on.** 7.3.16 and
-SYSCFG_CFGR1's strobe bits: "upon power on, internal pull-down resistors
-on UCPD1 CC1 and CC2 pins are enabled (connected)". On this family that
-is PA8 and PB15 for UCPD1 and PD0 and PD2 for UCPD2 - a USB Type-C
+**Four pads are not ordinary GPIOs out of a power-on, and the verbs
+that configure them make them ordinary.** 7.3.16 and SYSCFG_CFGR1's
+strobe bits (8.1.1): "upon power on, internal pull-down resistors on
+UCPD1 CC1 and CC2 pins are enabled (connected)". On this family that is
+PA8 and PB15 for UCPD1 and PD0 and PD2 for UCPD2 - a USB Type-C
 dead-battery Rd of a few kilohms against the tens of kilohms of the
-port's own pull-up - and the chapter's own advice is that "in
-applications that do not use the UCPD peripheral, disable the internal
-pull-down resistor Rd at startup through the strobe bits in SYSCFG
-registers". The strobe only ever RELEASES, and `ucpd_dead_battery()` is
-that verb. It lives in this file because its subject is a PAD and this
-stratum has no UCPD driver to own it: UCPD - the Type-C and Power
-Delivery controller, chapter 39 - is not implemented, deferred to a
-board with a Type-C connector (the Nucleo has none); it exists, two
-instances, on the G071, G081, G0B1 and G0C1 alone, so the four pads and
-their pull-downs are those parts' and no other's (the G030/031/041/050/
-051/061/070/0B0 have no UCPD and their PA8/PB15/PD0/PD2 come up as
-ordinary pads).
+port's own pull-up - present while the pad's arming pad is high: PA9,
+PA10, PD1 and PD3 respectively (DS13560 table 12, note 4). UCPD - the
+Type-C and Power Delivery controller, chapter 38 - exists, two
+instances, on the G071, G081, G0B1 and G0C1 alone, the parts whose
+device headers declare UCPD1_BASE and UCPD2_BASE: the stm32g070xx.h and
+stm32g0b0xx.h headers declare the strobe bits too and no UCPD, so the
+reserve's `ucpd_present(n)` asks for both the strobe bit and the
+instance.
+
+The chapter's advice is that "in applications that do not use the UCPD
+peripheral, disable the internal pull-down resistor Rd at startup
+through the strobe bits in SYSCFG registers", and this stratum has no
+UCPD driver. So **every verb that configures one of the four pads sets
+its instance's strobe first**: `output()`, `output(level)`, `input()`,
+`analog()`, `function()`, `release()` and `pull()` on the pad, and
+`Port::configure_mask()` and `PinSet::configure()` for a mask that names
+it. The release opens SYSCFG's clock gate, where the register is (5.2.17),
+and sets the strobe bit, a read-modify-write of CFGR1 - configuration,
+never an operation: `set()`, `clear()`, `toggle()` and `read()` never
+touch it. Where the pad is a type, as it is for every `Pin` and every
+driver's pad (each takes its pad as a `Pin`), the choice is made when
+the program compiles: `Pin<L, n>::dead_battery` says whether the pad has
+one, and a verb on any other pad - or on a part with no UCPD - carries no
+code for it. Where the pad reaches a verb as a value, the mask form, the
+test is made when the verb runs on port A, B or D of a part with a UCPD
+(a test and a branch, folded away where the call is inlined with a
+constant mask) and is not compiled for any other port. The one driver
+that writes a pad's mode by value, the comparator's `claim_inputs()`,
+reaches none of the four: a static_assert in `stm32g0/comp.hpp` checks
+every input pad of the three comparators' tables against them on every
+header.
+
+Three consequences. The strobe acts on the INSTANCE, so configuring PA8
+releases PB15 too, and PD0 releases PD2 (on a board powered through
+these pads, that cuts the supply: the next section). A pad no verb
+configures keeps its reset
+state, pull-down included, like every other pad: a program that wants
+the pull-down gone from a pad it leaves alone says so with
+`ucpd_dead_battery()`. And the strobe only ever RELEASES: the bit is
+write-only and reads back nothing (8.1.1's map), 7.3.16 connects the
+pull-down "upon power on", and a system reset does not connect it again,
+with the arming pad high through the reset or raised after it ("Bench
+findings").
+
+### A board powered from its Type-C port resets in a loop
+
+The dead-battery pull-down is the Rd of a USB Type-C sink: the resistor
+on a CC line that tells a source to turn VBUS on. The chip shows it on a
+CC pad while that pad's arming pad is high, so a board designer who
+wants the chip to be its own sink before any program runs ties each CC
+line to its CC pad AND to its arming pad (DS13560 table 12, note 4;
+RM0444 7.3.16). On such a board:
+
+- A pad nobody configures keeps the pull-down, so a board powered from
+  that port keeps its supply while its program leaves the block's pads
+  alone.
+- Configuring ANY pad of the block releases the pull-down of the WHOLE
+  block: a `Pin` verb, `Port::configure_mask()` or `PinSet::configure()`
+  with a mask naming the pad, or `ucpd_dead_battery()`. The blocks are
+  UCPD1, PA8 and PB15, and UCPD2, PD0 and PD2.
+- The source then sees a detach and removes VBUS: the board loses its
+  supply, powers on again with the pull-down back, and the program
+  configures the pad again.
+
+Two histories reach it: a board with ONE CC line (a captive cable or a
+plug in place of a receptacle) wired to one CC pad, whose program uses
+the block's other pad - PA8 as the MCO or a timer channel with PB15 on
+the CC line; and a wrong pad number in a program. THE SYMPTOM: the board
+resets in a loop when it is powered from its Type-C port, and runs
+normally when it is powered from the probe or a bench supply.
+
+What a program can do on this family: nothing puts the pull-down back.
+The strobe only releases, and only a power-on connects the pull-down
+again - a system reset does not ("Bench findings"). None of the four
+pads carries an analog function either (DS13560 and DS12232 table 12:
+no ADC channel and no comparator input; PB15's other one is RTC_REFIN),
+so a program on such a board has no reason to configure a pad of the
+block, and leaves both of them unconfigured. The WeAct STM32G0B1CB is
+not exposed: its receptacle's CC lines go to 5.1 kOhm resistors of their
+own, not to the chip ([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md)).
 
 ## Types and verbs
 
@@ -159,10 +229,12 @@ ordinary pads).
   `input(PinPull)`, `analog()`, `function(PinFunction, PinConfig)`,
   `release()` (= analog), `pull()`; `set`/`clear`/`toggle`/`read`/
   `read_out`/`is_output`/`has_function`; `ref()` (a `PinRef`);
-  `PwmChannel` with `max` 1.
+  `PwmChannel` with `max` 1; `dead_battery` (whether the pad carries the
+  Type-C pull-down its configuring verbs release).
 - `Port<'A'>` - `clock(on)`/`clock()`, `in`/`out`, `out_set`/
   `out_clear`/`out_toggle(mask)`, `configure_mask(pins, PinMode,
-  PinConfig, PinFunction)`, `write_field2`.
+  PinConfig, PinFunction)`, `dead_battery_pads` (the port's pads that
+  carry the Type-C pull-down on this part and package).
 - `PinRef {port, mask}` - `set`/`clear` (BSRR/BRR; a null ref is a
   no-op), `valid()`.
 - `PinMode` (input/output/alternate/analog), `PinPull` (none/up/down),
@@ -172,9 +244,11 @@ ordinary pads).
   pin < 16), `PinSet<Pins...>::configure`, `port_exists(letter)`.
 
 `ucpd_dead_battery(instance, on)` - release the Type-C dead-battery
-pull-downs of UCPD1 or UCPD2 (`on` false; the strobe cannot connect
-them again, so true is refused). It opens SYSCFG's clock gate, which is
-where the register lives.
+pull-downs of UCPD1 or UCPD2 without configuring their pads (`on` false;
+the strobe cannot connect them again, so true is refused, and so is an
+instance the part has not got). It opens SYSCFG's clock gate, which is
+where the register lives. `ucpd_present(n)` in the reserve says whether
+the part has UCPDn.
 
 ## How to use it
 
@@ -215,22 +289,31 @@ press is a falling edge. Bonding, measured over SWD on the LQFP64:
 every pin of ports A, B and C answers, port D answers on 0..6, 8 and 9,
 and port F only on 0 and 1.
 
-- **PA8 and PB15 really do come up holding the dead-battery Rd**,
-  measured in `test_stm32_rtc` letter `k`, where PB15 is also RTC_REFIN:
-  the pad does NOT follow its own internal pull-up with the Rd
-  connected, and does once `ucpd_dead_battery(1, false)` has released
-  it. A push-pull driver wins either way. **SO A LETTER THAT NEEDS PA8
-  OR PB15 TO FOLLOW ITS OWN PULL SPENDS THE STROBE FIRST** -
-  `test_stm32_tim`'s letter `a` and `test_stm32_exti`'s letter `b` both
-  do, ahead of their precondition; without it the pull-up reads low
-  about one run in three, which looks like a bad connection and is not.
-  THE RELEASE SURVIVES A SYSTEM RESET (measured over SWD: after a reset
-  through the probe with no strobe spent, PB15 and PA8 under their
-  pull-ups read HIGH, and the strobe changes nothing) - 7.3.16's "upon
-  power on" is literal, and only a power-on connects the Rd again; a
-  program spends the strobe once per power cycle, and a suite letter
-  spends it anyway because it cannot know which reset it is running
-  after.
+- **PA8 and PB15 really do come up holding the dead-battery Rd**: with
+  the Rd connected the pad does NOT follow its own internal pull-up, and
+  does once the strobe has released it; a push-pull driver wins either
+  way. With PA9 and PA10 floating, as the Nucleo-G0B1RE once had them,
+  the pull-up read low about one run in three; DS13560 table 12's note
+  4, the Rd standing while the arming pad is high, would explain it, and
+  that cause was not measured.
+- **A SYSTEM RESET DOES NOT CONNECT A RELEASED Rd AGAIN.** On the
+  STM32G0B1CB, the far board of its pair holding PA9 and PA10 (the
+  arming pads of PA8 and PB15) through the pair's serial wires: the
+  strobe spent, then a system reset (SYSRESETREQ; RCC_CSR SFTRSTF and
+  PINRSTF), then PA8 and PB15 read under pull-ups set by raw register
+  stores before any verb ran - HIGH in 10 runs of 10 with the arming
+  pads held high through the reset, and in 10 of 10 with them held low
+  through it and raised after the boot. The runs had no pad with the Rd
+  standing beside them (only a power-on puts one there), so they show
+  the levels and not the apparatus's power to see an Rd.
+- **The release the pin verbs make**, `test_stm32_exti`'s letter `t`:
+  every configuring verb on a CC pad, and none on PA9 or PA10, opens
+  SYSCFG's clock gate - the one trace the release leaves in a register,
+  the strobe bits being write-only - 20 runs of 20 on the STM32G0B1CB,
+  and on the tree before the pin verbs released, 12 verbs of 12 left the
+  gate shut. Part 1, the pads staged after a power-on and released by
+  the verb, is a SKIP on every run that does not follow a power-on, and
+  has not run after one.
 
 **A PAD THAT IS NOT IN ALTERNATE-FUNCTION MODE READS LOW AT ITS
 PERIPHERAL'S INPUT, whatever the pad's own level is.** The GPIO input
@@ -294,11 +377,12 @@ carries the G0B1 die in the **LQFP48**, which bonds the first table's
 row: ports A and B whole, and of ports C, D and F only PC6, PC7,
 PC13..PC15, PD0..PD3 and PF0..PF2 (DS13560 table 12). Its UCPD pads are
 the G0B1RE's - PA8 and PB15 for UCPD1, PD0 and PD2 for UCPD2 - and the
-FDCAN suite, whose CAN pads move to PD0/PD1 there, spends UCPD2's strobe
-before it believes PD0. The suites that measure this chapter on the
-Nucleos pass on that board too, the EXTI suite's pad walk and the RTC
-suite's release of PB15's dead-battery pull-down among them
-([README.md](README.md), "The WeAct STM32G0B1CB").
+FDCAN suite, whose CAN pads move to PD0/PD1 there, has UCPD2's strobe
+spent by the pin verb that claims PD0. The suites that measure this
+chapter on the Nucleos pass on that board too, the EXTI suite's pad walk
+and the RTC suite's PB15 among them ([README.md](README.md), "The WeAct
+STM32G0B1CB"); those runs do not tell the pin verbs' release from an
+earlier one in the same power cycle (below, "Bench findings").
 
 ## On the STM32G031K8
 
@@ -309,10 +393,9 @@ PC0..PC5, PC7, PC13, PD0..PD3, PF0 and PF1 are not (DS12992 table 12) -
 so `gpio_port_present('D')` is TRUE on a part whose port D reaches no
 pin at all, and it is the package the build names that refuses
 `Pin<'D', n>` there. The input path behaves as on the LQFP64 parts;
-there is no UCPD here, so PA8 and PB15 carry no dead-battery Rd and
-`ucpd_dead_battery()` REFUSES rather than writing a strobe bit that does
-not exist (`ucpd_present()` in the reserve is what a suite asks
-first).
+there is no UCPD here, so PA8 and PB15 carry no dead-battery Rd, no pin
+verb carries the release, and `ucpd_dead_battery()` REFUSES rather than
+writing a strobe bit that does not exist.
 
 **A CONFIGURING VERB OPENS THE PORT'S CLOCK BEFORE ANY STORE IT MAKES,
 THE LEVEL STORE INCLUDED.** A BSRR/BRR store into a port whose
@@ -341,6 +424,17 @@ answers yes to the first and no to the second.
 
 Driver gaps (not built):
 
+- **A UCPD driver.** No brio program can use USB Power Delivery on this
+  stratum. The day a driver exists, it takes PA8/PB15 and PD0/PD2
+  through its own sequence - its Rd or Rp programmed into the UCPD
+  BEFORE the strobe, which then loads that configuration rather than
+  releasing (7.3.16, 8.1.1) - and a pad given both to it and to a pin
+  verb is to be refused at compile time.
+- **Keeping the pull-down while the block's other pad is used.** A board
+  whose supply needs the chip's Rd on one CC pad while its program
+  configures the other pad of the same block has no way to say so: the
+  verb releases the whole block (above, "A board powered from its
+  Type-C port resets in a loop").
 - **The port lock, GPIOx_LCKR.** Nothing in this stratum has a reason
   to lock a pad's configuration; born with its first user.
 - **Package tables for the packages no bench board carries** (the SO8,
@@ -368,7 +462,8 @@ Implemented but not bench-verified:
 - **`PinSet`** and **`Port::out_toggle` on several pins at once** - no
   suite claims a set or toggles more than one pin per store; a letter
   doing either on two pads read back through IDR would measure them.
-- **`ucpd_dead_battery()` on UCPD2**, whose two pads are PD0 and PD2:
-  bonded on the LQFP64 (above), but nothing on the bench hangs on them,
-  so no letter spends the strobe there. The measurement is UCPD1's
-  (above): a pull-up read with and without the strobe.
+- **The pin verbs' release of a pad that stands staged**:
+  `test_stm32_exti`'s letter `t`, part 1, judges it on the first run
+  after a power-on only, and has not run after one.
+- **`ucpd_dead_battery()`, the explicit verb**: no letter calls it; the
+  verbs' own release goes through the same strobe helper.

@@ -224,6 +224,35 @@ constexpr CompPad comp_negative_pin(uint8_t n, CompNegative sel) {
     return gpio_port_present(p.port) ? p : CompPad{};
 }
 
+/// Whether any input pad of the three comparators' tables carries a Type-C
+/// dead-battery pull-down on this part (stm32g0/device_tables.hpp). None
+/// does - the inputs are PA0..PA3, PB0..PB4, PB6, PB7, PC0, PC1, PC4,
+/// PC5, PE7 and PE8, and the pull-downs sit on PA8, PB15, PD0 and PD2 -
+/// which is what lets Comp<n>::claim_inputs() write a pad's mode by
+/// value without the release stm32g0/pin.hpp's verbs make first. The
+/// static_assert below proves it on every header the family check
+/// builds.
+constexpr bool comp_input_on_dead_battery_pad() {
+    for (uint8_t n = 1u; n <= 3u; ++n) {
+        for (uint8_t code = 0u; code <= 2u; ++code) {
+            const CompPad p = comp_positive_pin(n, static_cast<CompPositive>(code));
+            if (p.valid && ucpd_dead_battery_pad(p.port, p.pin)) {
+                return true;
+            }
+        }
+        for (uint8_t code = 6u; code <= 8u; ++code) {
+            const CompPad p = comp_negative_pin(n, static_cast<CompNegative>(code));
+            if (p.valid && ucpd_dead_battery_pad(p.port, p.pin)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+static_assert(!comp_input_on_dead_battery_pad(),
+              "brio Comp: a comparator input pad carries a UCPD dead-battery pull-down, which "
+              "claim_inputs() would configure without the release stm32g0/pin.hpp makes");
+
 /**
  * Whose plus input COMPn borrows when WINMODE is set - and the answer is
  * not "the next one up". 18.6.1's three register descriptions say it

@@ -31,9 +31,9 @@ and an on-board ST-LINK that is both the probe and the serial console.
 Two facts of the silicon's reset state that a pad test meets:
 
 - PA8 (UCPD1_CC1) and PB15 (UCPD1_CC2) come out of a power-on holding
-  the Type-C dead-battery pull-down until SYSCFG's strobe releases it
-  (`ucpd_dead_battery(1, false)`,
-  [../stm32g0/port.md](../stm32g0/port.md)).
+  the Type-C dead-battery pull-down until SYSCFG's strobe releases it,
+  which every pin verb that configures either pad does first
+  ([../stm32g0/port.md](../stm32g0/port.md)).
 - Physical **bank 2 of the flash is brio's storage**, not code: the
   linker script gives the program bank 1 alone, and a reflash leaves the
   NvHeap's blocks and the NvJournal's values in place

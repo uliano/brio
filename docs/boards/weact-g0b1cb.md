@@ -82,7 +82,8 @@ pins, the data sheet DS13560 ([../stm32g0/vendor/README.md](../stm32g0/vendor/RE
 
 - PA8 and PB15 (UCPD1) and PD0 and PD2 (UCPD2) come out of a power-on
   holding the Type-C dead-battery pull-down until SYSCFG's strobe
-  releases it (`ucpd_dead_battery()`, [../stm32g0/port.md](../stm32g0/port.md)).
+  releases it, which every pin verb that configures one of them does
+  first ([../stm32g0/port.md](../stm32g0/port.md)).
 - Where a suite's pad on the Nucleo-64s is not bonded on the LQFP48, or
   carries the board's LED, the suite takes another pad the data sheet
   gives the same signal, keyed on the package the build names, and where

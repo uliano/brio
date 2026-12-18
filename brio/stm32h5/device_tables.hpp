@@ -287,6 +287,40 @@ constexpr bool pad_bonded(char letter, uint8_t pin) {
     return pin < 16u && (package_port_pads(letter) & (1u << pin)) != 0u;
 }
 
+// ---- the UCPD's dead-battery pull-downs (RM0481 10.11.10; DS14258 table 14, DS14540 table 13) ---
+
+/// PWR_UCPDR's UCPD_DBDIS: set, it removes the Type-C dead-battery
+/// pull-down behaviour from UCPD1's CC1 and CC2 pads; cleared (its reset
+/// value, put back by every reset) the behaviour is enabled again. 0 on a
+/// header with no UCPD (the H503). ucpd_dead_battery_register is
+/// PWR_UCPDR's address, 0 there too: the H503's PWR block has no such
+/// register, so the address is a value the drivers can name on every
+/// header.
+#if defined(PWR_UCPDR_UCPD_DBDIS)
+inline constexpr uint32_t ucpd_dead_battery_bit = PWR_UCPDR_UCPD_DBDIS;
+inline constexpr uintptr_t ucpd_dead_battery_register = PWR_BASE + offsetof(PWR_TypeDef, UCPDR);
+#else
+inline constexpr uint32_t ucpd_dead_battery_bit = 0u;
+inline constexpr uintptr_t ucpd_dead_battery_register = 0u;
+#endif
+
+/// The pads of port `letter` that carry the dead-battery pull-down, one
+/// bit per pin: PB13 (UCPD1_CC1) and PB14 (UCPD1_CC2) on a part with the
+/// bit, in the build's package; 0 on every other port and part.
+/// stm32h5/pin.hpp releases the pull-down when it configures one of them.
+constexpr uint16_t ucpd_dead_battery_pads(char letter) {
+    if (ucpd_dead_battery_bit == 0u || letter != 'B') {
+        return 0u;
+    }
+    return static_cast<uint16_t>(((1u << 13) | (1u << 14)) & package_port_pads(letter));
+}
+
+/// Whether pad P<letter><pin> carries the dead-battery pull-down on this
+/// part and package.
+constexpr bool ucpd_dead_battery_pad(char letter, uint8_t pin) {
+    return pin < 16u && (ucpd_dead_battery_pads(letter) & (1u << pin)) != 0u;
+}
+
 // ---- the frequency ladder (RM0481 7.3.4 table 48; DS14258 table 20) ---------------------
 
 /// What a reference manual says about running fast on this class: the

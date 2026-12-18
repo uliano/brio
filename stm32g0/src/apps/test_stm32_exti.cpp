@@ -38,11 +38,17 @@
 //   PC13       the user button B1, READ ONLY: a press cannot be staged
 //                       from here, so letter u prints the level and
 //                       judges only what the board itself decides
-// PA8 IS UCPD1_CC1, and the pad comes out of reset already loaded:
-// RM0444 7.3.16 connects a Type-C DEAD-BATTERY pull-down to it (and to PB15,
-// UCPD1_CC2) out of a power-on until SYSCFG_CFGR1's strobe releases
-// them, a few kilohms against the port's own forty. Letter b spends that
-// strobe once, before it asks the pad to follow its own pull.
+// PA8 IS UCPD1_CC1, and the pad comes out of a power-on loaded: RM0444
+// 7.3.16 connects a Type-C DEAD-BATTERY pull-down to it (and to PB15,
+// UCPD1_CC2) until SYSCFG_CFGR1's strobe releases them, a few kilohms
+// against the port's own forty. The pin verbs that configure either pad
+// spend that strobe first (stm32g0/pin.hpp, fact 4), and letter t is
+// where that is judged:
+//   PA9        UCPD1_DBCC1, driven HIGH by letter t so that PA8's
+//              pull-down stands while it is staged (DS13560 table 12,
+//              note 4)
+//   PD1, PD3   UCPD2_DBCC1 and DBCC2, the same for PD0 and PD2
+//   PA8, PB15, PD0, PD2   the four CC pads letter t configures
 // Avoided on purpose: PA2/PA3 (the console), PA5 (LD4), PA13/PA14
 // (SWD), PC14/PC15 (the LSE pads), PF0/PF1 (the HSE pads).
 //
@@ -71,10 +77,16 @@
 //   u  the user button as a plain input (the Nucleo-64's B1, held high
 //      by its board; the WeAct G0B1CB's key, which the board holds
 //      neither way)
+//   t  THE TYPE-C DEAD-BATTERY PULL-DOWNS released by the pin verbs:
+//      each CC pad under its own pull-up reads high, and every
+//      configuring verb on a CC pad - and none on another pad - opens
+//      SYSCFG's clock gate, the trace the release leaves (compiled out
+//      on a part with no UCPD)
 //
-// ON THE STM32G0B1CB the letters that drive PB3 and PA8 drive wires of
-// the board's pair (SPI1's SCK, the MCO), as on the Nucleos: they run
-// with the far board dark (held in reset, its pads analog).
+// ON THE STM32G0B1CB the letters that drive PB3, PA8 and PA9 drive wires
+// of the board's pair (SPI1's SCK, the MCO, USART1's TX), as on the
+// Nucleos: they run with the far board dark (held in reset, its pads
+// analog).
 //
 // build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: monitor_speed = 115200
@@ -94,6 +106,7 @@
 #include "stm32g0/nvic.hpp"
 #include "stm32g0/pin.hpp"
 #include "stm32g0/platform.hpp"
+#include "stm32g0/reset.hpp"
 #include "stm32g0/ticker.hpp"
 #include "stm32g0/usart.hpp"
 #include "util/print.hpp"
@@ -499,17 +512,6 @@ void ta_block() {
 // function, so the answer should be yes; everything after this letter
 // uses the cheaper, sharper stimulus if it is.
 void tb_stimulus() {
-    // PA8 IS UCPD1_CC1, AND ITS PULL CHECK FAILS INTERMITTENTLY WITHOUT
-    // THE STROBE BELOW. RM0444 7.3.16: the Type-C DEAD-BATTERY pull-downs
-    // on UCPD1_CC1 (PA8) and UCPD1_CC2 (PB15) are CONNECTED out of a
-    // power-on and stay connected until SYSCFG_CFGR1's strobe releases
-    // them - a few kilohms against the port's own forty, so a pad asked
-    // to follow its 40 k pull-up sits between the rails and reads
-    // whichever way the threshold falls that minute. The strobe is
-    // ONE-WAY for the power cycle, so it is spent once, here, before the
-    // precondition every later PA8 leg rests on. (Measured on PB15.)
-    const bool rd_released = ucpd_dead_battery(1, false);
-
     bench.verdict("PA0 is electrically free (it follows its own pull)",
                   pad_follows_pull<PadA0>());
     bench.verdict("so is PB0", pad_follows_pull<PadB0>());
@@ -518,21 +520,9 @@ void tb_stimulus() {
     // a held pad skips every PB3 leg below, the driven one included.
     const bool b3_free = pad_follows_pull<PadB3>();
     bench.verdict("so is PB7", pad_follows_pull<PadB7>());
-    const bool pa8_free = pad_follows_pull<PadA8>();
-    print(serial, "  PA8 on a part with a UCPD is UCPD1_CC1: this one ",
-          ucpd_present(1) ? "HAS one" : "has none",
-          ", SYSCFG's dead-battery strobe ",
-          rd_released ? "released the Rd" : "answered false (nothing to release)",
-          ", and the pad ", pa8_free ? "follows" : "DOES NOT follow",
-          " its own pull", crlf);
-    bench.verdict("and so does PA8 - on a part with a UCPD only once the "
-                  "TYPE-C DEAD-BATTERY PULL-DOWN IS RELEASED (7.3.16 connects "
-                  "an Rd to UCPD1_CC1 out of a power-on, and the strobe this "
-                  "letter spends first is what makes the pad's own 40 k "
-                  "pull-up the strongest thing on it), and on a part with no "
-                  "UCPD with nothing on the pad to release and the verb "
-                  "REFUSING rather than writing a bit that is not there",
-                  pa8_free && rd_released == ucpd_present(1));
+    // PA8 is UCPD1_CC1 on a part with a UCPD: the pin verb that
+    // configures it releases the dead-battery pull-down first (letter t).
+    bench.verdict("and so is PA8", pad_follows_pull<PadA8>());
 
     // The two line-0 pads must be electrically independent or letter e
     // measures nothing.
@@ -1266,6 +1256,198 @@ void tu_button() {
 }
 
 // =============================================================================
+// t - the Type-C dead-battery pull-downs, released by the pin verbs
+// =============================================================================
+// stm32g0/pin.hpp's fact 4: on a part with a UCPD, PA8 and PB15 (UCPD1)
+// and PD0 and PD2 (UCPD2) come out of a power-on with a dead-battery
+// pull-down on them while their arming pad is high - PA9, PA10, PD1 and
+// PD3 respectively (DS13560 table 12, note 4) - until SYSCFG_CFGR1's strobe
+// of the instance lets go of it, and every verb that configures one of the
+// four sets that strobe first. Two questions, the pads first because the
+// second spends the strobe:
+//
+// 1. THE PADS, STAGED. The arming pads PA9, PD1 and PD3 driven high (PA10,
+//    PB15's, is the far board's TX wire on the STM32G0B1CB pair and is
+//    only read), each CC pad is first read under its own pull-up set by
+//    RAW register stores - no verb can put a pull on a CC pad without
+//    releasing it - and a pad that reads LOW is STAGED: its pull-down
+//    stands. A Type-C Rd of 5.1 kOhm nominal against the pull-up puts the
+//    pad at VDD x Rd / (Rd + RPU), under VIL = 0.3 x VDD for any Rd up to
+//    0.3 x 25 / 0.7 = 10.7 kOhm (DS13560 table 55: RPU 25..55 kOhm). The
+//    verb then configures the staged pad as an input with its pull-up, and
+//    it must read HIGH: released, nothing but the pull-up and the leakage
+//    is on the pad (the far board dark, its PA8 analog), so it sits at
+//    least at VDD - (2 uA + 2 uA) x 55 kOhm = 3.3 - 0.22 = 3.08 V, against
+//    VIH = 0.7 x 3.3 = 2.31 V (an FT_c pad's leakage 2000 nA, the far
+//    pad's as much again). A pull-down stands only after a POWER-ON and
+//    until a strobe is spent: a system reset does not connect it again
+//    (docs/stm32g0/port.md, "Bench findings"). So the pads stage on the
+//    first run after a power-on, and only then is this verdict judged; on
+//    every other run it is a SKIP, the levels printed.
+// 2. WHICH VERBS RELEASE. The strobe bits are write-only (RM0444 8.1.1's
+//    map), so CFGR1 reads back nothing of them; the one trace a release
+//    leaves in a register is SYSCFG's clock gate, RCC_APBENR2.SYSCFGEN,
+//    which it opens (5.4.15) and which nothing else in this suite opens.
+//    So the letter closes the gate, runs ONE verb, and asks the gate:
+//    open after every configuring verb on a CC pad, shut after a verb on
+//    PA9 or PA10 and after the mask form naming neither. This proves the
+//    verb reached the release; which strobe bit the release sets is the
+//    family fixture's proof (test/family_stm32g0/pin.cpp), and that the
+//    bit lets the pad go is part 1's.
+template <char L, uint8_t N>
+using CcPad = std::conditional_t<ucpd_dead_battery_pad(L, N), Pin<L, N>, PadA0>;
+template <char L, uint8_t N>
+using ArmPad = std::conditional_t<pad_bonded(L, N), Pin<L, N>, PadA0>;
+using CcA8 = CcPad<'A', 8>;
+using CcB15 = CcPad<'B', 15>;
+using CcD0 = CcPad<'D', 0>;
+using CcD2 = CcPad<'D', 2>;
+using ArmA9 = Pin<'A', 9>;
+using ArmD1 = ArmPad<'D', 1>;
+using ArmD3 = ArmPad<'D', 3>;
+using PadA10 = Pin<'A', 10>;
+
+/// The reset flags this boot found, taken in main() (stm32g0/reset.hpp).
+uint32_t boot_reset_flags = 0;
+
+/// SYSCFG's clock gate shut, `verb` run, and the gate asked: true when
+/// the verb opened it - the release ran.
+template <class Verb>
+bool releases(Verb verb) {
+    Rcc::apb2_clock(RCC_APBENR2_SYSCFGEN, false);
+    verb();
+    return Rcc::apb2_clock(RCC_APBENR2_SYSCFGEN);
+}
+
+/// One pad under its own pull-up (or, with Pull 0, none) set by RAW
+/// stores (the apparatus: the port's clock, PUPDR, MODER = input),
+/// settled, read, and
+/// given back to analog with no pull the same way - nothing of the pin
+/// driver runs, so nothing releases.
+template <class Pad, uint32_t Pull = 0x1u>
+bool raw_reads_high() {
+    using Pt = typename Pad::P;
+    Pt::clock(true);
+    GPIO_TypeDef& g = Pt::regs();
+    constexpr uint32_t shift = 2u * Pad::pin_number;
+    g.PUPDR = (g.PUPDR & ~(0x3UL << shift)) | (Pull << shift);
+    g.MODER = g.MODER & ~(0x3UL << shift);
+    settle();
+    const bool high = (g.IDR & Pad::mask) != 0u;
+    g.MODER = g.MODER | (0x3UL << shift);
+    g.PUPDR = g.PUPDR & ~(0x3UL << shift);
+    return high;
+}
+
+/// One CC pad: read raw (low = staged), then configured by the verb as an
+/// input with its pull-up and read again; left analog.
+struct CcReading {
+    bool staged = false;
+    bool high_after = false;
+};
+template <class Pad>
+CcReading cc_stage() {
+    CcReading r{};
+    r.staged = !raw_reads_high<Pad>();
+    Pad::input(PinPull::up);
+    settle();
+    r.high_after = Pad::read();
+    Pad::analog();
+    return r;
+}
+
+void tt_dead_battery() {
+    if constexpr (!ucpd_present(1)) {
+        bench.skip("this part has no UCPD (its header declares no UCPD1_BASE): no pad carries a dead-battery pull-down");
+        return;
+    } else {
+        const bool power_on = (boot_reset_flags & ResetFlag::power) != 0u;
+        const bool none_spent = !Rcc::apb2_clock(RCC_APBENR2_SYSCFGEN);
+        ArmA9::output(true);
+        if constexpr (ucpd_present(2)) {
+            ArmD1::output(true);
+            ArmD3::output(true);
+        }
+        settle();
+        const bool arm_b15 = raw_reads_high<PadA10, 0x0u>();   // the far board's level, no pull
+        const CcReading a8 = cc_stage<CcA8>();
+        CcReading b15{};
+        CcReading d0{};
+        CcReading d2{};
+        if constexpr (pad_bonded('B', 15)) {
+            b15 = cc_stage<CcB15>();
+        }
+        if constexpr (ucpd_present(2)) {
+            d0 = cc_stage<CcD0>();
+            d2 = cc_stage<CcD2>();
+        }
+        print(serial, "  this boot ", power_on ? "began with a power-on" : "did not begin with a power-on",
+              " and ", none_spent ? "no verb had spent a strobe yet" : "a verb had spent a strobe already",
+              "; PA10 (PB15's arming pad, the far board's) read ", arm_b15 ? "high" : "low", crlf);
+        print(serial, "  raw, under the pull-up: PA8 ", a8.staged ? "LOW (staged)" : "high", ", PB15 ",
+              b15.staged ? "LOW (staged)" : "high", ", PD0 ", d0.staged ? "LOW (staged)" : "high", ", PD2 ",
+              d2.staged ? "LOW (staged)" : "high", crlf);
+        print(serial, "  after the verb: PA8 ", a8.high_after ? "high" : "LOW", ", PB15 ",
+              b15.high_after ? "high" : "LOW", ", PD0 ", d0.high_after ? "high" : "LOW", ", PD2 ",
+              d2.high_after ? "high" : "LOW", crlf);
+        const uint8_t staged = static_cast<uint8_t>((a8.staged ? 1u : 0u) + (b15.staged ? 1u : 0u) +
+                                                    (d0.staged ? 1u : 0u) + (d2.staged ? 1u : 0u));
+        const uint8_t released =
+            static_cast<uint8_t>((a8.staged && a8.high_after ? 1u : 0u) + (b15.staged && b15.high_after ? 1u : 0u) +
+                                 (d0.staged && d0.high_after ? 1u : 0u) + (d2.staged && d2.high_after ? 1u : 0u));
+        if (staged == 0u) {
+            bench.skip("no CC pad staged: its pull-down was released earlier in this power cycle (only a power-on "
+                       "connects it again, and this letter run first after one stages it)");
+        } else {
+            bench.equals("staged CC pads (LOW under the raw pull-up: Rd under 10.7 kOhm) that read HIGH once the "
+                         "verb configured them (3.08 V against VIH 2.31 V)",
+                         released, staged);
+        }
+
+        // 2 - the gate, verb by verb.
+        uint8_t missed = 0;
+        missed += releases([] { CcA8::output(); }) ? 0u : 1u;
+        missed += releases([] { CcA8::output(false); }) ? 0u : 1u;
+        missed += releases([] { CcA8::input(PinPull::none); }) ? 0u : 1u;
+        missed += releases([] { CcA8::analog(); }) ? 0u : 1u;
+        missed += releases([] { CcA8::function(PinFunction::af0); }) ? 0u : 1u;
+        missed += releases([] { CcA8::release(); }) ? 0u : 1u;
+        missed += releases([] { CcA8::pull(PinPull::none); }) ? 0u : 1u;
+        missed += releases([] { Port<'A'>::configure_mask(CcA8::mask, PinMode::analog, {}); }) ? 0u : 1u;
+        missed += releases([] { PinSet<CcA8>::configure(PinMode::analog); }) ? 0u : 1u;
+        if constexpr (pad_bonded('B', 15)) {
+            missed += releases([] { CcB15::analog(); }) ? 0u : 1u;
+        }
+        if constexpr (ucpd_present(2)) {
+            missed += releases([] { CcD0::analog(); }) ? 0u : 1u;
+            missed += releases([] { CcD2::analog(); }) ? 0u : 1u;
+        }
+        uint8_t stray = 0;
+        stray += releases([] { ArmA9::analog(); }) ? 1u : 0u;
+        stray += releases([] { PadA10::input(PinPull::none); }) ? 1u : 0u;
+        stray += releases([] { PadA10::pull(PinPull::none); }) ? 1u : 0u;
+        stray += releases([] { Port<'A'>::configure_mask(ArmA9::mask | PadA10::mask, PinMode::analog, {}); })
+                     ? 1u
+                     : 0u;
+        Rcc::apb2_clock(RCC_APBENR2_SYSCFGEN, true);   // left open, as a release leaves it
+        print(serial, "  verbs on a CC pad that left SYSCFG's gate shut: ", missed,
+              "; verbs on another pad that opened it: ", stray, crlf);
+        bench.equals("verbs on a CC pad that did not release (output, output(level), input, analog, function, "
+                     "release, pull, the mask form, PinSet on PA8; analog on PB15, PD0, PD2)",
+                     missed, uint8_t{0});
+        bench.equals("verbs on PA9 or PA10, and the mask form naming neither CC pad, that released",
+                     stray, uint8_t{0});
+
+        ArmA9::analog();
+        PadA10::analog();
+        if constexpr (ucpd_present(2)) {
+            ArmD1::analog();
+            ArmD3::analog();
+        }
+    }
+}
+
+// =============================================================================
 // The menu
 // =============================================================================
 void banner() {
@@ -1329,6 +1511,9 @@ int main() {
     boot_emr1 = brio::Exti::regs().EMR1;
     boot_rtsr1 = brio::Exti::regs().RTSR1;
     boot_exticr0 = brio::Exti::regs().EXTICR[0];
+    // Read and cleared, so the next boot's flags name that boot's reset
+    // alone (letter t asks whether this one began with a power-on).
+    boot_reset_flags = brio::Reset::take_flags();
 
     const bool clock_ok = SysClock::init();
     const bool serial_ok = Serial::init(clock, 115200);
@@ -1352,6 +1537,7 @@ int main() {
     bench.letter('p', "port D: a line through the multiplexer's fourth port",
                  tp_port_d);
     bench.letter('u', "the user button as a plain input", tu_button);
+    bench.letter('t', "the Type-C dead-battery pull-downs, released by the pin verbs", tt_dead_battery);
 
     if (serial_ok) {
         const auto idcode = brio::DeviceIdcode::read();

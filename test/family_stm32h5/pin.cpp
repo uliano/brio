@@ -39,6 +39,39 @@ constexpr PinSel tx{'A', 9, PinFunction::af7};
 static_assert(tx.valid());
 static_assert(!PinSel{'J', 0, PinFunction::af0}.valid());
 
+// THE DEAD-BATTERY PADS (stm32h5/pin.hpp, fact 6): the configuring verbs
+// release the Type-C pull-down on exactly PB13 (UCPD1_CC1) and PB14
+// (UCPD1_CC2) - DS14258 table 14, DS14540 table 13 - on a part with the
+// UCPD (every H5 header but the H503's), and on no other pad of any
+// port. The pads below are written from the data sheets, not from the
+// reserve, so a pad the reserve got wrong fails here.
+constexpr int dead_battery_pads_selected() {
+    int n = 0;
+    for (char l = 'A'; l <= 'I'; ++l) {
+        for (uint8_t p = 0; p < 16u; ++p) {
+            if (ucpd_dead_battery_pad(l, p)) {
+                if (l != 'B' || (p != 13u && p != 14u) || !pad_bonded(l, p)) {
+                    return -1;   // a pad that is not a CC pad of this package
+                }
+                ++n;
+            }
+        }
+    }
+    return n;
+}
+#if defined(UCPD1_BASE)
+inline constexpr bool part_has_ucpd = true;
+#else
+inline constexpr bool part_has_ucpd = false;
+#endif
+// Every package read bonds PB13 and PB14 (the LQFP48, LQFP64 and LQFP100).
+static_assert(dead_battery_pads_selected() == (part_has_ucpd ? 2 : 0));
+static_assert((ucpd_dead_battery_bit != 0u) == part_has_ucpd);
+static_assert((ucpd_dead_battery_register != 0u) == part_has_ucpd);
+static_assert(Pin<'B', 13>::dead_battery == part_has_ucpd && Pin<'B', 14>::dead_battery == part_has_ucpd);
+static_assert(!Pin<'B', 12>::dead_battery && !Pin<'B', 15>::dead_battery && !Pin<'A', 9>::dead_battery);
+static_assert(Port<'A'>::dead_battery_pads == 0u && Port<'C'>::dead_battery_pads == 0u);
+
 void pin_verbs() {
     Led::output();
     Led::output(true, {.speed = PinSpeed::very_high});
@@ -60,5 +93,10 @@ void pin_verbs() {
     Port<'A'>::out_toggle(0x3u);
     (void)Port<'A'>::in();
     PinSet<Led, Tx>::configure(PinMode::input);
+    using Cc2 = Pin<'B', 14>;
+    Cc2::input(PinPull::up);
+    Cc2::pull(PinPull::none);
+    Cc2::analog();
+    Port<'B'>::configure_mask(Cc2::mask | 0x3u, PinMode::input, {});
     (void)ucpd_dead_battery_release();
 }

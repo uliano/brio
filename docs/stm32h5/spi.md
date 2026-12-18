@@ -628,8 +628,8 @@ runs', on both STM32H562 boards.
   `start()` returns; `prime()` puts SCK at the idle level of each mode
   before the caller's select falls, and a request with a null `cs` runs
   exact. The same 200 runs on SPI2 (PB13 to PB15, SCK clamped to 2 MHz
-  by DS14258 table 115's 3 MHz on PB13), after UCPD1's dead-battery
-  pull-downs on PB13 and PB14 are released, and 160 on SPI4 (port E, the
+  by DS14258 table 115's 3 MHz on PB13), UCPD1's dead-battery
+  pull-downs on PB13 and PB14 released, and 160 on SPI4 (port E, the
   STM32H562VGT6 alone), every frame MISO's pull. SPI5 has no SCK pad
   (PF7, PH6) bonded on either package.
 - **MASRX** (e): suspended with the FIFO full and no OVR; without it, OVR.
