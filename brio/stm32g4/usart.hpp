@@ -63,8 +63,11 @@
  *  - the kernel clock of every instance has a two-bit multiplexer in
  *    RCC_CCIPR (7.4.26) with the same four codes: PCLK (the reset value),
  *    SYSCLK, the HSI16 and the LSE. PCLK and SYSCLK are HCLK at every rate
- *    of this stratum's clock task (stm32g4/clock.hpp), so they follow the
- *    rate; the HSI16 and the LSE are fixed rates whose oscillators are the
+ *    of this stratum's clock tasks (stm32g4/clock.hpp), so they follow the
+ *    rate: under a DynamicClock the task is one of the clock's users, its
+ *    divisor computed again at each switch (the clock's list must name
+ *    it); the HSI16 and the LSE are fixed rates that no switch moves (a
+ *    switch never turns the HSI16 off), whose oscillators are the
  *    program's to keep running - init() answers false, and touches
  *    nothing, when the one it is asked for is not ready: the port would
  *    be mute;
@@ -133,13 +136,24 @@ constexpr bool usart_kernel_clock_offered(UsartClock c) { return static_cast<uin
 
 /// The rate a kernel-clock code is worth for a clock type: PCLK and
 /// SYSCLK are the clock's (HCLK, every bus undivided under the clock
-/// task), the HSI16 16 MHz and the LSE 32768 Hz.
+/// task), a constant of a static Clock and 0 under a DynamicClock, whose
+/// rate the task reads at each commit instead (follows_core); the HSI16
+/// 16 MHz and the LSE 32768 Hz under either, since no switch moves them.
 template <typename Clock>
 constexpr uint32_t usart_kernel_clock_hz(UsartClock c) {
-    static_assert(Clock::is_static, "brio stm32g4: a static Clock only (no dynamic clock on this stratum)");
     switch (c) {
-        case UsartClock::pclk: return Clock::pclk1_hz;
-        case UsartClock::sysclk: return Clock::hz;
+        case UsartClock::pclk:
+            if constexpr (Clock::is_static) {
+                return Clock::pclk1_hz;
+            } else {
+                return 0u;   // moves with a DynamicClock's rate: the task follows it
+            }
+        case UsartClock::sysclk:
+            if constexpr (Clock::is_static) {
+                return Clock::hz;
+            } else {
+                return 0u;
+            }
         case UsartClock::hsi16: return hsi_hz;
         case UsartClock::lse: return lse_hz;
     }

@@ -137,6 +137,17 @@ none on this stratum yet; the timers' (2.12.x) are read in
 | `CycleCounter` | the DWT's CYCCNT: `init()`, `now()` |
 | `Nvic`, `InterruptGuard` | the interrupt controller's verbs |
 
+Under a dynamic clock ([clock.md](clock.md), "A dynamic clock") the
+`Ticker` is one of the clock's users, refused at compile time when the
+clock's list leaves it out: SysTick is stopped while a switch runs and
+restarted with the new rate's reload, so the tick in progress and the
+switch's own time are lost to kernel time - late, never early
+(`cortexm/ticker.hpp`). `delay_us(clock, us)` reads the rate in
+force through a table of the pack's rates built at compile time, so no
+division runs at wait time; it is no user and needs no listing. One
+delay may end early: the one a crystal's failure interrupts
+([clock.md](clock.md), "Not covered yet").
+
 ## Bench findings
 
 Measured by `test_stm32g4_platform` - the platform's bench suite, a

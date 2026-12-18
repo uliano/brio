@@ -72,7 +72,14 @@ declined:
   PCLK and SYSCLK are HCLK at every rate of this stratum's clock task;
   the HSI16 and the LSE are the program's to keep running, and `init()`
   answers false, touching nothing, when the one it asks for is not
-  ready.
+  ready. Under a dynamic clock ([clock.md](clock.md), "A dynamic clock")
+  a task is one of the clock's users, refused at compile time when the
+  clock's list leaves it out: on PCLK or SYSCLK it computes its divisor
+  again at every switch (a disable, the new BRR, an enable, on an idle
+  line - its `prepare()` answers busy while a byte is on its way); on the
+  HSI16 or the LSE nothing moves, because no switch turns either off.
+  `SyncHost`, `IrdaLink` and `Smartcard` have no `commit()` and are
+  refused under a dynamic clock.
 - **The prescaler** (USART_PRESC, every instance): offered.
 - **DMA**: DECLINED for now - the stratum has no DMA driver, so both
   engine slots hold `NoDmaEngine`, and the receive and transmit paths
@@ -117,9 +124,15 @@ console at 115200 on PCLK1 = HCLK = 170 MHz (BRR 1476, an actual rate of
   interrupt is armed with the FIFO already empty, one at the end that
   finds the ring empty.
 - The span from the first write to the drain is the frames' own time at
-  the actual baud to within 216 cycles in sixty runs (3,778,747 to
-  3,778,776 against 3,778,560; the letter's bound is one bit short to one
+  the actual baud to within 201 cycles in forty spans (3,778,735 to
+  3,778,761 against 3,778,560; the letter's bound is one bit short to one
   frame long), so the wire never waits on the core.
+- **The console following a dynamic clock's switch** (`test_stm32g4_clock`,
+  twenty runs of `z`): at each of six rates its divisor the rate asks for
+  115200 and a line printed at it (letter c); `set_baud()` answering busy
+  under a line and done on the idle wire, the tail from the dry ring 693
+  us against a derived 1016 (letter u); a round waiting for the line on
+  its way out, then switching (letter v).
 - The console of every program of the project that has one answers at
   115200 over the WeAct MiniDebug's virtual COM port.
 
@@ -130,6 +143,9 @@ Driver gaps:
 - **A DMA engine**: no DMA driver on this stratum yet, so both slots
   hold `NoDmaEngine`.
 - **The wake from Stop**: no Stop on this stratum yet.
+- **`SyncHost`, `IrdaLink` and `Smartcard` under a dynamic clock**: none
+  follows a switch (no `commit()`), so each is refused; each is born a
+  user with the first program that moves the rate under one.
 - **The pads' alternate-function numbers**: the data sheet's, unchecked
   by the build.
 

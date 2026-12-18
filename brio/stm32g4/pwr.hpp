@@ -33,6 +33,15 @@
 
 namespace brio {
 
+/// The polls a bounded wait makes so that it lasts at least `us`
+/// microseconds at `hclk`, one poll costing at least `poll_cycles` cycles
+/// (each wait's own figure, read in the release listing): us x (hclk /
+/// 1 MHz) / poll_cycles, plus one. At a slower HCLK the same count lasts
+/// longer, never shorter.
+constexpr uint32_t ready_polls(uint32_t us, uint32_t hclk, uint32_t poll_cycles) {
+    return us * (hclk / 1'000'000u) / poll_cycles + 1u;
+}
+
 struct Pwr {
     Pwr() = delete;
 
@@ -43,8 +52,23 @@ struct Pwr {
         (void)RCC->APB1ENR1;
     }
 
+    /// VOSF's bound: DS12288 table 37's tVOST, "regulator transition time
+    /// from Range 2 to Range 1 or Range 1 to Range 2", 40 us at most,
+    /// doubled.
+    static constexpr uint32_t vos_us = 80u;
+    /// The fewest cycles one poll of range()'s VOSF loop takes: its five
+    /// instructions in the release listing (the PWR_SR2 load, the test,
+    /// the exit branch not taken, the count and the taken branch back),
+    /// at least one cycle each, the load two and the taken branch two: 7.
+    /// At most 10: the taken branch's refill at its worst (+2) and a wait
+    /// state on the bus (+1).
+    static constexpr uint32_t vos_poll_cycles = 7u;
+    static constexpr uint32_t vos_poll_cycles_max = 10u;
+
     /// Range 1 or range 2 (VOS); on the way to range 1, VOSF is awaited
-    /// for a bounded number of reads. False when it does not clear.
+    /// for at least vos_us at `hclk` - the clock task's sequence waits at
+    /// the HSI16's 16 MHz, the default. False when it does not clear.
+    template <uint32_t hclk = 16'000'000u>
     static bool range(PowerRegime r) {
         clock_on();
         const uint32_t vos = r == PowerRegime::range2 ? (2u << PWR_CR1_VOS_Pos) : (1u << PWR_CR1_VOS_Pos);
@@ -52,7 +76,8 @@ struct Pwr {
         if (r == PowerRegime::range2) {
             return true;
         }
-        for (uint32_t i = 0; i < 100'000u; ++i) {
+        constexpr uint32_t polls = ready_polls(vos_us, hclk, vos_poll_cycles);
+        for (uint32_t i = 0; i < polls; ++i) {
             if ((PWR->SR2 & PWR_SR2_VOSF) == 0u) {
                 return true;
             }

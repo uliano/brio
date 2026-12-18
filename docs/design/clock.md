@@ -93,6 +93,7 @@ the two every part has.
 | stm32g0 | `Clock<src, hz, regime>` and `DynamicClock<Rates<R0, R1, ...>, Users...>` (`stm32g0/clock.hpp`) | a rate is a tuple (root, VCORE range, regulator) and the dynamic set an explicit pack of such tuples, R0 the boot rate; `PowerRegime` sequences table 13's latency and the range around a switch; `restore()` after a Stop; `ClockSource` adds `pll`, `lsi`, `lse` (the 32 kHz roots under ST's names) |
 | stm32f4 | `Clock<src, hz, hse_hz, hse_mode>` and `DynamicClock<Rates<R0, R1, ...>, Users...>` (`stm32f4/clock.hpp`) | the STM32G0's model with the APB prescalers unpinned: `pclk1_hz`/`pclk2_hz` beside `hz` (45 and 90 MHz at 180) and `apb_hz(clock, bus)` for a peripheral's own rate, `clock_hz` still HCLK; the sources spell the root (`hsi`, `hse`, `pll_hsi`, `pll_hse` with the HSE's rate and mode); a rate is a tuple of five (root, regulator scale, over-drive, flash latency, both APB prescalers) and the frequency ladders are keyed on the part class in the device tables, a rate refused where no manual was read; the dynamic switch is not direction-aware because it cannot be: neither the PLL nor the scale nor the over-drive bits may be written while the PLL is SYSCLK, so every switch parks on the HSI and everything after the park is a rise; `restore()` after a Stop re-runs the rate in force telling no user; the HSE's clock security system's fall to the HSI is the `failed` situation, the pack naming the HSI rate |
 | stm32h5 | `Clock<src, hz, hse_hz, hse_mode, plls>` and `DynamicClock<Rates<R0, R1, ...>, Users...>` (`stm32h5/clock.hpp`) | the STM32F4's model (a rate a tuple, every switch parking on the HSI) with the kernel PLLs held still: PLL2 and PLL3 run through every switch, so the pack's rates share them, the HSI's divider and PLL1's root, and the switch is a sequence of its own, not a rate's `init()`; the STM32F4's spelling of the sources plus the CSI's two (`csi`, `pll_csi`); every bus at HCLK; the kernel clocks of the PLLs' other outputs named in the type too (`plls`), so the one-truth rule covers them; `restore()` after a Stop; the HSE's clock security system's fall to the HSI is the `failed` situation, a fixed clock's answer a clock fault. Detail: [The STM32H5 realization in detail](#the-stm32h5-realization-in-detail) |
+| stm32g4 | `Clock<src, hz, regime, hse_hz, hse_mode>` and `DynamicClock<Rates<R0, R1, ...>, Users...>` (`stm32g4/clock.hpp`) | the STM32F4's model (a rate a tuple, every switch parking on the HSI16) with one PLL that feeds SYSCLK alone, so the switch IS each rate's own sequence, private to the fixed `Clock` and reached by the `DynamicClock` and `init()`; the tuple is (root, core voltage range - range 1 boost, range 1 normal or range 2, named by the program below 150 MHz - flash latency), every bus at HCLK; the AHB at /2 held 1 us on 7.2.7's rule and on the range's own; the latency never under the HSI16's in its range, so a Stop's wake and the crystal's fall land on a latency that serves them; the HSI16 never turned off by a switch; `restore()` after a Stop; the HSE's clock security system's fall to the HSI16 is the `failed` situation, a fixed clock's answer a clock fault ([the STM32G4 clock page](../stm32g4/clock.md)) |
 | ch32v00x | `Clock<src, hz>` and `DynamicClock<Boot, Users...>` (`ch32v00x/clock.hpp`) | the AVR's shape, the simplest of all: one root (the HSI, or `ClockSource::pll`, the PLL being a fixed doubler of it) and one divider, HPRE, so the dynamic set is the boot rate over the divider's ladder; its one switch, the power manager's clock round, asks the users, moves the divider, then tells them, the flash wait states raised before a rise and lowered after a fall; `restore()` puts the rate back after a Standby, from which the core wakes on the HSI; `crystal` is named and refused until a board carries one; `delay_us` on the STK counter, refused at a tick period or more |
 | ch32vx03 | `Clock<src, hz, xtal_hz>` and `DynamicClock<Rates<R0, R1, ...>, Users...>` (`ch32vx03/clock.hpp`) | the STM32F4's model (a rate a tuple, every switch parking on the HSI) for the family's own reason: the PLL's fields take a write only with the PLL off and the PLL will not stop while it is SYSCLK; the peripheral prescalers are pinned by a cap (PB1 halved above 72 MHz), the tuple carries the USB and ADC dividers, `restore()` puts the tree back after a wake, and `delay_us` is refused at a tick period or more. Detail: [The CH32V203 and CH32V303 realization in detail](#the-ch32v203-and-ch32v303-realization-in-detail) |
 | ch32x035 | `Clock<internal, hz>` and `DynamicClock<Boot, Users...>` (`ch32x035/clock.hpp`) | the CH32V00x's shape with less under it: one root, the 48 MHz HSI (no PLL, no crystal oscillator, no clock switch), and one divider, HPRE, sixteen codes from /1 to /256 and /6 out of reset; its one switch, the power manager's clock round, asks the users, moves the divider, then tells them, the flash wait states raised before a rise and lowered after a fall; no bus prescaler at all, so `pclk_hz` is `hz` for every block; `restore()` for a sleep that stopped the tree; `delay_us` on the STK counter, refused at a tick period or more ([the CH32X035 clock page](../ch32x035/clock.md)) |
@@ -169,7 +170,7 @@ bus fault (measured). The page of the silicon's facts is
 ## A rate named by its frequency
 
 A dynamic clock whose set is an explicit pack (the STM32F4, the STM32G0,
-the STM32H5, the CH32V203 and CH32V303) may hold two rates at one frequency: 48 MHz
+the STM32G4, the STM32H5, the CH32V203 and CH32V303) may hold two rates at one frequency: 48 MHz
 from a PLL on the internal RC oscillator and 48 MHz from a PLL on the
 board's crystal are different tuples, with different accuracy, start-up
 and behaviour across a Stop. A program that asks for a rate by its
@@ -250,7 +251,7 @@ So a switch asks first, waits for nobody, and tells after:
   rate the silicon reached. The fold over the pack unrolls into direct
   calls, no table, no RAM beyond the clock's one byte of prepared rate;
 - a clock whose set is an explicit pack (the STM32G0, the STM32F4, the
-  STM32H5, the CH32V203 and CH32V303) checks every user's `serves()` against every
+  STM32G4, the STM32H5, the CH32V203 and CH32V303) checks every user's `serves()` against every
   rate of the pack at compile time; one whose set is implied by a
   prescaler ladder (the AVR, the CH32V00x, the CH32X035) checks it for
   the rate an `init<hz>()` names and answers `cannot` at its switch for
@@ -435,7 +436,7 @@ The lint sees one shape, a rate read with neither guard; it does not see
 a user that asserts `clock_follows` and then keeps a stale figure, or
 says yes to a rate it cannot make. The rules of this section were read
 user by user against the clock users of the AVR DA, DB and EA, the
-STM32F4, the STM32H5, and the CH32V203 and CH32V303; the other families with a
+STM32F4, the STM32G4, the STM32H5, and the CH32V203 and CH32V303; the other families with a
 dynamic clock - the STM32G0, the CH32V00x and the CH32X035 - have not
 been, and their I2C targets are among what the lint prints there. A
 family with no dynamic clock type gets the lint's lines under a heading
@@ -477,8 +478,8 @@ dispatch: a program whose kernel runs posts to its own manager).
 
 **A crystal's failure concerns every program, fixed or dynamic.** Where
 the family has a security system (the clock failure detector on the AVR
-DB and EA, the clock security system on the STM32F4, the STM32H5 and
-the CH32V203 and CH32V303), the silicon itself moves the core to the
+DB and EA, the clock security system on the STM32F4, the STM32G4, the
+STM32H5 and the CH32V203 and CH32V303), the silicon itself moves the core to the
 internal oscillator when the crystal stops. A fixed `Clock`'s
 `failure_isr<P>()` answers with a clock fault - `CrystalFaultPanic<P>`,
 a panic by default, or a type of the program's own - because nothing in
@@ -491,8 +492,8 @@ as it leaves the tree, restarts the tick it held at that rate, and
 answers `failed` - and the kernel tick
 reloaded at once where it rides the core clock (the users marked
 `clock_tick`), so kernel time neither races nor crawls; it touches
-nothing else, because the STM32F4's, the STM32H5's and the CH32's
-failure arrives on the non-maskable interrupt, which can cut a register sequence inside a
+nothing else, because the STM32F4's, the STM32G4's, the STM32H5's and
+the CH32's failure arrives on the non-maskable interrupt, which can cut a register sequence inside a
 masked section. `follow_failure()`, in main context, then makes the
 tree consistent with the fallback (its prescalers and wait states) and
 moves every user to the fallback's rate with no `prepare()`, the tick
@@ -520,7 +521,8 @@ users; an `init()` whose root stays dead keeps `fallen()`, and since no
 switch can follow, it tells every user the rate the silicon runs after it, by
 the forced commit's verbs.
 The pack must name the fallback where the clock indexes its rates (the
-HSI's rate on the STM32F4, the STM32H5 and the CH32), checked where the
+HSI's rate on the STM32F4, the STM32H5 and the CH32, the HSI16's on the
+STM32G4), checked where the
 body is bound; until the forced commit `delay_us()` runs on a rate index whose
 rate is never below the fallback's, so every delay stays "at least".
 On the STM32H5 the silicon also stops the PLLs the crystal fed, the
@@ -543,7 +545,9 @@ fixed and dynamic clocks both take the CSS's fall over an HSE boot.
   ten switches, none early). The SysTick ticker the Cortex-M families
   share rides the core clock instead and is a `ClockUser` that
   restarts its period at a switch, losing the phase of the tick in
-  progress, under a tick, late and never early, which is why a
+  progress and the switch's own time - under a tick where the switch
+  waits for no crystal, a crystal's start (milliseconds) where it does
+  - late and never early, which is why a
   rescaling program on the STM32G0 is a tickless one; on the SAM C21,
   which has no dynamic clock, the question does not arise.
 - **The caller picks the moment.** A driver's `prepare()` answers busy
@@ -636,7 +640,8 @@ as built ([the STM32G0 clock page](../stm32g0/clock.md)):
   an empty commit for a port on HSI16 or LSE, so a console left there
   never notices a switch); `BasicTicker` and
   `SysTickCounter` follow (a new reload; the ticker's period restarts
-  and loses the phase of the tick in progress, under a tick, late);
+  and loses the phase of the tick in progress and the switch's own
+  time, late and never early);
   the `Adc` follows in a PCLK mode (the next larger division when the
   configuration's own would put fADC over its ceiling, a pure function
   of configuration and rate, the AVR precedent; a no-op in the

@@ -307,7 +307,7 @@ posed to the user are `private/memory/`'s. One line per entry.
 - **The STM32H5 stratum**: supported on two WeAct H562 boards, chapters
   and gaps in docs/stm32h5/README.md.
 - **The STM32G4 stratum**: in bring-up on the STM32G474CEU6 (platform,
-  clock, pins, console); the dynamic clock next (docs/stm32g4/README.md).
+  clock static and dynamic, pins, console); gaps in docs/stm32g4/README.md.
 - **The RP2040 stratum**: supported on two boards, a kernel per core
   (docs/rp2040/README.md; design/kernel.md section 12).
 - **The RP2350 stratum**: in bring-up, written once and run twice (M33

@@ -440,8 +440,8 @@ Where the clock is dynamic, the program's clock-failure handler calls
 the manager's `failure_isr()`: the clock's own body stores the state and
 the rate and reloads the tick where it rides the core clock, and the
 manager counts the failure in one shared word - and that is all, no post
-and no queue touched. On the STM32F4, the STM32H5, the CH32V203 and
-CH32V303 and the CH32V00x the failure is the non-maskable interrupt (on the AVR DB and
+and no queue touched. On the STM32F4, the STM32G4, the STM32H5, the
+CH32V203 and CH32V303 and the CH32V00x the failure is the non-maskable interrupt (on the AVR DB and
 EA the program chooses the kind, regular or non-maskable), and a
 non-maskable handler lands inside any masked section, a push to a queue
 included: a post from there could break the queue's words. The handler

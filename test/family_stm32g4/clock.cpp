@@ -51,8 +51,8 @@ static_assert(pll_config_for(48'000'000u, 170'000'000u, PowerRegime::range1_boos
 
 // The AHB /2 around the switch, each rule apart (RM0440 7.2.7 above 80
 // MHz; 6.1.5 into boost from range 1 normal or range 2, at any rate) -
-// the decision apply() takes, proven here because no letter can see the
-// transient.
+// the decision the rate's sequence takes (init()'s, and a DynamicClock's
+// switch), proven here because no letter can see the transient.
 static_assert(ahb_transition(170'000'000u, PowerRegime::range1_boost, PowerRegime::range1_boost));   // 7.2.7
 static_assert(ahb_transition(96'000'000u, PowerRegime::range1, PowerRegime::range1));                // 7.2.7
 static_assert(ahb_transition(96'000'000u, PowerRegime::range1, PowerRegime::range1_boost));          // 7.2.7
@@ -74,7 +74,7 @@ bool hsi_rungs() {
     if constexpr (known) {
         using Boost = Clock<ClockSource::hsi, 16'000'000u + (known ? 0u : 1u), PowerRegime::range1_boost>;
         using Low = Clock<ClockSource::hsi, 16'000'000u + (known ? 0u : 1u), PowerRegime::range2>;
-        return Boost::apply() && Low::apply();
+        return Boost::init() && Low::init();
     } else {
         return false;
     }
@@ -96,7 +96,13 @@ bool rungs() {
         static_assert(C170::wait_states == 4 && C170::pll.n == 85 && C26::wait_states == 2);
         static_assert(PllHsi::regime == PowerRegime::range1_boost);
         static_assert(Boost64::wait_states == 1 && Boost64::regime == PowerRegime::range1_boost);
-        return C170::init() && C26::apply() && Hse::apply() && PllHsi::apply() && Boost64::apply() &&
+        // The HSI16's floor: the bare crystal in range 2 is table 9's 0 WS,
+        // and keeps the 1 the HSI16's 16 MHz needs there; in range 1 the
+        // HSI16 needs none.
+        static_assert(Hse::table_wait_states == 0 && Hse::wait_states == 1);
+        static_assert(Clock<ClockSource::hse, xtal, PowerRegime::range1, xtal>::wait_states == 0);
+        static_assert(Hse::hse_pins == HseMode::bypass && Hse::hse_clock_hz == xtal && PllHsi::hse_clock_hz == 0);
+        return C170::init() && C26::init() && Hse::init() && PllHsi::init() && Boost64::init() &&
                apb_hz(C170{}, true) != 0u;
     } else {
         return false;

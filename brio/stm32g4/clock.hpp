@@ -15,13 +15,22 @@
  *     }
  *
  * init() is main()'s, once, before any driver is set up: it masks
- * nothing, and every wait in it is bounded (Rcc::ready_spins polls), so
- * a crystal that does not start is a false answer, not a hang. apply()
- * is the rate alone, from whatever rate the tree runs at; init() is
- * apply() and then the flash's fetch aids on (stm32g4/flash.hpp). Every
- * rate figure of the type - hz, the bus rates, the PLL's ratio, the wait
- * states - is a compile-time constant, so every divisor a driver builds
- * from it folds, and every refusal below is a compile error.
+ * nothing, and every wait in it is bounded (Rcc's bounds, each derived
+ * from the data sheet's time for the flag it waits on), so a crystal that
+ * does not start is a false answer within about 30 ms, not a hang. It is the
+ * rate's own sequence (below), from whatever rate the tree runs at, and
+ * then the flash's fetch aids on (stm32g4/flash.hpp). Every rate figure
+ * of the type - hz, the bus rates, the PLL's ratio, the wait states - is
+ * a compile-time constant, so every divisor a driver builds from it
+ * folds, and every refusal below is a compile error.
+ *
+ * A program that moves its rate while it runs names its rates in a
+ * DynamicClock<Rates<...>, Users...> instead (below in this file): each
+ * rate is one of these types, the switch to it is that type's sequence,
+ * and the drivers listed as Users follow every switch. A fixed Clock has
+ * no switch of its own: its sequence is private, reached by init() and by
+ * the DynamicClock alone, so no rate can change under drivers that do
+ * not follow it.
  *
  * What this file decides, each from RM0440 (Rev 9) and DS12288 (Rev 6):
  *  - THE ROOTS (7.2): the HSI16 (16 MHz, the reset root), the HSE (a
@@ -40,10 +49,15 @@
  *    range 1 boost, 150 in range 1 normal, 26 in range 2; the buses run at
  *    HCLK at every rate (DS12288 5.3.1: fPCLK up to fHCLK), so APB1 and
  *    APB2 are never divided.
- *  - THE WAIT STATES (3.3.3 table 9), stm32g4/flash.hpp.
- *  - THE SEQUENCE. apply() first goes back to the HSI16 undivided - the
- *    reset root, where every range serves - then up: the range (6.1.5),
- *    the root and the PLL, the latency raised before the switch and
+ *  - THE WAIT STATES (3.3.3 table 9), stm32g4/flash.hpp, with one floor:
+ *    a rate whose own band needs none still keeps the HSI16's own (1 wait
+ *    state in range 2), because a Stop's wake (6.3) and the clock security
+ *    system (7.2.9) put the core on the HSI16 with FLASH_ACR as the rate
+ *    left it; only a rate of 12 MHz or less in range 2 sits below that
+ *    floor (the bare HSE, or the PLL at 12 MHz).
+ *  - THE SEQUENCE. A rate's sequence first goes back to the HSI16
+ *    undivided - the reset root, where every range serves - then up: the
+ *    range (6.1.5), the root and the PLL, the latency raised before the switch and
  *    lowered after (3.3.3), the switch. Two rules put the AHB prescaler
  *    at /2 around the switch and hold HCLK there for at least 1 us before
  *    it is undivided again, each on its own condition (ahb_transition()):
@@ -54,8 +68,8 @@
  *       its sequence divides by 2, clears R1MODE, raises the latency,
  *       switches, waits 1 us and undivides. The step out of boost
  *       (6.1.5: set R1MODE, the latency, the switch) needs no /2, and
- *       apply() makes it at 16 MHz, after the switch to the HSI16 that
- *       7.2.7 already governs.
+ *       the sequence makes it at 16 MHz, after the switch to the HSI16
+ *       that 7.2.7 already governs.
  *    The 1 us is a count of loop turns at the target's half rate, each
  *    turn at least one cycle, so it lasts at least that long at any fetch
  *    setting.
@@ -66,13 +80,22 @@
  *    STM32G474's data sheet: on every other header (`ds12288_part`
  *    false) the HSI16 alone runs, in any range RM0440 gives it.
  *
- * apply() changes the hardware alone: no driver follows a rate it sets,
- * and the dynamic clock (docs/design/clock.md) is what replaces it.
+ *  - THE HSI16 STAYS ON. No sequence turns it off: it is the root every
+ *    switch passes through, the root a Stop wakes on and the crystal's
+ *    failure falls to, and a peripheral may run on it as its kernel clock
+ *    (stm32g4/usart.hpp). Its cost while unused is DS12288 table 43's
+ *    155 uA typical.
+ *  - THE CRYSTAL'S FAILURE (7.2.9): the clock security system, armed by
+ *    Rcc::css_arm() and live while the HSE runs; on a failure the silicon
+ *    turns the HSE off and raises the NMI, and where the HSE drives
+ *    SYSCLK, directly or through the PLL, moves SYSCLK to the HSI16 and
+ *    stops that PLL. A fixed Clock's failure_isr() ends in a
+ *    panic by default; a DynamicClock's falls to its pack's HSI16 rate
+ *    and lets the drivers follow.
  *
- * Not here (docs/stm32g4/clock.md, "Not covered yet"): a clock that
- * moves at run time under a power manager (a DynamicClock), the clock
- * security system, the MCO output, the HSI16's trim, the LSI, the LSE in
- * bypass, a divided AHB or APB.
+ * Not here (docs/stm32g4/clock.md, "Not covered yet"): the MCO output, the
+ * HSI16's trim, the LSI, the LSE in bypass, a divided AHB or APB, the
+ * PLL's P and Q outputs, low-power run.
  */
 #pragma once
 
@@ -86,6 +109,7 @@
 #include "stm32g4/flash.hpp"
 #include "stm32g4/nvic.hpp"
 #include "stm32g4/pwr.hpp"
+#include "util/clock.hpp"
 
 namespace brio {
 
@@ -106,8 +130,8 @@ inline constexpr uint32_t pll_r_min_hz = 8'000'000u;
 /// at least 1 us (RM0440 7.2.7).
 inline constexpr uint32_t ahb_step_hz = 80'000'000u;
 
-/// Whether apply() divides the AHB by 2 around the switch to `sys_hz`
-/// in range `to`, the core voltage range being `from` when it begins
+/// Whether a rate's sequence divides the AHB by 2 around the switch to
+/// `sys_hz` in range `to`, the core voltage range being `from` when it begins
 /// (after its return to the HSI16): 7.2.7's condition (a switch to the
 /// PLL with HCLK above 80 MHz) OR 6.1.5's (a step into range 1 boost from
 /// range 1 normal or range 2, at any rate). The header says why each.
@@ -198,14 +222,57 @@ enum class SysclkSource : uint8_t { hsi = 1, hse = 2, pll = 3 };
 struct Rcc {
     Rcc() = delete;
 
-    /// The bound of every ready wait: a million polls, tens of
-    /// milliseconds at 170 MHz and more at 16 MHz - far beyond the PLL's
-    /// 40 us lock (DS12288 table 46) and an 8 MHz crystal's start
-    /// (table 41's tSU(HSE), 2 ms typical).
-    static constexpr uint32_t ready_spins = 1'000'000u;
+    /**
+     * THE BOUNDS OF THE WAITS. Every ready flag is polled for a count
+     * derived from a time the data sheet gives and the HCLK the poll runs
+     * at (ready_polls(), stm32g4/pwr.hpp), so that the wait lasts at least
+     * that time there and longer at a slower clock. Each time, DS12288:
+     *  - hse_start_us, 20 ms: tSU(HSE), 2 ms typical, no maximum given
+     *    (table 41), ten times over;
+     *  - pll_lock_us, 80 us: tLOCK, 40 us at most (table 46), doubled - and
+     *    the PLL's stop, which no table times;
+     *  - hsi_start_us, 10 us: tsu(HSI16), 1.2 us at most (table 43), eight
+     *    times over;
+     *  - switch_us, 10 us: SWS following SW, which RM0440 does not time
+     *    (7.2.7: a switch occurs once the target is ready, in a few cycles
+     *    of the two clocks);
+     *  - readback_polls, 16: a register read back after its own write.
+     * The HCLK each runs at: every wait of a rate's sequence after its
+     * return to the HSI16 runs at 16 MHz (8 under the AHB's /2, which
+     * lasts longer), the template argument's default; the return's own
+     * waits (the HSI16's start, the switch to it) run at the rate left, up
+     * to 170 MHz, and are counted there. What each wait and a whole round
+     * may hold the core for is docs/stm32g4/clock.md's "What a switch
+     * costs".
+     */
+    static constexpr uint32_t hse_start_us = 20'000u;
+    static constexpr uint32_t pll_lock_us = 80u;
+    static constexpr uint32_t hsi_start_us = 10u;
+    static constexpr uint32_t switch_us = 10u;
+    static constexpr uint32_t readback_polls = 16u;
+    /// The fewest cycles one poll of wait() takes, from its loop in the
+    /// release listing: eleven instructions (the count's compare and the
+    /// taken branch to the body, the register load, the test, an ITE pair
+    /// making the flag 0 or 1, its compare, the exit branch not taken, the
+    /// count and the taken branch back), one cycle each but the load (2)
+    /// and the two taken branches (2 each at least), the IT folded (Arm
+    /// 100166 3.3.1): 13. At most 20: each taken branch's refill at its
+    /// 3-cycle worst (+4), the IT unfolded (+1), two wait states on the
+    /// RCC's bus (+2).
+    static constexpr uint32_t poll_cycles = 13u;
+    static constexpr uint32_t poll_cycles_max = 20u;
+    /// sysclk_wait()'s loop calls sysclk_status() each poll: the call, a
+    /// literal load and the RCC_CFGR load (2 + 1, pipelined), the field's
+    /// extraction, the return, the compare, the exit branch not taken, the
+    /// count and the taken branch back: at least 13 cycles; at most 22
+    /// (four branches' refill at worst, +8; the bus, +1).
+    static constexpr uint32_t switch_poll_cycles = 13u;
+    static constexpr uint32_t switch_poll_cycles_max = 22u;
 
-    static bool wait(volatile uint32_t& reg, uint32_t mask, bool set) {
-        for (uint32_t i = 0; i < ready_spins; ++i) {
+    /// Poll `reg & mask` until it reads `set` (nonzero) or not, at most
+    /// `polls` times. False when it never did.
+    static bool wait(volatile uint32_t& reg, uint32_t mask, bool set, uint32_t polls) {
+        for (uint32_t i = 0; i < polls; ++i) {
             if (((reg & mask) != 0u) == set) {
                 return true;
             }
@@ -232,7 +299,11 @@ struct Rcc {
         }
         RCC->CR |= RCC_CR_HSEON;
     }
-    static bool hse_wait_ready() { return wait(RCC->CR, RCC_CR_HSERDY, true); }
+    /// HSERDY awaited for at least hse_start_us at `hclk`.
+    template <uint32_t hclk = hsi_hz>
+    static bool hse_wait_ready() {
+        return wait(RCC->CR, RCC_CR_HSERDY, true, ready_polls(hse_start_us, hclk, poll_cycles));
+    }
     static bool hse_ready() { return (RCC->CR & RCC_CR_HSERDY) != 0u; }
 
     /// The main PLL's ratio and root, written with the PLL off (7.2.4),
@@ -251,8 +322,26 @@ struct Rcc {
             RCC->CR &= ~RCC_CR_PLLON;
         }
     }
-    static bool pll_wait(bool locked) { return wait(RCC->CR, RCC_CR_PLLRDY, locked); }
+    /// PLLRDY awaited high (`locked`) or low for at least pll_lock_us at
+    /// `hclk`.
+    template <uint32_t hclk = hsi_hz>
+    static bool pll_wait(bool locked) {
+        return wait(RCC->CR, RCC_CR_PLLRDY, locked, ready_polls(pll_lock_us, hclk, poll_cycles));
+    }
     static bool pll_ready() { return (RCC->CR & RCC_CR_PLLRDY) != 0u; }
+    /// PLLSRC as the register holds it (7.4.4): 2 the HSI16, 3 the HSE, 0
+    /// no root.
+    static uint8_t pll_source() {
+        return static_cast<uint8_t>((RCC->PLLCFGR & RCC_PLLCFGR_PLLSRC) >> RCC_PLLCFGR_PLLSRC_Pos);
+    }
+    /// M, N and R as the register holds them (7.4.4), in the units
+    /// pll_configure() takes.
+    static PllConfig pll_config() {
+        const uint32_t c = RCC->PLLCFGR;
+        return {static_cast<uint8_t>(((c & RCC_PLLCFGR_PLLM) >> RCC_PLLCFGR_PLLM_Pos) + 1u),
+                static_cast<uint8_t>((c & RCC_PLLCFGR_PLLN) >> RCC_PLLCFGR_PLLN_Pos),
+                static_cast<uint8_t>((((c & RCC_PLLCFGR_PLLR) >> RCC_PLLCFGR_PLLR_Pos) + 1u) * 2u)};
+    }
 
     static void sysclk_select(SysclkSource s) {
         RCC->CFGR = (RCC->CFGR & ~RCC_CFGR_SW) | static_cast<uint32_t>(s);
@@ -260,8 +349,11 @@ struct Rcc {
     static SysclkSource sysclk_status() {
         return static_cast<SysclkSource>((RCC->CFGR & RCC_CFGR_SWS) >> RCC_CFGR_SWS_Pos);
     }
+    /// SWS awaited at `s` for at least switch_us at `hclk`.
+    template <uint32_t hclk = hsi_hz>
     static bool sysclk_wait(SysclkSource s) {
-        for (uint32_t i = 0; i < ready_spins; ++i) {
+        constexpr uint32_t polls = ready_polls(switch_us, hclk, switch_poll_cycles);
+        for (uint32_t i = 0; i < polls; ++i) {
             if (sysclk_status() == s) {
                 return true;
             }
@@ -273,8 +365,22 @@ struct Rcc {
     static bool ahb_half(bool half) {
         const uint32_t code = half ? RCC_CFGR_HPRE_DIV2 : 0u;
         RCC->CFGR = (RCC->CFGR & ~RCC_CFGR_HPRE) | code;
-        return wait(RCC->CFGR, RCC_CFGR_HPRE, half) && (RCC->CFGR & RCC_CFGR_HPRE) == code;
+        return wait(RCC->CFGR, RCC_CFGR_HPRE, half, readback_polls) && (RCC->CFGR & RCC_CFGR_HPRE) == code;
     }
+
+    /// The clock security system on (7.2.9, 7.4.1's CSSON): set only,
+    /// cleared by a reset alone. Its detector runs while the HSE is ready
+    /// and stops when the HSE is stopped - by a switch to a rate that does
+    /// not use it, or by a failure - and starts again when the HSE is
+    /// ready again. A failure raises the NMI (7.2.9: "The CSSI is linked to
+    /// the Cortex-M4 with FPU NMI"), whose handler calls the clock's
+    /// failure_isr().
+    static void css_arm() { RCC->CR |= RCC_CR_CSSON; }
+    /// The failure's flag, CSSF (7.4.6), and its clear, CSSC (7.4.7): the
+    /// NMI "is executed indefinitely unless the CSS interrupt pending bit
+    /// is cleared" (7.2.9).
+    static bool css_failed() { return (RCC->CIFR & RCC_CIFR_CSSF) != 0u; }
+    static void clear_css() { RCC->CICR = RCC_CICR_CSSC; }
 
     // The peripheral clock gates (7.4.15 to 7.4.19), each written and read
     // back so that the next access to the peripheral sees its clock.
@@ -328,6 +434,11 @@ private:
 
 // ---- the clock TASK -------------------------------------------------------------------
 
+/// The dynamic clock (below): declared here, so that a static Clock can name
+/// it the one friend that switches to a member of its pack.
+template <typename RateList, ClockUser... Users>
+struct DynamicClock;
+
 /**
  * Clock<source, hz, regime, hse_hz, hse_mode>: the static main clock.
  * `hz` is SYSCLK = HCLK = PCLK1 = PCLK2; `regime` the core voltage range,
@@ -375,8 +486,34 @@ struct Clock {
                   "in 2.66..16 MHz with M in 1..16, N in 8..127, VCO 96..344 MHz in range 1 and 96..128 "
                   "in range 2, R in {2, 4, 6, 8}, the R output at least 8 MHz)");
 
-    static constexpr uint8_t wait_states = flash_wait_states_for(sys_hz, regime);
-    static_assert(wait_states != 0xFFu, "brio Clock: no wait-state band for this rate (RM0440 table 9)");
+    /// Table 9's wait states for this rate in its range.
+    static constexpr uint8_t table_wait_states = flash_wait_states_for(sys_hz, regime);
+    static_assert(table_wait_states != 0xFFu, "brio Clock: no wait-state band for this rate (RM0440 table 9)");
+    /// The wait states the task writes: table 9's, and never fewer than the
+    /// HSI16 needs in the same range. A Stop's wake (6.3: "The system clock,
+    /// when exiting from Stop 0 or Stop 1 mode, is the HSI16 clock", the
+    /// range kept) and the clock security system (7.2.9: "a switch of the
+    /// system clock to the HSI16 oscillator") put the core on the HSI16
+    /// with FLASH_ACR as it was, so a range 2 rate of 12 MHz or less (0 WS)
+    /// would fetch at 16 MHz with no wait state, where range 2 asks 1: it
+    /// keeps 1. In range 1 the HSI16 needs none.
+    static constexpr uint8_t wait_states = table_wait_states > flash_wait_states_for(hsi_hz, regime)
+                                               ? table_wait_states
+                                               : flash_wait_states_for(hsi_hz, regime);
+
+    /// How the HSE pins are used, and the HSE's rate where the type runs
+    /// it, 0 otherwise: what a DynamicClock's pack holds to one HSE.
+    static constexpr HseMode hse_pins = hse_mode;
+    static constexpr uint32_t hse_clock_hz = uses_hse ? hse_hz : 0u;
+
+    /// Whether `f.template operator()<R>()` holds for every rate this clock
+    /// runs at: this type alone (a static clock is a pack of one). The one
+    /// question a driver asks of a check that depends on the rate or its
+    /// range (clock_every_rate(), below).
+    template <typename F>
+    static constexpr bool every_rate(F f) {
+        return f.template operator()<Clock>();
+    }
 
     /// The two APB rates, the ones a peripheral's divisor divides: HCLK
     /// (never divided, the header says why).
@@ -386,6 +523,28 @@ struct Clock {
     static constexpr SysclkSource sysclk_source =
         src == ClockSource::hsi ? SysclkSource::hsi
                                 : (src == ClockSource::hse ? SysclkSource::hse : SysclkSource::pll);
+
+    /// The clock security system's interrupt body under this fixed clock,
+    /// for a program that armed the system (Rcc::css_arm()) over an HSE
+    /// rate: its NMI handler calls it. False when the security system was
+    /// not the reason (its flag down: the caller's to handle). Otherwise
+    /// the flag is cleared and OnFault::fault() runs: armed after init(),
+    /// with the HSE driving SYSCLK, the silicon has moved the system clock
+    /// to the HSI16 (7.2.9), nothing in a program with a fixed clock can
+    /// follow the new rate, so the default (util/clock.hpp's
+    /// CrystalFaultPanic) stops the program on platform P; a program that
+    /// would rather carry on names a type of its own with a static fault().
+    /// True if fault() returns.
+    template <Platform P, class OnFault = CrystalFaultPanic<P>>
+    [[gnu::always_inline]] static bool failure_isr() {
+        static_assert(uses_hse, "brio Clock: the failure body watches the HSE, and this rate does not use it");
+        if (!Rcc::css_failed()) {
+            return false;
+        }
+        Rcc::clear_css();
+        OnFault::fault();
+        return true;
+    }
 
     /// The rate, from the reset state or from any rate a Clock task left,
     /// then the fetch aids on (stm32g4/flash.hpp). False, and the tree
@@ -399,10 +558,22 @@ struct Clock {
         return true;
     }
 
-    /// The rate alone, the fetch aids untouched (the header's sequence).
+private:
+    template <typename RateList, ClockUser... Users>
+    friend struct DynamicClock;
+
+    /// The rate alone, the fetch aids untouched (the header's sequence):
+    /// init()'s first part, and a DynamicClock's switch to this rate.
     static bool apply() {
         if (!to_hsi()) {
             return false;
+        }
+        // 0. a crystal this rate does not use off BEFORE the range moves:
+        // range 2 takes an HSE of 26 MHz at most (RM0440 table 50, DS12288
+        // table 39), and a pack's crystal may be faster (the pack's range-2
+        // rates then run without it; a range-2 rate on it is refused).
+        if constexpr (!uses_hse) {
+            Rcc::hse_enable(false, false);
         }
         // 1. the range (6.1.5), at 16 MHz, where every range serves.
         const PowerRegime now = Pwr::regime();
@@ -431,8 +602,6 @@ struct Clock {
             if (!Rcc::hse_wait_ready()) {
                 return false;
             }
-        } else {
-            Rcc::hse_enable(false, false);
         }
         if constexpr (uses_pll) {
             Rcc::pll_configure(pll, uses_hse);
@@ -456,6 +625,19 @@ struct Clock {
             return false;
         }
         if constexpr (src != ClockSource::hsi) {
+            // The crystal read again right before the switch: the security
+            // system may have stopped it since its ready wait, and where
+            // SYSCLK is not yet the HSE or a PLL on it, 7.2.9 switches
+            // nothing and stops no PLL - a switch made now would go to a
+            // root with no reference. HSERDY falls 6 HSE cycles after HSEON
+            // clears (7.4.1); what remains is the window from this load to
+            // the SW store (docs/stm32g4/clock.md, "After a crystal's
+            // failure").
+            if constexpr (uses_hse) {
+                if (!Rcc::hse_ready()) {
+                    return false;
+                }
+            }
             Rcc::sysclk_select(sysclk_source);
             if (!Rcc::sysclk_wait(sysclk_source)) {
                 return false;
@@ -471,7 +653,6 @@ struct Clock {
         return FlashWaitStates::set(wait_states);
     }
 
-private:
     /// At least 1 us at `hclk`: hclk / 1 MHz turns, each at least a cycle.
     template <uint32_t hclk>
     [[gnu::always_inline]] static void hold_1us() {
@@ -489,17 +670,26 @@ private:
     /// least 1 us (7.2.7), whatever the rate it left, which it does not
     /// know; the latency stays where the faster rate had it, and step 4
     /// above lowers it.
+    /// SW is written to the HSI16 every time, whatever SWS reads: a
+    /// request a timed-out switch left behind (SW at the PLL, SWS at the
+    /// HSI16), or a stale read-modify-write of RCC_CFGR across a crystal's
+    /// failure, would otherwise stay pending and move SYSCLK by itself the
+    /// moment the PLL next locks (7.2.7: "the switch occurs when the clock
+    /// source becomes ready"), before the latency is raised.
     static bool to_hsi() {
+        // The waits here run at the rate left, up to 170 MHz: counted there.
+        constexpr uint32_t fastest = sysclk_ceiling(PowerRegime::range1_boost);
         Rcc::hsi_enable();
-        if (!Rcc::wait(RCC->CR, RCC_CR_HSIRDY, true)) {
+        if (!Rcc::wait(RCC->CR, RCC_CR_HSIRDY, true, ready_polls(Rcc::hsi_start_us, fastest, Rcc::poll_cycles))) {
             return false;
         }
-        if (Rcc::sysclk_status() != SysclkSource::hsi) {
-            if (!Rcc::ahb_half(true)) {
-                return false;
-            }
-            Rcc::sysclk_select(SysclkSource::hsi);
-            if (!Rcc::sysclk_wait(SysclkSource::hsi)) {
+        const bool away = Rcc::sysclk_status() != SysclkSource::hsi;
+        if (away && !Rcc::ahb_half(true)) {
+            return false;
+        }
+        Rcc::sysclk_select(SysclkSource::hsi);
+        if (away) {
+            if (!Rcc::sysclk_wait<fastest>(SysclkSource::hsi)) {
                 return false;
             }
             hold_1us<hsi_hz / 2u>();
@@ -512,12 +702,639 @@ private:
     }
 };
 
-/// The rate a peripheral's bus runs at: HCLK on both APBs under this task.
+/// The rate a peripheral's bus runs at: HCLK on both APBs under either
+/// clock (the buses are never divided, the header says why). Folds for a
+/// static Clock; the rate in force for a DynamicClock.
 template <typename C>
 constexpr uint32_t apb_hz(C, bool on_apb2) {
-    static_assert(C::is_static, "brio stm32g4: a static Clock only (no dynamic clock on this stratum)");
-    return on_apb2 ? C::pclk2_hz : C::pclk1_hz;
+    (void)on_apb2;
+    return clock_hz(C{});
 }
+
+/// Whether `f.template operator()<R>()` holds for EVERY rate clock type C
+/// runs at - the type itself for a static Clock, each member of the pack
+/// for a DynamicClock. A driver's compile-time check that depends on the
+/// rate or its range is asked through it, so one line serves both kinds
+/// of clock:
+///
+///     static_assert(clock_every_rate<Clock>([]<typename R>() { return R::hz <= limit; }), "...");
+template <typename C, typename F>
+constexpr bool clock_every_rate(F f) {
+    return C::every_rate(f);
+}
+
+/// The fastest rate clock type C runs at: `hz` for a static Clock, the
+/// pack's fastest for a DynamicClock. What a wait counted in core cycles
+/// takes as its bound when it must last AT LEAST a time at any rate.
+template <typename C>
+constexpr uint32_t clock_fastest_hz() {
+    if constexpr (C::is_static) {
+        return C::hz;
+    } else {
+        uint32_t top = 0u;
+        for (uint8_t i = 0; i < C::rate_count; ++i) {
+            top = C::rate_hz(i) > top ? C::rate_hz(i) : top;
+        }
+        return top;
+    }
+}
+
+// ---- the dynamic clock ---------------------------------------------------------------
+
+/// The pack of rates a DynamicClock may run at: static Clock tasks, the
+/// FIRST the boot rate. A type list and nothing else.
+template <typename... Rs>
+struct Rates {
+    static constexpr uint8_t count = sizeof...(Rs);
+};
+
+namespace detail {
+template <typename R0, typename... Rs>
+struct PackHead {
+    using First = R0;
+};
+}  // namespace detail
+
+/**
+ * DynamicClock<Rates<R0, R1, ...>, Users...>: the clock a program moves at
+ * run time. `Rates` names the rates - each a static `Clock<source, hz,
+ * regime, hse_hz, hse_mode>`, R0 the boot rate - and Users the drivers
+ * whose figures follow the rate, each a ClockUser (util/clock.hpp: serves,
+ * prepare, commit), checked by the concept where the list is written and
+ * their serves() checked here for every rate of the pack.
+ *
+ *   using Top  = brio::Clock<brio::ClockSource::pll_hse, 170'000'000,
+ *                            brio::PowerRegime::range1_boost, 8'000'000>;
+ *   using Low  = brio::Clock<brio::ClockSource::pll_hse, 26'000'000,
+ *                            brio::PowerRegime::range2, 8'000'000>;
+ *   using Hsi  = brio::Clock<brio::ClockSource::hsi, 16'000'000>;
+ *   using SysClock = brio::DynamicClock<brio::Rates<Top, Low, Hsi>, brio::Ticker, Serial>;
+ *   constexpr SysClock clock;
+ *   SysClock::init();                  // Top's own init(): the tree from any state, the fetch aids on
+ *   // or SysClock::init<16'000'000>(): start at another rate of the pack
+ *   ...
+ *   // during run(), the one switch: a clock round, through the power
+ *   // manager the platform type declares the clock for (util/power.hpp)
+ *   brio::post<Pm>(brio::RateRequested{SysClock::rate_hz(1), brio::reply_to<Me, brio::RateOutcome>()});
+ *
+ * A switch asks, then tells (docs/design/clock.md): every user's prepare()
+ * answers ready, busy or cannot, waiting for nothing; the switch runs the
+ * sequence below, then every user's commit() is told the rate reached, in
+ * list order. The answer is a RateChange: done; busy (a user had work in
+ * flight, nothing moved); refused (not a rate of the pack, a user cannot
+ * follow it, or the switch is not the caller's); failed (a bounded wait of
+ * the sequence ran out - the HSE did not start, the PLL did not lock, a
+ * readback disagreed - and the clock went back to the rate it left,
+ * telling only the tick).
+ *
+ * THREE ENTRIES:
+ *  - init() / init(hz) / init<hz>(): the boot, the rate's own Clock init()
+ *    - the whole tree from any state, then the flash's fetch aids on -
+ *    telling nobody (nothing is set up yet);
+ *  - THE SWITCH: the rate's own sequence, the one its init() runs before
+ *    the fetch aids (the header's THE SEQUENCE): back to the HSI16
+ *    undivided with the PLL off, the range, the roots and the PLL, the
+ *    latency raised before the switch and lowered after, the AHB at /2
+ *    around the switch on 7.2.7's rule and on 6.1.5's. This chip has one
+ *    PLL and runs nothing on it but SYSCLK (P and Q are not offered), so
+ *    no peripheral loses a kernel clock when it stops, and stopping it is
+ *    what every PLL rate's switch must do anyway: 7.2.4, "the PLL must be
+ *    disabled" before M, N or R change, and 7.4.1, PLLON "cannot be reset
+ *    if the PLL clock is used as the system clock". The HSE is turned off
+ *    by a switch to a rate that does not use it; the HSI16 is never
+ *    turned off (every switch passes through it, and a USART or an I2C may
+ *    run on it: docs/stm32g4/clock.md says why HSIKERON is not used). The
+ *    fetch aids are init()'s and a switch never writes them. Nothing is
+ *    masked;
+ *  - restore() after a Stop (6.3: the PLL and the HSE stopped, SYSCLK on
+ *    the HSI16, the range and HPRE kept): the rate in force put back by
+ *    the same sequence, telling nobody; nothing written when SWS still
+ *    reads the rate's source (a Sleep, or a Stop at the HSI16's rate).
+ *
+ * THE PACK'S RULES, each a compile error with its remedy: at least one
+ * rate and at most sixteen, every one a static Clock, no F_CPU; one HSE
+ * across the pack - one rate, one mode of its pins (one board); every
+ * listed user serves every rate; the HSI16's rate in the pack (where a
+ * crystal's failure and a switch that cannot go forward or back land).
+ * The STM32H5's rules on the HSI's divider
+ * and the kernel PLLs have no meaning here: the HSI16 has no divider, and
+ * the one PLL runs SYSCLK alone.
+ *
+ * The discrete-rate surface (docs/design/clock.md) is the pack's:
+ * rate_count, rate_hz(i), rate_index() - what cortexm/delay.hpp dispatches
+ * on so that no division runs at wait time. Two rates may share a figure;
+ * the crystal's is the default (util/clock.hpp's rate_named_by_hz), and
+ * index_of<Rate>() names either exactly.
+ *
+ * The three situations (util/clock.hpp's ClockState): `boot`, the reset
+ * value, where the clock starts at init() or init(hz) and no program code
+ * switches it (the unkeyed switch is private); `running`, from
+ * run_begins() on - the call the kernel makes as run() begins where the
+ * program declares this clock in its platform type - where the keyed
+ * set(RateKey, hz), the power manager's clock round (util/power.hpp), is
+ * the one switch; `failed`, after the HSE's clock security system moved
+ * SYSCLK off the crystal (failure_isr()), until follow_failure() has told
+ * every user. Main context only, but failure_isr() and restore().
+ */
+template <typename... Rs, ClockUser... Users>
+struct DynamicClock<Rates<Rs...>, Users...> {
+    static constexpr bool is_static = false;
+    static constexpr uint8_t rate_count = sizeof...(Rs);
+    static_assert(rate_count >= 1, "brio DynamicClock: at least the boot rate");
+    static_assert(rate_count <= 16, "brio DynamicClock: sixteen rates is more than any program needs");
+    static_assert((Rs::is_static && ...), "brio DynamicClock: every rate is a static Clock task");
+#if defined(F_CPU)
+    static_assert(false, "brio DynamicClock: F_CPU must not be defined with a runtime clock");
+#endif
+
+private:
+    using R0 = typename detail::PackHead<Rs...>::First;
+
+public:
+    // ---- the pack's rules -------------------------------------------------------------
+    static constexpr uint32_t hse_hz = [] {
+        uint32_t h = 0u;
+        ((h = (h == 0u && Rs::uses_hse) ? Rs::hse_clock_hz : h), ...);
+        return h;
+    }();
+    static constexpr HseMode hse_pins = [] {
+        HseMode m = HseMode::crystal;
+        bool seen = false;
+        ((m = (!seen && Rs::uses_hse) ? (seen = true, Rs::hse_pins) : m), ...);
+        return m;
+    }();
+    static_assert(((!Rs::uses_hse || (Rs::hse_clock_hz == hse_hz && Rs::hse_pins == hse_pins)) && ...),
+                  "brio DynamicClock: one HSE across the pack - every rate that runs it names the same rate "
+                  "and the same HseMode (one board, one crystal or one external clock)");
+    static_assert(((Rs::sysclk_source == SysclkSource::hsi) || ...),
+                  "brio DynamicClock: the Rates pack must name the HSI16's rate (Clock<ClockSource::hsi, "
+                  "16'000'000>): a crystal's failure and a switch whose entry and way back both fail land "
+                  "there, and the clock must know where it is");
+    static_assert((users_serve<Users...>(Rs::hz) && ...),
+                  "brio DynamicClock: a listed user cannot serve one of the pack's rates (its serves() says "
+                  "no)");
+
+    /// Whether `f.template operator()<R>()` holds for every rate of the
+    /// pack (clock_every_rate()).
+    template <typename F>
+    static constexpr bool every_rate(F f) {
+        return (f.template operator()<Rs>() && ...);
+    }
+
+    // ---- the rate in force and the discrete-rate surface --------------------------------
+    /// SYSCLK = HCLK = PCLK1 = PCLK2 now (every prescaler at 1, the header
+    /// comment).
+    static uint32_t hz() { return hz_; }
+    static uint32_t pclk1_hz() { return hz_; }
+    static uint32_t pclk2_hz() { return hz_; }
+
+    static constexpr uint32_t rate_hz(uint8_t i) { return rate_hz_[i]; }
+    static uint8_t rate_index() { return idx_; }
+    static constexpr SysclkSource rate_source(uint8_t i) { return rate_source_[i]; }
+    static constexpr PowerRegime rate_regime(uint8_t i) { return rate_regime_[i]; }
+    /// The wait states written for rate i: table 9's, the HSI16's floor in
+    /// the rate's range kept (Clock::wait_states).
+    static constexpr uint8_t rate_wait_states(uint8_t i) { return rate_ws_[i]; }
+    /// The core voltage range of the rate in force, by the mirror (the
+    /// silicon's readback is Pwr::regime()).
+    static PowerRegime regime() { return rate_regime_[idx_]; }
+
+    /// Is U one of the users this clock lists? Drivers assert this in
+    /// init(clock) (clock_follows): a clocked driver forgotten in the list
+    /// would keep running at the old rate in silence - a compile error
+    /// instead.
+    template <typename U>
+    static constexpr bool lists = (std::same_as<U, Users> || ...);
+
+    /// Whether rate i is fed by the HSE - the board's crystal or external
+    /// clock, bare or through the PLL - rather than by the HSI16.
+    static constexpr bool rate_from_crystal(uint8_t i) { return rate_crystal_[i]; }
+    /// The position of the rate `hz` names, or rate_count when it names
+    /// none (util/clock.hpp's rate_named_by_hz, docs/design/clock.md "A
+    /// rate named by its frequency").
+    static constexpr uint8_t index_of(uint32_t hz) {
+        if constexpr (!rate_figures_twin(rate_hz_)) {
+            for (uint8_t i = 0; i < rate_count; ++i) {
+                if (rate_hz_[i] == hz) {
+                    return i;
+                }
+            }
+            return rate_count;
+        } else {
+            return rate_named_by_hz(rate_hz_, rate_crystal_, hz);
+        }
+    }
+    static constexpr bool can_run_at(uint32_t hz) { return index_of(hz) < rate_count; }
+    /// Whether every figure of the pack names a rate by that rule: where
+    /// one does not, the power manager takes a clock round by index alone.
+    static constexpr bool rates_named_by_hz() { return rate_figures_name_rates(rate_hz_, rate_crystal_); }
+    /// The index of rate R in the pack, from its type; a rate the pack has
+    /// not got does not compile.
+    template <class R>
+    static constexpr uint8_t index_of() {
+        constexpr uint8_t i = [] {
+            uint8_t k = 0;
+            uint8_t found = rate_count;
+            ((found == rate_count && std::same_as<R, Rs> ? void(found = k) : void(), ++k), ...);
+            return found;
+        }();
+        static_assert(i < rate_count, "brio DynamicClock: this rate is not in the Rates pack");
+        return i;
+    }
+
+    // ---- the boot ---------------------------------------------------------------------
+
+    /// The boot rate (the pack's first), by its own Clock init() - the
+    /// whole tree from any state, then the fetch aids on - telling nobody:
+    /// nothing is set up yet. The answer is Clock::init()'s. Main context,
+    /// first thing in main().
+    static bool init() { return boot(0); }
+
+    /// Start at `hz`, a rate of the set, instead of the boot rate: the
+    /// boot's own act - starting at a rate is not a change, so nobody is
+    /// asked or told (call it before any user's init(), as init()). False
+    /// when `hz` names no rate of the set (index_of(hz)), or as init()'s
+    /// false, and false with nothing done once the kernel runs (the clock's
+    /// `running` state) or after a crystal's failure. The template form
+    /// refuses a rate the set has not got at compile time. After this, a
+    /// rate changes only through the power manager's clock round
+    /// (util/power.hpp's RateRequested): this clock has no other public
+    /// switch.
+    static bool init(uint32_t hz) {
+        if (state() != ClockState::boot) {
+            return false;   // not a boot any more: the rate changes through the manager's round
+        }
+        const uint8_t i = index_of(hz);
+        return i < rate_count && boot(i);
+    }
+    template <uint32_t hz>
+    static bool init() {
+        static_assert(can_run_at(hz), "brio DynamicClock: this frequency names no rate of the Rates "
+                                      "pack - none runs at it, or two do from the same kind of source "
+                                      "(two on the HSE, or two on the HSI16), which only an index tells "
+                                      "apart; start at the pack's first rate with init()");
+        return init(hz);
+    }
+
+    // ---- the three situations ----------------------------------------------------------
+
+    /// The situation a switch is in (util/clock.hpp's ClockState).
+    static ClockState state() {
+        if (failed_) {
+            return ClockState::failed;
+        }
+        return running_ ? ClockState::running : ClockState::boot;
+    }
+    /// The program's kernel runs from now on: the one switch is the keyed
+    /// one, the power manager's. One store; main context, called once as
+    /// run() begins.
+    static void run_begins() { running_ = true; }
+
+    // ---- the switch: ask, then tell -----------------------------------------------------
+
+private:   // the switch is the power manager's: its key below, nothing else (util/clock.hpp)
+    /// Ask every user whether the clock may move to the rate `hz` names
+    /// now, waiting for nothing: `ready` (the switch is prepared: commit()
+    /// makes it), `busy` (a user has work in flight: nothing prepared, ask
+    /// again), `cannot` (the pack has no such rate, a user cannot follow
+    /// it, or the clock is not in `boot`). Main context.
+    static ClockReady prepare(uint32_t hz) { return prepare_index(index_of(hz)); }
+    static ClockReady prepare_index(uint8_t i) {
+        if (running_ || failed_) {
+            pending_ = no_rate;
+            return ClockReady::cannot;
+        }
+        return prepare_rate(i);
+    }
+    /// The keyed forms, the power manager's (util/clock.hpp's RateKey): the
+    /// same question in `boot` or `running`; `cannot` only after a failure
+    /// that follow_failure() has not followed yet.
+    static ClockReady prepare(RateKey key, uint32_t hz) { return prepare_index(key, index_of(hz)); }
+    static ClockReady prepare_index(RateKey, uint8_t i) {
+        if (failed_) {
+            pending_ = no_rate;
+            return ClockReady::cannot;
+        }
+        return prepare_rate(i);
+    }
+
+    /// Make the prepared switch: the clock-tick users' count held, the
+    /// rate's sequence (the class comment), then every user told the rate
+    /// reached, in list order. `done`; `failed` (a bounded wait ran out:
+    /// the clock went back to the rate it left and told nobody but the
+    /// tick, restarted there - or, if even that did not take, it landed on
+    /// the pack's HSI16 rate, and told every user that; or the
+    /// clock security system's body ran inside the switch, whose record
+    /// wins and whose users are follow_failure()'s); `refused` when nothing
+    /// is prepared. Call it right after the prepare() that answered ready,
+    /// in the same handler: the users' readiness is a fact of that moment.
+    /// Main context.
+    static RateChange commit() {
+        if (pending_ >= rate_count) {
+            return RateChange::refused;
+        }
+        const uint8_t i = pending_;
+        const uint8_t from = idx_;
+        pending_ = no_rate;
+        users_hold_tick<Users...>();
+        const bool ok = enter(i);
+        if (failed_) {
+            // The failure landed inside the switch: the record, read from the
+            // silicon as the switch left it, wins, and the tick the switch
+            // held runs again at it.
+            record_fall();
+            users_commit_tick<Users...>(hz_);
+            return RateChange::failed;
+        }
+        if (ok) {
+            users_commit<false, Users...>(hz_);
+            return RateChange::done;
+        }
+        const bool back = enter(from);
+        if (failed_) {
+            record_fall();
+            users_commit_tick<Users...>(hz_);
+            return RateChange::failed;
+        }
+        if (back) {
+            users_commit_tick<Users...>(hz_);   // the held count restarted at the rate left
+            return RateChange::failed;
+        }
+        land();
+        users_commit<false, Users...>(hz_);
+        return RateChange::failed;
+    }
+    /// Drop a prepared switch: nothing moves.
+    static void abandon() { pending_ = no_rate; }
+
+    /// The unkeyed switches, the library's own (refused from `running` on).
+    template <uint32_t hz>
+    static RateChange set() {
+        static_assert(can_run_at(hz), "brio DynamicClock: this frequency names no rate of the Rates "
+                                      "pack - none runs at it, or two do from the same kind of source: "
+                                      "set_index<i>()");
+        return finish(prepare_index(index_of(hz)));
+    }
+    static RateChange set(uint32_t hz) { return finish(prepare(hz)); }
+    template <uint8_t i>
+    static RateChange set_index() {
+        static_assert(i < rate_count, "brio DynamicClock: no such rate");
+        return finish(prepare_index(i));
+    }
+    static RateChange set_index(uint8_t i) { return finish(prepare_index(i)); }
+
+public:
+    /// The keyed switch, the power manager's (util/clock.hpp's RateKey).
+    static RateChange set(RateKey key, uint32_t hz) { return finish(prepare(key, hz)); }
+    /// The keyed switch to the rate at index `i` of the pack, named exactly
+    /// (util/power.hpp's RateIndexRequested).
+    static RateChange set_index(RateKey key, uint8_t i) { return finish(prepare_index(key, i)); }
+
+    /// Put the CURRENT rate back after a Stop - the PLL and the HSE
+    /// stopped, SYSCLK on the HSI16, the range and HPRE kept (6.3) -
+    /// telling nobody (the users hold the figures of exactly this rate).
+    /// Nothing happened, and nothing is written, when SWS reads the rate's
+    /// source: a Sleep, or a Stop at the HSI16's rate, which loses nothing
+    /// it uses. Otherwise the rate's own sequence. True at once, nothing
+    /// done, while a switch is in progress in thread mode (this verb is
+    /// legal from the wake's own interrupt handler, and a switch parks
+    /// SYSCLK on the HSI16 for a moment on its way), and after a crystal's
+    /// failure that follow_failure() has not followed yet: the fall's rate
+    /// is the HSI16, which a Stop leaves in force, and a crystal that died
+    /// is waited for by nobody. False when a bounded wait ran out.
+    static bool restore() {
+        if (switching_ || failed_) {
+            return true;
+        }
+        if (Rcc::sysclk_status() == rate_source_[idx_]) {
+            return true;
+        }
+        return enter(idx_);
+    }
+    /// A switch is between its first and its last store.
+    static bool switching() { return switching_; }
+
+    // ---- the failure of the crystal -------------------------------------------------------
+
+    /// The position of the rate the clock security system falls to - the
+    /// HSI16, the pack's first `hsi` rate - in the pack, which every pack
+    /// names.
+    static constexpr uint8_t fallback_index() {
+        for (uint8_t i = 0; i < rate_count; ++i) {
+            if (rate_source_[i] == SysclkSource::hsi) {
+                return i;
+            }
+        }
+        return rate_count;
+    }
+
+    /**
+     * The clock security system's interrupt body: the program's NMI handler
+     * calls it (through the power manager's failure_isr(), util/power.hpp),
+     * for a program that armed the system (Rcc::css_arm()) over a pack that
+     * runs the HSE. True when the security system was the reason - its flag
+     * stood and is cleared (7.2.9: "The NMI is executed indefinitely unless
+     * the CSS interrupt pending bit is cleared") - and false otherwise, the
+     * caller's to handle.
+     *
+     * By the time it runs the silicon has disabled the HSE and, where the
+     * HSE drove SYSCLK directly or through the PLL, switched SYSCLK to the
+     * HSI16 and disabled that PLL (7.2.9); where it did not - inside a
+     * switch, the HSE started and SYSCLK still the HSI16 - nothing else
+     * moved. The range, HPRE and the flash latency are as they were. The
+     * body reads the silicon (record_fall()) and records the fall - the
+     * state `failed`,
+     * HCLK as the tree holds it, the index of the pack's smallest rate at
+     * or above it - and reloads the kernel tick where it rides the core
+     * clock (the users marked `clock_tick`), so kernel time neither races
+     * nor crawls. Everything else is follow_failure()'s, in main context:
+     * a non-maskable handler can cut a register sequence inside a masked
+     * section.
+     */
+    [[gnu::always_inline]] static bool failure_isr() {
+        static_assert((Rs::uses_hse || ...),
+                      "brio DynamicClock: the failure body watches the HSE, and no rate of the pack runs it");
+        if (!Rcc::css_failed()) {
+            return false;
+        }
+        Rcc::clear_css();
+        failed_ = true;
+        record_fall();
+        users_commit_tick<Users...>(hz_);
+        return true;
+    }
+
+    /// The forced commit after a failure, in main context: the pack's
+    /// HSI16 rate entered (it waits for the HSI16 alone), then every user
+    /// moved to that rate with no prepare() (util/clock.hpp's
+    /// users_fail_over(): a user's fail_over() where it has one, ending
+    /// what it had in flight, its commit() otherwise), the state back to
+    /// what it was before the fall. `done` when the rate was entered and
+    /// every user follows; `failed` when a bounded wait of the entry ran
+    /// out (the clock is then parked on the HSI16, park()) or a user
+    /// cannot; `refused`, nothing done, when there was no failure to
+    /// follow. A declaring program's power manager calls it from its next
+    /// dispatch (util/power.hpp).
+    static RateChange follow_failure() {
+        if (!failed_) {
+            return RateChange::refused;
+        }
+        pending_ = no_rate;
+        const bool entered = enter(fallback_index());
+        if (!entered) {
+            park();
+        }
+        const bool all = users_fail_over<false, Users...>(hz_);
+        failed_ = false;
+        return all && entered ? RateChange::done : RateChange::failed;
+    }
+
+private:
+    static constexpr uint8_t no_rate = 0xFFu;
+    static constexpr uint32_t rate_hz_[rate_count] = {Rs::hz...};
+    static constexpr bool rate_crystal_[rate_count] = {Rs::uses_hse...};
+    static constexpr SysclkSource rate_source_[rate_count] = {Rs::sysclk_source...};
+    static constexpr PowerRegime rate_regime_[rate_count] = {Rs::regime...};
+    static constexpr uint8_t rate_ws_[rate_count] = {Rs::wait_states...};
+
+    /// Where a switch lands when neither the rate asked nor the rate left
+    /// would take: the pack's HSI16 rate (every pack names it, a rule of
+    /// the pack); failing that, the HSI16 parked (park()) under the same
+    /// index, so the index the clock keeps - what restore() puts back and
+    /// delay_us() dispatches on - is the rate the silicon runs. A return
+    /// whose switch wait ran out has still written SW at the HSI16, so
+    /// SYSCLK goes there the moment the switch completes.
+    static void land() {
+        if (enter(fallback_index())) {
+            return;
+        }
+        park();
+    }
+    /// The HSI16 undivided as SYSCLK with the PLL off, the range and the
+    /// latency left where they are: the state every switch passes through
+    /// (Clock's own first step), waiting for nothing but the HSI16. The
+    /// latency in force is never below the HSI16's need in the range in
+    /// force: every rate keeps the floor (Clock::wait_states), and a
+    /// sequence that stopped half-way stopped before lowering it.
+    static void park() {
+        switching_ = true;
+        (void)R0::to_hsi();
+        hz_ = hsi_hz;
+        idx_ = fallback_index();
+        switching_ = false;
+    }
+
+    /// The position whose rate is the smallest at or above `hz`, or the
+    /// fastest when none is: what delay_us() dispatches on after a fall,
+    /// so a delay waits as long as asked or longer, never shorter.
+    static constexpr uint8_t index_at_or_above(uint32_t hz) {
+        uint8_t best = rate_count;
+        uint8_t fastest = 0;
+        for (uint8_t i = 0; i < rate_count; ++i) {
+            if (rate_hz_[i] >= hz && (best == rate_count || rate_hz_[i] < rate_hz_[best])) {
+                best = i;
+            }
+            if (rate_hz_[i] > rate_hz_[fastest]) {
+                fastest = i;
+            }
+        }
+        return best < rate_count ? best : fastest;
+    }
+
+    /// The fall's record, read from the silicon: SWS decoded (7.4.3) - the
+    /// HSI16's 16 MHz, the HSE at the pack's rate, the PLL's R from PLLSRC's
+    /// root over M, times N, over R (7.4.4) - then HPRE: HCLK as the tree
+    /// holds it, whether the security system's switch, or a switch it
+    /// interrupted at its AHB /2 step, left it there. The index is
+    /// index_at_or_above()'s. Legal in the NMI: reads and two stores of the
+    /// clock's own.
+    static void record_fall() {
+        uint32_t sysclk = hsi_hz;
+        switch (Rcc::sysclk_status()) {
+            case SysclkSource::hse: sysclk = hse_hz != 0u ? hse_hz : hsi_hz; break;
+            case SysclkSource::pll: {
+                const uint8_t s = Rcc::pll_source();
+                const uint32_t in = s == 3u ? hse_hz : (s == 2u ? hsi_hz : 0u);
+                const PllConfig c = Rcc::pll_config();
+                if (in != 0u && c.r != 0u) {
+                    sysclk = static_cast<uint32_t>(static_cast<uint64_t>(in / c.m) * c.n / c.r);
+                }
+                break;
+            }
+            default: break;   // the HSI16
+        }
+        static constexpr uint16_t hpre_div[8] = {2u, 4u, 8u, 16u, 64u, 128u, 256u, 512u};
+        const uint32_t hpre = (RCC->CFGR & RCC_CFGR_HPRE) >> RCC_CFGR_HPRE_Pos;
+        hz_ = (hpre & 0x8u) != 0u ? sysclk / hpre_div[hpre & 0x7u] : sysclk;
+        idx_ = index_at_or_above(hz_);
+    }
+
+    static ClockReady prepare_rate(uint8_t i) {
+        pending_ = no_rate;
+        if (i >= rate_count || !users_serve<Users...>(rate_hz_[i])) {
+            return ClockReady::cannot;
+        }
+        const ClockReady r = users_prepare<Users...>(rate_hz_[i]);
+        if (r == ClockReady::ready) {
+            pending_ = i;
+        }
+        return r;
+    }
+
+    static RateChange finish(ClockReady r) {
+        if (r == ClockReady::ready) {
+            return commit();
+        }
+        return r == ClockReady::busy ? RateChange::busy : RateChange::refused;
+    }
+
+    /// The boot at rate i: the mirror first, then the rate's own init().
+    static bool boot(uint8_t i) {
+        bool ok = false;
+        uint8_t k = 0;
+        ((k == i ? (hz_ = Rs::hz, idx_ = k, ok = Rs::init(), true) : (++k, false)) || ...);
+        return ok;
+    }
+
+    /// Dispatch by position: a fold over the pack that stops at the i-th
+    /// member (no table, no RAM).
+    static bool enter(uint8_t i) {
+        bool ok = false;
+        uint8_t k = 0;
+        ((k == i ? (ok = enter_rate<Rs>(k), true) : (++k, false)) || ...);
+        return ok;
+    }
+
+    /// The switch for one rate of the pack: its own sequence (Clock's
+    /// apply()). The mirror is written FIRST, so that a delay_us
+    /// dispatching on the index agrees from the first instruction after
+    /// the switch; a failed sequence returns false and the mirror then
+    /// names what was ASKED, which the caller corrects by the next entry.
+    template <typename R>
+    static bool enter_rate(uint8_t i) {
+        switching_ = true;
+        hz_ = R::hz;
+        idx_ = i;
+        const bool ok = R::apply();
+        switching_ = false;
+        return ok;
+    }
+
+    static inline uint32_t hz_ = rate_hz_[0];
+    static inline uint8_t idx_ = 0;
+    static inline uint8_t pending_ = no_rate;
+    /// The state, one byte per fact: the failure body runs as the NMI
+    /// handler, which no critical section keeps out, so neither side
+    /// read-modify-writes a byte the other writes. running_ is main
+    /// context's alone; failed_ is set by the body and cleared by
+    /// follow_failure(), with the HSE stopped by the security system itself
+    /// (7.2.9), whose detector then has nothing to fail.
+    static inline volatile bool running_ = false;
+    static inline volatile bool failed_ = false;
+    /// Main context's and restore()'s, which the switch's own flag keeps
+    /// apart.
+    static inline volatile bool switching_ = false;
+};
 
 // ---- the LSE as a ruler -----------------------------------------------------------------
 
@@ -532,7 +1349,12 @@ constexpr uint32_t apb_hz(C, bool on_apb2) {
  * It BORROWS TIM16: the timer's input TI1 is the LSE (TIM16_TISEL.TI1SEL =
  * 5, RM0440 table 305 - the clock-measurement path of 7.2.16), captured on
  * every eighth rising edge (IC1PSC = /8), the timer counting its kernel
- * clock - PCLK2, HCLK under this stratum's Clock task - free over 16 bits.
+ * clock - PCLK2, which is HCLK at every rate of this stratum - free over
+ * 16 bits. It takes no clock type and keeps no rate: it counts the HCLK
+ * in force, under a fixed Clock or a DynamicClock alike; a switch is a
+ * power manager's round, run by the kernel between two dispatches, so it
+ * never falls inside a count, which runs to its end with interrupts
+ * masked.
  * The difference of two captures is the number of HCLK cycles between two
  * LSE edges eight periods apart, latched by the hardware: no polling
  * loop's turn enters the count, only the input's resynchronisation, the

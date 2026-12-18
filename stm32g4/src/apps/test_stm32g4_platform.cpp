@@ -39,11 +39,12 @@
 //      1 boost), 150 MHz (range 1 normal), 96 MHz and 72 MHz (each side of
 //      80 MHz), the PLL in range 2 at 26 MHz, the crystal undivided in
 //      range 1 and in range 2, the HSI16 in both ranges, the PLL from the
-//      HSI16 at 160 MHz - each set by Clock::apply() from the suite's own
-//      rate - and 64 MHz in range 1 boost entered from range 1 normal and
-//      left to it, with the registers it leaves; each counted over 8192
-//      LSE periods and judged within the derived bounds of its root; the
-//      suite's clock is set again after each. The AHB /2 transient of the
+//      HSI16 at 160 MHz - each a rate of a DynamicClock pack whose first
+//      rate is the suite's own, entered by a power manager's round from it
+//      - and 64 MHz in range 1 boost entered from range 1 normal and left
+//      to it, with the registers it leaves; each counted over 8192 LSE
+//      periods and judged within the derived bounds of its root
+//      (rate_bounds.hpp); the suite's clock is set again after each. The AHB /2 transient of the
 //      switches is not seen: the decision is proven at compile time
 //      (test/family_stm32g4/clock.cpp)
 //   i  THE FETCH: a fixed loop of 64 single-cycle 32-bit instructions from
@@ -84,9 +85,13 @@
 #include "stm32g4/pwr.hpp"
 #include "stm32g4/ticker.hpp"
 #include "stm32g4/usart.hpp"
+#include "util/power.hpp"
 #include "util/print.hpp"
+#include "util/test_rate.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
+
+#include "rate_bounds.hpp"
 
 using SysClock = board::Clock;
 constexpr SysClock clock;
@@ -379,90 +384,83 @@ void te_clock() {
 // =============================================================================
 // f - the rate of every rung against the LSE
 // =============================================================================
-/// The count: 8192 LSE periods, 250 ms by the crystal, 42.5 million cycles
-/// at 170 MHz - inside the 32-bit sum the ruler keeps.
-constexpr uint32_t lse_periods = 8192u;
+// The rungs: a DynamicClock pack whose first rate is the suite's own, so
+// the clock's mirror agrees with the tree main() brought up. No user is
+// listed: the console and the tick stay programmed for the suite's own
+// rate, so every count runs with the console drained and the suite's rate
+// is set again before a line is printed; the kernel's lost time is put
+// back by the span the LSE measured. Every switch is a round of the power
+// manager's (util/test_rate.hpp's RateRound): a dynamic clock has no other.
+constexpr uint32_t hse = board::hse_hz;
+using Pll170 = SysClock;
+using Pll150 = Clock<ClockSource::pll_hse, 150'000'000, PowerRegime::range1, hse>;
+using Pll96 = Clock<ClockSource::pll_hse, 96'000'000, PowerRegime::range1, hse>;
+using Pll72 = Clock<ClockSource::pll_hse, 72'000'000, PowerRegime::range1, hse>;
+using Pll26 = Clock<ClockSource::pll_hse, 26'000'000, PowerRegime::range2, hse>;
+using Hse1 = Clock<ClockSource::hse, hse, PowerRegime::range1, hse>;
+using Hse2 = Clock<ClockSource::hse, hse, PowerRegime::range2, hse>;
+using Hsi1 = Clock<ClockSource::hsi, 16'000'000, PowerRegime::range1>;
+using Hsi2 = Clock<ClockSource::hsi, 16'000'000, PowerRegime::range2>;
+using PllHsi = Clock<ClockSource::pll_hsi, 160'000'000>;
+using Pll64Boost = Clock<ClockSource::pll_hse, 64'000'000, PowerRegime::range1_boost, hse>;
+using Rungs = DynamicClock<Rates<Pll170, Pll150, Pll96, Pll72, Pll26, Hse1, Hse2, Hsi1, Hsi2, PllHsi, Pll64Boost>>;
+using RungP = Managed<P, Rungs>;
+using Round = RateRound<RungP, Ruler>;
+static_assert(Rungs::index_of<Pll170>() == 0, "the pack's first rate is the suite's own: the mirror starts there");
+static_assert(Pll26::pll.m == 1u && Pll26::pll.n == 13u && Pll26::pll.r == 4u,
+              "the range 2 PLL: a 104 MHz VCO, inside range 2's 96..128 (DS12288 table 46)");
+// Table 9's wait states; the bare crystal in range 2 keeps the HSI16's
+// floor of 1 (stm32g4/clock.hpp's Clock::wait_states), where the table
+// says 0.
+static_assert(Pll170::wait_states == 4u && Pll150::wait_states == 4u && Pll96::wait_states == 3u &&
+              Pll72::wait_states == 2u && Pll26::wait_states == 2u && Hsi2::wait_states == 1u &&
+              Hse1::wait_states == 0u && Hse2::table_wait_states == 0u && Hse2::wait_states == 1u &&
+              Pll64Boost::wait_states == 1u);
 
-/// One rung's rate, measured: the rate applied, the count taken, the
-/// suite's clock set again (the console and the tick are its), the
-/// kernel's lost time put back. Returns the measured HCLK in Hz, 0 when
-/// the root did not come up or the LSE did not tick.
-template <typename Rate, typename Before = void, typename After = void>
-uint32_t measure_rate(bool& init_ok) {
+constexpr uint8_t no_rung = 0xFFu;
+
+/// One rung's rate, measured: the round to it (from `before` first, where
+/// named), the count taken, the round to `after` where named, then to the
+/// suite's own rate, the kernel's lost time put back. Returns the measured
+/// HCLK in Hz, 0 when a round was not done or the LSE did not tick.
+uint32_t measure_rung(uint8_t rung, uint8_t before, uint8_t after, bool& done) {
     console_drain();
-    init_ok = true;
-    if constexpr (!std::is_void_v<Before>) {
-        init_ok = Before::apply();
+    done = true;
+    if (before != no_rung) {
+        done = Round::set_index(before) == RateChange::done;
     }
-    init_ok = init_ok && Rate::apply();
+    done = done && Round::set_index(rung) == RateChange::done;
     uint32_t cycles = 0;
-    if (init_ok) {
-        cycles = LseRuler::cycles_over<lse_periods>();
+    if (done) {
+        cycles = LseRuler::cycles_over<rate_bounds::lse_periods>();
     }
     bool back = true;
-    if constexpr (!std::is_void_v<After>) {
-        back = After::apply();
+    if (after != no_rung) {
+        back = Round::set_index(after) == RateChange::done;
     }
-    back = SysClock::apply() && back;
+    back = Round::set_index(0) == RateChange::done && back;
     // The count masked interrupts for 250 ms; the switches took less than
-    // one tick each. The kernel's time is put back by the span the LSE
-    // measured.
-    Ticker::advance(lse_periods * 1000u / board::lse_hz);
+    // one tick each.
+    Ticker::advance(rate_bounds::lse_periods * 1000u / board::lse_hz);
     if (!back) {
-        init_ok = false;
+        done = false;
     }
-    return static_cast<uint32_t>(static_cast<uint64_t>(cycles) * board::lse_hz / lse_periods);
+    return static_cast<uint32_t>(static_cast<uint64_t>(cycles) * board::lse_hz / rate_bounds::lse_periods);
 }
 
-/// The bounds, in parts per million, of each kind of root against the
-/// LSE, derived for the bench's conditions: the die and the crystals
-/// between 15 and 35 degrees C, VDD 3.3 V from the board's regulator. The
-/// measured ratio's error is the root's error less the LSE's.
-///  - THE LSE (NDK NX3215SA, the schematic's part, no variant suffix;
-///    NDK's catalog page 2003D_NX3215SA_e): +-20 ppm at 25 +- 3 degrees,
-///    a turnover at 25 +- 5 degrees and at most -0.04 ppm per degree
-///    squared, so from 15 to 35 degrees at most -0.04 x (35 - 20)^2 = -9
-///    ppm more; the load the board gives it (C3 = C4 = 12 pF: 6 pF in
-///    series, plus the pads' and traces' stray capacitance, not on the
-///    schematic) against the variant's CL (6, 9 or 12.5 pF) pulls it by an
-///    amount the catalog does not let us compute (no motional
-///    capacitance): ASSUMED within 21 ppm. The LSE: -20 - 9 - 21 = -50
-///    ppm .. +20 + 21 = +41 ppm.
-///  - THE HSE (the schematic's XTAL3225, 8 MHz, +-10 ppm, CL 10 pF, on
-///    C5 = C6 = 10 pF): 10 ppm, its stability over 15..35 degrees not
-///    given, taken inside the same assumed 21 ppm.
-///  - THE COUNT's two ends: each a hardware capture whose input
-///    resynchronisation is worth one timer clock, two counts against the
-///    2 million of the slowest rate measured here (8 MHz over 250 ms): 1
-///    ppm.
-///    So a crystal root reads within 10 + 50 + 1 = 61 ppm (the lower side,
-///    10 + 41 + 1 = 52, is inside it): 61, of which 21 are the assumed
-///    pulling and HSE stability.
-///  - THE HSI16: DS12288 table 43 guarantees 15.88..16.08 MHz at 3.0 V and
-///    30 degrees (-0.75 % .. +0.5 %); its drift over 1.62..3.6 V is
-///    -0.1 % .. +0.05 %; figure 23's characterised envelope widens from
-///    30 degrees to 15 degrees (the bench's coolest) by 0.045 MHz below
-///    (-0.28 %) and 0.034 MHz above (+0.21 %). So -0.75 - 0.1 - 0.28 =
-///    -1.13 % and +0.5 + 0.05 + 0.21 = +0.76 %, and the LSE's -50 .. +41
-///    ppm moves the reading the other way: -11300 - 41 = -11341 ppm ..
-///    +7600 + 50 = +7650 ppm. A PLL ratio off by one step of N (at least
-///    1 / 127 = 0.79 %, 7874 ppm) is outside it above; the trim's coarse
-///    step (4 %) either way.
-constexpr uint32_t crystal_ppm = 61u;
-constexpr uint32_t hsi_below_ppm = 11'341u;
-constexpr uint32_t hsi_above_ppm = 7'650u;
-
-template <typename Rate, typename Before = void, typename After = void>
-void rate_line(const char* name, uint32_t below_ppm, uint32_t above_ppm) {
-    bool ok = false;
-    const uint32_t hz = measure_rate<Rate, Before, After>(ok);
-    const uint32_t want = Rate::hz;
-    const bool fast = hz >= want;
-    const uint32_t err = fast ? hz - want : want - hz;
-    const uint32_t ppm = static_cast<uint32_t>(static_cast<uint64_t>(err) * 1'000'000u / want);
-    print(serial, "  ", name, ": apply ", ok ? "true" : "FALSE", ", ", hz, " Hz against ", want, ", ",
-          fast ? "+" : "-", ppm, " ppm (bounds -", below_ppm, " .. +", above_ppm, ")", crlf);
-    bench.verdict(name, ok && hz != 0u && ppm <= (fast ? above_ppm : below_ppm));
+/// The bounds are rate_bounds.hpp's, derived there once for both suites:
+/// 61 ppm either side for a crystal root, -11332 .. +7641 ppm for the
+/// HSI16's.
+void rate_line(const char* name, uint8_t rung, uint8_t before = no_rung, uint8_t after = no_rung) {
+    bool done = false;
+    const uint32_t hz = measure_rung(rung, before, after, done);
+    const uint32_t want = Rungs::rate_hz(rung);
+    const bool crystal = Rungs::rate_from_crystal(rung);
+    const rate_bounds::Offset o = rate_bounds::offset(hz, want);
+    print(serial, "  ", name, ": rounds ", done ? "done" : "NOT DONE", ", ", hz, " Hz against ", want, ", ",
+          o.fast ? "+" : "-", o.ppm, " ppm (bounds -", crystal ? rate_bounds::crystal_ppm : rate_bounds::hsi_below_ppm,
+          " .. +", crystal ? rate_bounds::crystal_ppm : rate_bounds::hsi_above_ppm, ")", crlf);
+    bench.verdict(name, done && hz != 0u && rate_bounds::inside(o, crystal));
 }
 
 void tf_rates() {
@@ -471,52 +469,35 @@ void tf_rates() {
                       false);
         return;
     }
-    constexpr uint32_t hse = board::hse_hz;
-    using Pll170 = SysClock;
-    using Pll150 = Clock<ClockSource::pll_hse, 150'000'000, PowerRegime::range1, hse>;
-    using Pll96 = Clock<ClockSource::pll_hse, 96'000'000, PowerRegime::range1, hse>;
-    using Pll72 = Clock<ClockSource::pll_hse, 72'000'000, PowerRegime::range1, hse>;
-    using Pll26 = Clock<ClockSource::pll_hse, 26'000'000, PowerRegime::range2, hse>;
-    using Hse1 = Clock<ClockSource::hse, hse, PowerRegime::range1, hse>;
-    using Hse2 = Clock<ClockSource::hse, hse, PowerRegime::range2, hse>;
-    using Hsi1 = Clock<ClockSource::hsi, 16'000'000, PowerRegime::range1>;
-    using Hsi2 = Clock<ClockSource::hsi, 16'000'000, PowerRegime::range2>;
-    using PllHsi = Clock<ClockSource::pll_hsi, 160'000'000>;
-    using Pll64Boost = Clock<ClockSource::pll_hse, 64'000'000, PowerRegime::range1_boost, hse>;
-    static_assert(Pll26::pll.m == 1u && Pll26::pll.n == 13u && Pll26::pll.r == 4u,
-                  "the range 2 PLL: a 104 MHz VCO, inside range 2's 96..128 (DS12288 table 46)");
-    static_assert(Pll170::wait_states == 4u && Pll150::wait_states == 4u && Pll96::wait_states == 3u &&
-                  Pll72::wait_states == 2u && Pll26::wait_states == 2u && Hsi2::wait_states == 1u &&
-                  Hse1::wait_states == 0u && Hse2::wait_states == 0u && Pll64Boost::wait_states == 1u);
-    constexpr uint32_t x = crystal_ppm;
-    rate_line<Pll170>("the PLL from the crystal, 170 MHz (range 1 boost, 4 WS), the suite's own", x, x);
-    rate_line<Pll150>("the PLL from the crystal, 150 MHz (range 1 normal, 4 WS)", x, x);
-    rate_line<Pll96>("the PLL from the crystal, 96 MHz (range 1 normal, 3 WS)", x, x);
-    rate_line<Pll72>("the PLL from the crystal, 72 MHz (range 1 normal, 2 WS)", x, x);
-    rate_line<Pll26>("the PLL from the crystal, 26 MHz (range 2, 2 WS, VCO 104 MHz)", x, x);
-    rate_line<Hse1>("the 8 MHz crystal undivided (range 1 normal, 0 WS)", x, x);
-    rate_line<Hse2>("the 8 MHz crystal undivided (range 2, 0 WS)", x, x);
-    rate_line<Hsi1>("the HSI16 (range 1 normal, 0 WS)", hsi_below_ppm, hsi_above_ppm);
-    rate_line<Hsi2>("the HSI16 (range 2, 1 WS)", hsi_below_ppm, hsi_above_ppm);
-    rate_line<PllHsi>("the PLL from the HSI16, 160 MHz (range 1 boost, 4 WS)", hsi_below_ppm, hsi_above_ppm);
+    constexpr uint8_t hsi1 = Rungs::index_of<Hsi1>();
+    rate_line("the PLL from the crystal, 170 MHz (range 1 boost, 4 WS), the suite's own", Rungs::index_of<Pll170>());
+    rate_line("the PLL from the crystal, 150 MHz (range 1 normal, 4 WS)", Rungs::index_of<Pll150>());
+    rate_line("the PLL from the crystal, 96 MHz (range 1 normal, 3 WS)", Rungs::index_of<Pll96>());
+    rate_line("the PLL from the crystal, 72 MHz (range 1 normal, 2 WS)", Rungs::index_of<Pll72>());
+    rate_line("the PLL from the crystal, 26 MHz (range 2, 2 WS, VCO 104 MHz)", Rungs::index_of<Pll26>());
+    rate_line("the 8 MHz crystal undivided (range 1 normal, 0 WS)", Rungs::index_of<Hse1>());
+    rate_line("the 8 MHz crystal undivided (range 2, 1 WS: the HSI16's floor)", Rungs::index_of<Hse2>());
+    rate_line("the HSI16 (range 1 normal, 0 WS)", hsi1);
+    rate_line("the HSI16 (range 2, 1 WS)", Rungs::index_of<Hsi2>());
+    rate_line("the PLL from the HSI16, 160 MHz (range 1 boost, 4 WS)", Rungs::index_of<PllHsi>());
     // A boost rate at or below 80 MHz, entered from range 1 normal (the
     // HSI16 in it) and left to it: the step into boost then takes 6.1.5's
     // sequence on its own condition, not 7.2.7's (ahb_transition(), proven
     // at compile time by the family fixture; the transient is not seen
-    // here). What this rung judges: the rate, and the registers where
-    // apply() left them, read below.
-    rate_line<Pll64Boost, Hsi1, Hsi1>("the PLL from the crystal, 64 MHz in range 1 boost (1 WS), entered from "
-                                      "range 1 normal and left to it",
-                                      x, x);
+    // here). What this rung judges: the rate, and the registers where the
+    // switch left them, read below.
+    constexpr uint8_t boost64 = Rungs::index_of<Pll64Boost>();
+    rate_line("the PLL from the crystal, 64 MHz in range 1 boost (1 WS), entered from range 1 normal and left to it",
+              boost64, hsi1, hsi1);
     {
         console_drain();
-        const bool in = Hsi1::apply() && Pll64Boost::apply();
+        const bool in = Round::set_index(hsi1) == RateChange::done && Round::set_index(boost64) == RateChange::done;
         const bool boost_in = Pwr::regime() == PowerRegime::range1_boost && FlashWaitStates::get() == 1u &&
                               (RCC->CFGR & RCC_CFGR_HPRE) == 0u && Rcc::sysclk_status() == SysclkSource::pll;
-        const bool out = Hsi1::apply();
+        const bool out = Round::set_index(hsi1) == RateChange::done;
         const bool normal_out = Pwr::regime() == PowerRegime::range1 && FlashWaitStates::get() == 0u &&
                                 (RCC->CFGR & RCC_CFGR_HPRE) == 0u && Rcc::sysclk_status() == SysclkSource::hsi;
-        const bool back = SysClock::apply();
+        const bool back = Round::set_index(0) == RateChange::done;
         bench.verdict("64 MHz in boost: R1MODE clear, 1 WS, HCLK undivided, SYSCLK the PLL; then range 1 normal, "
                       "0 WS, the HSI16",
                       in && boost_in && out && normal_out && back);

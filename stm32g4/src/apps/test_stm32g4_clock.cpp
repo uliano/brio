@@ -1,0 +1,721 @@
+// test_stm32g4_clock - the bench suite for the STM32G4's DynamicClock
+// (stm32g4/clock.hpp): the rate moved at run time through the power
+// manager's clock round, every rate's own sequence, each move between the
+// core voltage ranges entered both ways, the drivers that follow the rate,
+// a refused round, restore() after a Stop's state staged by hand, and what
+// a switch costs.
+//
+// A test_<target>_<subject> suite is a menu of single-letter tests over
+// the console, judged by brio's "ALL: N pass, M fail" grammar
+// (util/testbench.hpp owns that grammar).
+//
+// NOTHING TO WIRE. The console is the board file's USART2, wired to the
+// WeAct MiniDebug's virtual COM port. The rulers are the board's 32.768 kHz
+// LSE crystal - captured by TIM16 (stm32g4/clock.hpp's LseRuler) - and the
+// core's cycle counter. No letter drives PC13 or asks for the key: on this
+// package a toggling PC13 disturbs the LSE (ES0430 2.2.8).
+//
+// THE CLOCK: six rates - 170 MHz in range 1 boost, 150 in range 1 normal,
+// 64 in range 1 boost, 26 in range 2, each from the 8 MHz crystal through
+// the PLL; the bare crystal's 8 MHz in range 2; the HSI16 in range 1 - with
+// the tick, the console and the suite's Gate as users. Every round is the
+// power manager's (util/test_rate.hpp's RateRound): a dynamic clock has no
+// other switch.
+//
+// What is exercised, letter by letter:
+//   a  the ladder, down and up: each round done, then SWS, the range,
+//      the flash's wait states, HPRE, the PLL's ratio and root, the HSE on
+//      only where the rate uses it, read back; the rate measured against
+//      the LSE (rate_bounds.hpp's bounds)
+//   b  every move between two rates, both ways - each of RM0440 6.1.5's
+//      transitions between range 1 boost, range 1 normal and range 2 among
+//      them - each round done and the registers of the rate reached: the
+//      END STATE of each transition; the order of 6.1.5's steps inside it
+//      is no letter's (it is the code's, proven where it can be at compile
+//      time by test/family_stm32g4/clock.cpp's ahb_transition() cases)
+//   c  the users at each rate with no new init(): the tick's reload and
+//      100 ticks against the cycle counter, delay_us(clock, 500) on the
+//      cycle counter, the console's divisor and a line printed at the rate
+//   d  a refused round: a user that cannot follow, then one that stays busy
+//      past the deadline - nothing moved either time - then the round done
+//   e  restore(): at each rate, nothing lost, nothing written; then the
+//      state a Stop leaves (RM0440 6.3: SYSCLK on the HSI16, the PLL and
+//      the HSE off, the range and HPRE kept) staged by hand, and restore()
+//      puts the rate back
+//   f  the cost: each of the thirty switches between two rates, in
+//      microseconds, and whether PRIMASK was set at either end of it
+//   g  the waits' bounds: the crystal's start, the PLL's lock and the
+//      switch's own, each run out against a flag that never comes, timed
+//      on the cycle counter against the bound stm32g4/clock.hpp derives
+//   u  a baud change never waits: the console under its own line, then idle
+//      (util/test_rate.hpp's console_baud_letter)
+//   v  a round under the console's line waits for it (util/test_rate.hpp's
+//      busy_switch_letter)
+//
+// NOT BENCH-VERIFIABLE HERE: the crystal's failure (stm32g4/clock.hpp's
+// failure_isr() and follow_failure()) - no letter stops the crystal; a
+// real Stop - this stratum has no Stop site, so letter e stages the state
+// a Stop leaves instead.
+//
+// build: boards = g474ce
+// build: monitor_speed = 115200
+
+#include <stdint.h>
+
+#include "board.hpp"
+#include "kernel/time.hpp"
+#include "stm32g4/clock.hpp"
+#include "stm32g4/delay.hpp"
+#include "stm32g4/dwt.hpp"
+#include "stm32g4/flash.hpp"
+#include "stm32g4/platform.hpp"
+#include "stm32g4/pwr.hpp"
+#include "stm32g4/ticker.hpp"
+#include "stm32g4/usart.hpp"
+#include "util/power.hpp"
+#include "util/print.hpp"
+#include "util/test_rate.hpp"
+#include "util/test_wait.hpp"
+#include "util/testbench.hpp"
+
+#include "rate_bounds.hpp"
+
+namespace {
+
+using namespace brio;
+
+constexpr UartPins console_pins{.tx = board::console_tx, .rx = board::console_rx};
+using Serial = Uart<board::console_usart, console_pins>;
+constexpr Serial serial;
+
+/// A user the letters steer: its prepare() answers what `answer` says
+/// (letter d), and it stamps the cycle counter at its prepare() and at its
+/// commit() (letter f). Listed last, its prepare() is the last before the
+/// switch's sequence and its commit() the last after it: the span holds
+/// the sequence and the other users' commit()s.
+struct Gate {
+    static inline ClockReady answer = ClockReady::ready;
+    static inline uint32_t prepared = 0;
+    static inline uint32_t committed = 0;
+    static constexpr bool serves(uint32_t) { return true; }
+    static inline bool masked = false;
+    static ClockReady prepare(uint32_t) {
+        prepared = CycleCounter::now();
+        masked = __get_PRIMASK() != 0u;
+        return answer;
+    }
+    static void commit(uint32_t) {
+        committed = CycleCounter::now();
+        masked = masked || __get_PRIMASK() != 0u;
+    }
+};
+
+// ---- the clock ------------------------------------------------------------------------
+
+constexpr uint32_t hse = board::hse_hz;
+using Top = Clock<ClockSource::pll_hse, 170'000'000, PowerRegime::range1_boost, hse>;
+using Mid = Clock<ClockSource::pll_hse, 150'000'000, PowerRegime::range1, hse>;
+using Boost64 = Clock<ClockSource::pll_hse, 64'000'000, PowerRegime::range1_boost, hse>;
+using Low = Clock<ClockSource::pll_hse, 26'000'000, PowerRegime::range2, hse>;
+using Bare = Clock<ClockSource::hse, hse, PowerRegime::range2, hse>;
+using Hsi = Clock<ClockSource::hsi, 16'000'000>;
+using SysClock = DynamicClock<Rates<Top, Mid, Boost64, Low, Bare, Hsi>, Ticker, Serial, Gate>;
+constexpr SysClock clock;
+constexpr uint8_t top_index = SysClock::index_of<Top>();
+constexpr uint8_t hsi_index = SysClock::index_of<Hsi>();
+static_assert(SysClock::fallback_index() == hsi_index);
+/// Each rate's PLL ratio, in the pack's order ({} where the rate does not
+/// run the PLL).
+constexpr PllConfig plls[SysClock::rate_count] = {Top::pll, Mid::pll, Boost64::pll, Low::pll, Bare::pll, Hsi::pll};
+
+using P = Managed<Stm32g4Platform<>, SysClock>;
+using Round = RateRound<P>;
+
+TestBench<Serial> bench;
+
+/// The ruler of the suite's time-outs: the cycle counter at the TOP rate.
+/// At a lower rate a budget lasts longer in wall time - harmless for a
+/// time-out; no span is measured on it.
+struct Ruler {
+    static uint32_t now() { return CycleCounter::now(); }
+    static constexpr uint32_t hz() { return Top::hz; }
+};
+static_assert(CycleRuler<Ruler>);
+
+bool lse_up = false;
+
+/// The LSE crystal ready, waited for once and bounded: DS12288 table 42's
+/// tSU(LSE) is 2 s typical, the bound 3 s. Every letter that counts against
+/// the LSE asks first, and the first to ask pays the wait; false is a
+/// failed verdict, and the letter stops there.
+bool need_lse() {
+    if (!lse_up) {
+        lse_up = wait_until<Ruler>([] { return Rcc::lse_ready(); }, 3'000'000u);
+    }
+    if (!lse_up) {
+        bench.verdict("the LSE crystal ready within 3 s of boot (tSU(LSE) 2 s typical, DS12288 table 42)", false);
+    }
+    return lse_up;
+}
+
+void console_drain() { (void)brio::console_drain<Ruler, Serial>(); }
+
+uint32_t udiff(uint32_t a, uint32_t b) { return a > b ? a - b : b - a; }
+
+/// What rate i of the pack leaves in the silicon, read back against the
+/// pack's own figures.
+bool registers_of(uint8_t i) {
+    const bool pll = SysClock::rate_source(i) == SysclkSource::pll;
+    const PllConfig c = Rcc::pll_config();
+    const bool ratio = !pll || (c.m == plls[i].m && c.n == plls[i].n && c.r == plls[i].r &&
+                                Rcc::pll_source() == (SysClock::rate_from_crystal(i) ? 3u : 2u));
+    return Rcc::sysclk_status() == SysClock::rate_source(i) && Pwr::regime() == SysClock::rate_regime(i) &&
+           FlashWaitStates::get() == SysClock::rate_wait_states(i) && (RCC->CFGR & RCC_CFGR_HPRE) == 0u &&
+           Rcc::pll_ready() == pll && ratio && Rcc::hse_ready() == SysClock::rate_from_crystal(i) &&
+           Rcc::hsi_ready();
+}
+
+void print_registers(uint8_t i) {
+    print(serial, "  rate ", static_cast<uint32_t>(i), " (", SysClock::rate_hz(i), " Hz): SWS ",
+          static_cast<uint32_t>(Rcc::sysclk_status()), " range ", static_cast<uint32_t>(Pwr::regime()), " WS ",
+          static_cast<uint32_t>(FlashWaitStates::get()), " CFGR ", hex(static_cast<uint32_t>(RCC->CFGR)), " RCC_CR ",
+          hex(static_cast<uint32_t>(RCC->CR)), " PLLCFGR ", hex(static_cast<uint32_t>(RCC->PLLCFGR)));
+}
+
+// =============================================================================
+// a - the ladder
+// =============================================================================
+// THE BOUNDS are rate_bounds.hpp's, derived there once for every suite that
+// counts a rate against the LSE: 61 ppm either side for a rate on the
+// crystal, -11332 .. +7641 ppm for the HSI16's.
+
+void ta_ladder() {
+    if (!need_lse()) {
+        return;
+    }
+    constexpr uint8_t order[] = {0, 1, 2, 3, 4, 5, 4, 3, 2, 1, 0};
+    bool all_done = true;
+    bool all_registers = true;
+    bool all_rates = true;
+    for (uint8_t i : order) {
+        console_drain();
+        const bool done = Round::set_index(i) == RateChange::done && SysClock::rate_index() == i &&
+                          SysClock::hz() == SysClock::rate_hz(i);
+        const bool regs = registers_of(i);
+        const uint32_t cycles = LseRuler::cycles_over<rate_bounds::lse_periods>();
+        // The count masked interrupts for 250 ms: the kernel's time put back.
+        Ticker::advance(rate_bounds::lse_periods * 1000u / board::lse_hz);
+        const uint32_t hz =
+            static_cast<uint32_t>(static_cast<uint64_t>(cycles) * board::lse_hz / rate_bounds::lse_periods);
+        const rate_bounds::Offset o = rate_bounds::offset(hz, SysClock::rate_hz(i));
+        const bool in = cycles != 0u && rate_bounds::inside(o, SysClock::rate_from_crystal(i));
+        print_registers(i);
+        print(serial, "; ", done ? "done" : "NOT DONE", ", measured ", hz, " Hz, ", o.fast ? "+" : "-", o.ppm, " ppm",
+              in ? "" : " OUT OF BOUNDS", crlf);
+        all_done = all_done && done;
+        all_registers = all_registers && regs;
+        all_rates = all_rates && in;
+    }
+    bench.verdict("every round of the ladder done, at the rate asked", all_done);
+    bench.verdict("at every rate: SWS, the range, the wait states (table 9's, the HSI16's floor of 1 kept in range "
+                  "2), HPRE /1, the PLL's ratio and root where it runs and off where not, the HSE on only where "
+                  "used, the HSI16 on",
+                  all_registers);
+    bench.verdict("every rate measured against the LSE inside its derived bound (61 ppm crystal, -11332 .. +7641 "
+                  "HSI16)",
+                  all_rates);
+}
+
+// =============================================================================
+// b - every move between two rates
+// =============================================================================
+void tb_transitions() {
+    uint8_t done = 0;
+    uint8_t asked = 0;
+    bool all_registers = true;
+    for (uint8_t a = 0; a < SysClock::rate_count; ++a) {
+        for (uint8_t b = 0; b < SysClock::rate_count; ++b) {
+            if (a == b) {
+                continue;
+            }
+            console_drain();
+            const bool there = Round::set_index(a) == RateChange::done && registers_of(a);
+            const bool moved = Round::set_index(b) == RateChange::done;
+            const bool regs = registers_of(b);
+            ++asked;
+            done = static_cast<uint8_t>(done + (there && moved ? 1u : 0u));
+            all_registers = all_registers && regs;
+            if (!(there && moved && regs)) {
+                print(serial, "  ", SysClock::rate_hz(a), " -> ", SysClock::rate_hz(b), " Hz: ",
+                      there ? "" : "FROM NOT REACHED ", moved ? "" : "NOT DONE ", regs ? "" : "REGISTERS WRONG", crlf);
+            }
+        }
+    }
+    (void)Round::set_index(top_index);
+    print(serial, "  ", done, " of ", asked, " moves done; among them boost <-> normal (170 <-> 150, 64 <-> 150), "
+          "boost <-> range 2 (170, 64 <-> 26, 8) and normal <-> range 2 (150, 16 <-> 26, 8)", crlf);
+    bench.verdict("all thirty moves between two rates done, both ways", done == asked && asked == 30u);
+    bench.verdict("after each, the registers of the rate reached", all_registers);
+}
+
+// =============================================================================
+// c - the users at each rate
+// =============================================================================
+//
+// THE BOUNDS, DERIVED.
+//  - The tick: its reload, SYST_RVR, is hz / 1000 - 1 at the rate (the
+//    ticker's commit()). Its period against the cycle counter: 100 ticks
+//    from one tick's edge to the hundredth, each edge seen by a poll of
+//    Ticker::ticks(); the hardware's 100 x hz / 1000 cycles exactly, each end
+//    late by the handler's entry, body and exit and up to one poll turn. The
+//    handler's part is the same at both ends; what differs is at most one
+//    poll turn and the body's own spread, each under 40 and 64 cycles (the
+//    bound test_stm32g4_platform's letter c derives the same way): 2 x (40
+//    + 64) = 208, under 256.
+//  - delay_us(clock, 500), masked, on the cycle counter at the rate, its
+//    answer true (500 us is under one SysTick period at every rate, 4000 of
+//    the 8 MHz rate's 8000 cycles): at least 500 x hz / 1 MHz cycles
+//    (cortexm/delay.hpp: every conversion error lands late, and the rates
+//    are whole megahertz), at most that and its overshoot. The code is
+//    warmed by one call first, so the timed one fetches from the cache.
+//    THE OVERSHOOT, from the release listing (test_stm32g4_clock.lst): from
+//    the first cycle-counter read to delay_us()'s first SysTick VAL read,
+//    20 instructions (the store of the warm call's answer, the call, the
+//    entry's push, the refusal tests, the rate table's lookup); one turn of
+//    the loop past the deadline, 11; from the last VAL read to the second
+//    cycle-counter read, 14 (the turn's tail, the exit's pop with the pc,
+//    the read): 45. Each costs at most 4 cycles from the warm caches (a
+//    load, a taken branch refilling the pipeline), but the push of four
+//    registers 5 and the pop of four with the pc 8 (the Cortex-M4's
+//    LDM/STM timing): 43 x 4 + 5 + 8 = 185, rounded up to 200.
+//  - The console: its divisor, USART2_BRR, is the one usart_brr() solves
+//    for 115200 baud at the rate (the console's commit()), read back as the
+//    rate the line has - exact, no bound; and a line printed at the rate,
+//    read by the judge.
+constexpr uint32_t tick_count = 100u;
+constexpr uint32_t tick_bound_cycles = 256u;   // 2 x (40 + 64) = 208, rounded up
+constexpr uint32_t delay_us_asked = 500u;
+constexpr uint32_t delay_overshoot_cycles = 200u;   // 43 x 4 + 5 + 8 = 185, rounded up
+
+struct UsersAt {
+    bool done = false;
+    bool reload = false;
+    uint32_t tick_cycles = 0;
+    uint32_t delay_cycles = 0;
+    bool delay_served = false;
+    uint32_t baud = 0;
+    uint32_t baud_want = 0;
+};
+
+UsersAt users_at(uint8_t i) {
+    UsersAt u{};
+    console_drain();
+    u.done = Round::set_index(i) == RateChange::done;
+    const uint32_t hz = SysClock::hz();
+    // The tick: the reload, then 100 periods against the cycle counter.
+    u.reload = SysTick->LOAD == hz / 1000u - 1u;
+    const uint32_t t0 = Ticker::ticks();
+    (void)wait_until<Ruler>([&] { return Ticker::ticks() != t0; }, 5'000u);
+    const uint32_t c0 = CycleCounter::now();
+    const uint32_t s = Ticker::ticks();
+    (void)wait_until<Ruler>([&] { return Ticker::ticks() - s >= tick_count; }, 2'000'000u);
+    u.tick_cycles = CycleCounter::now() - c0;
+    // delay_us(), masked, warmed by one call.
+    {
+        InterruptGuard g;
+        const bool warm = delay_us(clock, delay_us_asked);
+        const uint32_t d0 = CycleCounter::now();
+        const bool served = delay_us(clock, delay_us_asked);
+        u.delay_cycles = CycleCounter::now() - d0;
+        u.delay_served = warm && served;
+    }
+    // The console: the divisor the rate asks.
+    u.baud = Serial::actual_baud(clock);
+    u.baud_want = usart_actual_baud(hz, usart_brr(hz, 115200u).value_or(0u));
+    const uint32_t floor = delay_us_asked * (hz / 1'000'000u);
+    print(serial, "  at ", hz, " Hz, printed at that rate: reload ", static_cast<uint32_t>(SysTick->LOAD), ", ",
+          tick_count, " ticks in ", u.tick_cycles, " cycles (", tick_count * (hz / 1000u), " +- ", tick_bound_cycles,
+          "), delay_us(500) ", u.delay_served ? "served, " : "REFUSED, ", u.delay_cycles, " cycles (", floor, " to ",
+          floor + delay_overshoot_cycles, "), the line at ", u.baud, " baud (", u.baud_want, ")", crlf);
+    return u;
+}
+
+void tc_users() {
+    bool all_done = true;
+    bool ticks_ok = true;
+    bool delay_ok = true;
+    bool console_ok = true;
+    for (uint8_t i = 0; i < SysClock::rate_count; ++i) {
+        const UsersAt u = users_at(i);
+        const uint32_t hz = SysClock::rate_hz(i);
+        const uint32_t floor = delay_us_asked * (hz / 1'000'000u);
+        all_done = all_done && u.done;
+        ticks_ok = ticks_ok && u.reload && udiff(u.tick_cycles, tick_count * (hz / 1000u)) <= tick_bound_cycles;
+        delay_ok = delay_ok && u.delay_served && u.delay_cycles >= floor &&
+                   u.delay_cycles <= floor + delay_overshoot_cycles;
+        console_ok = console_ok && u.baud != 0u && u.baud == u.baud_want;
+    }
+    console_drain();
+    (void)Round::set_index(top_index);
+    bench.verdict("every round done", all_done);
+    bench.verdict("the tick at every rate: its reload hz / 1000 - 1, 100 periods within 256 cycles of 100 x hz / 1000",
+                  ticks_ok);
+    bench.verdict("delay_us(clock, 500) at every rate: served, at least 500 us, at most its overshoot more", delay_ok);
+    bench.verdict("the console at every rate: the divisor the rate asks for 115200 baud", console_ok);
+}
+
+// =============================================================================
+// d - a refused round
+// =============================================================================
+
+/// The registers a switch writes, as they stand.
+struct Snapshot {
+    uint32_t cr;
+    uint32_t cfgr;
+    uint32_t pllcfgr;
+    uint32_t acr;
+    uint32_t pwr_cr1;
+    uint32_t pwr_cr5;
+    uint8_t index;
+    static Snapshot now() {
+        return {RCC->CR, RCC->CFGR, RCC->PLLCFGR, FLASH->ACR, PWR->CR1, PWR->CR5, SysClock::rate_index()};
+    }
+    bool operator==(const Snapshot&) const = default;
+};
+
+void td_refused() {
+    console_drain();
+    (void)Round::set_index(top_index);
+    const uint8_t to = SysClock::index_of<Low>();
+    Gate::answer = ClockReady::cannot;
+    const Snapshot s0 = Snapshot::now();
+    const RateChange r1 = Round::set_index(to);
+    const Snapshot s1 = Snapshot::now();
+    Gate::answer = ClockReady::busy;
+    const RateChange r2 = Round::set_index(to);
+    const Snapshot s2 = Snapshot::now();
+    Gate::answer = ClockReady::ready;
+    const RateChange r3 = Round::set_index(to);
+    const bool moved = SysClock::rate_index() == to && registers_of(to);
+    console_drain();
+    (void)Round::set_index(top_index);
+    bench.verdict("a user that cannot follow: the round refused, RCC_CR, CFGR, PLLCFGR, FLASH_ACR, PWR_CR1 and CR5 "
+                  "untouched",
+                  r1 == RateChange::refused && s1 == s0);
+    bench.verdict("a user busy past the deadline: the round busy, nothing moved", r2 == RateChange::busy && s2 == s0);
+    bench.verdict("the user ready: the round done, at the rate asked", r3 == RateChange::done && moved);
+}
+
+// =============================================================================
+// e - restore()
+// =============================================================================
+
+/// The state a Stop 0 or 1 leaves (RM0440 6.3: the PLL and the HSE
+/// stopped, SYSCLK on the HSI16, the range and HPRE kept), staged with
+/// Rcc's verbs: a switch off the PLL or the HSE through AHB /2 held at
+/// least 1 us (7.2.7), as the silicon's own wake does not need. False when
+/// a bounded wait ran out.
+bool stage_stop_exit() {
+    if (Rcc::sysclk_status() != SysclkSource::hsi) {
+        if (!Rcc::ahb_half(true)) {
+            return false;
+        }
+        Rcc::sysclk_select(SysclkSource::hsi);
+        if (!Rcc::sysclk_wait<170'000'000u>(SysclkSource::hsi)) {   // at the rate left, up to 170 MHz
+            return false;
+        }
+        for (uint32_t k = 0; k < 16u; ++k) {   // 2 us at the HSI16's 8 MHz under /2, at least a cycle a turn
+            asm volatile("" ::: "memory");
+        }
+        if (!Rcc::ahb_half(false)) {
+            return false;
+        }
+    }
+    Rcc::pll_enable(false);
+    const bool pll_off = Rcc::pll_wait(false);
+    Rcc::hse_enable(false, false);
+    return pll_off && Rcc::sysclk_status() == SysclkSource::hsi;
+}
+
+void te_restore() {
+    bool quiet = true;
+    bool staged = true;
+    bool back = true;
+    for (uint8_t i = 0; i < SysClock::rate_count; ++i) {
+        console_drain();
+        const bool done = Round::set_index(i) == RateChange::done;
+        const Snapshot r0 = Snapshot::now();
+        const bool r1 = SysClock::restore();
+        const Snapshot after_quiet = Snapshot::now();
+        quiet = quiet && done && r1 && after_quiet == r0;
+        bool st = false;
+        bool rs = false;
+        uint32_t woke = 0;
+        {
+            InterruptGuard g;   // the tick and the console must not run on the staged HSI16
+            st = stage_stop_exit();
+            woke = RCC->CR;
+            rs = SysClock::restore();
+        }
+        const bool regs = registers_of(i) && SysClock::rate_index() == i;
+        print(serial, "  rate ", static_cast<uint32_t>(i), ": restore() with nothing lost ",
+              after_quiet == r0 ? "wrote nothing" : "WROTE", "; RCC_CR staged ", hex(woke), ", after restore() ",
+              hex(static_cast<uint32_t>(RCC->CR)), regs ? "" : " NOT BACK", crlf);
+        staged = staged && st;
+        back = back && rs && regs;
+    }
+    console_drain();
+    (void)Round::set_index(top_index);
+    bench.verdict("restore() at every rate, nothing lost: true, RCC_CR, CFGR, PLLCFGR, FLASH_ACR, PWR_CR1 and CR5 as "
+                  "they were",
+                  quiet);
+    bench.verdict("the state a Stop leaves staged at every rate: SYSCLK on the HSI16, the PLL off", staged);
+    bench.verdict("restore() puts each rate back: true, the rate's registers, the mirror on the rate", back);
+}
+
+// =============================================================================
+// f - the cost of a switch
+// =============================================================================
+//
+// Printed, not judged against a figure: the switch's span is the Gate's two
+// stamps, its prepare() (the last before the sequence) to its commit() (the
+// last after it, so the users' commit()s are in), in core cycles. HCLK moves
+// inside the span, but every wait of a sequence runs on the HSI16 at
+// 16 MHz (8 under the AHB's /2 for the 1 us holds); the cycles at the two
+// rates themselves - the return's tests before the switch to the HSI16,
+// the latency's last write and the users' commits after the switch to the
+// rate - are a few hundred, so the span read at 16 MHz is its time within
+// about 20 us (300 cycles at 8 MHz instead of 16: 19 us). The extremes are
+// printed beside it. The masked part: the sequence holds no cpsid and no
+// PRIMASK write in the release listing; the Gate samples PRIMASK at both
+// ends, judged clear. Each switch is judged done.
+uint32_t us_down(uint32_t cycles, uint32_t hz) { return cycles / (hz / 1'000'000u); }
+uint32_t us_up(uint32_t cycles, uint32_t hz) { return (cycles + hz / 1'000'000u - 1u) / (hz / 1'000'000u); }
+
+void tf_cost() {
+    struct Span {
+        uint8_t from;
+        uint8_t to;
+        uint32_t cycles;
+        bool done;
+        bool masked;
+    };
+    Span spans[30];
+    uint8_t n = 0;
+    for (uint8_t a = 0; a < SysClock::rate_count; ++a) {
+        for (uint8_t b = 0; b < SysClock::rate_count; ++b) {
+            if (a == b) {
+                continue;
+            }
+            console_drain();
+            const bool there = Round::set_index(a) == RateChange::done;
+            console_drain();
+            const bool done = Round::set_index(b) == RateChange::done;
+            spans[n++] = {a, b, Gate::committed - Gate::prepared, there && done, Gate::masked};
+        }
+    }
+    console_drain();
+    (void)Round::set_index(top_index);
+    bool all = true;
+    bool unmasked = true;
+    for (uint8_t k = 0; k < n; ++k) {
+        const uint32_t f0 = SysClock::rate_hz(spans[k].from);
+        const uint32_t f1 = SysClock::rate_hz(spans[k].to);
+        const uint32_t lo = f0 < f1 ? f0 : f1;
+        const uint32_t hi = f0 < f1 ? f1 : f0;
+        print(serial, "  ", f0 / 1'000'000u, " -> ", f1 / 1'000'000u, " MHz: ", spans[k].cycles, " cycles, ",
+              us_down(spans[k].cycles, hsi_hz), " us at 16 MHz (", us_down(spans[k].cycles, hi), " to ",
+              us_up(spans[k].cycles, lo < 8'000'000u ? lo : 8'000'000u), " us at the extremes)",
+              spans[k].done ? "" : " NOT DONE", spans[k].masked ? " MASKED" : "", crlf);
+        all = all && spans[k].done;
+        unmasked = unmasked && !spans[k].masked;
+    }
+    bench.verdict("all thirty switches done", all && n == 30u);
+    bench.verdict("PRIMASK clear at every switch's two ends (the sequence masks nothing)", unmasked);
+}
+
+// =============================================================================
+// g - the waits' bounds
+// =============================================================================
+//
+// At the HSI16's rate (16 MHz, range 1, 0 wait states, the HSE and the PLL
+// off), each wait is run against a flag that never comes - HSERDY with the
+// HSE off, PLLRDY with the PLL off, SWS at the PLL with SW at the HSI16 -
+// masked, timed on the cycle counter. stm32g4/clock.hpp's polls are
+// ready_polls(us, 16 MHz, 13) (the fewest cycles a poll takes, 13; the
+// most, 20, sysclk_wait()'s 22): so each wait lasts at least its time and
+// at most polls x the most per poll, plus the call and the return (40
+// cycles: the bl, the push and pop of the wrapper and of wait(), the
+// argument loads - read in the release listing, 4 cycles an instruction).
+// The bounds, in cycles at 16 MHz:
+//  - the crystal: 20 ms -> 24616 polls: 320,008 .. 492,320 + 40;
+//  - the PLL's lock: 80 us -> 99 polls: 1287 .. 1980 + 40;
+//  - the switch: 10 us -> 13 polls: 169 .. 286 + 40.
+// The masked span loses kernel ticks (the crystal's, 20 to 31 ms): put back
+// by Ticker::advance() from the cycles counted. Then the silicon's own
+// times inside a switch are run for real and timed, masked, each printed
+// beside the data sheet's figure and judged inside the wait's bound: the
+// crystal's start (HSEON to HSERDY; tSU(HSE), 2 ms typical, no maximum,
+// DS12288 table 41), the PLL's lock at the 170 MHz rate's ratio from it
+// (PLLON to PLLRDY; tLOCK 15 us typical, 40 at most, table 46) and its
+// stop (PLLON cleared to PLLRDY low; not timed by RM0440), and VOSF out of
+// range 2 (tVOST 20 us typical, 40 at most, table 37), the latency raised
+// to the HSI16's 1 wait state in range 2 first (table 9) and put back
+// after. Each time carries the poll's own granularity, 14 cycles, and the
+// call (40): under 4 us at 16 MHz. These are the figures letter f's
+// switches are read against (docs/stm32g4/clock.md, "What a switch
+// costs").
+struct WaitBound {
+    uint32_t polls;
+    uint32_t min_cycles;
+    uint32_t max_cycles;
+};
+constexpr WaitBound bound_of(uint32_t us, uint32_t min_per_poll, uint32_t max_per_poll) {
+    const uint32_t polls = ready_polls(us, hsi_hz, min_per_poll);
+    return {polls, polls * min_per_poll, polls * max_per_poll + 40u};
+}
+constexpr WaitBound hse_bound = bound_of(Rcc::hse_start_us, Rcc::poll_cycles, Rcc::poll_cycles_max);
+constexpr WaitBound pll_bound = bound_of(Rcc::pll_lock_us, Rcc::poll_cycles, Rcc::poll_cycles_max);
+constexpr WaitBound sw_bound = bound_of(Rcc::switch_us, Rcc::switch_poll_cycles, Rcc::switch_poll_cycles_max);
+static_assert(hse_bound.polls == 24'616u && pll_bound.polls == 99u && sw_bound.polls == 13u,
+              "the figures written above");
+
+template <typename F>
+uint32_t time_masked(F f, bool& answer) {
+    InterruptGuard g;
+    const uint32_t c0 = CycleCounter::now();
+    answer = f();
+    return CycleCounter::now() - c0;
+}
+
+bool judge_wait(const char* name, const WaitBound& b, uint32_t cycles, bool answer) {
+    const bool in = !answer && cycles >= b.min_cycles && cycles <= b.max_cycles;
+    print(serial, "  ", name, ": ", answer ? "TRUE" : "false", " after ", cycles, " cycles, ", cycles / 16u,
+          " us (", b.min_cycles, " .. ", b.max_cycles, "), ", cycles / b.polls, " cycles a poll", crlf);
+    return in;
+}
+
+void tg_wait_bounds() {
+    console_drain();
+    const bool at_hsi = Round::set_index(hsi_index) == RateChange::done && registers_of(hsi_index);
+    bool a1 = true;
+    bool a2 = true;
+    bool a3 = true;
+    const uint32_t c1 = time_masked([] { return Rcc::hse_wait_ready(); }, a1);
+    Ticker::advance(c1 / (hsi_hz / 1000u));
+    const uint32_t c2 = time_masked([] { return Rcc::pll_wait(true); }, a2);
+    const uint32_t c3 = time_masked([] { return Rcc::sysclk_wait(SysclkSource::pll); }, a3);
+    const bool still = registers_of(hsi_index);
+    bool started = false;
+    const uint32_t c4 = time_masked(
+        [] {
+            Rcc::hse_enable(true, false);
+            return Rcc::hse_wait_ready();
+        },
+        started);
+    bool locked = false;
+    Rcc::pll_configure(Top::pll, true);
+    const uint32_t c5 = time_masked(
+        [] {
+            Rcc::pll_enable(true);
+            return Rcc::pll_wait(true);
+        },
+        locked);
+    bool unlocked = false;
+    const uint32_t c6 = time_masked(
+        [] {
+            Rcc::pll_enable(false);
+            return Rcc::pll_wait(false);
+        },
+        unlocked);
+    Rcc::hse_enable(false, false);
+    const bool stopped = Rcc::wait(RCC->CR, RCC_CR_HSERDY, false, Rcc::readback_polls);
+    bool vos_ok = FlashWaitStates::set(1u) && Pwr::range(PowerRegime::range2);
+    bool vos_done = false;
+    const uint32_t c7 = time_masked([] { return Pwr::range(PowerRegime::range1); }, vos_done);
+    vos_ok = vos_ok && vos_done && FlashWaitStates::set(0u) && registers_of(hsi_index);
+    const bool j1 = judge_wait("the crystal's start (HSE off)", hse_bound, c1, a1);
+    const bool j2 = judge_wait("the PLL's lock (PLL off)", pll_bound, c2, a2);
+    const bool j3 = judge_wait("the switch (SW at the HSI16)", sw_bound, c3, a3);
+    print(serial, "  the crystal's start (HSEON to HSERDY): ", started ? "ready" : "NOT READY", " after ", c4,
+          " cycles, ", c4 / 16u, " us (tSU(HSE) 2 ms typical; the bound ", hse_bound.min_cycles / 16u, " us)", crlf);
+    print(serial, "  the PLL's lock at 170 MHz's ratio (PLLON to PLLRDY): ", locked ? "locked" : "NOT LOCKED", " after ",
+          c5, " cycles, ", c5 / 16u, " us (tLOCK 15 typical, 40 at most)", crlf);
+    print(serial, "  the PLL's stop (PLLON cleared to PLLRDY low): ", unlocked ? "stopped" : "NOT STOPPED", " after ", c6,
+          " cycles, ", c6 / 16u, " us", crlf);
+    print(serial, "  VOSF out of range 2 (VOS to range 1, to VOSF low): ", vos_done ? "done" : "NOT DONE", " after ", c7,
+          " cycles, ", c7 / 16u, " us (tVOST 20 typical, 40 at most)", crlf);
+    console_drain();
+    (void)Round::set_index(top_index);
+    bench.verdict("at the HSI16's rate, the HSE and the PLL off", at_hsi && still);
+    bench.verdict("the crystal starts inside the derived bound, and stops", started && c4 < hse_bound.min_cycles &&
+                                                                             stopped);
+    bench.verdict("the PLL locks and stops, each inside the derived bound (80 us)",
+                  locked && unlocked && c5 < pll_bound.min_cycles && c6 < pll_bound.min_cycles);
+    bench.verdict("VOSF falls inside the derived bound (80 us), the HSI16's state put back", vos_ok &&
+                  c7 < Pwr::vos_us * 16u);
+    bench.verdict("the crystal's wait answers false within 20 ms .. 30.8 ms (20 ms, 24616 polls of 13 .. 20 cycles)",
+                  j1);
+    bench.verdict("the PLL's wait answers false within 80 .. 126 us (80 us, 99 polls of 13 .. 20 cycles)", j2);
+    bench.verdict("the switch's wait answers false within 10.6 .. 20.4 us (10 us, 13 polls of 13 .. 22 cycles)", j3);
+}
+
+// =============================================================================
+// u, v - the shared letters
+// =============================================================================
+void tu_baud_change() { console_baud_letter<Ruler, Serial>(bench, SysClock::hz(), 115'200u); }
+void tv_busy_switch() { busy_switch_letter<Ruler, Round, Serial>(bench, top_index, hsi_index); }
+
+void banner() {
+    print(serial, crlf, "test_stm32g4_clock - the dynamic clock: the ladder, the ranges, the users, restore()", crlf);
+    bench.menu();
+}
+
+}   // namespace
+
+extern "C" void USART2_IRQHandler() { (void)Serial::isr(); }
+extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
+
+int main() {
+    const bool clock_ok = SysClock::init();
+    (void)brio::CycleCounter::init();
+    brio::Rcc::lse_enable(brio::LseDrive::medium_high);   // awaited by the first letter that counts against it
+    const bool serial_ok = Serial::init(clock, 115200);
+    const bool tick_ok = brio::Ticker::init(clock);
+    brio::enable_interrupts();
+
+    bench.letter('a', "the ladder: each rate's registers and its rate against the LSE", ta_ladder);
+    bench.letter('b', "every move between two rates, both ways: each round done, the registers reached",
+                 tb_transitions);
+    bench.letter('c', "the users at each rate: the tick, delay_us(), the console", tc_users);
+    bench.letter('d', "a refused round: a user that cannot, one that stays busy, nothing moved", td_refused);
+    bench.letter('e', "restore(): nothing lost writes nothing; a Stop's state staged, the rate put back", te_restore);
+    bench.letter('f', "the cost: thirty switches", tf_cost);
+    bench.letter('g', "the waits' bounds: the crystal, the PLL, the switch, each run out at 16 MHz", tg_wait_bounds);
+    bench.letter('u', "a baud change never waits: the console under a line, then idle", tu_baud_change);
+    bench.letter('v', "a round waits for the console's line", tv_busy_switch);
+
+    if (serial_ok) {
+        brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "170 MHz" : "FAILED", " tick=",
+                    tick_ok ? "SysTick" : "FAILED", brio::crlf);
+        banner();
+        bench.prompt();
+    }
+
+    for (;;) {
+        uint8_t c = 0;
+        if (!Serial::read_byte(c)) {
+            continue;
+        }
+        if (c == '\r' || c == '\n') {
+            continue;
+        }
+        brio::print(serial, static_cast<char>(c), brio::crlf);
+        if (c == '?') {
+            banner();
+        } else {
+            bench.handle(static_cast<char>(c));
+        }
+        bench.prompt();
+    }
+}
