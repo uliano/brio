@@ -1073,7 +1073,7 @@ letter `7`'s control through the bridge (below).
   verdict reads the run's own window). The far crystal's 1 Mbaud blast
   reads -2950 ppm on this ruler against the far divisor's 0 (90 MHz / 90)
   less the HSI's +2949 over its window and the crystals' offset, judged
-  within 73 ppm (101 on the 8 KB part), derived as letter `2`'s far
+  within 75 ppm (105 on the 8 KB part), derived as letter `2`'s far
   blasts are ("The rates across the wire"). A far `send` or
   `blast` STATES ITS OWN RATE (the Report's aux16 with
   `report_rate_stated` beside it, the far divisor on its crystal,
@@ -1091,19 +1091,20 @@ letter `7`'s control through the bridge (below).
   one equal; this transmitter timed by the far receiver over a thousand
   frames or 25 ms (864 frames at 9600, nine tenths of the trackers'
   second) at the divisor's error plus the HSI's over the run plus the
-  crystals' offset, within the run's derived error (47 to 62 ppm by the
+  crystals' offset, within the run's derived error (47 to 70 ppm by the
   rung, "The rates across the wire" below) - the first two measured within
   60 ppm at every rung: 9600 +3044 against +3033,
   921600 +9472 against +9434 (BRR 69 for 69.4), 6.4 Mbaud +3151 against
-  +3140. THE FAR RECEIVER'S FIRST OR LAST STAMP MOVES BY ABOUT 0.4 BIT
-  from run to run - with the 64 frames of 25 ms at 9600 it read +600 ppm
-  off in a third of the runs, with 288 at 115200 +140 - which is why the
-  span is a thousand frames (0.04 / N: under 40 ppm); the cause is not
-  located. The far blast whole on the polled receiver (16000 of 16000 at
+  +3140. THE FAR RECEIVER'S FIRST OR LAST STAMP IS NOW AND THEN LATE -
+  with the 64 frames of 25 ms at 9600 it read +600 ppm off in a third of
+  the runs (some 0.4 bit), with 288 at 115200 +140 - which is why the
+  span is a thousand frames; the bound charges half a bit ("The rates
+  across the wire" below), 0.05 / N: under 50 ppm. The far blast
+  whole on the polled receiver (16000 of 16000 at
   6.4 Mbaud, a hundred cycles a frame, on a lean loop: the ISR load, the
   stamp, the RDR load and the count), its rate within 40 ppm of the far
   divisor's stated one less this HSI's (judged less the crystals' offset
-  too, within the run's derived error, 59 to 112 ppm by the rung, the
+  too, within the run's derived error, 71 to 116 ppm by the rung, the
   window opened with the console quiet) (6.4 Mbaud: +1174 against
   +4464 - 3264); and 1024 frames whole through the interrupt receiver and
   through the receive engine (DMA1 channel 3) at every rung, OVER8's task
@@ -1115,7 +1116,7 @@ letter `7`'s control through the bridge (below).
   half stop bits timed as LENGTHS by the far receiver, 19 and 21 half
   bits: each run's figure with the HSI taken out that of an 8N1 run,
   the crystals' offset cancelling, within the two runs' derived errors
-  (133 and 127 ppm).
+  (143 and 136 ppm).
 - **The receiver's errors from a foreign sender** (`4`): six frames of
   odd parity into an even receiver, PE on each, the data readable; THE
   FE ONSET with the far divisor 0..8 % off 9600, back to back (a fast
@@ -1418,26 +1419,65 @@ offset, and the run's own error. The offset is MEASURED, because no data
 sheet bounds it tightly enough (UM1724 states no tolerance for the
 ST-LINK's 8 MHz): letter `1`'s three runs, their mean, kept for letter
 `2` - which takes one run of its own when `1` has not run in the boot -
-with one run's error beside it (7 ppm over 0.4 s; 35 on the 8 KB
+with one run's error beside it (7 ppm over 0.4 s; 37 on the 8 KB
 part's 40 ms). In letter `3` the offset is the same in both runs and
 cancels. Each stamp of a run's span is late by up to a TIME, whatever
 the span's length, so the span is off by up to that time:
 
 | the term | its time | from |
 |---|---|---|
-| the stamps' shift from run to run | about 0.4 bit | measured on both peers, the cause not located (the baud matrix above); timed frame by frame against the STM32H523CE it is one stamp in some hundred, six or seven sixteenths of a bit late anywhere in the run, which the span's ends - each the median of three stamps, here and in both peers - do not take; charged while the STM32F446RE's peer takes its ends plain and the shift is unexplained |
+| the receiver's report against the start edge | half a bit | MEASURED on this USART1 and the STM32H523CE's USART2, both oversamplings, the receiver 3168 ppm faster to 3016 ppm slower than its sender, 4800 to 19200 baud: every report, on time or deferred, in the bins 638 to 669 64ths of a bit after its start edge, and in the bin 670 at 19200 on this chip, where letter `E`'s own loop turn is 0.8 of a 64th (letter `E`; [../st_usart/README.md](../st_usart/README.md), "The receiver's deferred report"). The sample grid's sixteenth (two under OVER8) lies inside it and is not charged again. A deferred report can strike at any end of any span whose receiver runs slower than its sender, in some 160 x s of the frames (s that parting); the median of three stamps at each end (here and in both peers) takes one deferred stamp off, but two of three come near parity (5 and 14 windows in 99 900) and past some 2000 ppm (41 015 at +2947 ppm, 44 246 at +3016), and the STM32F446RE's peer takes its ends plain: the term is charged whole on every span. The median stays because it keeps the printed figure off the bound: one deferred stamp would move a 9600 rung's figure by some 50 ppm of the 59 its span is charged; with two of three deferred the figure moves that much and the verdict still holds it, the term being charged whole. The STM32F446RE's receiver is not measured; the shift its stamps showed on the baud matrix's short spans, some 0.4 bit, is inside the term |
 | the poll that stamps: the far F446's, this end's `collect()` | 0.12 us there, 0.63 us here | 22 cycles at 180 MHz; some 40 at 64 MHz, the idle turn in the release listing |
 | one SysTick handler on a stamp | 0.25 us there, 1 us here | some 45 cycles on the M4; some 64 on the M0+ (entry, return, a handler of 13 instructions at two flash wait states) |
 | this end's tracker over the window | 0.47 us | "The rendezvous's bound" |
 
-So a span of N half bits at a rate R errs by ceil(2 x (4e8 + t x R) /
+So a span of N half bits at a rate R errs by ceil(2 x (5e8 + t x R) /
 (1000 x N)) ppm, t the sum of the last three terms in nanoseconds
 (`run_err_ppm`), and each verdict adds one ppm for every whole-ppm
-figure it combines: letter `2`'s transmitter leg 47 to 62 ppm by the
-rung, its far blast on this receiver 59 to 112 (this end's slower poll
+figure it combines: letter `2`'s transmitter leg 47 to 70 ppm by the
+rung against the STM32F446RE (42 to 69 against the STM32H523CE), its far
+blast on this receiver 71 to 116 against either (this end's slower poll
 and handler; the console drained before the window, which the bound does
 not count) - wider on the 8 KB part, whose 62 ms ring shortens every
-span - and letter `3`'s half and one-and-a-half stop bits 133 and 127.
+span - and letter `3`'s half and one-and-a-half stop bits 143 and 136
+(129 and 123). Every such verdict can still fail on what it judges: a
+divisor one count off at 9600 moves the figure by some 150 ppm.
+
+### The receiver's deferred report (letter `E`, outside both all-keys)
+
+ON A GAPLESS STREAM FROM A FASTER SENDER, USART1 NOW AND THEN DEFERS ITS
+REPORT OF A CHARACTER from the end of its stop bit to some 7/16 of a bit
+after the next start edge, in a share of the frames that grows with the
+two rates' parting; with the receiver faster, or the sender at two stop
+bits, never. It is the block's, measured on this chip and on the
+STM32H523CE alike, and stated once, with its table, at the IP stratum
+([../st_usart/README.md](../st_usart/README.md), "The receiver's
+deferred report"). Letter `E` measures it here: the STM32H523CE's
+`usart_peer` blasts, and one polled loop stamps both the start bit's
+falling edge on PA10 (read from IDR: the pad is sampled there in its
+alternate function too, RM0444 7.3.12) and RXFNE (RXNE with the FIFO
+off), on TIM2, each stamp trailing its event by one turn of the loop at
+most (some 30 to 40 cycles, the release listing). Each leg first times
+the sender's bit from its start edges, sets this receiver's divisor to
+that bit times the ratio asked (RM0444 33.5.7), and prints the ratio it
+measured: at 9600, 100 000 frames at the sender's bit, a thousandth and
+three thousandths slower, and the same faster; 20 000 frames a leg at a
+thousandth slower for the contrasts (every frame 0xFF; the sender alone
+at 8N2; this receiver alone at 8N2; the FIFO off; OVER8, the
+oversampling the link at 9600 does not choose, there and at three
+thousandths); 4800, 19200 and 115200 at a thousandth slower. At 115200 a
+turn of the loop is some 0.3 of a sixteenth and SysTick's handler
+lengthens one, so that leg resolves nothing.
+
+Near parity, where both rulers of the pair run - `usart_peer` sets its
+divisor from its kernel clock as measured, the STM32H523CE's from its
+crystal - letter `E` found some one frame in a hundred deferred on this
+USART1 (146 of 100 000 at -269 ppm, 911 at -35 ppm in an earlier run): the late first, second or
+next-to-last stamps this board's `usart_peer` read in ten of two hundred
+legs, timing the STM32H523CE suite's transmitter at 9600 (that suite's
+letter `X`), are of that size. What it costs a suite: every rate verdict
+across the wire charges half a bit at the ends of its span ("The rates
+across the wire" above).
 
 ### Where the hot paths run from
 

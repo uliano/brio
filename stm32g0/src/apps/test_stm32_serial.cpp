@@ -191,10 +191,16 @@
 //   u  THE WAKE FROM STOP by the far chip's frames on USART1 (HSI16 or the
 //      LSE as its kernel, Stop 0 and 1, the three sources), the address
 //      that does not match, and ES0548 2.2.4 on a divided HSI
-// and beside the set, under neither all-key (some ten minutes):
+// and beside the set, under neither all-key:
 //   W  ES0548 2.11.1's MAP: the glitch's width against its position in the
 //      stop bit at 4800, 9600, 14400 and 19200 baud, no verdict - carried
 //      wherever letter 5 is
+//   E  where a late stamp comes from: the far blast's start edges on PA10
+//      against USART1's reports, this receiver's bit set from the
+//      sender's measured one, at parity and a thousandth and three
+//      thousandths each way (some twenty-five minutes), no verdict -
+//      carried where letter 1 is, on the parts with 64 KB of RAM (the
+//      G0B1RE and the G0B1CB)
 //
 // THE G031K8 does not hold the suite whole: it builds five images,
 // letters a to j - the instances, the generator, the kernel clocks, the
@@ -280,13 +286,15 @@ constexpr Serial serial;
 /// The second all-key is 't' (two boards): 'y' is a letter here. 34 places
 /// in the whole suite - the single-board twenty-one, and the two-board
 /// set's thirteen: the digits, 'r', 's' and 'u' - and in a group image its
-/// own selection's count.
+/// own selection's count; one more for W where letter 5 is carried, one
+/// more for E where its buffers are (edge_letter).
 /// The second set's key, where this image carries its letters beside
 /// others (util/testbench.hpp, "A second set").
 constexpr char second_key = brio::second_key_for("1234567890rsu", 't');
 TwoKeyTestBench<Serial, second_key,
-                test_letters == nullptr ? 35
-                                        : test_letters_default_max() + (test_letter_carried('5') ? 1 : 0)>
+                test_letters == nullptr ? 36
+                                        : test_letters_default_max() + (test_letter_carried('5') ? 1 : 0) +
+                                              (test_letter_carried('1') && SRAM_SIZE_MAX >= 0x10000UL ? 1 : 0)>
     bench;
 /// The wire the peer proof and every letter's own check name.
 constexpr char peer_wire[] = "the USART link (usart_peer's ping)";
@@ -6281,14 +6289,25 @@ bool hsi_known = false;
 /// and 3; docs/stm32g0/usart.md, "The rates across the wire"). A rate
 /// figure is a span between two stamps against its frames' nominal time,
 /// so it errs by a TIME at each end of the span, whatever its length:
-///  - the stamps' shift of about 0.4 bit from run to run, measured on both
-///    peers, the cause not located (span_frames()). Timed frame by frame
-///    against the STM32H523CE's peer it is one frame's stamp in some
-///    hundred, six or seven sixteenths of a bit late, at any place in the
-///    run: each end of a span is now the median of three stamps
-///    (usart_link.hpp's robust_span, here and in both peers), which one
-///    such stamp does not move - but the far STM32F446RE's peer takes its
-///    ends plain, and until the shift is located the term stays charged;
+///  - THE RECEIVER'S REPORT, half a bit: a USART of this IP reports a
+///    character at the end of its stop bit, but on a gapless stream from a
+///    faster sender it now and then defers the report until some 7/16 of
+///    a bit after the NEXT start edge (6/16 under OVER8) - on this chip's
+///    USART1 and the STM32H523CE's USART2 alike (letter E;
+///    docs/st_usart/README.md, "The receiver's deferred report"). Letter E
+///    measured every report, on time or deferred, between 638/64 and
+///    670/64 of the receiver's bit after its start edge (both receivers,
+///    either oversampling, the receiver -3168 to +3016 ppm against the
+///    sender, 4800 to 19200 baud; at 19200 this chip's reached 671/64,
+///    where E's own loop turn is 0.8/64): one stamp's place against
+///    another's moves by under half a bit, the sample grid's sixteenth
+///    inside it. Each end of a span is the median of three stamps
+///    (usart_link.hpp's robust_span, here and in both peers), and two of
+///    three consecutive reports deferred carry the deferral through it -
+///    5 and 14 windows in 99 900 near parity, none at +1000 ppm, 41 015
+///    and 44 246 at some +3000 - so the term is charged whole at every
+///    span, the far STM32F446RE's plain ends included; the median keeps
+///    the printed figure off it;
 ///  - the poll that stamps: 22 cycles at 180 MHz on the far F446 (0.12
 ///    us) - 40 charged at 250 MHz on the far H523CE (0.16 us) and the
 ///    span's two 24 MHz ticks (0.08 us) - some 40 at 64 MHz in collect() here (0.63
@@ -6299,10 +6318,11 @@ bool hsi_known = false;
 ///    states);
 ///  - this end's tracker over the window (0.47 us, agree_tracker_ns).
 /// So a span of `span_half_bits` half bits at `rate` errs by
-/// ceil(1e6 x (0.4 bit + end_ns) / span) ppm, which is
-/// ceil(2 x (4e8 + end_ns x rate) / (1000 x span_half_bits)).
+/// ceil(1e6 x (1/2 bit + end_ns) / span) ppm, which is
+/// ceil(2 x (5e8 + end_ns x rate) / (1000 x span_half_bits)).
+constexpr uint32_t report_late_x64 = 32;   ///< the receiver's report, in 64ths of a bit
 constexpr int32_t run_err_ppm(uint32_t rate, uint32_t span_half_bits, uint32_t end_ns) {
-    const uint64_t num = (400'000'000ull + uint64_t{end_ns} * rate) * 2u;
+    const uint64_t num = (report_late_x64 * 15'625'000ull + uint64_t{end_ns} * rate) * 2u;
     const uint64_t den = uint64_t{span_half_bits} * 1000u;
     return den == 0u ? 1'000'000 : static_cast<int32_t>((num + den - 1u) / den);
 }
@@ -6311,7 +6331,7 @@ constexpr int32_t run_err_ppm(uint32_t rate, uint32_t span_half_bits, uint32_t e
 constexpr uint32_t far_end_ns = (stm32g0pair::h5 ? 160u + 84u : 122u + 250u) + agree_tracker_ns;
 /// This receiver's stamps (collect()'s poll and the SysTick) and the tracker.
 constexpr uint32_t here_end_ns = 625u + 1000u + agree_tracker_ns;
-static_assert(run_err_ppm(9600, 863u * 20u, far_end_ns) == 48, "864 frames at 9600: 0.4 bit in 0.9 s");
+static_assert(run_err_ppm(9600, 863u * 20u, far_end_ns) == 59, "864 frames at 9600: half a bit in 0.9 s");
 
 /// THE TWO CRYSTALS' OFFSET - the far crystal (the ST-LINK's 8 MHz under
 /// the F446, the H523CE board's own 8 MHz) against this board's LSE, which
@@ -6325,7 +6345,7 @@ int32_t crystal_offset_ppm = 0;
 bool crystal_offset_known = false;
 constexpr int32_t crystal_offset_err = run_err_ppm(calib_rate, (agree_frames - 1u) * 20u, far_end_ns) + 3;
 static_assert(run_err_ppm(calib_rate, (calib_frames - 1u) * 20u, here_end_ns) + 3 + crystal_offset_err ==
-                  (stm32g0pair::h5 ? 72 : SRAM_SIZE_MAX >= 0x4000UL ? 73 : 101),
+                  (stm32g0pair::h5 ? 75 : SRAM_SIZE_MAX >= 0x4000UL ? 75 : 105),
               "letter 1's far-blast verdict states the derived bound: move its text with it");
 
 // ---------------------------------------------------------------------------
@@ -6501,9 +6521,8 @@ void t1_link() {
         // rate carries and this LSE's does not. The figure errs by the
         // span's own error at this end (run_err_ppm over the blast's
         // frames, here_end_ns), the offset's (crystal_offset_err) and
-        // three whole ppm (this figure, the far's, the HSI's): 73 ppm
-        // over the 40 ms blast against the F446, 72 against the H523CE,
-        // 101 on the 8 KB part, whose shorter runs leave the offset less
+        // three whole ppm (this figure, the far's, the HSI's): 75 ppm
+        // over the 40 ms blast against either peer, 105 on the 8 KB part, whose shorter runs leave the offset less
         // sure.
         const int32_t want = far - hsi.value_or(0) - crystal_offset_ppm;
         const int32_t tol = run_err_ppm(calib_rate, dr.frames > 1u ? (dr.frames - 1u) * 20u : 0u, here_end_ns) +
@@ -6516,14 +6535,14 @@ void t1_link() {
         const bool blast_ok = up && have && stated && dr.frames == calib_frames && dr.fe == 0u &&
                               hsi.has_value() && crystal_offset_known && quiet && near(ppm, want, tol);
         if constexpr (stm32g0pair::h5) {
-            bench.verdict("the far blast arrives whole, and this ruler reads its rate within 72 ppm (derived) "
+            bench.verdict("the far blast arrives whole, and this ruler reads its rate within 75 ppm (derived) "
                           "of the far divisor's less the HSI's and the crystals' offset",
                           blast_ok);
         } else {
             bench.verdict(SRAM_SIZE_MAX >= 0x4000UL
-                              ? "the far blast arrives whole, and this ruler reads its rate within 73 ppm (derived) "
+                              ? "the far blast arrives whole, and this ruler reads its rate within 75 ppm (derived) "
                                 "of the far divisor's less the HSI's and the crystals' offset"
-                              : "the far blast arrives whole, and this ruler reads its rate within 101 ppm (derived) "
+                              : "the far blast arrives whole, and this ruler reads its rate within 105 ppm (derived) "
                                 "of the far divisor's less the HSI's and the crystals' offset",
                           blast_ok);
         }
@@ -6587,10 +6606,11 @@ constexpr uint32_t matrix_rates[] = {9600,
                                      6'400'000};
 
 /// Frames enough for a span of some 25 ms at `rate`, and a thousand at
-/// least: a far receiver's first or last stamp moves by some 0.4 bit from
-/// run to run (measured on both peers: +600 ppm on 64 frames at 9600,
-/// +140 on 288 at 115200, a third of the runs), so a span of N frames
-/// resolves 0.04 / N - under 40 ppm from a thousand. The window stays
+/// least: a far receiver's first or last stamp is late by up to half a
+/// bit now and then (run_err_ppm's first term; measured on both peers:
+/// +600 ppm on 64 frames at 9600, +140 on 288 at 115200, a third of the
+/// runs), so a span of N frames resolves 0.05 / N - under 50 ppm from a
+/// thousand. The window stays
 /// inside nine tenths of this end's tracker ring (a second; the far G0
 /// peer's holds two), so the rate it is judged against is the window's
 /// own.
@@ -7687,6 +7707,466 @@ void tW_glitch_map() {
             print(serial, crlf);
         }
     }
+    link_release();
+}
+
+// ---------------------------------------------------------------------------
+// E - WHERE A LATE STAMP COMES FROM: the start bit's falling edge on the
+//     receive pad against the receiver's report (outside both all-keys;
+//     some twenty-five minutes, no verdict)
+// ---------------------------------------------------------------------------
+//
+// A receiver's stamp of a frame is now and then some seven sixteenths of
+// a bit late (usart_link.hpp's robust_span). Either the frame is late on
+// the wire - the far transmitter left a gap - or the receiver reported a
+// frame that arrived on time, late. This letter tells the two apart. The
+// far peer blasts frames back to back; one polled loop reads PA10's input
+// register - the pad is sampled into IDR in its alternate function too,
+// every AHB cycle (RM0444 7.3.12) - and USART1's ISR, and stamps each on
+// TIM2: a START EDGE when the pad reads low after high and at least nine
+// and a half bits after the last start edge (inside a frame the data's own
+// falls come earlier; past the stop bit's middle the next fall is the next
+// start bit), the report when RXFNE (RXNE with the FIFO off) is set, with
+// the word it reports. Edge to edge is the wire's frame time; edge to
+// report the receiver's own delay. Each stamp trails its event by at most
+// one turn of the loop, some thirty cycles in the listing (0.5 us; a
+// sixteenth of a bit is 6.5 us at 9600, 0.54 us at 115200), and SysTick's
+// handler, some 64 cycles, can lengthen one turn.
+//
+// THE RATIO IS MEASURED, NOT ASSUMED. Whether a receiver defers a report
+// hangs on how its bit compares with the sender's, and a divisor computed
+// for a nominal rate leaves that ratio to the two clocks' errors. So each
+// leg opens with one blast stamped at the link's divisor, takes the
+// sender's bit as the mean of its start edges' intervals over the frame's
+// bits - on a counter clocked with this USART's kernel, so in kernel
+// cycles - and sets this receiver's divisor to that bit times (1 + the
+// leg's ratio), at the leg's oversampling (RM0444 33.5.7);
+// it then prints the ratio as measured over all its frames, the divisor's
+// quantization included.
+//
+// The legs, 8N1 counting unless named: at 9600, 100 000 frames each with
+// this receiver's bit at the sender's, then a thousandth and three
+// thousandths longer (a slower receiver), then shorter; at a thousandth
+// longer, 20 000 frames each: every frame 0xFF; the sender alone at two
+// stop bits (an idle bit on the wire); this receiver alone at two; the
+// FIFO off; the oversampling the link did not choose, there and at three
+// thousandths; then 4800, 19200 and 115200 at a thousandth longer.
+//
+// Per leg, every count over EVERY paired frame (the "L" lines a sample of
+// twenty): edge to report in sixteenths of a bit, apart for the words
+// whose last data bit is 0 and 1, and in 64ths of this receiver's bit;
+// edge to edge in sixteenths; a frame is LATE when its delay passes ten
+// of this receiver's bits by three sixteenths or more (it reports on time
+// at the end of its tenth, the stop bit's), LATE ON THE WIRE when its
+// interval is off the frame by more than an eighth of a bit and two turns
+// of the loop. For the late reports: where each falls after the NEXT start
+// edge (64ths of a bit, and the extremes in hundredths of a sixteenth),
+// how many fall before it or have no next edge stamped (a chunk's last
+// frame), the frames between two late reports, and how many windows of
+// three consecutive frames hold two or three late reports - what a median
+// of three stamps carries.
+
+/// The letter's buffers: a chunk of frames stamped raw, read after the
+/// chunk. On the parts with the RAM; elsewhere the letter is not carried.
+constexpr bool edge_letter = test_letter_carried('1') && SRAM_SIZE_MAX >= 0x10000UL;
+constexpr uint32_t edge_chunk = edge_letter ? 2000u : 1u;
+uint32_t edge_at[edge_chunk + 8u];
+uint32_t report_at[edge_chunk];
+uint16_t tick_at[edge_chunk];
+uint8_t word_at[edge_chunk];
+
+struct EdgeChunk {
+    uint32_t edges = 0, reports = 0;
+    uint8_t fe = 0, ne = 0, ore = 0;
+    bool timed_out = false;
+};
+
+/// THE LOOP: the pad, the stopwatch, the status; a start edge adds the
+/// guard's subtraction and a store, a report two stores, the RDR load and
+/// the count. `guard` is nine and a half bits in TIM2 counts.
+[[gnu::noinline]] EdgeChunk edge_collect(uint32_t n, uint32_t budget, uint32_t guard) {
+    EdgeChunk k{};
+    USART_TypeDef& u = U1::regs();
+    const volatile uint32_t& cnt = TIM2->CNT;
+    const volatile uint32_t& idr = GPIOA->IDR;
+    const volatile uint32_t& val = SysTick->VAL;
+    constexpr uint32_t bit = 1u << 10;
+    uint32_t high = idr & bit;
+    uint32_t ne = 0, nr = 0;
+    const uint32_t t0 = cnt;
+    uint32_t last = t0 - guard;
+    while (nr < n) {
+        const uint32_t level = idr & bit;
+        const uint32_t now = cnt;
+        if (level != high) {
+            high = level;
+            if (level == 0u && now - last >= guard && ne < edge_chunk + 8u) {
+                edge_at[ne++] = now;
+                last = now;
+            }
+        }
+        const uint32_t st = u.ISR;
+        if ((st & UsartFlag::rxne) != 0u) {
+            report_at[nr] = cnt;
+            tick_at[nr] = static_cast<uint16_t>(val);
+            if ((st & UsartFlag::receive_errors) != 0u) [[unlikely]] {
+                u.ICR = st & UsartClear::receive_errors;
+                if ((st & UsartFlag::fe) != 0u && k.fe < 255u) ++k.fe;
+                if ((st & UsartFlag::ne) != 0u && k.ne < 255u) ++k.ne;
+                if ((st & UsartFlag::ore) != 0u && k.ore < 255u) ++k.ore;
+            }
+            word_at[nr] = static_cast<uint8_t>(u.RDR);
+            ++nr;
+            continue;
+        }
+        if (now - t0 >= budget) {
+            k.timed_out = true;
+            break;
+        }
+    }
+    k.edges = ne;
+    k.reports = nr;
+    return k;
+}
+
+/// One leg's tallies, across its chunks (static: some 5 KB). Every count
+/// is over EVERY paired frame of the leg; the "L" lines are a sample.
+struct EdgeTally {
+    uint32_t delay[2][256];   ///< edge to report, sixteenths of a bit, by the word's last data bit
+    uint32_t fine[128];       ///< edge to report, 64ths of THIS receiver's bit, from 9.5 bits
+    uint32_t interval[256];   ///< edge to edge, sixteenths of a bit
+    uint32_t next[64];        ///< a late report past the NEXT start edge, 64ths of a bit
+    uint32_t gap[128];        ///< frames from one late report to the next in a chunk (from 64: 64 a bin)
+    uint64_t isum;            ///< the edge-to-edge intervals' sum, cycles
+    uint32_t icount;
+    uint32_t frames, unpaired, chunks_short, errors;
+    uint32_t late_rx, late_wire, late_both;
+    uint32_t late_after_next;   ///< a late report past the next start edge
+    uint32_t late_before_next;  ///< a late report still before the next start edge
+    uint32_t late_no_next;      ///< a late report with no next start edge stamped
+    uint32_t late_last;         ///< the chunk's last frame reported late
+    uint32_t triples, triples_two;   ///< three consecutive paired frames; two or three of them late
+    uint32_t printed;
+    uint32_t dmin, dmax;      ///< the on-time delays' extremes, cycles
+    uint32_t nmin, nmax;      ///< a late report past the next start edge: the extremes, cycles
+};
+EdgeTally edge_tally;
+
+/// Cycles as sixteenths of a bit at `rate`, clamped to a byte.
+uint32_t sixteenths(uint32_t cycles, uint32_t rate) {
+    const uint64_t s = (uint64_t{cycles} * 16u * rate) / SysClock::hz;
+    return s > 255u ? 255u : static_cast<uint32_t>(s);
+}
+
+/// Cycles in 64ths of this receiver's bit, `rx_q` that bit in sixteenths
+/// of a cycle.
+uint32_t sixty_fourths(uint32_t cycles, uint32_t rx_q) {
+    return static_cast<uint32_t>((uint64_t{cycles} * 1024u) / rx_q);
+}
+
+/// Cycles printed as sixteenths of this receiver's bit, two decimals.
+void print_sixteenths(uint32_t cycles, uint32_t rx_q) {
+    const uint32_t h = static_cast<uint32_t>((uint64_t{cycles} * 25'600u) / rx_q);
+    print(serial, h / 100u, ".", (h % 100u) / 10u, h % 10u);
+}
+
+/// One chunk read: each report paired with the start edge ten bits (8 to
+/// 11) before it, every frame tallied, the first late ones printed. A far
+/// frame is `frame_bits` long; this receiver's bit is `rx_q` sixteenths of
+/// a cycle.
+void edge_read(EdgeTally& t, const EdgeChunk& k, uint32_t rate, uint32_t frame_bits, uint32_t chunk, uint32_t rx_q) {
+    uint32_t off = 0;
+    while (off < k.edges && off < 4u) {
+        const uint32_t dc = report_at[0] - edge_at[off];
+        const uint32_t d = sixteenths(dc, rate);
+        if (dc < 0x8000'0000u && d >= 128u && d < 176u) {
+            break;
+        }
+        ++off;
+    }
+    uint16_t local[256] = {};
+    for (uint32_t j = 0; j + off < k.edges && j < k.reports; ++j) {
+        ++local[sixteenths(report_at[j] - edge_at[j + off], rate)];
+    }
+    uint32_t mode = 1;
+    for (uint32_t b = 1; b < 256u; ++b) {
+        if (local[b] > local[mode]) mode = b;
+    }
+    const uint32_t bit_cycles = SysClock::hz / rate;
+    const uint32_t frame_cycles = static_cast<uint32_t>((uint64_t{frame_bits} * SysClock::hz) / rate);
+    const uint32_t wire_slack = bit_cycles / 8u + 64u;   // an eighth of a bit and two turns of the loop
+    uint32_t last_late = 0xFFFF'FFFFu;
+    uint32_t run = 0;
+    bool late1 = false, late2 = false;   // the two paired frames before this one
+    for (uint32_t j = 0; j < k.reports; ++j) {
+        const uint32_t dc = j + off < k.edges ? report_at[j] - edge_at[j + off] : 0u;
+        const uint32_t d = sixteenths(dc, rate);
+        if (j + off >= k.edges || d < 128u || d >= 176u) {
+            ++t.unpaired;
+            run = 0;
+            continue;
+        }
+        ++t.frames;
+        ++t.delay[word_at[j] >> 7][d];
+        const uint32_t f = sixty_fourths(dc, rx_q);
+        ++t.fine[f < 608u ? 0u : f - 608u > 127u ? 127u : f - 608u];
+        // LATE: three sixteenths of this receiver's bit or more past the
+        // end of its tenth bit, where it reports a character on time.
+        const bool late_rx = f >= 640u + 12u;
+        if (!late_rx) {
+            t.dmin = dc < t.dmin ? dc : t.dmin;
+            t.dmax = dc > t.dmax ? dc : t.dmax;
+        }
+        const uint32_t before = j + off >= 1u ? edge_at[j + off] - edge_at[j + off - 1u] : 0u;
+        const uint32_t after = j + off + 1u < k.edges ? edge_at[j + off + 1u] - edge_at[j + off] : 0u;
+        if (before != 0u) {
+            ++t.interval[sixteenths(before, rate)];
+            t.isum += before;
+            ++t.icount;
+        }
+        const uint32_t off_wire = before > frame_cycles ? before - frame_cycles : frame_cycles - before;
+        const bool late_wire = before != 0u && off_wire > wire_slack;
+        ++run;
+        if (run >= 3u) {
+            ++t.triples;
+            if (static_cast<uint32_t>(late_rx) + static_cast<uint32_t>(late1) + static_cast<uint32_t>(late2) >= 2u) {
+                ++t.triples_two;
+            }
+        }
+        late2 = late1;
+        late1 = late_rx;
+        if (late_rx) {
+            if (last_late != 0xFFFF'FFFFu) {
+                const uint32_t g = j - last_late;
+                ++t.gap[g < 64u ? g : 64u + (g / 64u > 63u ? 63u : g / 64u)];
+            }
+            last_late = j;
+            if (j + 1u == k.reports) ++t.late_last;
+            if (j + off + 1u >= k.edges) {
+                ++t.late_no_next;
+            } else if (report_at[j] - edge_at[j + off + 1u] < 0x8000'0000u) {
+                const uint32_t nc = report_at[j] - edge_at[j + off + 1u];
+                const uint32_t n = sixty_fourths(nc, rx_q);
+                ++t.next[n > 63u ? 63u : n];
+                ++t.late_after_next;
+                t.nmin = nc < t.nmin ? nc : t.nmin;
+                t.nmax = nc > t.nmax ? nc : t.nmax;
+            } else {
+                ++t.late_before_next;
+            }
+        }
+        if (!late_rx && !late_wire) {
+            continue;
+        }
+        if (late_rx && late_wire) ++t.late_both;
+        else if (late_rx) ++t.late_rx;
+        else ++t.late_wire;
+        if (t.printed < 20u) {
+            ++t.printed;
+            print(serial, "    L ", chunk, " ", j, late_rx ? " RX" : "", late_wire ? " WIRE" : "", " d ", d, "/16 (",
+                  dc, " c, mode ", mode, ") iv ", before, " ", after, " c, bit ", bit_cycles, " c, w ",
+                  word_at[j], " prev ", j != 0u ? word_at[j - 1u] : 0u, " t ", to_us(report_at[j] - report_at[0]),
+                  " us, tick ", tick_at[j], crlf);
+        }
+    }
+    t.errors += k.fe + k.ne + k.ore;
+    if (k.timed_out || k.reports != edge_chunk) {
+        ++t.chunks_short;
+    }
+}
+
+/// A histogram's non-empty bins, `base` added to each bin's number.
+template <size_t N>
+void edge_print(const char* what, const uint32_t (&h)[N], uint32_t base = 0) {
+    print(serial, "  ", what, ":");
+    for (uint32_t b = 0; b < N; ++b) {
+        if (h[b] != 0u) {
+            print(serial, " ", b + base, ":", h[b]);
+        }
+    }
+    print(serial, crlf);
+}
+
+/// One leg of the letter.
+struct EdgeLeg {
+    uint32_t rate;
+    uint32_t chunks;
+    int32_t ppm;              ///< this receiver's bit against the sender's MEASURED bit: + longer (slower), - shorter
+    uint8_t far_stop = 1;     ///< the sender's stop bits
+    uint8_t near_stop = 1;    ///< this receiver's
+    bool fifo = true;
+    uint8_t pattern = link::pattern_counting;
+    bool other = false;       ///< the oversampling the link did NOT choose
+};
+
+/// One blast of edge_chunk frames into this receiver, stamped; `brr` 0
+/// leaves dut_link()'s divisor, else it is written at `eight`.
+EdgeChunk edge_blast(const EdgeLeg& g, uint16_t brr, bool eight, bool& ok) {
+    feed();
+    link::Cfg far{};
+    far.rate = g.rate;
+    far.stop = g.far_stop;
+    link::Cfg near = far;
+    near.stop = g.near_stop;
+    const uint32_t frame_ms = (edge_chunk * (9u + g.far_stop) * 1000u) / g.rate;
+    link::Params a{};
+    a.cfg = far;
+    a.count = static_cast<uint16_t>(edge_chunk);
+    a.ms = static_cast<uint16_t>(2u * frame_ms + 200u);
+    a.value = g.pattern == link::pattern_fixed ? 0xFFu : 0u;
+    a.pattern = g.pattern;
+    console_drain();
+    const bool acted = peer_act(link::Op::blast, a);
+    bool up = acted && dut_link(near);
+    if (up && brr != 0u) {
+        // CR1.FIFOEN, CR1.OVER8 and BRR are all UE-protected (33.8.1).
+        U1::enable(false);
+        up = U1::fifo(g.fifo) && U1::oversampling(eight);
+        U1::set_brr(brr);
+        U1::enable(true);
+        u1_flush();
+    }
+    const uint32_t guard = static_cast<uint32_t>((uint64_t{19u} * SysClock::hz) / (2u * g.rate));
+    const EdgeChunk k =
+        up ? edge_collect(edge_chunk, (2u * frame_ms + 100u) * (SysClock::hz / 1000u), guard) : EdgeChunk{};
+    link::Report r{};
+    const bool have = peer_report(r, 0);
+    ok = up && have && r.count == edge_chunk;
+    return k;
+}
+
+/// The far sender's bit in sixteenths of a TIM2 count - TIM2 and USART1's
+/// kernel run from one clock, so the figure is in this receiver's kernel
+/// cycles: one blast at the link's divisor, the mean of its start edges'
+/// intervals over the frame's bits. 0 if no interval was read.
+uint32_t edge_sender_q(const EdgeLeg& g) {
+    bool ok = false;
+    const EdgeChunk k = edge_blast(g, 0, false, ok);
+    const uint32_t bits = 9u + g.far_stop;
+    const uint32_t nominal = static_cast<uint32_t>((uint64_t{bits} * SysClock::hz) / g.rate);
+    uint64_t sum = 0;
+    uint32_t n = 0;
+    for (uint32_t j = 1; j < k.edges; ++j) {
+        const uint32_t iv = edge_at[j] - edge_at[j - 1u];
+        if (iv > nominal - nominal / 16u && iv < nominal + nominal / 16u) {
+            sum += iv;
+            ++n;
+        }
+    }
+    return n == 0u ? 0u : static_cast<uint32_t>((sum * 16u) / (uint64_t{n} * bits));
+}
+
+/// The divisor that gives this receiver a bit of `q` sixteenths of a kernel
+/// cycle (33.5.7: OVER16, the bit is USARTDIV cycles and BRR = USARTDIV;
+/// OVER8, the bit is USARTDIV / 2 and BRR[2:0] = USARTDIV[3:0] >> 1).
+uint16_t edge_brr(uint32_t q, bool eight) {
+    if (!eight) {
+        return static_cast<uint16_t>((q + 8u) / 16u);
+    }
+    const uint32_t div = (q + 4u) / 8u;
+    return static_cast<uint16_t>((div & ~0xFu) | ((div & 0xFu) >> 1));
+}
+
+/// This receiver's bit in sixteenths of a kernel cycle, from its divisor.
+uint32_t edge_rx_q(uint16_t brr, bool eight) {
+    if (!eight) {
+        return uint32_t{brr} * 16u;
+    }
+    return ((uint32_t{brr} & ~0xFu) | ((uint32_t{brr} & 0x7u) << 1)) * 8u;
+}
+
+/// One leg: the sender's bit measured, this receiver's divisor set from it,
+/// `chunks` blasts tallied, the figures printed.
+void edge_rate(const EdgeLeg& g) {
+    EdgeTally& t = edge_tally;
+    t = EdgeTally{};
+    t.dmin = 0xFFFF'FFFFu;
+    t.nmin = 0xFFFF'FFFFu;
+    const uint32_t sender_q = edge_sender_q(g);
+    const bool eight = U1::oversampling() != g.other;
+    const uint32_t want =
+        static_cast<uint32_t>((uint64_t{sender_q} * static_cast<uint32_t>(1'000'000 + g.ppm)) / 1'000'000u);
+    const uint16_t brr = sender_q == 0u ? 0u : edge_brr(want, eight);
+    const uint32_t rx_q = edge_rx_q(brr, eight);
+    const uint32_t frame_bits = 9u + g.far_stop;
+    print(serial, "  ", g.rate, " baud, the sender 8N", g.far_stop, ", this receiver 8N", g.near_stop, ", FIFO ",
+          g.fifo ? "on" : "off", ", oversampling by ", eight ? "8" : "16", g.other ? " (not the link's)" : " (the link's)", ", ",
+          g.chunks, " x ", edge_chunk, " frames ", g.pattern == link::pattern_fixed ? "of 0xFF" : "counting",
+          "; this receiver's bit asked ", g.ppm, " ppm against the sender's measured one, BRR ", brr, crlf);
+    if (brr == 0u) {
+        print(serial, "    the sender's bit was not measured: leg skipped", crlf);
+        return;
+    }
+    for (uint32_t ch = 0; ch < g.chunks; ++ch) {
+        bool ok = false;
+        const EdgeChunk k = edge_blast(g, brr, eight, ok);
+        if (!ok) {
+            print(serial, "    chunk ", ch, " not whole: ", k.reports, " reports", crlf);
+        }
+        if (k.reports != 0u) {
+            edge_read(t, k, g.rate, frame_bits, ch, rx_q);
+        }
+    }
+    edge_print("edge to report, last data bit 0 (sixteenths: count)", t.delay[0]);
+    edge_print("edge to report, last data bit 1 (sixteenths: count)", t.delay[1]);
+    edge_print("edge to report (64ths of this receiver's bit: count)", t.fine, 608u);
+    edge_print("edge to edge (sixteenths: count)", t.interval);
+    const int64_t ratio = t.isum == 0u ? 0
+                                       : static_cast<int64_t>((uint64_t{rx_q} * frame_bits * t.icount * 1'000'000u) /
+                                                              (16u * t.isum)) -
+                                             1'000'000;
+    print(serial, "  this receiver's bit against the sender's, measured over ", t.icount, " intervals: ",
+          ratio >= 0 ? "+" : "", static_cast<int32_t>(ratio), " ppm (asked ", g.ppm, ")", crlf);
+    print(serial, "  ", t.frames, " frames paired, ", t.unpaired, " unpaired, ", t.chunks_short, " chunks short, ",
+          t.errors, " errors; the on-time delay ");
+    print_sixteenths(t.dmin, rx_q);
+    print(serial, "..");
+    print_sixteenths(t.dmax, rx_q);
+    print(serial, " sixteenths", crlf);
+    print(serial, "  late: receiver only ", t.late_rx, ", wire only ", t.late_wire, ", both ", t.late_both, crlf);
+    print(serial, "  late reports: ", t.late_after_next, " past the next start edge, ", t.late_before_next,
+          " before it, ", t.late_no_next, " with none stamped; the chunk's last frame late ", t.late_last, crlf);
+    if (t.late_after_next != 0u) {
+        edge_print("late report after the next start edge (64ths of a bit: count)", t.next);
+        print(serial, "  late report after the next start edge: ");
+        print_sixteenths(t.nmin, rx_q);
+        print(serial, "..");
+        print_sixteenths(t.nmax, rx_q);
+        print(serial, " sixteenths", crlf);
+    }
+    print(serial, "  frames between two late reports (from 64: the bin's first count / 64 + 64):");
+    for (uint32_t b = 0; b < 128u; ++b) {
+        if (t.gap[b] != 0u) {
+            print(serial, " ", b < 64u ? b : (b - 64u) * 64u, b < 64u ? "" : "+", ":", t.gap[b]);
+        }
+    }
+    print(serial, crlf);
+    print(serial, "  three consecutive frames with two or three late: ", t.triples_two, " of ", t.triples, crlf);
+}
+
+void tE_edges() {
+    bench.figures_only("figures for a person to read: no bound judges them");
+    if (!ensure_link()) {
+        bench.verdict("no peer answered on ", peer_wire, false);
+        link_release();
+        return;
+    }
+    constexpr uint8_t fixed = link::pattern_fixed;
+    constexpr uint8_t counting = link::pattern_counting;
+    edge_rate({9600, 50, 0});
+    edge_rate({9600, 50, 1000});
+    edge_rate({9600, 50, 3000});
+    edge_rate({9600, 50, -1000});
+    edge_rate({9600, 50, -3000});
+    edge_rate({9600, 10, 1000, 1, 1, true, fixed});
+    edge_rate({9600, 10, 1000, 2, 1});
+    edge_rate({9600, 10, 1000, 1, 2});
+    edge_rate({9600, 10, 1000, 1, 1, false});
+    edge_rate({9600, 10, 1000, 1, 1, true, counting, true});
+    edge_rate({9600, 10, 3000, 1, 1, true, counting, true});
+    edge_rate({4800, 10, 1000});
+    edge_rate({19'200, 20, 1000});
+    edge_rate({115'200, 20, 1000});
     link_release();
 }
 
@@ -10488,6 +10968,11 @@ int main() {
         bench.letter('W', "ES0548 2.11.1's map: the glitch's width against its position, 4800..19200 baud, "
                           "no verdict",
                      tW_glitch_map, false);
+    }
+    if constexpr (edge_letter) {
+        bench.letter('E', "where a late stamp comes from: the start bit's edge on the pad against the report, "
+                          "fourteen legs, no verdict",
+                     tE_edges, false);
     }
 
     const std::optional<brio::PanicRecord> crumb =

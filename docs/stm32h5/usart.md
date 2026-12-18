@@ -321,7 +321,7 @@ each, every run green). Each end times the other's frames on its own
 crystal:
 
 - **The two crystals' offset** at 1 Mbaud, three gapless runs of 40000
-  frames: 0 ppm (once 1), each run within 2 ppm.
+  frames: 0 ppm (once 1), each run within 3 ppm.
 - **The rate ladder on the bus clock**, 9600 baud to 10 Mbaud (BRR 26042
   to 25 at 250 MHz, OVER16): each transmitter's rate on the far ruler is
   the divisor's - -12 ppm at 9600, +64 at 115200, +986 at 921600, 0 from
@@ -344,7 +344,7 @@ crystal:
 - **The frame matrix** (letter f): the twelve formats - 8N1, 8E1, 8O1,
   7N1, 7E1, 7O1, 6E1, 9N1, 8N2, 8E2, 8N0.5, 8N1.5 - echoed byte-exact at
   115200 and at 1 Mbaud, and each frame's length on the wire timed by the
-  far receiver against an 8N1 run: 0 ppm within 6.
+  far receiver against an 8N1 run: 0 ppm within 8.
 - **A foreign sender's errors** (letter e): a foreign parity flagged PE
   on every frame with the data intact, a stop bit at 0 flagged FE, and
   the task dropping both, counting them and moving its skip epoch - an
@@ -372,6 +372,42 @@ crystal:
   image of `usart_peer` bound no `USART1_IRQHandler`, and its first
   console print, which arms the transmit interrupt, entered the crt's
   default handler and spun there before a byte left the console.
+
+### The receiver's deferred report (letter `E`, outside both all-keys)
+
+ON A GAPLESS STREAM FROM A FASTER SENDER, THE STM32H523CE's USART2 NOW
+AND THEN DEFERS ITS REPORT OF A CHARACTER from the end of its stop bit to
+some 7/16 of a bit after the next start edge (6/16 under OVER8), in a
+share of the frames that grows with the two rates' parting; with the
+receiver faster, or the sender at two stop bits, never. It is the
+block's, measured on this USART and the STM32G0B1CB's USART1 alike, and
+stated once, with its table, at the IP stratum
+([../st_usart/README.md](../st_usart/README.md), "The receiver's
+deferred report"); the STM32H562's boards are not measured.
+
+Letter `E` measures it here: the STM32G0B1CB's `usart_peer` blasts, and
+one polled loop on this board stamps both the start bit's falling edge
+on PA3 (read from IDR: the pad is sampled there in its alternate
+function too, RM0481 13.3.10) and RXFNE (RXNE with the FIFO off), on the
+cycle counter, each stamp trailing its event by one turn of the loop at
+most (some 30 cycles, the release listing). Each leg first times the
+sender's bit from its start edges, sets this receiver's divisor to that
+bit times the ratio asked (RM0481 56.5.8), and prints the ratio it
+measured: at 9600, 100 000 frames at the sender's bit, a thousandth and
+three thousandths slower, and the same faster; 20 000 frames a leg at a
+thousandth slower for the contrasts (every frame 0xFF; the sender alone
+at 8N2; this receiver alone at 8N2; the FIFO off; OVER8, the
+oversampling the link does not choose, there and at three thousandths);
+4800, 19200 and 115200 at a thousandth slower.
+
+So a program that stamps characters when RXFNE rises reads one now and
+then up to half a bit late against the others, and a span between two
+such stamps errs by as much. The suites take each end of a span as the
+median of three stamps (`usart_link.hpp`'s `robust_span`), which one
+deferred stamp does not move, and charge the half bit whole all the same
+("THE BOUND A RATE ACROSS THE WIRE IS JUDGED WITHIN" in
+`test_stm32h5_serial`'s header): two of three come deferred near parity
+and once the two rates part by some 2000 ppm.
 
 ### The peer's engine (`usart_peer`, the instrument a far board's suite drives)
 
@@ -436,19 +472,6 @@ Implemented but not bench-verified:
   STM32G0B1CB the rate ladder stops at 8 Mbaud, printed (its receiver's
   64 MHz / 8), and letter `s`'s numbered stream at 10 Mbaud is not run;
   both are measured against an STM32H5 partner alone.
-- **A polled stamp now and then a fraction of a bit late, the cause not
-  located**: timing a 9600 baud run frame by frame against the STM32G0
-  peer, one frame's stamp in some hundred on the STM32G0's receiver, and
-  one in some two hundred and fifty on this one, comes six or seven
-  sixteenths of a bit later than its neighbours - at the run's first
-  frame, its second or its last alike, on a quiet line and mid-stream,
-  the data clean, no noise flag. It is neither the far peer's LSE tracker
-  nor the flush before the window (the first frame's lead from the flush
-  was measured). Every rate span therefore takes each end as the median
-  of three stamps (`usart_link.hpp`'s `robust_span`), which one such
-  stamp does not move: on the 0.4 s span at 9600 a late end read some
-  100 ppm off before, none of 400 legs did after. Which side of the pin
-  the shift lives on wants a logic analyzer.
 - **The peer's refusals**: `usart_peer` refuses the synchronous roles (no
   CK wire between the boards), the multiprocessor-mute and inverted-clock
   flags, standby and hold_pad; a far suite's letters that need them

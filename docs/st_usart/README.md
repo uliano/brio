@@ -710,6 +710,106 @@ there. The STM32G4's are [../stm32g4/usart.md](../stm32g4/usart.md):
 USART2 as the console and its transmit cost (the platform suite's letter
 s); no other instance, personality or engine has run there.
 
+### The receiver's deferred report
+
+ON A GAPLESS STREAM FROM A FASTER SENDER, THIS USART NOW AND THEN DEFERS
+ITS REPORT OF A CHARACTER. RXFNE (RXNE with the FIFO off) rises at the
+end of the character's stop bit or, in some frames, some 7/16 of a bit
+after the NEXT character's start edge (6/16 under OVER8), the frame on
+time on the wire. A program that stamps characters when RXFNE rises
+reads such a stamp late by up to half a bit, and a span between two
+stamps errs by as much. It is the block's: the STM32G0B1CB's USART1 and
+the STM32H523CE's USART2 do it alike, each receiving from the other
+board's `usart_peer` (one die of each part measured).
+
+MEASURED, by letter `E` of each family's serial suite
+([../stm32g0/usart.md](../stm32g0/usart.md) and
+[../stm32h5/usart.md](../stm32h5/usart.md), "The receiver's deferred
+report"). The far peer blasts frames back to back, and one polled loop
+stamps both the start bit's falling edge, read from the receive pad's
+input register, and RXFNE, on a counter of the USART's kernel clock,
+each stamp trailing its event by one turn of the loop (some 40 cycles at
+64 MHz on the STM32G0, 30 at 250 MHz on the STM32H5). Each leg first
+times the sender's bit from its start edges, then sets the receiver's
+divisor to that bit times the ratio asked, and prints the ratio as
+measured over all its frames, the divisor's quantization included. Every
+count below is over every frame of the leg; s is the receiver's bit
+against the sender's, measured, and the predicted share 160 x s (80 x s
+under OVER8) is the rule the counts follow:
+
+| leg: 9600 8N1, OVER16, counting, unless named | frames | STM32G0B1CB receiving: s, deferred | STM32H523CE receiving: s, deferred | 160 x s |
+|---|---|---|---|---|
+| at the sender's bit | 100 000 | -269 ppm, 146 | -74 ppm, 721 | - |
+| a thousandth slower | 100 000 | +936 ppm, 14 963 | +1000 ppm, 15 977 | 15.0 %, 16.0 % |
+| three thousandths slower | 100 000 | +2947 ppm, 46 996 | +3016 ppm, 48 078 | 47.2 %, 48.3 % |
+| a thousandth faster | 100 000 | -1123 ppm, 0 | -982 ppm, 0 | - |
+| three thousandths faster | 100 000 | -3099 ppm, 0 | -3168 ppm, 0 | - |
+| a thousandth slower, every frame 0xFF | 20 000 | +1048 ppm, 3352 | +960 ppm, 3072 | 16.8 %, 15.4 % |
+| a thousandth slower, the sender alone at 8N2 | 20 000 | +1052 ppm, 0 | +1102 ppm, 0 | - |
+| a thousandth slower, the receiver alone at 8N2 | 20 000 | +913 ppm, 2923 | +807 ppm, 2581 | 14.6 %, 12.9 % |
+| a thousandth slower, the FIFO off | 20 000 | +969 ppm, 3101 | +717 ppm, 2293 | 15.5 %, 11.5 % |
+| a thousandth slower, OVER8 | 20 000 | +1029 ppm, 1647 | +1118 ppm, 1785 | 80 x s: 8.2 %, 8.9 % |
+| three thousandths slower, OVER8 | 20 000 | +2971 ppm, 4741 | +3093 ppm, 4932 | 80 x s: 23.8 %, 24.7 % |
+| 4800, a thousandth slower | 20 000 | +985 ppm, 3154 | +1036 ppm, 3311 | 15.8 %, 16.6 % |
+| 19200, a thousandth slower | 40 000 | +1193 ppm, 7630 | +892 ppm, 5699 | 19.1 %, 14.3 % |
+| 115200, a thousandth slower | 40 000 | not resolved: a turn of the loop is some 0.3 of a sixteenth there, SysTick's handler lengthens one, and the delays spread 624 to 679 64ths | +1153 ppm, 7351 | 18.5 % |
+
+At every rate up to 19200 on both receivers, and at 115200 on the
+STM32H523CE: no frame came late on the wire (a start edge off its ten
+bits from the one before by more than an eighth of a bit and two turns
+of the loop); every deferred report fell after the next start edge,
+none before it; and counted in whole 64ths of the receiver's bit after
+its own start edge, every report, on time or deferred, fell in the bins
+638 to 669 at 4800 and 9600 on both receivers and at every rate on the
+STM32H523CE (the on-time ones 638 to 645 under OVER16, 639 to 648 under
+OVER8; the deferred ones 665 to 669 and 661 to 664): two reports part
+by under half a bit. At 19200 the STM32G0B1CB's reached the bin 670,
+where one turn of its loop is 0.8 of a 64th: the instrument's two
+stamps, not the receiver, account for the 64th past the others. The
+deferred report fell 6.82 to 7.67 sixteenths of a bit after the next
+start edge under OVER16, 5.90 to 6.71 under OVER8. The deferred frames
+come regularly, some 1 / (160 x s) frames apart: 4 to 16, most 6, at
++936 ppm on the STM32G0B1CB; 3 to 12, most 6, at +1000 ppm on the
+STM32H523CE; 1 to 3, most 2, at some +3000 ppm on both. So two of three
+consecutive frames are deferred near parity, where the gaps run from 2
+to thousands (5 and 14 windows of three in 99 900), and where the gaps
+shrink to two (41 015 and 44 246 in 99 900 at +2947 and +3016 ppm), and
+in no window at a thousandth, nor at three thousandths under OVER8.
+
+WHAT THE MANUALS STATE (RM0444 33.5.6 and RM0481 56.5.7, "USART
+receiver", the same text):
+"The start bit is confirmed (RXNE flag set and interrupt generated if
+RXNEIE = 1, or RXFNE flag set and interrupt generated if RXFNEIE = 1 if
+FIFO mode enabled) if the 3 sampled bits are at 0 (first sampling on the
+3rd, 5th and 7th bits finds the 3 bits at 0 and second sampling on the
+8th, 9th and 10th bits also finds the 3 bits at 0)"; "The start bit
+detection sequence is the same when oversampling by 16 or by 8"; "1 stop
+bit: sampling for 1 stop bit is done on the 8th, 9th and 10th samples";
+and, for two stop bits, "The RXNE flag (RXFNE if the FIFO mode is
+enabled) is set at the end of the first stop bit". No sentence of either
+chapter describes a report deferred past the next start edge.
+
+INFERRED, not shown: the share 160 x s is the rate at which the start
+edges walk across the receiver's sample clock, a frame of the sender's
+ten bits being 160 / (1 + s) of the receiver's sixteen-a-bit ticks (80
+under OVER8), so the deferral would strike once each time an edge's
+place on that clock wraps - which fits the counts and the regular gaps,
+and does not say why it strikes with the receiver slower alone. The
+deferred instant matches no sample that 56.5.7's note names within the
+instrument's resolution: it is neither the stop bit's end nor the 10th
+sample, where the note confirms a start bit, and it straddles the 7th
+and 8th samples, the end of the first sampling and the start of the
+second. Under OVER8 the instant sits a sixteenth earlier, 6/16, which
+nothing in either chapter derives: unexplained.
+
+What it costs a program: a span between two stamps of RXFNE errs by up
+to half a bit, at any ratio where the receiver runs slower, in a share
+that grows with the parting; the median of three stamps at each end
+(the serial suites' `robust_span`) takes it off when the deferred frames
+are sparse, and not when two of three are deferred. Both serial suites
+charge it whole: half a bit at every end of every span their rate
+verdicts judge.
+
 ## Not covered yet
 
 Driver gaps, each with its reason (every field of both chapters is

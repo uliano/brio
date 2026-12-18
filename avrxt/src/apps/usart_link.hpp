@@ -652,15 +652,18 @@ struct Report {
 };
 
 /// THE SPAN'S ENDS, each the median of three aligned stamps. A receiver's
-/// stamp of a frame is now and then late by six or seven sixteenths of a
-/// bit - measured on both the STM32G0's and the STM32H5's USART at 9600,
-/// on a quiet line and inside a gapless run alike, about one frame in a
-/// hundred on the STM32G0 and one in two hundred and fifty on the STM32H5,
-/// the data and the noise flag clean; its cause is not located.
-/// A span read from the first stamp to the last carries it whole. So a
-/// ruler keeps its first three and last three stamps, aligns each to its
-/// end by the mean frame time, and takes the median at each end: one late
-/// stamp among three moves nothing. `head` holds frames 1, 2 and 3,
+/// stamp of a frame is now and then late by some 7/16 of a bit, the data
+/// and the noise flag clean: the USART of the STM32G0 and of the STM32H5,
+/// on a gapless stream from a faster sender, now and then defers its
+/// report of a character from the end of its stop bit to some 7/16 of a
+/// bit after the next start edge - in a share of the frames that grows
+/// with the two rates' parting (docs/st_usart/README.md, "The receiver's
+/// deferred report"). A span read from the first stamp to the last
+/// carries it whole. So a ruler keeps its first three and last three
+/// stamps, aligns each to its end by the mean frame time, and takes the
+/// median at each end: one late stamp among three moves nothing; two, which
+/// the deferral gives when the rates part by more than some 2000 ppm,
+/// still move the end, and a bound on a span charges the whole lateness. `head` holds frames 1, 2 and 3,
 /// `tail` the last, the one before and the one before that; fewer than
 /// six frames, the plain first-to-last span. The span is still the first
 /// frame's to the last's, (frames - 1) frame times. Wrap-safe on a 32-bit
