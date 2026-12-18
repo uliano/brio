@@ -32,8 +32,9 @@
  * the 16 MHz HSI with dividers computed for the task's rate - the
  * interrupt handler that woke the chip among it - and, under a dynamic
  * clock, a delay_us() asked there is refused (the deep rungs' arm()
- * calls the clock's stop_armed(), its restore() settles the rate
- * again). The timed site's init()
+ * calls the clock's stop_armed(), and until disarm() the rate reads
+ * unsettled whenever SYSCLK is off the record's root - every wake under
+ * the arm, a handler's restore() between two of them notwithstanding). The timed site's init()
  * is main()'s, once, after the clock init and before the manager's first
  * round: it waits, bounded, for the LSE crystal's start
  * (RtcDomain::lse_ready_spins, about 10 s at 100 MHz for a crystal that

@@ -61,6 +61,17 @@
 //      the crystal off, the failure body run through its flag's seam - from
 //      250 MHz (a fall to a slower clock) and from the bare crystal's
 //      8 MHz (to a faster one), the wait timed on the LSE by LPTIM2
+//   j  a wait asked from a handler inside a switch is refused, and served
+//      outside one: the handler (TIM7's vector, made pending by a clock
+//      user listed after the tick) calls delay_us(20) inside commit() and
+//      from main context with no switch (util/test_rate.hpp's
+//      switch_refusal_letter)
+//   k  a wait asked from the handler that wakes the chip from a Stop the
+//      sleep site armed at 250 MHz is refused; served once that handler's
+//      restore() has put the rate back, the Stop still armed; refused again
+//      in the wake of a second Stop under the same arm; and served once
+//      disarm() has put the rate back (util/test_rate.hpp's
+//      stop_refusal_verdicts)
 //   u  a baud change never waits: the console under its own line, then idle
 //      (util/test_rate.hpp's console_baud_letter)
 //   v  a round under the console's line waits for it (util/test_rate.hpp's
@@ -75,7 +86,6 @@
 
 #include <stdint.h>
 
-#include <atomic>
 #include <optional>
 
 #include <type_traits>
@@ -95,6 +105,7 @@
 #include "stm32h5/sleep.hpp"
 #include "stm32h5/spi.hpp"
 #include "stm32h5/ticker.hpp"
+#include "stm32h5/tim.hpp"
 #include "stm32h5/usart.hpp"
 #include "util/print.hpp"
 #include "util/test_rate.hpp"
@@ -145,6 +156,16 @@ struct Gate {
     static void commit(uint32_t) { committed = CycleCounter::now(); }
 };
 
+/// Letters j and k's handler pended: TIM7's vector, no timer behind it
+/// (nothing here starts TIM7), pending until the core takes it - which,
+/// with interrupts enabled, is before set_pending_now() returns.
+struct PendTim7 {
+    static void pend() { Nvic::set_pending_now(Tim<7>::irq()); }
+};
+/// Letter j's probe, listed after the tick: its handler runs inside
+/// commit() once the tick has restarted at the new rate.
+using WaitCheck = WaitProbe<PendTim7>;
+
 // ---- the clock ------------------------------------------------------------------------
 
 constexpr PllOutputs kernels = spi3_for_spi6 ? PllOutputs{.pll2_p = 50'000'000,
@@ -161,7 +182,7 @@ using Top = Clock<ClockSource::pll_hse, 250'000'000, board::hse_hz, HseMode::cry
 using Mid = Clock<ClockSource::pll_hse, 100'000'000, board::hse_hz, HseMode::crystal, kernels>;
 using Low = Clock<ClockSource::hsi, 32'000'000, board::hse_hz, HseMode::crystal, kernels>;
 using Bare = Clock<ClockSource::hse, board::hse_hz, board::hse_hz, HseMode::crystal, kernels>;
-using SysClock = DynamicClock<Rates<Top, Mid, Low, Bare>, Ticker, Serial, Wire, SpiHsi, SpiPll, Gate>;
+using SysClock = DynamicClock<Rates<Top, Mid, Low, Bare>, Ticker, Serial, Wire, SpiHsi, SpiPll, Gate, WaitCheck>;
 constexpr SysClock clock;
 constexpr uint8_t top_index = SysClock::index_of<Top>();
 constexpr uint8_t low_index = SysClock::index_of<Low>();
@@ -485,13 +506,16 @@ void tb_kernels_through() {
 //    are whole megahertz), at most that and its overshoot. The code is
 //    warmed by one call first, so the timed one fetches from the cache.
 //    The overshoot, from the release listing: between the two cycle-counter
-//    reads and outside the SysTick deltas the loop sums, 4 instructions
-//    (the table lookup and the call), 16 in delay_us() before its first VAL
-//    read (the refusal tests), one turn of the loop past the deadline (11)
-//    and the 5 of the exit: 36 instructions. Each costs at most 4 cycles on
-//    the Cortex-M33 from a warm cache - the pop with the pc, the one
-//    costlier, is 7 and the 25 ALU and untaken branches 1 - so 36 x 4 = 144:
-//    150.
+//    reads and outside the SysTick deltas the loop sums, the call and 32
+//    instructions of the wait before its first VAL read (the entry's push,
+//    the refusal tests, the snapshot of the count, the two flags
+//    rate_settled() reads with no Stop's mark standing, the index, LOAD
+//    and the count again, the table's lookup, the cap), one turn of the
+//    loop past the deadline (14) and the 11 of the exit, the pop with the
+//    pc among them: 58 instructions. Each costs at most 4 cycles on the
+//    Cortex-M33 from a warm cache but the push of seven words, 8, and the
+//    pop of seven with the pc, 12 (1 + N and the pipeline's refill):
+//    56 x 4 + 8 + 12 = 244: 250.
 //  - The I2C host on the PCLK: TIMINGR reads the word i2c_timing_for()
 //    solves for Sm at the rate, the kernel rate the host holds the rate. The
 //    bus is stated (twi_bus): with the standard's 1000 ns of rise Sm wants
@@ -511,7 +535,7 @@ void tb_kernels_through() {
 //    crystal, or both on the HSI, nothing is.
 constexpr uint32_t tick_window = 32'768u;
 constexpr uint32_t delay_us_asked = 500u;
-constexpr uint32_t delay_overshoot_cycles = 150u;   // 36 instructions x 4 cycles = 144, rounded up
+constexpr uint32_t delay_overshoot_cycles = 250u;   // 56 x 4 + 8 + 12 = 244, rounded up
 constexpr uint32_t loop_cycles = 12u;
 constexpr uint32_t hsi_tolerance_permille = 16u;
 /// The bus the I2C host is told of: Fm's edges, Sm's set-up time. Nothing is
@@ -1020,12 +1044,21 @@ void th_restore() {
 //    - the verdict fails it.
 //  - The wait after the fall alone, h1 to t1, started again IN FULL: the
 //    16000 cycles, 492.1 us at the HSI's fastest and 508.1 us at its
-//    slowest, and around them the exception's return, the restart's reads,
-//    the last turn past the deadline, the return and the read of t1 -
-//    under 50 instructions, 200 cycles at 4 an instruction, 6.4 us at the
-//    slowest HSI: 492.1 .. 514.5 us. So n > 492.1 / 30.518 - 1 = 15.1 and
-//    n < 514.5 / 30.518 + 1 = 17.9: 16 or 17 periods. One that ended at
-//    once reads 0 or 1.
+//    slowest, and around them what the release listing runs outside the
+//    counted cycles, counted there: the handler's tail after h1 (3), the
+//    interrupted turn's rest (at most 17 instructions, landing just after
+//    the turn's count read: the turn's tail, the next turn's VAL and count
+//    reads and the branch out), the restart (7), the last turn past the
+//    deadline (14), the loop's exit and the return (11, the ldmia among
+//    them) and the caller's 14 up to t1's read of LPTIM2's counter (the
+//    call to count() and its first two reads): 66 instructions. Each
+//    costs at most 4 cycles but the ldmia, 12; the exception's return,
+//    30 at most (an extended frame's 26 words unstacked); and every cache
+//    line on the path filled anew, 6 lines at 20 cycles, 120. That is
+//    65 x 4 + 12 + 30 + 120 = 422 cycles, 13.4 us at the slowest HSI's
+//    31.49 MHz: 492.1 .. 521.5 us. So n > 492.1 / 30.518 - 1 = 15.1 and
+//    n < 521.5 / 30.518 + 1 = 18.1: 16 to 18 periods. One that ended at
+//    once reads 0 or 1; one that started again twice, 32 or more.
 //  - After the body: the record the HSI's rate (its index, 32 MHz, the
 //    state `failed`) and SysTick's reload 31999; then follow_failure()
 //    answers `failed` - PLL2 and PLL3 fed by the dead crystal stay stopped
@@ -1042,7 +1075,7 @@ constexpr uint32_t fall_asked_us = 500u;
 constexpr uint32_t fall_lead_us = 200u;   // the wait begins 100 to 200 us before the wrap
 constexpr uint16_t fall_whole_min = 16u;   // 500 / 30.518 - 1 = 15.4
 constexpr uint16_t fall_after_min = 16u;   // 492.1 / 30.518 - 1 = 15.1
-constexpr uint16_t fall_after_max = 17u;   // 514.5 / 30.518 + 1 = 17.9
+constexpr uint16_t fall_after_max = 18u;   // 521.5 / 30.518 + 1 = 18.1
 
 volatile bool fall_armed = false;
 volatile bool fall_staged = false;
@@ -1134,11 +1167,9 @@ FallRun fall_from(uint8_t from) {
     f.inside = fall_inside;
     f.staged = fall_staged;
     f.body = fall_body;
-    // The record is plain words the handler wrote: without a compiler
-    // barrier a read here may reuse a load made before the wait (seen on
-    // silicon against a wait with no fence of its own), so the verdict
-    // reads them fresh whatever the wait does.
-    std::atomic_signal_fence(std::memory_order_seq_cst);
+    // The record the handler wrote is volatile words of the clock's, so
+    // each read below is a load of the word as it stands, whatever the
+    // wait before it did.
     f.record = SysClock::state() == ClockState::failed && SysClock::rate_index() == low_index &&
                SysClock::hz() == Low::hz && SysTick->LOAD == Low::hz / 1000u - 1u;
     f.before = static_cast<uint16_t>(fall_h0 - t0);
@@ -1183,9 +1214,87 @@ void ti_fall_in_delay() {
                   whole(slower));
     bench.verdict("a fall to a FASTER clock (8 -> 32 MHz): the wait served, at least 500 us (16 LSE periods)",
                   whole(faster));
-    bench.verdict("both falls: the wait after the fall alone started again in full, 492 .. 515 us (16 .. 17 LSE "
+    bench.verdict("both falls: the wait after the fall alone started again in full, 492 .. 522 us (16 .. 18 LSE "
                   "periods)",
                   after(slower) && after(faster));
+}
+
+// =============================================================================
+// j - a wait inside a switch
+// =============================================================================
+// From 250 MHz on PLL1 to 32 MHz on the HSI: the handler lands inside
+// commit() after the tick's restart at 32 MHz.
+void tj_switch_refusal() { switch_refusal_letter<Round, WaitCheck, Serial>(bench, top_index, low_index); }
+
+// =============================================================================
+// k - a wait in a Stop's wake window
+// =============================================================================
+// A Stop armed through the site's arm(deep) at 250 MHz - which tells the
+// clock (stop_armed()) and pauses the tick's interrupt, SysTick still
+// counting - and ended by LPTIM2 on the LSE, periodic at 5 ms, interrupts
+// enabled throughout: the wake's handler runs before anything puts the
+// rate back, with SYSCLK on the HSI (RM0481 11.4.9) and SysTick's reload
+// the 250 MHz rate's. Its delay_us(20) must be refused; then it calls the
+// clock's restore(), as a program that wants its rate before the first AO
+// runs does, with the Stop still armed. TIM7's handler, pended from main
+// there, must be served; a second WFI enters the same armed Stop, and the
+// second wake's handler, SYSCLK off the record again, must be refused.
+// Then disarm() restores the rate and the pended handler must be served.
+volatile uint8_t wake_stage = 0;   ///< 1: the first wake probes, then restores; 2: the second wake probes
+volatile uint32_t l2_wakes = 0;
+
+void tk_stop_refusal() {
+    if (!need_lse()) {
+        return;
+    }
+    constexpr uint16_t periods = 164u;   // 5 ms of LSE
+    const bool at_top = Round::set_index(top_index) == RateChange::done;
+    console_drain();
+    L2::init();
+    L2::kernel_clock(LptimClock::lse);
+    const bool wake_armed =
+        lptim_bring_up<L2>({.prescaler = LptimPrescaler::div1}, LptimFlag::arrm, periods) && L2::wake_line(true);
+    bool armed = false;
+    bool stopped = false;
+    bool two = false;
+    StopWakes w{};
+    if (wake_armed) {
+        Nvic::clear_pending(L2::irq());
+        Nvic::enable(L2::irq());
+        Pwr::clear_mode_flags();
+        WaitCheck::reset();
+        l2_wakes = 0u;
+        wake_stage = 1u;
+        armed = Site::arm(SleepDepth::deep);
+        SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk;   // a tick already pending would end the WFI at once
+        (void)L2::start_continuous();
+        if (armed) {
+            __DSB();
+            __WFI();
+            stopped = Pwr::stop_flag();
+            w.first = probe_reading<WaitCheck>();
+            WaitCheck::reset();
+            w.put_back = brio::Rcc::sysclk_status() == SysClock::rate_source(SysClock::rate_index());
+            w.between = probe_outside<WaitCheck>();
+            const uint32_t wakes = l2_wakes;
+            Pwr::clear_mode_flags();
+            wake_stage = 2u;
+            SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk;
+            __DSB();
+            __WFI();   // the same arm: SLEEPDEEP still set
+            stopped = stopped && Pwr::stop_flag();
+            w.second = probe_reading<WaitCheck>();
+            two = wakes >= 1u && l2_wakes > wakes;
+        }
+        wake_stage = 0u;
+        Nvic::disable(L2::irq());
+    }
+    WaitCheck::reset();
+    Site::disarm();
+    const bool restored = registers_of(top_index) && SysClock::rate_index() == top_index;
+    L2::release();
+    w.staged = at_top && wake_armed && armed && stopped && two;
+    stop_refusal_verdicts<WaitCheck, Serial>(bench, w, restored);
 }
 
 // =============================================================================
@@ -1203,7 +1312,23 @@ void banner() {
 
 extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
 extern "C" void SysTick_Handler() { on_tick(); }
-extern "C" void LPTIM2_IRQHandler() { (void)brio::Lptim<2>::isr(); }
+/// LPTIM2's wake, and letter k's probe first while the letter stages it:
+/// the window is SYSCLK off the source the clock's record names.
+extern "C" void LPTIM2_IRQHandler() {
+    if (const uint8_t stage = wake_stage; stage != 0u) {
+        wake_stage = 0u;
+        WaitCheck::answer<SysClock>(brio::Rcc::sysclk_status() != SysClock::rate_source(SysClock::rate_index()),
+                                [] { return brio::delay_us(clock, WaitCheck::wait_us); });
+        if (stage == 1u) {
+            (void)SysClock::restore();
+        }
+    }
+    l2_wakes = l2_wakes + 1u;
+    (void)brio::Lptim<2>::isr();
+}
+extern "C" void TIM7_IRQHandler() {
+    WaitCheck::answer<SysClock>(WaitCheck::in_commit, [] { return brio::delay_us(clock, WaitCheck::wait_us); });
+}
 extern "C" void I2C2_EV_IRQHandler() { (void)Wire::isr(); }
 extern "C" void I2C2_ER_IRQHandler() { (void)Wire::error_isr(); }
 
@@ -1213,6 +1338,7 @@ int main() {
     lse_started = brio::Rcc::lse_enable(brio::LseDrive::medium_high);
     const bool serial_ok = Serial::init(clock, 115200);
     const bool tick_ok = brio::Ticker::init(clock);
+    brio::Nvic::enable(brio::Tim<7>::irq());
     brio::enable_interrupts();
 
     bench.letter('a', "the ladder: each rate's registers and its rate against the LSE", ta_ladder);
@@ -1227,6 +1353,9 @@ int main() {
                  th_restore);
     bench.letter('i', "a crystal's fall staged inside a delay_us(): from 250 and from 8 MHz, timed on the LSE",
                  ti_fall_in_delay);
+    bench.letter('j', "a handler's delay_us() inside a switch refused, outside one served", tj_switch_refusal);
+    bench.letter('k', "a handler's delay_us() in two Stops' wake windows under one arm refused, outside them served",
+                 tk_stop_refusal);
     bench.letter('u', "a baud change never waits: the console under a line, then idle", tu_baud_change);
     bench.letter('v', "a round waits for the console's line", tv_busy_switch);
 

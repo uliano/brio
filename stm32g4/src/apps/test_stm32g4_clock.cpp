@@ -52,6 +52,11 @@
 //      crystal off, the failure body run through its flag's seam - from
 //      170 MHz (a fall to a slower clock) and from the bare crystal's
 //      8 MHz (to a faster one), the wait timed on the LSE by TIM15
+//   i  a wait asked from a handler inside a switch is refused, and served
+//      outside one: the handler (TIM7's vector, made pending by a clock
+//      user listed after the tick) calls delay_us(20) inside commit() and
+//      from main context with no switch (util/test_rate.hpp's
+//      switch_refusal_letter)
 //   u  a baud change never waits: the console under its own line, then idle
 //      (util/test_rate.hpp's console_baud_letter)
 //   v  a round under the console's line waits for it (util/test_rate.hpp's
@@ -67,14 +72,13 @@
 
 #include <stdint.h>
 
-#include <atomic>
-
 #include "board.hpp"
 #include "kernel/time.hpp"
 #include "stm32g4/clock.hpp"
 #include "stm32g4/delay.hpp"
 #include "stm32g4/dwt.hpp"
 #include "stm32g4/flash.hpp"
+#include "stm32g4/nvic.hpp"
 #include "stm32g4/platform.hpp"
 #include "stm32g4/pwr.hpp"
 #include "stm32g4/ticker.hpp"
@@ -117,6 +121,16 @@ struct Gate {
     }
 };
 
+/// Letter i's handler pended: TIM7's vector, no timer behind it (nothing
+/// here starts TIM7), pending until the core takes it - which, with
+/// interrupts enabled, is before set_pending_now() returns.
+struct PendTim7 {
+    static void pend() { Nvic::set_pending_now(TIM7_DAC_IRQn); }
+};
+/// Letter i's probe, listed after the tick: its handler runs inside
+/// commit() once the tick has restarted at the new rate.
+using WaitCheck = WaitProbe<PendTim7>;
+
 // ---- the clock ------------------------------------------------------------------------
 
 constexpr uint32_t hse = board::hse_hz;
@@ -126,7 +140,7 @@ using Boost64 = Clock<ClockSource::pll_hse, 64'000'000, PowerRegime::range1_boos
 using Low = Clock<ClockSource::pll_hse, 26'000'000, PowerRegime::range2, hse>;
 using Bare = Clock<ClockSource::hse, hse, PowerRegime::range2, hse>;
 using Hsi = Clock<ClockSource::hsi, 16'000'000>;
-using SysClock = DynamicClock<Rates<Top, Mid, Boost64, Low, Bare, Hsi>, Ticker, Serial, Gate>;
+using SysClock = DynamicClock<Rates<Top, Mid, Boost64, Low, Bare, Hsi>, Ticker, Serial, Gate, WaitCheck>;
 constexpr SysClock clock;
 constexpr uint8_t top_index = SysClock::index_of<Top>();
 constexpr uint8_t hsi_index = SysClock::index_of<Hsi>();
@@ -286,15 +300,16 @@ void tb_transitions() {
 //    are whole megahertz), at most that and its overshoot. The code is
 //    warmed by one call first, so the timed one fetches from the cache.
 //    THE OVERSHOOT, from the release listing (test_stm32g4_clock.lst): from
-//    the first cycle-counter read to delay_us()'s first SysTick VAL read,
-//    20 instructions (the store of the warm call's answer, the call, the
-//    entry's push, the refusal tests, the rate table's lookup); one turn of
-//    the loop past the deadline, 11; from the last VAL read to the second
-//    cycle-counter read, 14 (the turn's tail, the exit's pop with the pc,
-//    the read): 45. Each costs at most 4 cycles from the warm caches (a
-//    load, a taken branch refilling the pipeline), but the push of four
-//    registers 5 and the pop of four with the pc 8 (the Cortex-M4's
-//    LDM/STM timing): 43 x 4 + 5 + 8 = 185, rounded up to 200.
+//    the first cycle-counter read to the wait's first SysTick VAL read, 31
+//    instructions (the call, the entry's push, the refusal tests, the
+//    snapshot of the count, the two flags, the index, LOAD and the count
+//    again, the rate table's lookup, the cap); one turn of the loop past
+//    the deadline, 14; from the last VAL read to the second cycle-counter
+//    read, 11 (the turn's tail, the exit's pop with the pc): 56. Each
+//    costs at most 4 cycles from the warm caches (a load, a taken branch
+//    refilling the pipeline), but the push of seven registers 8 and the
+//    pop of six with the pc 12 (the Cortex-M4's LDM/STM timing):
+//    54 x 4 + 8 + 12 = 236, rounded up to 250.
 //  - The console: its divisor, USART2_BRR, is the one usart_brr() solves
 //    for 115200 baud at the rate (the console's commit()), read back as the
 //    rate the line has - exact, no bound; and a line printed at the rate,
@@ -302,7 +317,7 @@ void tb_transitions() {
 constexpr uint32_t tick_count = 100u;
 constexpr uint32_t tick_bound_cycles = 256u;   // 2 x (40 + 64) = 208, rounded up
 constexpr uint32_t delay_us_asked = 500u;
-constexpr uint32_t delay_overshoot_cycles = 200u;   // 43 x 4 + 5 + 8 = 185, rounded up
+constexpr uint32_t delay_overshoot_cycles = 250u;   // 54 x 4 + 8 + 12 = 236, rounded up
 
 struct UsersAt {
     bool done = false;
@@ -712,19 +727,21 @@ void tg_wait_bounds() {
 //    slowest (-11332 ppm: 15.82 MHz), and around them what the release
 //    listing runs outside the counted cycles, counted there: the
 //    handler's tail after h1 (strh, pop), the interrupted turn's rest (at
-//    most 16 instructions, landing just after the turn's count read), the
-//    restart (7), the last turn past the deadline (14), the loop's exit
-//    and the return (14, the ldmia among them) and the caller's 5 up to the
-//    read of t1: 58 instructions. Each costs at most 4 cycles (a taken
-//    branch, Cortex-M4 TRM 3.3.1) but the two multiple loads, 8 and 13;
-//    the exception's return, 30 at most (an extended frame's 26 words
-//    unstacked); and every cache line on the path filled anew, 6 lines of
-//    4 x 64 bits at the 4 wait states the 170 MHz rate left in force
-//    (RM0440 3.3.3), 20 cycles each, 120. That is 56 x 4 + 8 + 13 + 30 +
-//    120 = 395 cycles, 25.0 us at 15.82 MHz: 496.2 .. 530.7 us. So
-//    n > 496.2 / 30.518 - 1 = 15.3 and n < 530.7 / 30.518 + 1 = 18.4:
-//    16 to 18 periods. The ceiling's margin: 19 needs T > 18 x 30.518 =
-//    549.3 us, 18.6 us (294 cycles at 15.82 MHz) past the count's worst.
+//    most 17 instructions, landing just after the turn's count read: the
+//    turn's tail, the next turn's VAL and count reads and the branch out),
+//    the restart (7), the last turn past the deadline (14), the loop's
+//    exit and the return (11, the ldmia among them) and the caller's 5 up
+//    to the read of t1: 56 instructions. Each costs at most 4 cycles (a
+//    taken branch, Cortex-M4 TRM 3.3.1) but the two multiple loads, 8 and
+//    12 (the ldmia of six registers and the pc); the exception's return,
+//    30 at most (an extended frame's 26 words unstacked); and every cache
+//    line on the path filled anew, 6 lines of 4 x 64 bits at the 4 wait
+//    states the 170 MHz rate left in force (RM0440 3.3.3), 20 cycles each,
+//    120. That is 54 x 4 + 8 + 12 + 30 + 120 = 386 cycles, 24.4 us at
+//    15.82 MHz: 496.2 .. 530.1 us. So n > 496.2 / 30.518 - 1 = 15.3 and
+//    n < 530.1 / 30.518 + 1 = 18.4: 16 to 18 periods. The ceiling's
+//    margin: 19 needs T > 18 x 30.518 = 549.3 us, 19.2 us (304 cycles at
+//    15.82 MHz) past the count's worst.
 //    A wait that carried its progress over instead would read 12 to 15;
 //    one that ended at once, 0 or 1.
 //  - After the body: the clock's record the HSI16's rate (its index, 16
@@ -741,7 +758,7 @@ constexpr uint32_t fall_asked_us = 500u;
 constexpr uint32_t fall_lead_us = 200u;   // the wait begins 100 to 200 us before the wrap
 constexpr uint16_t fall_whole_min = 16u;   // 500 / 30.518 - 1 = 15.4
 constexpr uint16_t fall_after_min = 16u;   // 496.2 / 30.518 - 1 = 15.3
-constexpr uint16_t fall_after_max = 18u;   // 530.7 / 30.518 + 1 = 18.4
+constexpr uint16_t fall_after_max = 18u;   // 530.1 / 30.518 + 1 = 18.4
 
 volatile bool fall_armed = false;
 volatile bool fall_staged = false;
@@ -807,11 +824,9 @@ FallRun fall_from(uint8_t from) {
     f.inside = fall_inside;
     f.staged = fall_staged;
     f.body = fall_body;
-    // The record is plain words the handler wrote: without a compiler
-    // barrier a read here may reuse a load made before the wait (seen on
-    // silicon against a wait with no fence of its own), so the verdict
-    // reads them fresh whatever the wait does.
-    std::atomic_signal_fence(std::memory_order_seq_cst);
+    // The record the handler wrote is volatile words of the clock's, so
+    // each read below is a load of the word as it stands, whatever the
+    // wait before it did.
     f.record = SysClock::state() == ClockState::failed && SysClock::rate_index() == hsi_index &&
                SysClock::hz() == hsi_hz && SysTick->LOAD == hsi_hz / 1000u - 1u;
     f.before = static_cast<uint16_t>(fall_h0 - t0);
@@ -856,6 +871,15 @@ void th_fall_in_delay() {
 }
 
 // =============================================================================
+// i - a wait inside a switch
+// =============================================================================
+// From 170 MHz to 26 MHz (range 1 boost to range 2, the PLL relocked):
+// the handler lands inside commit() after the tick's restart at 26 MHz.
+void ti_switch_refusal() {
+    switch_refusal_letter<Round, WaitCheck, Serial>(bench, top_index, SysClock::index_of<Low>());
+}
+
+// =============================================================================
 // u, v - the shared letters
 // =============================================================================
 void tu_baud_change() { console_baud_letter<Ruler, Serial>(bench, SysClock::hz(), 115'200u); }
@@ -870,6 +894,9 @@ void banner() {
 
 extern "C" void USART2_IRQHandler() { (void)Serial::isr(); }
 extern "C" void SysTick_Handler() { on_tick(); }
+extern "C" void TIM7_DAC_IRQHandler() {
+    WaitCheck::answer<SysClock>(WaitCheck::in_commit, [] { return brio::delay_us(clock, WaitCheck::wait_us); });
+}
 
 int main() {
     const bool clock_ok = SysClock::init();
@@ -877,6 +904,7 @@ int main() {
     brio::Rcc::lse_enable(brio::LseDrive::medium_high);   // awaited by the first letter that counts against it
     const bool serial_ok = Serial::init(clock, 115200);
     const bool tick_ok = brio::Ticker::init(clock);
+    brio::Nvic::enable(TIM7_DAC_IRQn);
     brio::enable_interrupts();
 
     bench.letter('a', "the ladder: each rate's registers and its rate against the LSE", ta_ladder);
@@ -889,6 +917,7 @@ int main() {
     bench.letter('g', "the waits' bounds: the crystal, the PLL, the switch, each run out at 16 MHz", tg_wait_bounds);
     bench.letter('h', "a crystal's fall staged inside a delay_us(): from 170 and from 8 MHz, timed on the LSE",
                  th_fall_in_delay);
+    bench.letter('i', "a handler's delay_us() inside a switch refused, outside one served", ti_switch_refusal);
     bench.letter('u', "a baud change never waits: the console under a line, then idle", tu_baud_change);
     bench.letter('v', "a round waits for the console's line", tv_busy_switch);
 

@@ -368,7 +368,7 @@ and a peer is a second board on the other end of a link.
 | `test_stm32_rtc` | 124 | **125** | nothing in `z`; two tamper inputs instead of three, and arming one does not take its pad ([rtc.md](rtc.md)) |
 | `test_stm32_lptim` | 85 | **82** | nothing |
 | `test_stm32_tickless` | 47 | **45** | letter `i`'s awake-time meter needs TIM2's ETR taking MCO, which this part's ETRSEL has not got |
-| `test_stm32_clock` | 41 | **40** | letter `h` (`delay_us` at 20 us) needs that same 4 us wall; the rest runs on an LSE wall instead |
+| `test_stm32_clock` | 49, counted on the G0B1CB | **40** | letter `h` (`delay_us` at 20 us) needs that same 4 us wall; the rest runs on an LSE wall instead |
 | `test_stm32_tim` | 125 | **114** | TIM4: its counter, its four channels on PB6..PB9, and TIM3's shared vector |
 | `test_stm32_dma` | 83 (+ `p` 4, `q` 5, `u` 3) | **76**, counted on the one image it was before it split into three | DMA2's five channels, and letter `m`'s peripheral-to-peripheral destination ([dma.md](dma.md)) |
 | `test_stm32_analog` | 133 | **136** | COMP3's register block and its whole signal path |
@@ -379,6 +379,7 @@ and a peer is a second board on the other end of a link.
 | `test_stm32_journal` | 46 | - | the same |
 | `test_stm32_fdcan` | 95 | - | no FDCAN on this part ([fdcan.md](fdcan.md)) |
 | `test_stm32_rubato` | 39 | - | built for the two G0B1 boards alone (its boards line); TIM2 and TIM14, its ruler and its interrupt, exist on this part ([platform.md](platform.md)) |
+| `test_stm32_rubato_clock` | 4, counted on the G0B1CB | - | built for the two G0B1 boards alone (its boards line): its wall is TIM2's ETR taking MCO, a G0B1 code ([clock.md](clock.md)) |
 | `test_stm32_rubato_link` | 133 (`y`, the STM32F446RE's `spi_peer`) + 111 (`t`, `u` and `v` by name, its `usart_peer`) | - | built for the two G0B1 boards alone (its boards line): a two-board suite runs only where its partner is wired ([platform.md](platform.md)) |
 | `test_stm32_rubato_i2c` | 202 (`y`, the STM32F446RE's `twi_peer`) | - | built for the two G0B1 boards alone (its boards line): a two-board suite runs only where its partner is wired ([i2c.md](i2c.md), [platform.md](platform.md)) |
 
@@ -435,7 +436,7 @@ the G071RB:
 | `test_stm32_rtc` | 124 (+ `w` 10, `v` 4) | 125 | **109** (+ `w` 11, `v` 4) | RTC_REFIN (PB15 unbonded), two tamper legs whose level is a board's, and the TAMPPUDIS contrast (a free pad that leans high) ([rtc.md](rtc.md)) |
 | `test_stm32_lptim` | 85 | 82 | **78** | the two comparator routes, the comparator trigger row and the two-owner vector (no COMP, no TIM7); the LSE rows are measured |
 | `test_stm32_tickless` | 47 | 45 | **45** (+ `u` 1) | the awake-time meter, which needs TIM2's ETR taking MCO |
-| `test_stm32_clock` | 41 | 40 | **40** | letter `h`: the 4 us wall needs TIM2's ETR taking MCO, a G0B1 code; the LSE code is the wall here, as on the G071 ([clock.md](clock.md)) |
+| `test_stm32_clock` | 49, counted on the G0B1CB | 40 | **40** | letter `h`: the 4 us wall needs TIM2's ETR taking MCO, a G0B1 code; the LSE code is the wall here, as on the G071 ([clock.md](clock.md)) |
 | `test_stm32_tim` | 125 | 114 | **108** | TIM4, TIM6, TIM7 and TIM15 - four instances the part has not got - and PB13..PB15, which the package does not bond |
 | `test_stm32_dma` | 83 | 76 | **62** (+ `u` 3, `w` 0), counted on the one image it was before it split into three | DMA2, the console's DMA-fed rate (five channels, and the letters own all five) and the peripheral-to-peripheral leg; letters `o` (6) and `r` (4) are built and not run here, nor letter `h`'s rate verdict on the interrupt console, and `p` and `q` skip by name (no console engines) |
 | `test_stm32_analog` | 133 | 136 | **67** | the DAC's letters and the comparators' - this part has neither block, so eight of the eighteen letters are compiled out ([adc.md](adc.md)) |
@@ -445,6 +446,7 @@ the G071RB:
 | `test_stm32_nvm`, `test_stm32_journal` | 85, 46 | - | - | one flash bank: no storage attic |
 | `test_stm32_fdcan` | 95 | - | - | no FDCAN |
 | `test_stm32_rubato` | 39 | - | - | built for the two G0B1 boards alone (its boards line); TIM2 and TIM14 exist on this part too |
+| `test_stm32_rubato_clock` | 4, counted on the G0B1CB | - | - | built for the two G0B1 boards alone (its boards line): its wall needs TIM2's ETR taking MCO |
 
 How the images fit: `brio check stm32g0` links each, `brio fit stm32g0`
 lists what each takes, and three suites do not fit whole.

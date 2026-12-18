@@ -850,7 +850,19 @@ struct Rates {
  * configured for that rate and it is that rate that comes back - and
  * is what stm32g0/sleep.hpp's site calls first thing after a wake; a
  * rate already in force (SWS says so: every HSISYS rate, since HSIDIV
- * survives) costs one register read.
+ * survives) costs one register read. Between a wake and that call the
+ * record names a rate (a PLL rate) the core is not running, so the site's arm()
+ * tells the clock (stop_armed()) and, until the site's disarm(), the
+ * rate reads unsettled whenever SWS is off the record's root
+ * (rate_settled(), what cortexm/delay.hpp refuses on) - the wake of a
+ * second Stop under the same arm, after a handler's restore(), included.
+ *
+ * A WAIT UNDER A ROUND: under the preemptive kernel a clock round of a
+ * higher-priority dispatch can land inside a lower one's delay_us(), and
+ * the round restarts SysTick (a new LOAD, VAL cleared) whichever of its
+ * two writers the program runs (the BasicTicker, or the SysTickCounter
+ * beside a tickless timebase). The clock counts every write of its record
+ * (rate_changes()), and the wait starts again when the count moves.
  */
 template <typename RateList, ClockUser... Users>
 struct DynamicClock;
@@ -877,6 +889,42 @@ struct DynamicClock<Rates<Rs...>, Users...> {
     /// The discrete-rate surface: the pack, by position.
     static constexpr uint32_t rate_hz(uint8_t i) { return rate_hz_[i]; }
     static uint8_t rate_index() { return idx_; }
+    /// How many times the rate record - hz() and rate_index() - has been
+    /// written since reset, wrapping at 2^32: by every switch's entry, the
+    /// way back and the landing. A busy-wait in progress
+    /// (cortexm/delay.hpp) compares it at each poll, because under the
+    /// preemptive kernel (Stm32g0RubatoPlatform) a clock round of a
+    /// higher-priority dispatch moves the rate - and restarts SysTick -
+    /// under a wait of a lower one; when it moved, the wait starts again at
+    /// the rate then in force. Any context; one load.
+    [[gnu::always_inline]] static uint32_t rate_changes() { return changes_; }
+    /// Whether the rate record names the rate the silicon runs: false from
+    /// a switch's first store to its return (the whole of commit(), and
+    /// restore()'s entry), and while a Stop the sleep site armed on a rate
+    /// not on HSISYS (stop_armed()) stands, whenever SWS does not report
+    /// the record's root - every wake of an armed Stop, the second under
+    /// one arm as much as the first. A busy-wait (cortexm/delay.hpp)
+    /// refuses to begin while it is false, because the record would count
+    /// its cycles at a rate the core is not running. Any context; two
+    /// loads, and RCC's CFGR while a Stop's mark stands.
+    [[gnu::always_inline]] static bool rate_settled() {
+        return !switching_ && (!stopped_ || Rcc::sysclk_status() == rate_source_[idx_]);
+    }
+    /// The sleep site's call as it arms a Stop (its arm() for the standby
+    /// and deep rungs, Stop 0 and Stop 1). The exit from either leaves
+    /// SYSCLK on HSISYS with HSIDIV, the range and the regulator as they
+    /// were and the PLL off (RM0444 4.3.6, 5.3; stm32g0/pwr.hpp, fact 4):
+    /// the recorded rate itself when it is an HSISYS rate, HSI16 at the
+    /// divider the rate left otherwise (every PLL rate leaves HSIDIV at 0).
+    /// So a rate not on HSISYS - the PLL's, and the HSE's, LSI's and LSE's
+    /// were they built - is marked: from here to the site's disarm() it
+    /// reads unsettled whenever SYSCLK is off the record's root. Main
+    /// context.
+    static void stop_armed() {
+        if (rate_source_[idx_] != SysclkSource::hsisys) {
+            stopped_ = true;
+        }
+    }
     static constexpr PowerRegime rate_regime(uint8_t i) { return rate_regime_[i]; }
     static constexpr SysclkSource rate_source(uint8_t i) { return rate_source_[i]; }
     /// The regime in force now, by the mirror (the silicon's own
@@ -1001,20 +1049,27 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
     /// order. `done`; `failed` (a bounded wait of the sequence ran out: the
     /// clock went back to the rate it left and told nobody but the tick,
     /// restarted there - or, if even that did not take, it landed on the
-    /// internal oscillator's undivided rate, park_index() naming it, and
-    /// told every user that); `refused` when
+    /// pack's 16 MHz HSISYS rate (land()), and told every user that);
+    /// `refused` when
     /// nothing is prepared (no ready prepare() since the last commit or
     /// abandon). Call it right after the prepare() that answered ready,
     /// in the same handler: the users' readiness is a fact of that
     /// moment. Main context; the sequence's own waits are bounded
     /// (Rcc::ready_spins) and nothing else waits.
     static RateChange commit() {
+        static_assert(land_index() < rate_count,
+                      "brio DynamicClock: a switch whose rate and whose way back both fail lands on "
+                      "HSI16 undivided, and the Rates pack must name that rate - a Clock<ClockSource::"
+                      "internal, 16'000'000> in either range - so that the record, delay_us() and "
+                      "restore() name the rate the silicon runs and every user's serves() is checked "
+                      "for it");
         if (pending_ >= rate_count) {
             return RateChange::refused;
         }
         const uint8_t i = pending_;
         const uint8_t from = idx_;
         pending_ = no_rate;
+        const SwitchWindow window;   // unsettled to the return (rate_settled())
         users_hold_tick<Users...>();
         if (enter(i)) {
             users_commit<false, Users...>(hz_);
@@ -1081,14 +1136,21 @@ public:
     /// with nothing done while a commit() is in progress in thread mode
     /// (this verb is legal from an ISR - the wake's own, if a program
     /// wants the rate back before the first AO runs - and a switch
-    /// parks SYSCLK on HSISYS for a moment on its way to the PLL).
+    /// parks SYSCLK on HSISYS for a moment on its way to the PLL). The rate
+    /// is settled again (rate_settled()) once it answers true from outside
+    /// a switch; a false leaves it unsettled.
     static bool restore() {
-        if (switching_ || Rcc::sysclk_status() == rate_source_[idx_]) {
+        if (switching_) {
             return true;
         }
-        return enter(idx_);
+        if (Rcc::sysclk_status() == rate_source_[idx_] || enter(idx_)) {
+            drop_stop_mark();
+            return true;
+        }
+        return false;
     }
-    /// A commit() is between its first and its last store.
+    /// A switch is in progress: commit() from its first store to its
+    /// return, or restore()'s entry.
     static bool switching() { return switching_; }
 
 private:
@@ -1100,24 +1162,71 @@ private:
 
 
     /// Where a switch lands when neither the rate asked nor the rate left
-    /// would take: HSI16 undivided in Range 1, which waits for nothing but an
-    /// oscillator already running. Its position in the pack when the pack
-    /// names it; otherwise the pack's fastest rate, so delay_us(), which
-    /// dispatches on the index, waits longer and never shorter than asked.
-    using Park = Clock<ClockSource::internal, hsi16_hz>;
-    static constexpr uint8_t park_index() {
-        uint8_t fastest = 0;
+    /// would take: the pack's HSISYS rate at 16 MHz (commit() refuses to
+    /// compile without one), its Range 2 entry first: 16 MHz runs in
+    /// either range, and a park leaves the range where a failed entry left
+    /// it, so the regime mirror (power_regime()) then names Range 2, the
+    /// stricter of the two, whichever the part is in. A pack that names
+    /// the Range 1 entry alone can leave the mirror at Range 1 over a part
+    /// in Range 2; the next switch reads the range off the silicon
+    /// (Pwr::range()). HSI16 feeds every rate of this stratum, the
+    /// PLL's included, so it runs whenever a switch does: HSISYS undivided
+    /// waits for nothing that may be dead.
+    static constexpr uint8_t land_index() {
+        uint8_t found = rate_count;
         for (uint8_t i = 0; i < rate_count; ++i) {
             if (rate_source_[i] == SysclkSource::hsisys && rate_hz_[i] == hsi16_hz) {
-                return i;
-            }
-            if (rate_hz_[i] > rate_hz_[fastest]) {
-                fastest = i;
+                if (rate_regime_[i] == PowerRegime::range2) {
+                    return i;
+                }
+                if (found == rate_count) {
+                    found = i;
+                }
             }
         }
-        return fastest;
+        return found;
     }
-    static void land() { (void)enter_rate<Park>(park_index()); }
+    /// The landing: that rate entered whole; failing that, the core parked
+    /// on HSISYS undivided under the same index (park()), so the index the
+    /// clock keeps - what restore() puts back, what the way back of the
+    /// next commit() enters and what delay_us() dispatches on - names the
+    /// rate the silicon runs.
+    static void land() {
+        if (enter(land_index())) {
+            return;
+        }
+        park();
+    }
+    /// The wait states a 16 MHz HSISYS needs in either range: table 13's
+    /// Range 2 column, the stricter of the two (one; Range 1 wants none).
+    static constexpr uint8_t park_wait_states = FlashWaitStates::for_hz_range2(hsi16_hz);
+    /// HSISYS undivided as SYSCLK with the PLL off, the range left where it
+    /// is: the state every switch passes through, reached by the steps that
+    /// wait for nothing a failed entry could have left stuck - low-power
+    /// run left first (4.3.2: 16 MHz wants the main regulator), the latency
+    /// raised to park_wait_states if it is below (3.3.4: before the
+    /// frequency rises; never lowered here), SYSCLK moved to HSISYS before
+    /// the divider is cleared, so the core is never above 16 MHz on it.
+    static void park() {
+        const bool outer = switching_;   // commit()'s window, kept
+        switching_ = true;
+        if (Pwr::low_power_run()) {
+            (void)Pwr::low_power_run(false);
+        }
+        if (FlashWaitStates::get() < park_wait_states) {
+            (void)FlashWaitStates::set(park_wait_states);
+        }
+        Rcc::hsi_enable(true);
+        (void)Rcc::hsi_wait_ready();
+        Rcc::sysclk_select(SysclkSource::hsisys);
+        (void)Rcc::sysclk_wait(SysclkSource::hsisys);
+        Rcc::hsi_div(0);
+        Rcc::pll_enable(false);
+        hz_ = hsi16_hz;
+        idx_ = land_index();
+        changes_ = changes_ + 1u;
+        switching_ = outer;
+    }
 
     static ClockReady prepare_rate(uint8_t i) {
         pending_ = no_rate;
@@ -1141,11 +1250,13 @@ private:
     /// The switch, for one rate of the pack, in the order the file
     /// header states. The mirror is written BEFORE the rate's apply() so
     /// that a delay_us dispatching on the index agrees from the first
-    /// instruction after the switch; a failed apply() returns false and
-    /// the mirror then names what was ASKED, which is Clock::apply's own
-    /// contract.
+    /// instruction after the switch, and the count moves with it; a failed
+    /// apply() returns false and the mirror then names what was ASKED,
+    /// which the caller corrects by the next entry (commit()'s way back,
+    /// then its landing).
     template <typename R>
     static bool enter_rate(uint8_t i) {
+        const bool outer = switching_;   // commit()'s window, kept
         switching_ = true;
         bool ok = true;
         if constexpr (R::power_regime == PowerRegime::range1) {
@@ -1163,6 +1274,7 @@ private:
         // range last - nothing to do here in that direction.)
         hz_ = R::hz;
         idx_ = i;
+        changes_ = changes_ + 1u;
         ok = R::apply() && ok;
         if constexpr (R::sysclk_source == SysclkSource::pllrclk) {
             // HSISYS IS NOT LEFT DIVIDED BEHIND A PLL RATE. A PLL rate
@@ -1175,7 +1287,7 @@ private:
             // it). SYSCLK is on the PLL here, so the write is free.
             Rcc::hsi_div(0);
         }
-        switching_ = false;
+        switching_ = outer;
         return ok;
     }
 
@@ -1188,11 +1300,57 @@ private:
         return ok;
     }
 
-    static inline uint32_t hz_ = rate_hz_[0];
-    static inline uint8_t idx_ = 0;
+    /// The rate record, hz() and rate_index(): written by every switch's
+    /// entry, which under the preemptive kernel may be a clock round of a
+    /// higher-priority dispatch landing inside a lower one, between any two
+    /// of its instructions. Volatile, so that every read is a load of the
+    /// word as it stands: a plain word lets the compiler keep a load made
+    /// before the round wrote it. Each is one aligned access, so a load
+    /// sees one side of a store; a reader that needs the two of one moment
+    /// reads them between two reads of rate_changes(), as cortexm/delay.hpp's
+    /// wait does.
+    static inline volatile uint32_t hz_ = rate_hz_[0];
+    static inline volatile uint8_t idx_ = 0;
+    /// rate_changes(): moved with every write of hz_ and idx_. Volatile, so
+    /// that a wait's poll loads it each turn; one word, so a load sees
+    /// either side of a store. An increment that cuts another (a wake's
+    /// restore() from its handler over an entry in main context) can lose
+    /// one, which no reader minds: a wait compares the count with the value
+    /// it read itself, and every context that moves the rate under a wait
+    /// finishes its increment before the wait polls again.
+    static inline volatile uint32_t changes_ = 0;
     static inline uint8_t pending_ = no_rate;
     static inline bool running_ = false;
+    /// Main context's and restore()'s, which the switch's own flag keeps
+    /// apart.
     static inline volatile bool switching_ = false;
+    /// A Stop armed on a rate not on HSISYS and not yet disarmed: set by stop_armed() in main
+    /// context (the site's arm()), dropped by a restore() made with no Stop
+    /// armed (drop_stop_mark()) - plain stores on both sides, no
+    /// read-modify-write.
+    static inline volatile bool stopped_ = false;
+    /// The rate is back; the Stop's mark goes with the Stop alone. While
+    /// SLEEPDEEP still stands - a handler's restore() under an armed Stop,
+    /// the site not yet disarmed - the kernel may idle into that Stop
+    /// again, and its wake leaves SYSCLK off the record once more: the
+    /// mark stays, and rate_settled() keeps judging the rate by SWS. The
+    /// site's disarm() drops SLEEPDEEP before it restores, so its
+    /// restore() ends the mark.
+    static void drop_stop_mark() {
+        if (!Pwr::deep_sleep()) {
+            stopped_ = false;
+        }
+    }
+    /// A commit()'s window: switching_ from its first store to whichever
+    /// return it takes, so the record is never read as settled between a
+    /// failed entry and the way back, or before the landing, or while the
+    /// users are told.
+    struct SwitchWindow {
+        SwitchWindow() { switching_ = true; }
+        ~SwitchWindow() { switching_ = false; }
+        SwitchWindow(const SwitchWindow&) = delete;
+        SwitchWindow& operator=(const SwitchWindow&) = delete;
+    };
 };
 
 } // namespace brio

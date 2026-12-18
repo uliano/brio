@@ -42,7 +42,12 @@
  * wake-up timer's write synchronization inside Rtc::set_wakeup())
  * before it lets the loop reach its WFI. `isr()` is the body the app
  * binds to the RTC's or the LPTIM's vector, and it runs as the wake
- * itself. `resync()` is shared
+ * itself. Between a Stop's wake and disarm() code runs on HSISYS - the
+ * interrupt handler that woke the chip among it - and, under a dynamic
+ * clock on a rate not on HSISYS, a delay_us() asked there is refused
+ * (every site's arm() for the two Stop rungs calls the clock's
+ * stop_armed(), and until disarm() the rate reads unsettled whenever
+ * SYSCLK is off the record's root - every wake under the arm). `resync()` is shared
  * by isr() and disarm(), whichever gets there first, and takes the
  * platform's critical section (interrupts masked) for the few
  * instructions that consume the baseline; nothing else here masks. A
@@ -332,6 +337,7 @@ struct Stm32g0SleepSite {
                 if (!Pwr::arm(PwrMode::stop0)) {
                     return false;
                 }
+                stop_armed();
                 if constexpr (pauses_tick) {
                     TB::pause();
                 }
@@ -340,12 +346,27 @@ struct Stm32g0SleepSite {
                 if (!Pwr::arm(PwrMode::stop1)) {
                     return false;
                 }
+                stop_armed();
                 if constexpr (pauses_tick) {
                     TB::pause();
                 }
                 return true;
         }
         return false;
+    }
+
+    /// A Stop 0 or Stop 1 armed: under a dynamic clock the wake leaves
+    /// SYSCLK on HSISYS with the clock's record unchanged (fact 4), and
+    /// handlers - the one that woke the chip among them - run before
+    /// disarm() puts the rate back, so the clock is told: on a rate not on
+    /// HSISYS its record reads unsettled whenever SYSCLK is off its root,
+    /// until disarm() (stm32g0/clock.hpp, stop_armed() and
+    /// rate_settled()), and a delay_us() asked meanwhile refuses. A static
+    /// clock has no record to unsettle.
+    static void stop_armed() {
+        if constexpr (!C::is_static) {
+            C::stop_armed();
+        }
     }
 
     /// Back to the kernel's own idle behaviour: the tick running again

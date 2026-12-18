@@ -31,6 +31,7 @@
 #include "util/bench.hpp"
 #include "util/clock.hpp"
 #include "util/power.hpp"
+#include "util/print.hpp"
 #include "util/stream.hpp"
 #include "util/test_wait.hpp"
 
@@ -357,4 +358,186 @@ void busy_switch_letter(Bench& bench, uint8_t from, uint8_t to) {
                   state == ClockState::running);
 }
 
+/**
+ * A wait asked where the clock's rate is not settled, and the same wait
+ * asked where it is: what a handler sees. A dynamic clock that counts its
+ * rate's changes answers rate_settled() false from a switch's first store
+ * to its return and, while a Stop its sleep site armed stands, whenever
+ * SYSCLK is off the record's root (every wake under the arm), and
+ * cortexm/delay.hpp's wait refuses to begin while it does
+ * (docs/design/clock.md, "Three situations"). A letter stages a handler in
+ * each window and once outside it; WaitProbe keeps what the handler found.
+ *
+ * It is also a clock user (util/clock.hpp's ClockUser) that follows every
+ * rate and does nothing at a commit but this: when armed, it makes its
+ * handler pending - Pend::pend(), the suite's, which sets a vector's
+ * pending bit and returns once the core has taken it - so the handler
+ * runs INSIDE the switch's commit(), after every user listed before the
+ * probe has followed the new rate. A suite lists it after its tick (a
+ * BasicTicker, a SysTickCounter), so the tick has already restarted at
+ * the new rate's reload when the handler runs: a wait that did not ask
+ * rate_settled() would be served there, and the letter can tell the two
+ * apart (switch_refusal_letter()).
+ *
+ * The handler calls answer() with its own wait - a call of the family's
+ * delay_us() - and whether it stands in the window the letter staged; the
+ * letter reads the four words afterwards. Main context arms and reads;
+ * one handler writes.
+ */
+template <typename Pend>
+struct WaitProbe {
+    WaitProbe() = delete;
+
+    /// The wait the handler asks: 20 us, under every rate's SysTick
+    /// period (one millisecond), so the cap never answers for the window.
+    static constexpr uint32_t wait_us = 20u;
+
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    static void pend_outside() { Pend::pend(); }
+    static void commit(uint32_t) {
+        if (armed) {
+            armed = false;
+            in_commit = true;
+            Pend::pend();
+            in_commit = false;
+        }
+    }
+
+    /// The handler's record, cleared by reset().
+    static void reset() {
+        armed = false;
+        ran = false;
+        inside = false;
+        settled = false;
+        served = false;
+    }
+    /// The handler's whole body: `window` whether it stands where the
+    /// letter staged it, `wait` its delay_us() call. The rate's state is
+    /// read before the wait asks it.
+    template <typename Clock, typename Wait>
+    static void answer(bool window, Wait wait) {
+        ran = true;
+        inside = window;
+        settled = Clock::rate_settled();
+        served = wait();
+    }
+
+    static inline volatile bool armed = false;       ///< the next commit pends the handler
+    static inline volatile bool in_commit = false;   ///< the pend is inside commit()
+    static inline volatile bool ran = false;
+    static inline volatile bool inside = false;
+    static inline volatile bool settled = false;
+    static inline volatile bool served = false;
+};
+
+/// What a WaitProbe's handler found, read by the letter once it ran.
+struct ProbeReading {
+    bool ran;
+    bool inside;
+    bool settled;
+    bool served;
+};
+template <typename Probe>
+ProbeReading probe_reading() {
+    return ProbeReading{Probe::ran, Probe::inside, Probe::settled, Probe::served};
+}
+
+/// The handler made pending from main context where no switch runs and no
+/// Stop is armed: what it found.
+template <typename Probe>
+ProbeReading probe_outside() {
+    Probe::reset();
+    Probe::pend_outside();
+    const ProbeReading r = probe_reading<Probe>();
+    Probe::reset();
+    return r;
+}
+
+template <typename Console>
+void print_probe(const char* where, const ProbeReading& r, uint32_t us) {
+    print(Console{}, "  ", where, ": the handler ", r.ran ? "ran" : "DID NOT RUN", r.inside ? " in the window" : " outside it",
+          ", the rate ", r.settled ? "settled" : "unsettled", ", delay_us(", us, ") ", r.served ? "served" : "refused",
+          crlf);
+}
+
+/**
+ * The refusal inside a switch, staged: Probe, a WaitProbe the clock lists
+ * after its tick, its handler calling answer() with `Probe::in_commit` as
+ * the window. First the rate of index `from` reached and the handler made
+ * pending from main context, outside any switch: it must find the rate
+ * settled and its wait served. Then a round to the rate of index `to` with
+ * the probe armed: the handler runs inside commit() and must find the rate
+ * unsettled and its wait refused, and the round must end done at `to`.
+ * Then back to `from`. Console is the port the answers print on. Three
+ * verdicts; nothing here is timed, so no bound. Probe::pend_outside() is
+ * Pend::pend() where no switch runs.
+ */
+template <typename Round, typename Probe, typename Console, typename Bench>
+void switch_refusal_letter(Bench& bench, uint8_t from, uint8_t to) {
+    using Clock = typename Round::Clock;
+    const bool at_from = Round::set_index(from) == RateChange::done && Clock::rate_index() == from;
+    const ProbeReading out = probe_outside<Probe>();
+    Probe::armed = true;
+    const RateChange done = Round::set_index(to);
+    const uint8_t now = Clock::rate_index();
+    const ProbeReading in = probe_reading<Probe>();
+    Probe::reset();
+    const bool back = Round::set_index(from) == RateChange::done && Clock::rate_index() == from;
+    print_probe<Console>("outside a switch", out, Probe::wait_us);
+    print_probe<Console>("inside commit()", in, Probe::wait_us);
+    bench.verdict("outside a switch: a handler's delay_us(20) finds the rate settled and is served",
+                  at_from && out.ran && !out.inside && out.settled && out.served);
+    bench.verdict("inside a switch's commit(), the tick already restarted at the new rate: the handler's "
+                  "delay_us(20) finds the rate unsettled and is REFUSED",
+                  in.ran && in.inside && !in.settled && !in.served);
+    bench.verdict("the round done at the rate asked, and back", done == RateChange::done && now == to && back);
+}
+
+/// What a Stop letter staged, for stop_refusal_verdicts(): TWO Stops under
+/// one arm of the sleep site. The first wake's handler asks its wait and
+/// then calls the clock's restore(); a handler made pending from main
+/// context between the two Stops asks its wait with the rate put back and
+/// the Stop still armed; the second wake's handler asks its wait before
+/// anything restores the rate again.
+struct StopWakes {
+    bool staged = false;      ///< armed through the site at a rate the wake does not keep, two Stops entered
+    ProbeReading first{};     ///< the first wake's handler
+    bool put_back = false;    ///< that handler's restore() left SYSCLK on the record's root
+    ProbeReading between{};   ///< the handler pended from main between the two Stops
+    ProbeReading second{};    ///< the second wake's handler
+};
+
+/**
+ * The refusal in a Stop's wake window, judged over the history a handler's
+ * restore() makes possible: the kernel may idle into the same armed Stop
+ * again after a wake whose handler put the rate back, and the second
+ * wake leaves SYSCLK off the record as the first did. A wake's window is
+ * "SYSCLK is not on the source the clock's record names" (the wake left it
+ * on the internal oscillator). `restored` is the rate back after the
+ * suite's disarm(), and the handler is made pending once more from main
+ * context there. Five verdicts; nothing timed.
+ */
+template <typename Probe, typename Console, typename Bench>
+void stop_refusal_verdicts(Bench& bench, const StopWakes& w, bool restored) {
+    const ProbeReading out = probe_outside<Probe>();
+    print_probe<Console>("the first wake's handler", w.first, Probe::wait_us);
+    print_probe<Console>("between the Stops, the rate put back", w.between, Probe::wait_us);
+    print_probe<Console>("the second wake's handler", w.second, Probe::wait_us);
+    print_probe<Console>("after disarm()", out, Probe::wait_us);
+    bench.verdict("two Stops under one arm of the sleep site at a rate the wake does not keep, both entered, and "
+                  "the rate restored at disarm()",
+                  w.staged && restored);
+    bench.verdict("the handler that woke the chip, SYSCLK still off the recorded rate: its delay_us(20) finds the "
+                  "rate unsettled and is REFUSED",
+                  w.first.ran && w.first.inside && !w.first.settled && !w.first.served);
+    bench.verdict("between the two Stops, the first wake's handler having called restore() with the Stop still "
+                  "armed: SYSCLK on the record, and a handler's delay_us(20) finds the rate settled and is served",
+                  w.put_back && w.between.ran && !w.between.inside && w.between.settled && w.between.served);
+    bench.verdict("THE SECOND STOP UNDER THE SAME ARM: its wake leaves SYSCLK off the record again, and the handler's "
+                  "delay_us(20) finds the rate unsettled and is REFUSED",
+                  w.second.ran && w.second.inside && !w.second.settled && !w.second.served);
+    bench.verdict("after disarm(): the same handler's delay_us(20) finds the rate settled and is served",
+                  out.ran && !out.inside && out.settled && out.served);
+}
 }  // namespace brio

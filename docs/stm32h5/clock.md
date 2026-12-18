@@ -448,7 +448,9 @@ nor of 2.2.9 or 2.2.18.
   - The switch: `state()`, `run_begins()`, the keyed `set(RateKey, hz)` and
     `set_index(RateKey, i)` that the power manager's round calls (a
     `RateChange`: `done`, `busy` with nothing moved, `refused`, `failed`
-    with the rate it left back), `switching()`.
+    with the rate it left back, or, if the way back fails too, landed on
+    the pack's HSI rate - which the pack must name wherever the switch is
+    compiled, `commit()`'s static_assert), `switching()`.
   - The failure: `fallback_index()` (the pack's first `hsi` rate),
     `failure_isr()` (the NMI's body: the fall recorded, the tick reloaded)
     and `follow_failure()` (the forced commit, main context);
@@ -911,9 +913,10 @@ body records that rate, counts the write (`rate_changes()`) and restarts
 the tick there; a `delay_us()` the failure cut starts again in full at the
 HSI's rate, late and never early. One asked while the rate is not
 settled is refused instead, false at once: during a switch (the record
-names the new rate before SYSCLK runs it) and from a Stop the sleep site
-arms to the `restore()` that ends it (the wake runs on the HSI or the
-CSI with the record unchanged). The
+names the new rate before SYSCLK runs it) and, while a Stop the sleep
+site armed stands, whenever SYSCLK is off the record's root (every wake
+runs on the HSI or the CSI with the record unchanged, until the site's
+`disarm()`). The
 core runs on at the pack's `hsi` rate, the fallback a pack with a crystal
 rate must hold, its flash latency already enough (the HSI's floor). The
 manager runs `follow_failure()` in its next dispatch: the `hsi` rate

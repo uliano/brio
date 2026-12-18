@@ -70,7 +70,8 @@ idiom as `print(serial, ...)`.
   index byte at run time (the target's `delay_us` dispatches this way
   and never divides at wait time) instead of being recomputed from
   `hz()` as a value. A dynamic clock whose rate can move under a wait
-  in progress (the STM32F4's, the STM32G4's and the STM32H5's) also
+  in progress (the STM32F4's, the STM32G0's, the STM32G4's and the
+  STM32H5's) also
   counts every write of its rate record and answers the count with
   `rate_changes()`. A wait reads it to see that the rate moved.
 
@@ -263,9 +264,14 @@ So a switch asks first, waits for nobody, and tells after:
 - a failed switch (an oscillator that did not start, a PLL that did not
   lock) goes back to the rate it left, tells nobody but the kernel tick,
   and answers `failed`; where the rate left does not come back either,
-  the clock lands on the internal oscillator's undivided rate (the
-  pack's, or failing that its fastest rate's index, so delays stay "at
-  least") and tells every user that rate, the one the silicon is at;
+  the clock lands on the internal oscillator's undivided rate and tells
+  every user that rate, the one the silicon is at. On the STM32F4,
+  STM32G0, STM32G4 and STM32H5 the pack must name that rate (the build
+  refuses a pack without it: the STM32G4's wherever its type is used,
+  the others' at the switch, `commit()`), so the index
+  the clock keeps names it too; the CH32V203/CH32V303's pack may leave it
+  out, and its index then names the pack's fastest rate, so that delays
+  stay "at least";
 - the reverse check: a driver initialized with a dynamic clock asserts
   `clock_follows<Clock, Driver>()` in its `init(clock)`. It must be
   among that clock's users, or the build stops with a message naming
@@ -587,9 +593,7 @@ fixed and dynamic clocks both take the CSS's fall over an HSE boot.
   store to its return, a Stop from the sleep site's `arm()` to the
   clock's `restore()` - and a wait asked then is refused, false at
   once: a wait the function serves is never early, and these are the
-  waits it does not serve. The STM32G0's dynamic clock counts nothing,
-  and under its Rubato platform a preempting round cuts a wait short
-  ([the STM32G0 clock page](../stm32g0/clock.md), "Not covered yet").
+  waits it does not serve.
 
 ## The other targets: the SAM C21's static clock, the STM32G0's tuple
 

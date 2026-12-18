@@ -28,6 +28,9 @@ static_assert(delay_rates<Dyn>.size() == 3);
 static_assert(delay_rates<Dyn>[0].cycles_per_us == 64);
 static_assert(delay_rates<Dyn>[1].cycles_per_us == 16);
 static_assert(delay_rates<Dyn>[2].cycles_per_us == 2);
+// It counts its rate's moves and says whether its record is settled, so
+// its waits take the watching form (cortexm/delay.hpp).
+static_assert(RateChangesCounted<Dyn>);
 
 void delay_verbs() {
     constexpr SysClock fast;
@@ -36,6 +39,9 @@ void delay_verbs() {
     (void)delay_us(fast, 100);
     (void)delay_us(slow, 5);
     (void)delay_us(dyn, 50);
+    (void)Dyn::rate_changes();
+    (void)Dyn::rate_settled();
+    Dyn::stop_armed();
     (void)SysTickCounter::start(dyn);
     SysTickCounter::commit(16'000'000);
     Ticker::commit(2'000'000);

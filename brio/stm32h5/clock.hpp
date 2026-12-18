@@ -1867,19 +1867,24 @@ public:
     /// body moves the rate from the non-maskable interrupt, under any wait;
     /// when it moved, the wait starts again at the rate then in force. Any
     /// context; one load.
-    static uint32_t rate_changes() { return changes_; }
+    [[gnu::always_inline]] static uint32_t rate_changes() { return changes_; }
     /// Whether the rate record names the rate the silicon runs: false from
     /// a switch's first store to its return (commit(), and the entries of
-    /// restore() and follow_failure()), and from a Stop the sleep site arms
-    /// (stop_armed()) to the restore() that brings the rate back - a Stop
-    /// leaves SYSCLK on the HSI (the CSI under STOPWUCK) with the record unchanged. A busy-wait
-    /// (cortexm/delay.hpp) refuses to begin while it is false, because the
-    /// record would count its cycles at a rate the core is not running.
-    /// Any context; two loads.
-    static bool rate_settled() { return !switching_ && !stopped_; }
+    /// restore() and follow_failure()), and while a Stop the sleep site
+    /// armed (stop_armed()) stands, whenever SWS does not report the
+    /// record's root - a Stop's wake leaves SYSCLK on the HSI at its HSIDIV
+    /// rate (the CSI under STOPWUCK) with the record unchanged, every wake
+    /// of an armed Stop, the second under one arm as much as the first. A
+    /// busy-wait (cortexm/delay.hpp) refuses to begin while it is false,
+    /// because the record would count its cycles at a rate the core is not
+    /// running. Any context; two loads, and RCC's CFGR1 while a Stop's mark
+    /// stands.
+    [[gnu::always_inline]] static bool rate_settled() {
+        return !switching_ && (!stopped_ || Rcc::sysclk_status() == rate_source_[idx_]);
+    }
     /// The sleep site's call as it arms a Stop (its arm() for the deep
-    /// rungs): the rate is unsettled from here to the restore() that puts
-    /// it back. Main context.
+    /// rungs): from here to the site's disarm() the rate reads unsettled
+    /// whenever SYSCLK is off the record's root. Main context.
     static void stop_armed() { stopped_ = true; }
     static constexpr SysclkSource rate_source(uint8_t i) { return rate_source_[i]; }
     static constexpr RateRegime rate_regime(uint8_t i) { return rate_regime_[i]; }
@@ -2016,13 +2021,18 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
     /// rate reached, in list order. `done`; `failed` (a bounded wait ran
     /// out: the clock went back to the rate it left, waiting for no root
     /// that may be dead, and told nobody but the tick, restarted there -
-    /// or, if even that did not take, it landed on the HSI, park_index()
-    /// naming it, and told every user that; or the clock security system's
+    /// or, if even that did not take, it landed on the pack's HSI rate
+    /// (land()), and told every user that; or the clock security system's
     /// body ran inside the switch, whose record wins and whose users are
     /// follow_failure()'s); `refused` when nothing is prepared. Call it
     /// right after the prepare() that answered ready, in the same handler:
     /// the users' readiness is a fact of that moment. Main context.
     static RateChange commit() {
+        static_assert(fallback_index() < rate_count,
+                      "brio DynamicClock: a switch whose rate and whose way back both fail lands on "
+                      "the HSI, and the Rates pack must name the HSI's rate (Clock<ClockSource::hsi, "
+                      "...> at the pack's HSIDIV) so that the record, delay_us() and restore() name "
+                      "the rate the silicon runs and every user's serves() is checked for it");
         if (pending_ >= rate_count) {
             return RateChange::refused;
         }
@@ -2112,13 +2122,13 @@ public:
         const bool lost = kernel_lost_ || failed_;
         if (Rcc::sysclk_status() == rate_source_[idx_] && Pwr::active_scale() == rate_regime_[idx_].scale &&
             (lost || kernel_plls_running())) {
-            stopped_ = false;   // the record names the silicon's rate again
+            drop_stop_mark();
             return Rcc::csi_restore();
         }
         if (!enter(idx_, lost)) {
             return false;
         }
-        stopped_ = false;
+        drop_stop_mark();
         return Rcc::csi_restore();
     }
     /// Whether the last entry was a lenient one (follow_failure(), the way
@@ -2228,25 +2238,14 @@ private:
     static constexpr uint32_t hsi_hz = hsi_undivided_hz >> hsidiv;
 
     /// Where a switch lands when neither the rate asked nor the rate left
-    /// would take: the pack's HSI rate, entered without waiting for any
-    /// root that may be dead; failing that, the HSI parked (park()). Its
-    /// position in the pack when the pack names it; otherwise the pack's
-    /// fastest rate, so delay_us(), which dispatches on the index, waits
-    /// longer and never shorter than asked.
-    static constexpr uint8_t park_index() {
-        if (fallback_index() < rate_count) {
-            return fallback_index();
-        }
-        uint8_t fastest = 0;
-        for (uint8_t i = 0; i < rate_count; ++i) {
-            if (rate_hz_[i] > rate_hz_[fastest]) {
-                fastest = i;
-            }
-        }
-        return fastest;
-    }
+    /// would take: the pack's HSI rate (fallback_index(); commit() refuses
+    /// to compile without one), entered without waiting for any root that
+    /// may be dead; failing that, the HSI parked (park()) under the same
+    /// index, so the index the clock keeps - what restore() puts back, what
+    /// the way back of the next commit() enters and what delay_us()
+    /// dispatches on - names the rate the silicon runs.
     static void land() {
-        if (fallback_index() < rate_count && enter(fallback_index(), true)) {
+        if (enter(fallback_index(), true)) {
             return;
         }
         park();
@@ -2264,7 +2263,7 @@ private:
         (void)Rcc::sysclk_wait(SysclkSource::hsi);
         Rcc::pll1_enable(false);
         hz_ = hsi_hz;
-        idx_ = park_index();
+        idx_ = fallback_index();
         changes_ = changes_ + 1u;
         kernel_lost_ = !kernel_plls_running();   // the landing's last resort is lenient too
         switching_ = outer;
@@ -2313,8 +2312,9 @@ private:
         }
         static constexpr uint16_t hpre_div[8] = {2u, 4u, 8u, 16u, 64u, 128u, 256u, 512u};
         const uint32_t hpre = (RCC->CFGR2 & RCC_CFGR2_HPRE_Msk) >> RCC_CFGR2_HPRE_Pos;
-        hz_ = (hpre & 0x8u) != 0u ? sysclk / hpre_div[hpre & 0x7u] : sysclk;
-        idx_ = index_at_or_above(hz_);
+        const uint32_t hclk = (hpre & 0x8u) != 0u ? sysclk / hpre_div[hpre & 0x7u] : sysclk;
+        hz_ = hclk;
+        idx_ = index_at_or_above(hclk);
         changes_ = changes_ + 1u;
     }
 
@@ -2509,8 +2509,17 @@ private:
         return true;
     }
 
-    static inline uint32_t hz_ = rate_hz_[0];
-    static inline uint8_t idx_ = 0;
+    /// The rate record, hz() and rate_index(): written by every switch's
+    /// entry and by the crystal's failure body, which runs from the
+    /// non-maskable interrupt and so lands between any two instructions
+    /// of main context or of a handler. Volatile, so that every read is
+    /// a load of the word as it stands: a plain word lets the compiler
+    /// keep a load made before the body wrote it. Each is one aligned
+    /// access, so a load sees one side of a store; a reader that needs
+    /// the two of one moment reads them between two reads of
+    /// rate_changes(), as cortexm/delay.hpp's wait does.
+    static inline volatile uint32_t hz_ = rate_hz_[0];
+    static inline volatile uint8_t idx_ = 0;
     /// rate_changes(): moved with every write of hz_ and idx_. Volatile, so
     /// that a wait's poll loads it each turn; one word, so a load sees
     /// either side of a store. The failure body's increment can cut a
@@ -2532,11 +2541,23 @@ private:
     /// apart (switching_).
     static inline volatile bool kernel_lost_ = false;
     static inline volatile bool switching_ = false;
-    /// A Stop armed and the rate not yet put back: set by stop_armed() in
-    /// main context, cleared by restore() (main context, or the wake's
-    /// handler) once SYSCLK runs the recorded rate again - plain stores on
-    /// both sides, no read-modify-write.
+    /// A Stop armed and not yet disarmed: set by stop_armed() in main
+    /// context (the site's arm()), dropped by a restore() made with no Stop
+    /// armed (drop_stop_mark()) - plain stores on both sides, no
+    /// read-modify-write.
     static inline volatile bool stopped_ = false;
+    /// The rate is back; the Stop's mark goes with the Stop alone. While
+    /// SLEEPDEEP still stands - a handler's restore() under an armed Stop,
+    /// the site not yet disarmed - the kernel may idle into that Stop
+    /// again, and its wake leaves SYSCLK off the record once more: the
+    /// mark stays, and rate_settled() keeps judging the rate by SWS. The
+    /// site's disarm() drops SLEEPDEEP before it restores, so its
+    /// restore() ends the mark.
+    static void drop_stop_mark() {
+        if (!Pwr::deep_sleep()) {
+            stopped_ = false;
+        }
+    }
     /// A commit()'s window: switching_ from its first store to whichever
     /// return it takes, so the record is never read as settled between a
     /// failed entry and the way back, or before the landing.

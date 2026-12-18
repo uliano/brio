@@ -157,7 +157,8 @@ struct Clock {
     }
 };
 
-/// The same clock without the count: the STM32G0's shape, the plain wait.
+/// The same clock without the count: a dynamic clock that answers no
+/// rate_changes() takes the plain wait.
 template <uint32_t... Hz>
 struct PlainClock {
     static constexpr bool is_static = false;

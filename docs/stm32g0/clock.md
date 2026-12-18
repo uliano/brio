@@ -290,7 +290,24 @@ difference. (It is also NOT a way round 2.2.4 - measured, usart.md.)
   the direction-aware ladder, then tells the users in list order;
   `restore()` (the current rate after a Stop, no switch; nothing done
   when SWS already reports its root, or while a switch is in progress
-  - legal from an ISR); `switching()`.
+  - legal from an ISR); `switching()`. A failed switch whose way back
+  fails too lands on HSI16 undivided at 16 MHz, the pack's Range 2 entry
+  of it when it names one (a pack naming the Range 1 entry alone may
+  leave `power_regime()` at Range 1 over a part left in Range 2), and
+  the pack MUST name that rate - a
+  `Clock<ClockSource::internal, 16'000'000>` in either range - wherever
+  the switch is compiled (`commit()`'s static_assert), so that the
+  record names the rate the silicon is left at. The record's words are
+  volatile, and the clock counts its writes for
+  [`cortexm/delay.hpp`](../cortexm/README.md):
+  `rate_changes()` (moved on every record write, so a wait that a
+  preempting dispatch's round cuts under Rubato starts again in full)
+  and `rate_settled()` (false through the whole of a switch, and, from a
+  Stop 0 or Stop 1 that `Stm32g0SleepSite::arm()` arms at a rate not on
+  HSISYS - `stop_armed()`, the site's call - to the site's `disarm()`,
+  whenever SWS does not report the record's root: every wake under the
+  arm, a handler's `restore()` between two of them notwithstanding; a
+  `delay_us()` asked meanwhile is refused).
 - `Rcc` - `hsi_enable`/`hsi_ready`/`hsi_wait_ready`, `hsi_div` (code
   0..7 = divide by 2^code), `pll_enable`/`pll_ready`/`pll_wait`,
   `pll_configure(PllConfig)` (refused while the PLL runs or outside
@@ -513,16 +530,18 @@ DS13560 table 44's band for HSI16, -1.85..+1.56 %; it reads +0.23..0.28 %):
   scale with HSIDIV still 3 - which is what the dynamic clock's write
   after every switch onto the PLL prevents (above).
 - **`delay_us` at every rung**, on the wall: 20/100/500/900 us served
-  with +0..4 us at 64 MHz, +4..8 at 16 MHz and +40..44 at 2 MHz, the
+  with +0..4 us at 64 MHz, +8..12 at 16 MHz and +56..64 at 2 MHz, the
   same at every span - never early, the millisecond cap refused at
   every rate. The excess is a fixed cycle count: the release listing
-  puts 72 cycles between the wall's two reads besides the spin, and the
-  spin ends under one poll turn (12 cycles, 16 when it folds a SysTick
-  reload) after its count is met - 72..87 cycles, 36..44 us at 2 MHz and
-  under one 4 us wall count at 64. The MCO wall counts HSI16/64 and the
+  puts at most 114 cycles between the wall's two reads besides the spin
+  (the call, the wait's 73-cycle entry with its snapshot of the rate
+  record, its exit, the second read), and the spin ends under one poll
+  turn (15 cycles, 20 when it folds a SysTick reload) after its count
+  is met - 133 cycles at most, 66.5 us at 2 MHz and under one 4 us wall
+  count at 64. The MCO wall counts HSI16/64 and the
   spin counts SYSCLK from the same oscillator, so HSI16's error cancels
   and the bound is that cycle count plus the flash's wait states and one
-  wall count: span + 8 us at 64 MHz, + 14 at 16, + 50 at 2.
+  wall count: span + 10 us at 64 MHz, + 19 at 16, + 71 at 2.
 
 ## On the STM32G071RB
 
@@ -718,23 +737,15 @@ Driver gaps:
   end still extrapolated across the interval in progress - where the
   0.4 s runs that need the precision already have it; born with a user
   whose stretches are short and must be exact.
-- A `delay_us()` that a preempting clock round cuts. Under the Rubato
-  platform (`Stm32g0RubatoPlatform`) with SysTick read by the wait - a
-  `BasicTicker` or a `SysTickCounter` among the dynamic clock's users -
-  a lower dispatch's `delay_us(clock, us)` can be preempted by a higher
-  one that runs a clock round. The round's commit writes SysTick's LOAD
-  and clears VAL, the resumed wait reads the cleared VAL as a whole
-  period gone by, and it ends at its next poll: early. The STM32F4's,
-  STM32G4's and STM32H5's dynamic clocks count their rate's moves
-  (`rate_changes()`) and refuse a wait begun while the rate is not
-  settled (`rate_settled()`), so a cut wait there starts again in full
-  ([the Cortex-M stratum page](../cortexm/README.md), "A wait when the
-  rate moves under it"); this clock answers neither, and its waits take
-  the plain form. Under the cooperative kernel no dispatch runs inside
-  another's wait, and nothing else moves this clock's rate (it has no
-  crystal failure body). Until this clock counts its moves, a Rubato
-  program that rescales calls `delay_us()` only from the dispatch that
-  runs the clock round, or from no dispatch a round can preempt.
+- Low-power run that will not end. A switch out of low-power run waits
+  for PWR_SR2.REGLPF to clear, bounded; when it never does, the way back
+  and the landing (16 MHz in Range 2) are taken from where the part
+  stands, the regulator still in low-power mode. RM0444 gives no
+  sequence for a regulator that stays there, and no bench has seen it.
+- A Stop entered other than through the sleep site's `arm()` (a
+  program's own `Pwr::arm()` and WFI) is not seen by `rate_settled()`:
+  the record reads settled through its wake, and a wait asked in the
+  wake's handlers counts at the record's rate.
 
 Implemented, not bench-verified: `FlashAccel`'s instruction-cache
 setter and its flush (the cache is on from reset, and no suite turns it

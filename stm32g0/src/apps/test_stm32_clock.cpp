@@ -69,6 +69,17 @@
 //      47's 128 MHz ceiling, reached from 64 MHz on the PLL (a
 //      reconfiguration through HSISYS), from 2 MHz in low-power run and
 //      back, the loop exact, the CPU at 16 MHz
+//   k  A WAIT INSIDE A SWITCH: a handler (TIM14's vector, made pending by
+//      a clock user listed after both SysTick writers) calls delay_us(20)
+//      inside commit() on the way from 64 MHz to 16 MHz - refused - and
+//      from main context with no switch - served (util/test_rate.hpp's
+//      switch_refusal_letter)
+//   l  A WAIT IN A STOP'S WAKE WINDOW: Stop 1 at 64 MHz armed through the
+//      plain site, woken by the RTC's wake-up timer; the wake's handler
+//      asks delay_us(20) - refused - then restores the rate with the Stop
+//      still armed; TIM14's handler asks it there - served; a second Stop
+//      under the same arm, and its wake's handler asks it - refused; after
+//      disarm() - served (util/test_rate.hpp's stop_refusal_verdicts)
 //   x  OUTSIDE z: the durations of every transition, broken down.
 //
 // Letter g also stages what the chapter leaves open: a STOP 0 from
@@ -187,7 +198,14 @@ static_assert(Loop::options.kernel_clock == UsartClock::pclk && Loop::options.ha
 // back, and each must follow the rate while it holds the register. The
 // two commit() write the same reload; the counter's, last in the list,
 // is what stands after every switch outside that letter.
-using SysClock = DynamicClock<Rates<Fast, Mid, Slow, Pll16>, Ticker, SysTickCounter, Serial, Loop, Adc>;
+//
+// Letters k and l's probe is listed after them both: its handler runs
+// inside commit() once SysTick has restarted at the new rate.
+struct PendTim14 {
+    static void pend() { Nvic::set_pending_now(Tim<14>::irq()); }
+};
+using WaitCheck = WaitProbe<PendTim14>;
+using SysClock = DynamicClock<Rates<Fast, Mid, Slow, Pll16>, Ticker, SysTickCounter, Serial, Loop, Adc, WaitCheck>;
 constexpr SysClock clock;
 static_assert(SysClock::rate_count == 4);
 static_assert(delay_rates<SysClock>[0].cycles_per_us == 64);
@@ -1205,6 +1223,83 @@ StopRound stop_round(const char* name, uint8_t index, SleepDepth depth) {
 /// Under 50 ms of the round's 300 awake, on whichever wall this part has.
 bool stopped(const StopRound& r) { return awake_us(r.awake_counts) < 50'000u; }
 
+// =============================================================================
+// k - a wait inside a switch
+// =============================================================================
+void tk_switch_refusal() {
+    feed();
+    console_drain();
+    switch_refusal_letter<SysClockRounds, WaitCheck, Serial>(bench, r_fast, r_mid);
+}
+
+// =============================================================================
+// l - a wait in a Stop's wake window
+// =============================================================================
+// A Stop 1 armed through the plain site's arm(deep) at 64 MHz on the PLL -
+// which tells the clock (stop_armed()); SysTick counts on through it (the
+// interrupt-less counter, which no site pauses) with the 64 MHz reload -
+// and ended by the RTC's wake-up timer, periodic at 20 ms, interrupts
+// enabled throughout: the wake lands on HSISYS at 16 MHz (RM0444 4.3.6)
+// and its handler runs before anything puts the rate back. Its
+// delay_us(20) must be refused; then it calls the clock's restore(), as
+// letter g's LPTIM handler does, with the Stop still armed. TIM14's
+// handler, pended from main there, must be served; a second WFI enters
+// the same armed Stop, and the second wake's handler, SYSCLK off the
+// record again, must be refused. Then disarm() restores the rate and the
+// pended handler must be served. The probe is armed after the switch to
+// 64 MHz, so no switch's window can spend it.
+volatile uint8_t wake_stage = 0;   ///< 1: the first wake probes, then restores; 2: the second wake probes
+
+/// Letter l's probe, first in either wake handler (the RTC's wake-up timer
+/// is the letter's wake; the timebase's lap may come first, one time in a
+/// hundred): the window is SYSCLK off the source the clock's record
+/// names. The first wake's handler then puts the rate back, the Stop
+/// still armed.
+void wake_stage_probe() {
+    if (const uint8_t stage = wake_stage; stage != 0u) {
+        wake_stage = 0u;
+        WaitCheck::answer<SysClock>(brio::Rcc::sysclk_status() != SysClock::rate_source(SysClock::rate_index()),
+                                [] { return brio::delay_us(clock, WaitCheck::wait_us); });
+        if (stage == 1u) {
+            (void)SysClock::restore();
+        }
+    }
+}
+
+void tl_stop_refusal() {
+    feed();
+    const bool at_fast = go(r_fast).ok && is_fast(state());
+    const uint32_t reload = (20u * (rtcclk_hz / 16u)) / 1000u - 1u;   // 20 ms of RTCCLK/16
+    console_drain();
+    WaitCheck::reset();
+    StopWakes w{};
+    bool two = false;
+    const uint32_t r0 = rtc_wakes;
+    wake_stage = 1u;
+    const bool alarm = brio::Rtc::set_wakeup(brio::RtcWakeupClock::div16, reload, true);
+    const bool armed = Site::arm(SleepDepth::deep);
+    if (alarm && armed) {
+        __DSB();
+        __WFI();
+        w.first = probe_reading<WaitCheck>();
+        WaitCheck::reset();
+        w.put_back = is_fast(state());
+        w.between = probe_outside<WaitCheck>();
+        wake_stage = 2u;
+        __DSB();
+        __WFI();   // the same arm: SLEEPDEEP still set
+        w.second = probe_reading<WaitCheck>();
+        two = w.first.ran && w.second.ran && rtc_wakes > r0;
+    }
+    wake_stage = 0u;
+    WaitCheck::reset();
+    Site::disarm();
+    const bool restored = is_fast(state());
+    brio::Rtc::clear_wakeup();
+    w.staged = at_fast && alarm && armed && two;
+    stop_refusal_verdicts<WaitCheck, Serial>(bench, w, restored);
+}
+
 void tg_stop() {
     const StopRound fast = stop_round("64 MHz on the PLL", r_fast, SleepDepth::deep);
     bench.verdict("the deadline met through the Stop, never early",
@@ -1274,27 +1369,39 @@ void th_delay() {
     // the HSI16's own microseconds. Two TIM2 readings bracket a true span T
     // as T - 4 < took < T + 4 (one 4 us count either way; the ETR's
     // resynchronization moves an edge by under one TIMPCLK cycle, 0.5 us at
-    // the slowest rung, which the rounding below and the path's 72 cycles
-    // absorb).
+    // the slowest rung, which the rounding up below absorbs: each rung's
+    // bound is rounded up by at least that much).
     //  - Never early: T >= span, so took > span - 4; a reading of span - 4
     //    or less is a short delay.
     //  - Never much more: from one TIM2 read to the next the release
-    //    listing counts at most 91 cycles besides the spin - 10 to the
-    //    call, 36 from delay_us's entry to its first VAL read, at most 23
-    //    from its last VAL read to the return (19, or 23 when that turn
-    //    folded a SysTick reload), 7 to the second TIM2 read, and the spin
-    //    ending less than one poll turn after its count is met (a turn is
-    //    12 cycles, 16 with the fold: 15) - and a flash wait state adds at
-    //    most a cycle per flash access on that path (57 instruction
-    //    halfwords, each counted as its own fetch, and 7 literal and table
-    //    loads: 64). So T <= span + (91 + 64 x LATENCY) / MHz, and took <
-    //    span + 4 + that, rounded up: span + 8 at 64 MHz (LATENCY 2),
-    //    span + 14 at 16 (LATENCY 1), span + 50 at 2 MHz. The 2 MHz rung's
-    //    fixed 36..44 us over every span is those cycles (72 to 76 of path,
-    //    up to 15 of overshoot); at 64 MHz the same cycles are 1.4 us,
-    //    under one count. The TIM2 reads' own bridge cycles are not given
-    //    in RM0444; the bound holds them only as far as its rounding up to
-    //    a whole microsecond does.
+    //    listing (Cortex-M0+ costs, its TRM: a load or store 2 cycles, a
+    //    branch 2 taken and 1 not, BL 3, PUSH 1+N, POP with the pc 3+N, the
+    //    single-cycle multiplier) counts at most 133 cycles besides the
+    //    spin:
+    //    - 10 from the first TIM2 read to the call (a literal, a store, a
+    //      shift, the span's table load, the BL);
+    //    - 73 from the wait's entry to its first VAL read, that read
+    //      included (46 instructions: the push, SysTick's ENABLE, the
+    //      snapshot - the count, the two flags rate_settled() reads with no
+    //      Stop's mark standing, the index and LOAD, the count again - then
+    //      the table, the cap and the product);
+    //    - 26 from its last VAL read to the return (a turn that folds a
+    //      SysTick reload, the exit's taken branch, the frame's add and the
+    //      POP with the pc; 21 without the fold);
+    //    - 5 from the return to the second TIM2 read;
+    //    - the spin ending less than one poll turn after its count is met
+    //      (a turn is 15 cycles, 20 with the fold: 19).
+    //    A flash wait state adds at most a cycle per flash access on that
+    //    path: 85 instruction halfwords (6 before the call, 46 in the
+    //    entry, 14 in the exit, 15 in the overshooting turn, 4 after the
+    //    return), each counted as its own fetch, and 10 literal and table
+    //    loads (2 in the caller, 8 in the entry): 95. So T <= span + (133
+    //    + 95 x LATENCY) / MHz, and took < span + 4 + that, rounded up:
+    //    span + 10 at 64 MHz (LATENCY 2: 323 cycles, 5.05 us), span + 19 at
+    //    16 (LATENCY 1: 228 cycles, 14.25 us), span + 71 at 2 MHz (LATENCY
+    //    0: 133 cycles, 66.5 us). The TIM2 reads' own bridge cycles are not
+    //    given in RM0444; the bound holds them only as far as its rounding
+    //    up to a whole microsecond does.
     //  - A span an interrupt handler landed in (the timebase's LPTIM1 or
     //    the RTC's) is not delay_us alone: it is reported with its figure
     //    and left out of the upper bound.
@@ -1324,7 +1431,7 @@ void th_delay() {
         }
         const uint32_t mhz = SysClock::hz() / 1'000'000u;
         const uint32_t slack =
-            4u + ((91u + 64u * FlashWaitStates::get()) + mhz - 1u) / mhz;
+            4u + ((133u + 95u * FlashWaitStates::get()) + mhz - 1u) / mhz;
         print(serial, "  at ", names[r], " (bound span + ", slack, " us):");
         for (uint8_t i = 0; i < n_spans; ++i) {
             print(serial, " ", spans[i], "->", took[i]);
@@ -1523,6 +1630,7 @@ extern "C" void USART1_IRQHandler() { (void)Loop::isr(); }
 /// before any AO runs calls restore() from the wake's own ISR, as here;
 /// with no Stop in the way (every other letter) it is one register read.
 extern "C" void BRIO_STM32G0_LPTIM1_HANDLER() {
+    wake_stage_probe();
     (void)Tb::isr();
     lptim_irqs = lptim_irqs + 1u;
     if (brio::Rcc::sysclk_status() != SysClock::rate_source(SysClock::rate_index()) &&
@@ -1532,7 +1640,12 @@ extern "C" void BRIO_STM32G0_LPTIM1_HANDLER() {
     }
 }
 
+extern "C" void TIM14_IRQHandler() {
+    WaitCheck::answer<SysClock>(WaitCheck::in_commit, [] { return brio::delay_us(clock, WaitCheck::wait_us); });
+}
+
 extern "C" void RTC_TAMP_IRQHandler() {
+    wake_stage_probe();
     rtc_wakes = rtc_wakes + 1u;
     (void)brio::Rtc::isr();
     if (kernel_live) {
@@ -1603,6 +1716,7 @@ int main() {
         .prescaler = brio::IwdgPrescaler::div256,
         .reload = 0x0FFF,
         .window = 0x0FFF});
+    brio::Nvic::enable(brio::Tim<14>::irq());
     brio::enable_interrupts();
 
     bench.letter('a', "the boot rate and the pack; the MCO wall; the PLL's refusal", ta_boot);
@@ -1615,6 +1729,9 @@ int main() {
     bench.letter('h', "delay_us at every rung", th_delay);
     bench.letter('i', "the SysTick ticker as a clock user", ti_systick_ticker);
     bench.letter('j', "a PLL rate in Range 2", tj_pll_range2);
+    bench.letter('k', "a handler's delay_us() inside a switch refused, outside one served", tk_switch_refusal);
+    bench.letter('l', "a handler's delay_us() in two Stops' wake windows under one arm refused, outside them served",
+                 tl_stop_refusal);
     bench.letter('x', "diagnostic: the durations, broken down (outside z)", tx_durations, false);
 
     if (serial_ok) {

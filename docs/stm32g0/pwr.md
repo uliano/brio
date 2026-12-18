@@ -116,7 +116,13 @@ hook, not a new one: `arm()` runs before the machine stops and
 `disarm()` on the FIRST EVENT AFTER THE WAKE, which is exactly "put the
 clock back". A program on `ClockSource::internal` pays nothing at all,
 because HSIDIV survives a Stop and SWS already reads what the task asked
-for.
+for. Under a dynamic clock at a rate not on HSISYS (a PLL rate) the
+site's `arm()` for the two Stop rungs marks the Stop (the clock's
+`stop_armed()`), and until `disarm()` the rate reads unsettled whenever
+SYSCLK is off the record's root: a `delay_us()` asked in the handler
+that woke the chip - after any wake under the arm, a handler's
+`restore()` between two of them notwithstanding - is refused, false at
+once, rather than counted at the recorded 64 MHz on a core at 16 MHz.
 
 **A Stop that does not happen is not an error anywhere in the silicon.**
 Table 31: with a wake-up flag standing or an EXTI pending bit set, "the

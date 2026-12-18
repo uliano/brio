@@ -71,6 +71,17 @@
 //      the board's top rate (a fall to a slower clock) and from the
 //      crystal undivided (8 MHz, to a FASTER one; 25 MHz on the STM32F411,
 //      slower again), the wait timed on the RTC's wall
+//   k  a wait asked from a handler inside a switch is refused, and served
+//      outside one: the handler (TIM11's vector, made pending by a clock
+//      user listed after the tick) calls delay_us(20) inside commit() and
+//      from main context with no switch (util/test_rate.hpp's
+//      switch_refusal_letter)
+//   l  a wait asked from the handler that wakes the chip from a Stop the
+//      sleep site armed at the top rate is refused; served once that
+//      handler's restore() has put the rate back, the Stop still armed;
+//      refused again in the wake of a second Stop under the same arm; and
+//      served once disarm() has put the rate back (util/test_rate.hpp's
+//      stop_refusal_verdicts)
 //   w  THE WFE PATH, Pwr::enter(sleep, true), with PRIMASK set: an event
 //      waiting ends it at once; emptied, the masked tick does not and the
 //      RTC's EXTI line in event mode does; with SEVONPEND the masked tick's
@@ -88,8 +99,6 @@
 
 #include <stdint.h>
 
-#include <atomic>
-
 #include "kernel/post.hpp"
 #include "kernel/tenuto.hpp"
 #include "kernel/time_event.hpp"
@@ -105,6 +114,7 @@
 #include "stm32f4/rtc.hpp"
 #include "stm32f4/sleep.hpp"
 #include "stm32f4/ticker.hpp"
+#include "stm32f4/tim.hpp"
 #include "stm32f4/usart.hpp"
 #include "util/power.hpp"
 #include "util/print.hpp"
@@ -191,7 +201,18 @@ using RatePack = Rates<R0, R1, R1a, R2, R2a, R3, R4, Rb, R5>;
 #define POWER_SCALE2_AND_PLL_HSI 1
 #endif
 
-using SysClock = DynamicClock<RatePack, Ticker, Serial>;
+/// Letters k and l's handler pended: TIM11's vector (shared with TIM1's
+/// trigger and commutation; nothing here starts either timer), pending
+/// until the core takes it - which, with interrupts enabled, is before
+/// set_pending_now() returns.
+struct PendTim11 {
+    static void pend() { Nvic::set_pending_now(Tim<11>::irq()); }
+};
+/// Letter k's probe (WaitCheck: the suite's Probe is an object of letter g), listed after the tick: its handler runs inside
+/// commit() once the tick has restarted at the new rate.
+using WaitCheck = WaitProbe<PendTim11>;
+
+using SysClock = DynamicClock<RatePack, Ticker, Serial, WaitCheck>;
 
 using SysClockRounds = brio::RateRound<brio::Managed<brio::Stm32f4Platform<>, SysClock>>;   // its one switch: a clock round
 constexpr SysClock clock;
@@ -1845,10 +1866,15 @@ void ts_standby() {
 //    is the one that fails that tree on every part.
 //  - The wait after the fall alone, h1 to t1, started again IN FULL: the
 //    8000 cycles, 478.5 us at the HSI's fastest and 543.5 us at its
-//    slowest (-8 %), and around them the exception's return, the
-//    restart's reads, the last turn past the deadline, the return and the
-//    read of t1 - under 50 instructions, 200 cycles at 4 an instruction,
-//    13.6 us at the slowest HSI: 478.5 - m < w < 557.1 + m. One that
+//    slowest (-8 %), and around them what the release listing runs
+//    outside the counted cycles: the interrupted turn's rest (at most 17
+//    instructions), the restart (7), the last turn past the deadline
+//    (14), the loop's exit and the return (11, the ldmia among them) and
+//    the caller's few up to the call that reads t1 - under 55
+//    instructions at 4 cycles, the ldmia's 12 and the exception's return,
+//    30: 260 cycles, 17.7 us at the slowest HSI's 14.72 MHz (the wall's
+//    read itself is inside its step, the margin's business): 478.5 - m <
+//    w < 561.2 + m. One that
 //    ended at once, the tree before the repair, reads under 3 q - at most
 //    177 us against 478 - m, at least 297: it fails.
 //  - After the body: the record the HSI's rate (its index, 16 MHz, the
@@ -1866,7 +1892,7 @@ struct StagedCss {
 constexpr uint32_t fall_asked_us = 500u;
 constexpr uint32_t fall_lead_us = 200u;   // the wait begins 100 to 200 us before the wrap
 constexpr uint32_t fall_after_min_us = 478u;   // 8000 / (16 MHz x 1.045) = 478.5
-constexpr uint32_t fall_after_max_us = 558u;   // 8000 / (16 MHz x 0.92) + 200 / 14.72 MHz = 557.1
+constexpr uint32_t fall_after_max_us = 562u;   // 8000 / (16 MHz x 0.92) + 260 / 14.72 MHz = 561.2
 
 volatile bool fall_armed = false;
 volatile bool fall_staged = false;
@@ -1947,11 +1973,9 @@ FallRun fall_from(uint8_t from, uint8_t start) {
     f.inside = fall_inside;
     f.staged = fall_staged;
     f.body = fall_body;
-    // The record is plain words the handler wrote: without a compiler
-    // barrier a read here may reuse a load made before the wait (seen on
-    // silicon against a wait with no fence of its own), so the verdict
-    // reads them fresh whatever the wait does.
-    std::atomic_signal_fence(std::memory_order_seq_cst);
+    // The record the handler wrote is volatile words of the clock's, so
+    // each read below is a load of the word as it stands, whatever the
+    // wait before it did.
     f.record = SysClock::state() == ClockState::failed && SysClock::rate_index() == hsi_rate_index &&
                SysClock::hz() == 16'000'000u && SysTick->LOAD == 16'000u - 1u;
     f.read = t0 != 0xFFFFFFFFu && t1 != 0xFFFFFFFFu && fall_h0 != 0xFFFFFFFFu && fall_h1 != 0xFFFFFFFFu;
@@ -2001,8 +2025,75 @@ void tj_fall_in_delay() {
                       ? "a fall from the crystal's 8 MHz to a FASTER clock: the wait served, at least 500 us on the wall"
                       : "a fall from the crystal's 25 MHz undivided: the wait served, at least 500 us on the wall",
                   whole(bare));
-    bench.verdict("both falls: the wait after the fall alone started again in full, 478 .. 558 us on the wall",
+    bench.verdict("both falls: the wait after the fall alone started again in full, 478 .. 562 us on the wall",
                   after(slower) && after(bare));
+}
+
+// =============================================================================
+// k - a wait inside a switch
+// =============================================================================
+// From the top rate to R2, both on the PLL: the handler lands inside
+// commit() after the tick's restart at R2.
+void tk_switch_refusal() {
+    switch_refusal_letter<SysClockRounds, WaitCheck, Serial>(bench, 0u, SysClock::index_of<R2>());
+}
+
+// =============================================================================
+// l - a wait in a Stop's wake window
+// =============================================================================
+// A Stop armed through the site's arm(deep) at the top rate - which tells
+// the clock (stop_armed()) and pauses the tick's interrupt, SysTick still
+// counting - and ended by the RTC's wake-up timer, periodic at 20 ms,
+// interrupts enabled throughout: the wake's handler runs before anything
+// puts the rate back, with SYSCLK on the HSI (RM0390 5.3.5) and SysTick's
+// reload the top rate's. Its delay_us(20) must be refused; then it calls
+// the clock's restore(), as a program that wants its rate before the
+// first AO runs does, with the Stop still armed. TIM11's handler, pended
+// from main there, must be served; a second WFI enters the same armed
+// Stop, and the second wake's handler, SYSCLK off the record again, must
+// be refused. Then disarm() restores the rate and the pended handler must
+// be served.
+volatile uint8_t wake_stage = 0;   ///< 1: the first wake probes, then restores; 2: the second wake probes
+
+void tl_stop_refusal() {
+    feed();
+    if (!wall_up()) {
+        bench.verdict("the wall clock reads", false);
+        return;
+    }
+    const bool at_top = SysClockRounds::set_index(0u) == RateChange::done;
+    site_owns_wakeup = false;
+    wakeup_count = 0;
+    Nvic::enable(Rtc::wakeup_irq());
+    const uint32_t reload = (20u * (rtcclk_hz / 16u)) / 1000u - 1u;   // 20 ms of RTCCLK/16
+    console_drain();
+    WaitCheck::reset();
+    StopWakes w{};
+    bool two = false;
+    wake_stage = 1u;
+    const bool alarm = Rtc::set_wakeup(RtcWakeupClock::div16, reload, true);
+    const bool armed = Site::arm(SleepDepth::deep);
+    if (alarm && armed) {
+        Pwr::wait_for_interrupt();
+        w.first = probe_reading<WaitCheck>();
+        WaitCheck::reset();
+        w.put_back = Rcc::sysclk_status() == SysClock::rate_source(SysClock::rate_index());
+        w.between = probe_outside<WaitCheck>();
+        const uint16_t wakes = wakeup_count;
+        wake_stage = 2u;
+        Pwr::wait_for_interrupt();   // the same arm: SLEEPDEEP still set
+        w.second = probe_reading<WaitCheck>();
+        two = wakes >= 1u && wakeup_count > wakes;
+    }
+    wake_stage = 0u;
+    WaitCheck::reset();
+    Site::disarm();
+    const bool restored = SysClock::rate_index() == 0u &&
+                          Rcc::sysclk_status() == SysClock::rate_source(0u);
+    Rtc::clear_wakeup();
+    Nvic::disable(Rtc::wakeup_irq());
+    w.staged = at_top && alarm && armed && two;
+    stop_refusal_verdicts<WaitCheck, Serial>(bench, w, restored);
 }
 
 void banner() {
@@ -2024,6 +2115,17 @@ extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
 extern "C" void SysTick_Handler() { on_tick(); }
 
 extern "C" void RTC_WKUP_IRQHandler() {
+    // Letter l's probe first, while the letter stages it: the window is
+    // SYSCLK off the source the clock's record names. The first wake's
+    // handler then puts the rate back, the Stop still armed.
+    if (const uint8_t stage = wake_stage; stage != 0u) {
+        wake_stage = 0u;
+        WaitCheck::answer<SysClock>(brio::Rcc::sysclk_status() != SysClock::rate_source(SysClock::rate_index()),
+                                [] { return brio::delay_us(clock, WaitCheck::wait_us); });
+        if (stage == 1u) {
+            (void)SysClock::restore();
+        }
+    }
     if (site_owns_wakeup) {
         TimedSite::isr();
         if (kernel_running) {
@@ -2041,6 +2143,10 @@ extern "C" void RTC_WKUP_IRQHandler() {
             brio::post<Probe>(Woke{});
         }
     }
+}
+
+extern "C" void TIM1_TRG_COM_TIM11_IRQHandler() {
+    WaitCheck::answer<SysClock>(WaitCheck::in_commit, [] { return brio::delay_us(clock, WaitCheck::wait_us); });
 }
 
 /// u: the console's baud change, judged by the reader at the far end
@@ -2077,6 +2183,7 @@ int main() {
     (void)brio::CycleCounter::init();   // every Cortex-M4F here implements CYCCNT (DWT_CTRL.NOCYCCNT reads 0)
     const bool serial_ok = Serial::init(clock, 115200);
     const bool tick_ok = brio::Ticker::init(clock);
+    brio::Nvic::enable(brio::Tim<11>::irq());
     brio::enable_interrupts();
 
     // The Stop and Standby debug bits come down before anything is
@@ -2107,6 +2214,9 @@ int main() {
     bench.letter('i', "the surface nothing here can stage", ti_surface);
     bench.letter('j', "a crystal's fall staged inside a delay_us(): from the top rate and the crystal undivided",
                  tj_fall_in_delay);
+    bench.letter('k', "a handler's delay_us() inside a switch refused, outside one served", tk_switch_refusal);
+    bench.letter('l', "a handler's delay_us() in two Stops' wake windows under one arm refused, outside them served",
+                 tl_stop_refusal);
     bench.letter('w', "the WFE path: an event waiting, the RTC's EXTI event, SEVONPEND", tw_wfe);
     bench.letter('u', "a baud change never waits: the console under a line, then idle", tu_baud_change);
     bench.letter('v', "a dynamic clock's switch never waits: busy under the console's line, then done",

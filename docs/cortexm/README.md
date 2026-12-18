@@ -163,16 +163,17 @@ contexts can:
   non-maskable interrupt lands inside any wait: one in main context, one
   in a handler, one with interrupts masked.
 - A clock round of a higher-priority dispatch over a wait of a lower one
-  under the preemptive kernel, Rubato. Of the three families only the
-  STM32F4 has a Rubato platform; on the STM32G4 and the STM32H5 the
-  failure is the one move under a wait.
+  under the preemptive kernel, Rubato. The STM32F4 and the STM32G0 have
+  a Rubato platform; on the STM32G4 and the STM32H5 the failure is the
+  one move under a wait, and the STM32G0, which drives no crystal, has
+  no failure.
 
 Either move would make the wait end EARLY, for two reasons. VAL cleared
 under the wait reads as a whole period gone by. And on a fall to a
 faster clock, such as a bare 8 MHz crystal falling to a 16 MHz RC
 oscillator, the cycles still owed were counted at the slower rate.
 
-So each of these three clocks counts every write of its rate record. It
+So each of these four clocks counts every write of its rate record. It
 answers the count with `rate_changes()`. The wait reads this count at
 each poll, and when it has moved the wait STARTS AGAIN in full: at the
 rate then recorded and against the period LOAD then holds. That serves
@@ -191,17 +192,26 @@ record:
   waits during a switch in main context, or a dispatch that preempts a
   round, would count cycles at the new rate on a core still at another.
 - A Stop's wake. The chip wakes on the internal oscillator (the STM32F4's
-  16 MHz HSI, the STM32H5's HSI or CSI) with the record unchanged, and
+  16 MHz HSI, the STM32H5's HSI or CSI, the STM32G0's HSISYS at the
+  divider the rate left) with the record unchanged, and
   handlers - the one that woke the chip among them - run before the
   sleep site's `disarm()` calls the clock's `restore()`. A record at a
   bare 8 MHz crystal's rate on a core at 16 MHz would serve half the
-  time asked.
+  time asked. On the STM32G0 the wake keeps HSIDIV, the range and
+  low-power run (RM0444 4.3.6), so a rate on HSISYS is the silicon's
+  again at the wake; a rate not on HSISYS (the PLL's, and the HSE's,
+  LSI's and LSE's were they built) is not, and its record alone is
+  marked.
 
-So each of the three clocks also answers `rate_settled()`: false from a
+So each of the four clocks also answers `rate_settled()`: false from a
 switch's first store to its return (the whole of `commit()`, and the
-entries of `restore()` and `follow_failure()`), and from the moment a
+entries of `restore()` and `follow_failure()`), and, from the moment a
 sleep site's `arm()` arms a Stop (it calls the clock's `stop_armed()`)
-to the `restore()` that brings the rate back. The wait's entry reads it
+to the site's `disarm()`, whenever SWS does not report the record's
+root. That covers every wake under one arm: a handler that calls
+`restore()` after a first wake puts the rate back, but the kernel may
+idle into the same armed Stop again, and its wake leaves SYSCLK off the
+record once more. The wait's entry reads it
 inside the same consistent reading, and while it is false the wait
 REFUSES: it answers false and spends no time, as for a request past the
 cap. "Late, never early" holds for every wait the function serves; these
@@ -209,9 +219,18 @@ refusals are the waits it does not serve.
 
 The cost and the bounds:
 
-- The poll is 14 instructions a turn instead of 11 in the Cortex-M4's
-  release listing: a load, a compare and a branch more. The restart
-  adds 7 instructions, once per move.
+- The poll is 13 instructions a turn against the plain form's 11 in the
+  Cortex-M4's release listing, and 15 cycles against 12 on the
+  Cortex-M0+: a load, a compare and a branch more. The wait keeps the
+  cycles still owed, not the cycles counted, so on the Cortex-M0+'s
+  eight low registers the turn holds in registers. The entry's reading
+  (the count, the two flags, the index, LOAD, the count again) costs 73
+  to 80 cycles from the entry to the first VAL read, that read included,
+  on the Cortex-M0+ (46 to 52 instructions, as the image's caller lets
+  gcc drop the cap's test or keeps it), and 32 instructions before that
+  read on the Cortex-M4 and the Cortex-M33. While a Stop's mark stands the reading adds
+  SWS's read and a compare. The restart adds 7 instructions, once per
+  move.
 - A wait the move cuts lasts under the time asked twice: the part served
   before the move, then the whole request again. Each part is late by
   its rate's rounding up of the cycles per microsecond, and the moving
@@ -225,11 +244,9 @@ What the stratum leaves alone:
 - A clock fixed at compile time does not watch: its crystal's failure
   is a panic, and nothing else moves its rate.
 - A dynamic clock that answers no `rate_changes()` does not watch
-  either: its waits take the plain form. The STM32G0's is one, and it is
-  NOT COVERED: the STM32G0 has no failure body, but it has a Rubato
-  platform, and a clock round of a higher-priority dispatch restarts the
-  tick under a lower dispatch's wait, which then ends at its next poll
-  (docs/stm32g0/clock.md, "Not covered yet").
+  either: its waits take the plain form. No dynamic clock of a Cortex-M
+  family is one: the STM32F4's, STM32G0's, STM32G4's and STM32H5's
+  count.
 - A Stop entered other than through a sleep site's `arm()` is not seen:
   the record reads settled through its wake.
 
@@ -271,9 +288,16 @@ The core's offer, each piece used or declined:
   in a failure's life, and it needs a division at wait time.
 
 The test of the loop under a staged move, and of the two refusals, is
-`test/test_cortexm_delay` on the host. The test of the silicon is each clock's staged-fall
-letter: `test_stm32g4_clock`'s h, `test_stm32h5_clock`'s i and
-`test_stm32f4_power`'s j.
+`test/test_cortexm_delay` on the host. The tests of the silicon are
+each clock's staged-fall letter (`test_stm32g4_clock`'s h,
+`test_stm32h5_clock`'s i and `test_stm32f4_power`'s j); the STM32G0's
+preempting round staged inside a wait under Rubato
+(`test_stm32_rubato_clock`'s a); the refusal inside a switch, a
+handler made pending from `commit()` (`test_stm32_clock`'s k,
+`test_stm32g4_clock`'s i, `test_stm32h5_clock`'s j and
+`test_stm32f4_power`'s k); and the refusal in a Stop's wake window, the
+waking handler asking before the rate is back (`test_stm32_clock`'s l,
+`test_stm32h5_clock`'s k and `test_stm32f4_power`'s l).
 
 ## Why the stratum exists
 

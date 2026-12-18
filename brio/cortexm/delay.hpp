@@ -78,7 +78,7 @@
  * crystal falling to a 16 MHz RC oscillator) serves cycles counted for
  * the slower rate. So a dynamic clock whose rate can move that way counts
  * every write of its rate record (`rate_changes()`, the STM32F4's, the
- * STM32G4's and the STM32H5's), and the wait reads that count at each
+ * STM32G0's, the STM32G4's and the STM32H5's), and the wait reads that count at each
  * poll: when it moved, the wait STARTS AGAIN in full at the rate then in
  * force, against the period LOAD then holds. That serves at least the
  * time asked after the move whatever its direction, and the time served
@@ -87,18 +87,18 @@
  * moving context's own time; the cap is judged at
  * the request alone, so a restart at a rate whose period the request no
  * longer fits under is still served. The poll costs a load, a compare
- * and a branch more (14 instructions a turn instead of 11 in the
- * Cortex-M4's release listing). What no software closes: the silicon moves SYSCLK
+ * and a branch more than the plain form's, and keeps the cycles still
+ * owed rather than those counted, so the turn holds in registers: 13
+ * instructions a turn against the plain form's 11 in the Cortex-M4's
+ * release listing, 15 cycles against 12 on the Cortex-M0+'s (eight low
+ * registers). What no software closes: the silicon moves SYSCLK
  * before the handler's first instruction, so a poll that the core
  * completes between the two counts its few cycles at the rate left.
- * Of the three, only the STM32F4 has a preemptive platform; the STM32G4's
- * and the STM32H5's rate moves under a wait by the failure alone. A
+ * The rate moves under a wait by a crystal's failure (the STM32F4, the
+ * STM32G4, the STM32H5) and by a preempting dispatch's clock round
+ * where the platform runs Rubato (the STM32F4 and the STM32G0). A
  * static clock does not watch (its crystal's failure is a panic, and
- * nothing else moves its rate). The STM32G0's dynamic clock counts
- * nothing and its waits take the plain form, NOT COVERED: it has no
- * failure body, but its platform runs Rubato, and a round of a
- * higher-priority dispatch cuts a lower one's wait there exactly as it
- * cut the STM32F4's (docs/cortexm/README.md, "Not covered yet").
+ * nothing else moves its rate).
  *
  * A RATE NOT YET SETTLED. The count catches a move UNDER a wait; it cannot
  * catch a wait that BEGINS while the record names a rate the silicon is
@@ -110,8 +110,9 @@
  * restore() puts the rate back. A wait begun there would count cycles at
  * the record's rate on a core running another, short where the record's
  * is the slower. So these clocks also answer `rate_settled()` - false
- * from a switch's first store to its return, and from a Stop the sleep
- * site arms to the restore() that ends it - and the wait REFUSES to
+ * from a switch's first store to its return, and, while a Stop the
+ * sleep site armed stands, whenever SYSCLK is off the record's root (every
+ * wake under the arm) - and the wait REFUSES to
  * begin while it is false: false, and no time spent, as for the cap. A
  * wait asked from a handler during a main-context switch, from a
  * dispatch that preempts a round, or before the manager's restore()
@@ -136,7 +137,6 @@
 #include <stdint.h>
 
 #include <array>
-#include <atomic>
 #include <concepts>
 
 #if !defined(__CM0PLUS_REV) && !defined(__CM0_REV) && !defined(__CM4_REV) && !defined(__CM33_REV)
@@ -221,7 +221,14 @@ inline constexpr auto delay_rates = [] {
 
 /// A dynamic clock whose rate can move under a wait in progress: it
 /// counts every write of its rate record, and says whether the record
-/// names the rate the silicon runs (the file header).
+/// names the rate the silicon runs (the file header). Each of the three
+/// answers the wait reads - rate_changes(), rate_settled() and
+/// rate_index() - is a load of a VOLATILE word of the clock's (the
+/// STM32F4's, STM32G0's, STM32G4's and STM32H5's DynamicClock declare
+/// their count, their flags and their record so), which is what keeps the
+/// wait's reads in the order it writes them and makes each a fresh load:
+/// the compiler neither moves two volatile accesses past each other nor
+/// keeps one from an earlier read.
 template <typename Clock>
 concept RateChangesCounted = requires {
     { Clock::rate_changes() } -> std::same_as<uint32_t>;
@@ -248,25 +255,22 @@ template <RateChangesCounted Clock>
     }
     // One consistent reading of the rate and the period to judge the
     // request against: the count, then the record it counts and LOAD, then
-    // the count again, read anew while it moved. The two fences keep the
-    // compiler from loading the index (not volatile) before the first
-    // count or after the second: a reading the second count vouches for.
-    // A move that lands inside this reading makes it a wait begun after
-    // the move, refused or taken by the state the move left. The settled
-    // state is read inside it too: a wait begun inside a switch or a
-    // Stop's wake window is refused, not served at a rate the core is not
-    // running.
+    // the count again, read anew while it moved - every one of them a
+    // volatile load (the concept above), so the compiler keeps this order
+    // and the second count vouches for what was read between the two. A
+    // move that lands inside this reading makes it a wait begun after the
+    // move, refused or taken by the state the move left. The settled state
+    // is read inside it too: a wait begun inside a switch or a Stop's wake
+    // window is refused, not served at a rate the core is not running.
     uint32_t seen = 0;
     bool settled = false;
     uint32_t per_us = 0;
     uint32_t period = 0;
     do {
         seen = Clock::rate_changes();
-        std::atomic_signal_fence(std::memory_order_seq_cst);
         settled = Clock::rate_settled();
         per_us = delay_rates<Clock>[Clock::rate_index()].cycles_per_us;
         period = SysTick->LOAD + 1u;
-        std::atomic_signal_fence(std::memory_order_seq_cst);
     } while (Clock::rate_changes() != seen);
     if (!settled || per_us == 0u || us >= 65'536u) {
         return false;
@@ -275,28 +279,35 @@ template <RateChangesCounted Clock>
     if (cycles >= period) {
         return false;
     }
+    if (cycles == 0u) {
+        return true;
+    }
     for (;;) {
-        // The count read BEFORE the VAL it is compared after: a move that
-        // lands between any two reads of this turn is seen before its
-        // cleared VAL is summed.
+        // The count read AFTER the VAL it vouches for: a move that lands
+        // between any two reads of this turn is seen before its cleared
+        // VAL is summed. What is kept is the cycles still owed, `left`,
+        // and not the cycles counted against a target: one live word
+        // fewer in the turn, which on the Cortex-M0+'s eight low
+        // registers is the difference between a turn held in registers
+        // and one that spills its sum to the stack.
         uint32_t last = SysTick->VAL;
-        uint32_t elapsed = 0;
-        while (elapsed < cycles) {
+        uint32_t left = cycles;
+        for (;;) {
             const uint32_t now = SysTick->VAL;
             if (Clock::rate_changes() != seen) {
                 break;
             }
-            elapsed += (last >= now) ? (last - now) : (last + period - now);
+            const uint32_t d = (last >= now) ? (last - now) : (last + period - now);
+            if (d >= left) {
+                return true;
+            }
+            left -= d;
             last = now;
         }
-        if (elapsed >= cycles) {
-            return true;
-        }
         // The rate moved: start again at the rate in force, the count read
-        // first again. The fence also makes the index a fresh load: nothing
-        // in the loop above tells the compiler that a handler wrote it.
+        // first again, then the index and LOAD (volatile loads, in this
+        // order, each read anew).
         seen = Clock::rate_changes();
-        std::atomic_signal_fence(std::memory_order_seq_cst);
         cycles = us * delay_rates<Clock>[Clock::rate_index()].cycles_per_us;
         period = SysTick->LOAD + 1u;
     }

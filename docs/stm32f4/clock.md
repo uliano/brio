@@ -257,15 +257,19 @@ park is what a switch costs, and it is measured.
   `init(hz)` (another rate of the pack to start at); `state()`,
   `run_begins()` and the keyed `set(RateKey, hz)`, the power manager's
   clock round and the one switch (a `RateChange`: `done`, `busy` with
-  nothing moved, `refused`, `failed` with the rate it left back); `fallback_index()`,
+  nothing moved, `refused`, `failed` with the rate it left back, or, if
+  the way back fails too, landed on the HSI at 16 MHz - the rate the pack
+  must name, `Clock<ClockSource::hsi, 16'000'000>`, wherever the switch is
+  compiled, `commit()`'s static_assert); `fallback_index()`,
   `failure_isr()` (the NMI's body: the fall to the HSI recorded, the tick
   reloaded) and `follow_failure()` (the forced commit, main context);
   `rate_changes()`, the count of the rate record's writes - a switch's or
   a failure's - by which a `delay_us()` that a move cuts starts again at
   the new rate; `rate_settled()`, false while a switch runs (the whole
-  of `commit()`) and from a Stop armed (`stop_armed()`, the sleep site's
-  call) to the `restore()` that ends it, while which a `delay_us()` is
-  refused, false at once ([the Cortex-M stratum
+  of `commit()`) and, while a Stop armed by the sleep site
+  (`stop_armed()`, its call) stands, whenever SYSCLK is off the record's
+  root - every wake under the arm, until the site's `disarm()` - while
+  which a `delay_us()` is refused, false at once ([the Cortex-M stratum
   page](../cortexm/README.md), "A wait when the rate moves under it");
   `restore()` (the CURRENT rate again after a Stop, no switch) and
   `switching()`. A fixed `Clock`'s `failure_isr<P>()` answers the same

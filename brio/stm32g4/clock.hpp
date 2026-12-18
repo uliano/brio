@@ -897,7 +897,7 @@ public:
     /// body moves the rate from the non-maskable interrupt, under any wait;
     /// when it moved, the wait starts again at the rate then in force. Any
     /// context; one load.
-    static uint32_t rate_changes() { return changes_; }
+    [[gnu::always_inline]] static uint32_t rate_changes() { return changes_; }
     /// Whether the rate record names the rate the silicon runs: false from
     /// a switch's first store to its return (commit(), and the entries of
     /// restore() and follow_failure()), and from a Stop the sleep site arms
@@ -906,7 +906,7 @@ public:
     /// (cortexm/delay.hpp) refuses to begin while it is false, because the
     /// record would count its cycles at a rate the core is not running.
     /// Any context; two loads.
-    static bool rate_settled() { return !switching_ && !stopped_; }
+    [[gnu::always_inline]] static bool rate_settled() { return !switching_ && !stopped_; }
     /// The sleep site's call as it arms a Stop (its arm() for the deep
     /// rungs): the rate is unsettled from here to the restore() that puts
     /// it back. Main context.
@@ -1302,8 +1302,9 @@ private:
         }
         static constexpr uint16_t hpre_div[8] = {2u, 4u, 8u, 16u, 64u, 128u, 256u, 512u};
         const uint32_t hpre = (RCC->CFGR & RCC_CFGR_HPRE) >> RCC_CFGR_HPRE_Pos;
-        hz_ = (hpre & 0x8u) != 0u ? sysclk / hpre_div[hpre & 0x7u] : sysclk;
-        idx_ = index_at_or_above(hz_);
+        const uint32_t hclk = (hpre & 0x8u) != 0u ? sysclk / hpre_div[hpre & 0x7u] : sysclk;
+        hz_ = hclk;
+        idx_ = index_at_or_above(hclk);
         changes_ = changes_ + 1u;
     }
 
@@ -1361,8 +1362,17 @@ private:
         return ok;
     }
 
-    static inline uint32_t hz_ = rate_hz_[0];
-    static inline uint8_t idx_ = 0;
+    /// The rate record, hz() and rate_index(): written by every switch's
+    /// entry and by the crystal's failure body, which runs from the
+    /// non-maskable interrupt and so lands between any two instructions
+    /// of main context or of a handler. Volatile, so that every read is
+    /// a load of the word as it stands: a plain word lets the compiler
+    /// keep a load made before the body wrote it. Each is one aligned
+    /// access, so a load sees one side of a store; a reader that needs
+    /// the two of one moment reads them between two reads of
+    /// rate_changes(), as cortexm/delay.hpp's wait does.
+    static inline volatile uint32_t hz_ = rate_hz_[0];
+    static inline volatile uint8_t idx_ = 0;
     /// rate_changes(): moved with every write of hz_ and idx_. Volatile, so
     /// that a wait's poll loads it each turn; one word, so a load sees
     /// either side of a store. The failure body's increment can cut a
