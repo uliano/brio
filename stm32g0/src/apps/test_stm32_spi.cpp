@@ -211,7 +211,7 @@
 // (peer_sck_speed) and letter y's unprimed pairs are judged by that client's
 // own behaviour (unprimed_h5_client()). The self-link probe drives PB3, PB4,
 // PB5 and PA15, the pair's SPI wires: it runs with the far board dark
-// (halted or held in reset, its pads analog), where it must answer no.
+// (held in reset, its pads analog), where it must answer no.
 //
 // build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: groups = abcdefghijklmnopqsK,rtuvwxySEBO

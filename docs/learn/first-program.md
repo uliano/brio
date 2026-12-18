@@ -33,7 +33,8 @@ nothing has to be wired, and the board's own ST-LINK is the programmer.
 The same source builds for the Nucleo-G071RB (same LED, same pin), the
 Nucleo-G031K8 (LD3 on PC6) and WeAct's STM32G0B1CBT6 core board (its LED
 on PC6, [its page](../boards/weact-g0b1cb.md)); the pin is chosen by the
-part, as the "target glue" stage shows.
+part number the build names (its device and, for the two STM32G0B1s, its
+package), as the "target glue" stage shows.
 
 Verification status: `blink` is one of the applications the STM32G0
 project builds on every preset, and the bench has flashed it on the

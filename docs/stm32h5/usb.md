@@ -26,8 +26,9 @@ and comes back by itself after a Stop ("After a Stop", below), where the
 HSI48 waits for the program. Both were clean on the bench. The HSI48 path
 compiles on the STM32H562, the H563 and the H523 only, for a reason the
 next list gives, the PLL path on every part RM0481 covers; both have run
-on the STM32H562 alone, on both bench boards' USB-C connectors (an
-STM32H562RGT6 and an STM32H562VGT6).
+on the STM32H562, on the USB-C connectors of an STM32H562RGT6 and an
+STM32H562VGT6 board (the measurements below), and on the STM32H523CET6's
+board.
 
 The smallest use, a CDC ACM port (an excerpt of the complete program
 under "How to use it", which compiles as written; the excerpt assumes
@@ -834,22 +835,22 @@ compile time.
 
 These are the block's and the driver's engine's findings - the register
 values, the timings the silicon sets, the copies, the CRS - measured by
-`test_stm32h5_usb` on both boards (the console on the probe's UART, the
-board's USB-C to a Linux host, cdc-acm bound to the port, pyserial as the
-host end), many runs of each letter on each board over several builds,
-and both boards enumerated at once, told apart by their serial strings.
-The suite's opening comment lists every letter; `z`, the all-key, runs
-all the ones that need no host. The active-object device and its port
-over this controller ran in turns of the whole suite with its host end -
-`z` (55 verdicts) and letters y, w, v, x, t, s, u, o, k, l, j and p,
-three runs of each a turn - on the plain image and on the two images
-whose USB clock is a PLL output (`test_stm32h5_usb_pll1`,
+`test_stm32h5_usb` on both STM32H562 boards (the console on the probe's
+UART, the board's USB-C to a Linux host, cdc-acm bound to the port,
+pyserial as the host end), many runs of each letter on each board over
+several builds, and both STM32H562 boards enumerated at once, told apart
+by their serial strings. The suite's opening comment lists every letter;
+`z`, the all-key, runs all the ones that need no host. The active-object
+device and its port over this controller ran in turns of the whole suite
+with its host end - `z` (55 verdicts) and letters y, w, v, x, t, s, u, o,
+k, l, j and p, three runs of each a turn - on the plain image and on the
+two images whose USB clock is a PLL output (`test_stm32h5_usb_pll1`,
 `test_stm32h5_usb_pll3`, `z` 53 verdicts), three turns a board, no step
 failed in any of their 40: the echo byte-exact at 414 to 419 KB/s round
 trip, the counting stream in at 606 KB/s with no break, the halts byte-
-exact over 273 to 274 rounds, the bulk IN also cleared with no halt
-before it over a queue each round, every halt standing, the zero-length
-packet after 1024 bytes, 9.6 Mbytes written over ten opens of the port.
+exact over 273 to 274 rounds, the bulk IN also cleared with no halt before
+it over a queue each round, every halt standing, the zero-length packet
+after 1024 bytes, 9.6 Mbytes written over ten opens of the port.
 
 - THE BRING-UP: `init()` in 11 us with the HSI48 already running (its
   start-up is 2.1 us typical, DS14258 table 44), VDDUSB valid, the CRS
@@ -883,8 +884,8 @@ packet after 1024 bytes, 9.6 Mbytes written over ten opens of the port.
   under "Not covered yet".
 - THE FRAMES: 100 frame numbers in 100 ms, FNR locked.
 - SUSPEND IN THE ATTACH WINDOW: the pull-up up, the host not yet talking
-  (its debounce), SUSP comes **3002 to 3008 us** later on both boards - the
-  chapter's 3 ms - and the host's reset raises WKUP before the
+  (its debounce), SUSP comes **3002 to 3008 us** later on both STM32H562
+  boards - the chapter's 3 ms - and the host's reset raises WKUP before the
   enumeration. Detached (pull-up down), 200 ms raised neither a suspend
   nor a bus reset (observed, not judged).
 - THE HOST'S SUSPEND AND THE REMOTE WAKE-UP: with the kernel's runtime
@@ -1076,8 +1077,8 @@ Implemented but not bench-verified, each with what would measure it:
 - A refused `init()` turning off the VDDUSB detector and the HSI48 it had
   turned on: a board whose VDDUSB is absent, or an HSI48 that does not
   start, would.
-- The PLL path on every RM0481 part but the H562 (PLL2's Q on the
-  H543/H553 among them): compiled for every header, the block and its
+- The PLL path on every RM0481 part but the H562 and the H523 (PLL2's Q
+  on the H543/H553 among them): compiled for every header, the block and its
   packet memory identical by RM0481 61.2 and table 684, the pads taken
   from DS14258 and DS14540; one of those parts on a board, its port
   enumerated, would measure it.

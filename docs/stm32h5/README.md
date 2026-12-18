@@ -59,7 +59,7 @@ circuits and its probe.
 Both chips read DBGMCU_IDCODE 0x10076484: DEV_ID 0x484 (the
 STM32H562/H563/H573 class) and REV_ID 0x1007, silicon revision X in
 ES0565's table 2. Both have 1 MB of flash in two 512 KB banks and 640 KB
-of SRAM, and both boards have their board file
+of SRAM, and both of their boards have a board file
 (`boards/h562rg/board.hpp`, `boards/h562vg/board.hpp`), which the build
 puts on every app's include path: the clock, the LED, the key and its
 pull, the crystals and the console's pads come from it.
@@ -87,7 +87,9 @@ the far board's pads sit on them, a load those bounds were not measured
 with. The 48-pin board takes the same pads for a pair, with the same
 pull-ups; a suite letter that needs an instance or a pad its
 part has not got is compiled out on its build with a printed line, and
-a peer asked for one (SPI6, I2C4) answers with an empty report.
+a peer asked for one (SPI6, I2C4) answers with a report that says the
+leg did not run (`report_cfg_failed` from `spi_peer`, no `report_ran`
+from `twi_peer`), and its boot line names the instance it lacks.
 
 ## Toolchain
 
@@ -208,7 +210,7 @@ target runs (configuration: point it at the install).
 Why the local change: with the chip's instruction cache on - `init()`
 of the clock task leaves it on unless the program passes
 `IcacheMode::off` ([clock.md](clock.md)) - a cacheable debug read of
-the flash's read-only area fails: measured on both boards, a read of
+the flash's read-only area fails: measured on both STM32H562 boards, a read of
 0x08FFF80C carrying HPROT[3] fails with the cache on and succeeds with
 it off. The flash driver's size probe reads exactly there, falls back
 to the class's 2 MB, and places bank 2 at the wrong address on a 1 MB
@@ -235,18 +237,18 @@ The sequence, the same in `brio flash` (cli/bench/flash.py) and in an
   probe reaches on the side header
   ([../boards/weact-h523ce.md](../boards/weact-h523ce.md));
 - `program <app>.elf verify` (36 KB in 1.4 s);
-- **the debug-in-low-power bits taken back down**. The target script
-  runs a hook when it has examined the chip (its `examine-end` event),
-  and again after every reset OpenOCD issues; the hook sets DBGMCU_CR's
+- **the debug-in-low-power bits taken back down**. The target script runs
+  a hook when it has examined the chip (its `examine-end` event), and
+  again after every reset OpenOCD issues; the hook sets DBGMCU_CR's
   DBG_STOP and DBG_STANDBY and the IWDG and WWDG freeze bits of
   DBGMCU_APB1LFZR, registers only a power-on reset clears (RM0481
-  66.12.4), writing them through the debug access port it calls `ap0`
-  at 0xE0044004 and 0xE0044008 (RM0481 66.12.4 gives the debugger's
-  view of DBGMCU at 0xE00E4000; the script's addresses are the ones
-  that work, read back on both boards). So the sequence resets the core
-  and halts it at its reset vector, writes both registers 0 (read back 0
-  on both boards), and only then resumes it - `cmake/end_legs.tcl`'s
-  `brio_start_image`, which `brio flash` calls too;
+  66.12.4), writing them through the debug access port it calls `ap0` at
+  0xE0044004 and 0xE0044008 (RM0481 66.12.4 gives the debugger's view of
+  DBGMCU at 0xE00E4000; the script's addresses are the ones that work,
+  read back on both STM32H562 boards). So the sequence resets the core and
+  halts it at its reset vector, writes both registers 0 (read back 0 on
+  both STM32H562 boards), and only then resumes it -
+  `cmake/end_legs.tcl`'s `brio_start_image`, which `brio flash` calls too;
 - DHCSR written with its key and every control bit zero, so that a BKPT
   (every `panic()` ends in one) faults instead of halting a core nobody
   debugs.
@@ -265,10 +267,11 @@ to the Peripheral Viewer. CMake Tools' Active Folder (the project of
 the workspace it configures) must be `stm32h5/`, its configure preset
 the part's `-debug` one, its launch target the app;
 with two probes attached, name one by adding `adapter serial <serial>`
-to the entry's `openOCDPreConfigLaunchCommands`. This entry is
-configured, not run: no debug session was opened from VS Code on these
-boards. No SVD of the STM32H523 is vendored, and there is no entry for
-the 48-pin board. From a shell, the same OpenOCD line with `gdb port` left enabled
+to the entry's `openOCDPreConfigLaunchCommands`. The 48-pin board has
+"Debug STM32H523CE (OpenOCD, WeAct core board, ST-LINK)", the same with
+`interface/stlink.cfg` and no SVD, since none of the STM32H523 is
+vendored. Both entries are configured, not run: no debug session was
+opened from VS Code on these boards. From a shell, the same OpenOCD line with `gdb port` left enabled
 serves `arm-none-eabi-gdb` on port 3333, which was used to read the
 running clock tree (halt first: the core sleeps in WFI between events).
 
@@ -328,7 +331,8 @@ and the H523 (DS14258 table 44 and DS14540 table 42, the same step;
 whose 48 MHz the CRS trims: that path is refused on the H533, the
 H543/H553 and the H573 by a message of its own (`neg/usb_crs_unread.cpp`),
 while the USB on a PLL from the crystal compiles on every RM0481 class
-(run on the H562 alone, its pads read for the H562/H563 and the H523).
+(run on the H562 and the H523, its pads read for the H562/H563 and the
+H523).
 The PLL windows and the kernel-clock ceilings every RM0481 class is held
 to are DS14258's, the H562's and H563's, which DS14540 repeats figure for
 figure for the H523; the H533's and the H543/H553's data sheets were not read
@@ -374,14 +378,14 @@ document.
 
 | Document | Content |
 |----------|---------|
-| [platform.md](platform.md) | What the kernel stands on: `Stm32h5Platform<TB>`, PRIMASK the one mask on a core that has BASEPRI and does not use it, a WFI idle that takes the Sleep or the Stop armed, the 16 + 131-entry vector table from the device header with the FPU enabled before a line of C++, SysTick at 1000 Hz or the tickless LPTIM timebase with `idle_until()` (through Stop too), `delay_us`, the panic record at the bottom of SRAM1; measured on both boards: a critical section 3 cycles, the tick's body 20, an `idle()` returned at once 56; the cooperative kernel, Tenuto, only |
+| [platform.md](platform.md) | What the kernel stands on: `Stm32h5Platform<TB>`, PRIMASK the one mask on a core that has BASEPRI and does not use it, a WFI idle that takes the Sleep or the Stop armed, the vector table from the device header (16 + 131 entries on the STM32H562, 16 + 133 on the STM32H523) with the FPU enabled before a line of C++, SysTick at 1000 Hz or the tickless LPTIM timebase with `idle_until()` (through Stop too), `delay_us`, the panic record at the bottom of SRAM1; measured on both STM32H562 boards: a critical section 3 cycles, the tick's body 20, an `idle()` returned at once 56; the cooperative kernel, Tenuto, only |
 | [clock.md](clock.md) | RCC, the PLLs, the regulator's scale, the flash latency and the instruction cache: `init()` from any state, every bus at the core's rate, VOS3 to 100 MHz and VOS0 above (ES0565 2.2.18, kept on the H523, whose ES0621 has no such item); every root counted against the LSE crystal; the PLLs' other outputs named as rates (`PllOutputs`), searched at compile time and offered to seven drivers, each measured through a peripheral but PLL1's R (nothing here takes it); the tree put back after a Stop; the output right from its ready flag; a `DynamicClock` whose switch never stops PLL2 and PLL3, the pack held to that at compile time, a kernel PLL found stopped started again, each measured over the four rates of its suite; the crystal's failure followed, compiled alone |
 | [port.md](port.md) | GPIO: the STM32G0's block (BSRR/BRR), the port clocks on AHB2 off at reset, analog the reset state but for the debug pads; the package a build axis, a pad the LQFP48, the LQFP64 or the LQFP100 does not bond refused at compile time; the compensation cell declined with its reason, the dead-battery pull-downs on PB13/PB14 released by one verb |
 | [usart.md](usart.md) | USART, UART, LPUART: ST's block, the STM32G0's register for register, its engine in the `st_usart/` IP stratum and this family's facts in `Stm32h5Usart` (twelve instances and LPUART1, a basic UART lacking only the synchronous and smartcard modes, eight-deep FIFOs everywhere, six kernel clocks per instance, the HSI's and the PLL outputs' rates the clock type's); the console measured at 115200: one interrupt per eight bytes, 20 cycles a byte in the interrupt; the GPDMA engines offered in both slots, no wake from Stop |
 | [dma.md](dma.md) | GPDMA: sixteen channels, an 8- or 32-byte FIFO each, any request on any channel; a transmit block four stores, the receive ring a one-word linked list with no CPU between laps and the player (a DAC's waveform) the same item turned round, the copy in half-FIFO bursts on ports the addresses choose; measured: USART3 at 10 Mbaud under thirteen copies, every byte; copies at 1.99 bytes a cycle within one SRAM, 2.89 between two; behind a closed gate a USART holds a transmit request no channel has served and loses a served one until UE is cleared and set again, as `init()` does |
 | [adc.md](adc.md) | The ADCs: two converters (three on the H543/H553) and their common block, the regular and injected groups, the oversampler, the offsets, three watchdogs, differential inputs, the dual mode, the internal sources with the factory's words, the clock's two roads; DS14258's pad map read for the H562/H563, DS14540's (the same) for the H523; a stream into a GPDMA ring at two interrupts a lap; measured with no wire, the DAC read back through PA4/PA5 within 3 LSB buffered and 5 unbuffered, every sample of a 500 ksps stream in order under fourteen copy engines, the calibration some 130 ADC cycles where the data sheet prints 1335 with no unit, the DAC's draw lowering VREF+ by 20 mV where the board feeds it through 47 Ohm |
 | [dac.md](dac.md) | The DAC: two channels on PA4 and PA5 and no on-chip route on the H562/H563, the triggers, the waves, sample and hold, the user trimming, HFSEL from the clock, the double-data mode; a waveform played for ever by the GPDMA's loop engine at one interrupt a lap; ES0565 2.2.31 enforced from both sides of the kernel clock field it shares with the ADCs (HCLK or SYSCLK while a channel runs) |
-| [vref.md](vref.md) | VREF+ and VREFBUF: `Ref` and `ref_mv()`; the buffer's enable and hold refused at compile time on a board that ties VREF+ to VDDA (both bench boards) and on the LQFP64, its pull-down never offered; the factory trims 29/28/27 on the LQFP100, all 63 on the LQFP64 |
+| [vref.md](vref.md) | VREF+ and VREFBUF: `Ref` and `ref_mv()`; the buffer's enable and hold refused at compile time on a board that ties VREF+ to VDDA (every bench board) and on the LQFP64 and the LQFP48, its pull-down never offered; the factory trims 29/28/27 on the LQFP100, all 63 on the LQFP64 |
 | [reset.md](reset.md) | The reset flags (a history, PINRSTF beside every source), the IWDG with its window, early interrupt and running flag, the WWDG through the `st_wwdg/` IP stratum, the fault switches and the breadcrumb across a reset; measured with eight real resets: on a stopped IWDG only PR and RLR cross, the early interrupt is acknowledged by a keyless store that does not refresh, the WWDG's write restarts its prescaler, a panic's reset comes from the HardFault handler |
 | [exti.md](exti.md) | EXTI: sixteen GPIO lines with a vector each, the peripheral lines of table 157 read off each header, rising and falling pending apart, a pending bit only for an unmasked line, the event mask that ends a `WFE`, on configurable lines only; measured: 27 cycles from the store that raises a pad to the handler's first timed instruction, IMR2 out of reset 0x03DBBFFF where the manual prints 0x07DBBFFF |
 | [tim.md](tim.md) | The fourteen timers of ch. 43..47 in five kinds, the reserve keyed by chapter and refused where the manual was not read; dithering, the encoder's index, the asymmetric dead time, TISEL and the five-bit triggers; measured with no wire: the LSE through TISEL twice (+63..+69 ppm), dithering's sixteenths exact over 1600 periods, dead times of 500 and 1504 cycles exact, the index acting on encoder transitions only, a timer reading another timer's pad but never a GPIO output |
@@ -391,7 +395,7 @@ document.
 | [rtc.md](rtc.md) | RTC and TAMP: the calendar in BCD, binary and mixed modes, both alarms with sub-second masks, the wake-up timer, smooth calibration, the timestamp, 32 backup registers and 4 Kbytes of backup SRAM; measured: CALP and CALM within 0.11 ppm of 51.3.16's formula, VSWRST takes effect only with DBP set and so erases SRAM2 (ES0565 2.2.14) for 16384 cycles, which the domain reset waits out, a backup SRAM store without DBP is a bus error (the driver refuses it), BKBLOCK does not block the backup SRAM on this chip (against RM0481 52.4.10) |
 | [pwr.md](pwr.md) | Power control and the sleep sites: Sleep, Stop at three regulator scales with the flash and SRAM prices, Standby, the wake-up pins, the monitors; the plain site and the RTC-backed timed site; what a Stop turns off and what comes back, oscillator by oscillator; measured: every wake latency inside DS14258 table 39, the clock back 0.2 to 1.3 ms after a wake (the crystal's start), LPTIM1 waking a Stop at SVOS4 and SVOS5 against table 108, CSION cleared by a Stop against 11.4.9 |
 | [spi.md](spi.md) | SPI1..SPI6 in two classes (4..32-bit frames over 16-byte FIFOs, 4..16 over 8), the run counted by TSIZE, AFCNTR holding a disabled host's SCK, the select a GPIO; the kernel clock the HSI, a PLL output, or on SPI4..6 the CSI, the HSE or the bus clock; the host polled or on the GPDMA, the client with RDY; measured across the pair: every frame both ways in both roles, the polled loop at the wire's pace up to 32 MHz |
-| [i2c.md](i2c.md) | I2C1..I2C4, the STM32G0's register file plus STOPFACLR, ADDRACLR and FMP, two NVIC lines an instance, the HSI as kernel clock or PLL3's R output (`init()` refuses the 250 MHz PCLK unless told the bus's edges: Sm, a request's default speed, does not fit the standard's worst rise), the pad map checked at compile time on the H562/H563 and the H523, each against its own data sheet, Fm+ refused on the H523's five pads that are not FT_f; the host on the interrupt (one entry a byte, the first preloaded, the last read at the STOP) or on the GPDMA (one interrupt a half), the target polled with both automatic clears; measured across the pair: every byte both ways on I2C1 and I2C4 at Sm, Fm and Fm+, the engines cheaper than the pump from two bytes written (the shortest write they carry) and two read at every speed, a 10-bit header nobody answers ending at one NACK (53.4.9 says it loops), a target on the GPDMA alone under ADDRACLR, ES0565 2.14.1 not reproduced at 94 ns of setup |
-| [usb.md](usb.md) | The USB full-speed block in device mode under the stack's CDC port, its 48 MHz the HSI48 trimmed by the CRS (the STM32H562/H563 and the H523) or a PLL's Q output from the crystal (compiled on every RM0481 part, run on the H562 alone); a bulk OUT with its number to itself double-buffered; ES0565 2.20.1's 800 ns waited on the cycle counter; measured on both boards: 965..1081 KB/s in and 949..969 out, every echo byte-exact, both enumerated at once |
+| [i2c.md](i2c.md) | I2C1..I2C4, the STM32G0's register file plus STOPFACLR, ADDRACLR and FMP, two NVIC lines an instance, the HSI as kernel clock or PLL3's R output (`init()` refuses the 250 MHz PCLK unless told the bus's edges: Sm, a request's default speed, does not fit the standard's worst rise), the pad map checked at compile time on the H562/H563 and the H523, each against its own data sheet, the 20 mA Fm+ drive never set on the H523's five I2C pads that are not FT_f (PB3, PB4, PB12, PD6, PD7); the host on the interrupt (one entry a byte, the first preloaded, the last read at the STOP) or on the GPDMA (one interrupt a half), the target polled with both automatic clears; measured across the pair: every byte both ways on I2C1 and I2C4 at Sm, Fm and Fm+, the engines cheaper than the pump from two bytes written (the shortest write they carry) and two read at every speed, a 10-bit header nobody answers ending at one NACK (53.4.9 says it loops), a target on the GPDMA alone under ADDRACLR, ES0565 2.14.1 not reproduced at 94 ns of setup |
+| [usb.md](usb.md) | The USB full-speed block in device mode under the stack's CDC port, its 48 MHz the HSI48 trimmed by the CRS (the STM32H562/H563 and the H523) or a PLL's Q output from the crystal (compiled on every RM0481 part, run on the H562 and the H523); a bulk OUT with its number to itself double-buffered; ES0565 2.20.1's 800 ns waited on the cycle counter; measured on the two STM32H562 boards: 965..1081 KB/s in and 949..969 out, every echo byte-exact, both enumerated at once |
 | [crs.md](crs.md) | The clock recovery system trimming the HSI48 to the USB host's frames, its tolerance limit 90 ticks, half DS14258's 0.250 % step plus the swing of a SYNC, DS14540's the same (refused where neither data sheet speaks); measured: every SYNC of a hundred SYNCOK, the error within -75..+91 ticks, a step of 1763..1864 ppm, under the limit again within a few SYNCs from four steps off |
 | [vendor/README.md](vendor/README.md) | The reference manual, the data sheet, the errata and the core manuals by revision, the vendored cmsis-device-h5 headers and the SVD |

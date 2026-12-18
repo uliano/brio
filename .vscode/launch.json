@@ -171,6 +171,27 @@
             "runToEntryPoint": "main"
         },
         {
+            // WeAct's STM32G0B1 core board through a standalone ST-LINK/V2-1
+            // on its four-pin SWD header: the Nucleo entries' shape, the
+            // G0B1RE's SVD (the same die). Name the probe as above when a
+            // Nucleo's ST-LINK is attached too.
+            "type": "cortex-debug",
+            "request": "launch",
+            "name": "Debug STM32G0B1CB (OpenOCD, WeAct core board, ST-LINK)",
+            "cwd": "${workspaceFolder}",
+            "executable": "${command:cmake.launchTargetPath}",
+            "servertype": "openocd",
+            "serverpath": "/sw/openocd/bin/openocd",
+            "gdbPath": "/sw/arm-none-eabi/bin/arm-none-eabi-gdb",
+            "objdumpPath": "/sw/arm-none-eabi/bin/arm-none-eabi-objdump",
+            "configFiles": [
+                "interface/stlink.cfg",
+                "target/stm32g0x.cfg"
+            ],
+            "svdPath": "${workspaceFolder}/stm32g0/svd/STM32G0B1.svd",
+            "runToEntryPoint": "main"
+        },
+        {
             // The STM32F4 boards: cortex-debug over OpenOCD, the G0 entries'
             // shape with the stm32f4x target script and the part's own SVD.
             // CMake Tools' Active Folder must be stm32f4/, its configure
@@ -304,6 +325,27 @@
                 "target/st/stm32h5x.cfg"
             ],
             "svdPath": "${workspaceFolder}/stm32h5/svd/STM32H562.svd",
+            "runToEntryPoint": "main"
+        },
+        {
+            // WeAct's STM32H5 48-pin core board (an STM32H523CET6) through
+            // an ST-LINK: the entry above with the ST-LINK interface script.
+            // No SVD of the STM32H523 is vendored, so the entry names none
+            // and the Peripheral Viewer stays empty. NAME THE PROBE when
+            // two are attached, as above.
+            "type": "cortex-debug",
+            "request": "launch",
+            "name": "Debug STM32H523CE (OpenOCD, WeAct core board, ST-LINK)",
+            "cwd": "${workspaceFolder}",
+            "executable": "${command:cmake.launchTargetPath}",
+            "servertype": "openocd",
+            "serverpath": "/sw/openocd-h5-0967bbd-nocache/bin/openocd",
+            "gdbPath": "/sw/arm-none-eabi/bin/arm-none-eabi-gdb",
+            "objdumpPath": "/sw/arm-none-eabi/bin/arm-none-eabi-objdump",
+            "configFiles": [
+                "interface/stlink.cfg",
+                "target/st/stm32h5x.cfg"
+            ],
             "runToEntryPoint": "main"
         },
         {

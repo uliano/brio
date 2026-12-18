@@ -16,8 +16,8 @@ bench").
 | `atmelice_updi`, `pickit4_updi` | an EDBG-class probe, driven by avrdude | UPDI | the AVR DA, DB and EA boards |
 | `pickit5_updi` | an MPLAB PICkit 5, driven by avrdude | UPDI | the AVR DA, DB and EA boards |
 | `serialupdi` | a USB-serial adapter, driven by avrdude | UPDI | the AVR DA, DB and EA boards |
-| `openocd_cmsisdap` | an [Atmel-ICE](atmel-ice.md) (the HID backend), a [Raspberry Pi Debug Probe](raspberry-pi-debug-probe.md) or a [WeAct MiniDebug](weact-minidebug.md) (both on the USB bulk backend, with a UART bridge on board), driven by OpenOCD | SWD, multidrop on the RP2040 | the SAM C21 board; the RP2040 boards; the RP2350 board; the STM32H5 boards, through the OpenOCD build that knows them |
-| `openocd_stlink` | an [ST-LINK](st-link.md), a Nucleo's or a Discovery's own or a standalone STLINK-V3, driven by OpenOCD | SWD | the STM32G0 Nucleos, the STM32F4 boards |
+| `openocd_cmsisdap` | an [Atmel-ICE](atmel-ice.md) (the HID backend), a [Raspberry Pi Debug Probe](raspberry-pi-debug-probe.md) or a [WeAct MiniDebug](weact-minidebug.md) (both on the USB bulk backend, with a UART bridge on board), driven by OpenOCD | SWD, multidrop on the RP2040 | the SAM C21 board; the RP2040 boards; the RP2350 board; the STM32H562 boards, through the OpenOCD build that knows them |
+| `openocd_stlink` | an [ST-LINK](st-link.md), a Nucleo's or a Discovery's own or a standalone one (an ST-LINK/V2-1 or an STLINK-V3), driven by OpenOCD | SWD | the STM32G0 Nucleos and the STM32G0B1CB board, the STM32F4 boards, the STM32H523 board (through the STM32H5 OpenOCD build the entry names) |
 | `stlink_msd` | the ST-LINK's mass-storage flasher | a USB drive | the STM32G0 Nucleos, when the debug port does not answer |
 | `openocd_jlink` | a SEGGER J-Link, driven by OpenOCD | SWD | the SAM C21 board, the STM32G0 Nucleos, the STM32F4 boards |
 | `bmp` | a Black Magic Probe, driven by the toolchain's gdb through the probe's own gdb server (the manifest's `ARM_GDB`) | SWD | the boards OpenOCD writes over SWD, the RP2350 board excepted |

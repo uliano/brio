@@ -115,7 +115,7 @@
 //
 // ON THE STM32G0B1CB the letters that drive PB4 (COMP2's INP0) drive a
 // wire of the board's pair (SPI1's MISO), as on the Nucleos: they run
-// with the far board dark (halted or held in reset, its pads analog).
+// with the far board dark (held in reset, its pads analog).
 //
 // build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: monitor_speed = 115200

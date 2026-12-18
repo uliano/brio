@@ -651,12 +651,12 @@ if (Ch::reset() && Ch::load(brio::DmaBlock{.source = reinterpret_cast<uintptr_t>
 
 ## Bench findings
 
-All on the STM32H562RGT6 and the STM32H562VGT6 (revision X) at 250 MHz,
-by `test_stm32h5_dma` (a suite: a menu of single-letter tests over the
+All on the STM32H562RGT6 and the STM32H562VGT6 (revision X) at 250 MHz, by
+`test_stm32h5_dma` (a suite: a menu of single-letter tests over the
 console, `z` running them all), `z` ten times on each board, 48 verdicts
 each time, every one green, and letters `c`, `d`, `h`, `j`, `l`, `m` and
-`n` ten more times on each; the
-figures are those runs', the same on both boards unless a range is given.
+`n` ten more times on each; the figures are those runs', the same on both
+STM32H562 boards unless a range is given.
 
 - **The player and a converter's ring** (`test_stm32h5_analog`, letters
   `i` and `j`, `z` ten times and `j` ten more on each board). The loop

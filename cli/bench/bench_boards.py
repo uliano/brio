@@ -164,6 +164,16 @@ BOARDS = {
         "console": "/dev/serial/by-id/usb-STMicroelectronics_STM32_STLink_222222222222222222222222-if02",
         "programmer": {"type": "openocd_stlink", "serial": "222222222222222222222222"},
     },
+    "gb1c": {
+        # WeAct's STM32G0B1 core board (an STM32G0B1CBT6) on a standalone
+        # ST-LINK/V2-1: SWD to the board's four-pin header, the probe's
+        # NRST wired to the board's NRST pin; the console the probe's
+        # virtual COM port wired to the board's USART2 (PA2/PA3).
+        "board": "g0b1cb",
+        "id": None,
+        "console": "/dev/serial/by-id/usb-STMicroelectronics_STM32_STLink_555555555555555555555555-if01",
+        "programmer": {"type": "openocd_stlink", "serial": "555555555555555555555555"},
+    },
     "r2040": {
         # A WeAct RP2040 board on a Raspberry Pi Debug Probe: port D on
         # the board's SWD header, port U crossed onto GP0/GP1 (UART0),

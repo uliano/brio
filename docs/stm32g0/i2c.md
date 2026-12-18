@@ -1454,8 +1454,8 @@ letters run over I2C1's PB8/PB9, the pair's wires.
 
 THE PARTNER IS AN STM32H523CE (the board file's `pair_peer_kind`, 0x0A)
 running the stm32h5 `twi_peer` on its I2C1 (PB6 SCL, PB7 SDA at AF4),
-11 cm of wire and 1.5 kOhm pull-ups. The `w` set ran twenty times of
-twenty, green, 27 verdicts and three skips. What this partner measures
+11 cm of wire and 1.5 kOhm pull-ups. The `w` set ran green twenty
+times of twenty. What this partner measures
 that the STM32F446RE could not:
 
 - **Fm+ against an Fm+ target.** The H523's I2C is an Fm+ peripheral

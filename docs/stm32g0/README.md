@@ -117,9 +117,9 @@ through the parts table `stm32g0/cmake/stm32g0-parts.cmake`, the device
 define (`STM32G0B1xx`), the linker script `ld/<part>.ld`, the start-up
 code `src/glue/startup_<header>.cpp`, the board name, the part's last
 six characters (`g0b1re`), and two facts the device header cannot give:
-the package's pin count from the part's ninth character
+the package's pin count from the part's tenth character
 (`BRIO_STM32G0_PACKAGE_PINS`, [port.md](port.md)) and the flash size
-from its tenth (`BRIO_STM32G0_FLASH_KB`, [nvm.md](nvm.md)). One board
+from its eleventh (`BRIO_STM32G0_FLASH_KB`, [nvm.md](nvm.md)). One board
 carries one part on this desk, so the part is the board; the G0B1RE and
 the G0B1CB share a device header and are told apart by those two facts.
 Eight presets name the four parts twice each: `stm32g0b1re-release` and
@@ -176,24 +176,27 @@ standalone ST-LINK on its SWD header, with the same OpenOCD scripts.
 
 ## Upload (OpenOCD, ST-LINK)
 
-Flashing goes through OpenOCD driving the Nucleo's on-board
-ST-LINK/V2.1 ([../probes/st-link.md](../probes/st-link.md)):
-`interface/stlink.cfg` plus `target/stm32g0x.cfg` (the stm32l4x flash
-driver underneath), connecting under reset (the ST-LINK drives NRST),
-`program <app>.elf verify`, then the core reset and halted, DBGMCU_CR
-cleared and the core resumed (below), then a write of DHCSR that clears
-C_DEBUGEN. That last write matters: a core
-left with halting debug enabled halts on a BKPT instruction instead of
-faulting, and every `panic()` ends in one, so without it a panic would
-stop the board in silence. OpenOCD is the 0.12.0 release, built from its
-tarball into `/sw/openocd-0.12.0` and reached as `/sw/openocd`
-([the SAM page](../samc21/README.md) describes the build); another path
-is named with the cache variable `STM32G0_OPENOCD`. It drives the
-ST-LINK (firmware V2J46M31) without incident. The probe carries a real
+Flashing goes through OpenOCD driving the Nucleo's on-board ST-LINK/V2.1
+([../probes/st-link.md](../probes/st-link.md)): `interface/stlink.cfg`
+plus `target/stm32g0x.cfg` (the stm32l4x flash driver underneath),
+connecting under reset (the ST-LINK drives NRST), `program <app>.elf
+verify`, then the core reset and halted, DBGMCU_CR cleared and the core
+resumed (below), then a write of DHCSR that clears C_DEBUGEN. That last
+write matters: a core left with halting debug enabled halts on a BKPT
+instruction instead of faulting, and every `panic()` ends in one, so
+without it a panic would stop the board in silence. OpenOCD is the 0.12.0
+release, built from its tarball into `/sw/openocd-0.12.0` and reached as
+`/sw/openocd` ([the SAM page](../samc21/README.md) describes the build);
+another path is named with the cache variable `STM32G0_OPENOCD`. It drives
+the ST-LINK (firmware V2J46M31) without incident. The probe carries a real
 USB serial number, so `adapter serial` names one probe among several
-(`-DBRIO_PROBE_SERIAL=<serial>` at configure time), and the same
-serial names the console under `/dev/serial/by-id`. The probe serves one
-client at a time: close the debug session before flashing.
+(`-DBRIO_PROBE_SERIAL=<serial>` at configure time), and the same serial
+names the console under `/dev/serial/by-id`. The probe serves one client
+at a time: close the debug session before flashing. The G0B1CB's
+standalone ST-LINK/V2-1 is driven the same way, by the same scripts and
+the same serial-number rule; the connection under reset needs the probe's
+NRST wired to the board's
+([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md)).
 
 Two caveats of this probe and this family are worth knowing before
 reading a register through the debugger.
@@ -230,21 +233,23 @@ them, the bit is of no consequence.
 ## Debugging (cortex-debug + OpenOCD)
 
 `.vscode/launch.json` has one launch configuration per part: "Debug
-STM32G0B1RE (OpenOCD, Nucleo-G0B1RE)" and its G071RB and G031K8
-siblings, each the SAM entry's shape with the two ST config files above
-and the part's own SVD from `stm32g0/svd/` for the Peripheral Viewer. No
-probe is named, so the one ST-LINK attached is taken; with several,
-`adapter serial` goes through `openOCDPreConfigLaunchCommands`. Three
-choices in CMake Tools must agree before a session starts: the Active
-Folder `stm32g0/`, the configure preset the part's `-debug` one, and the
-launch target the app to debug. The sequence is verified on the
+STM32G0B1RE (OpenOCD, Nucleo-G0B1RE)" and its G071RB, G031K8 and G0B1CB
+siblings (the last through the standalone ST-LINK), each the SAM entry's
+shape with the two ST config files above and the part's own SVD from
+`stm32g0/svd/` for the Peripheral Viewer, the G0B1RE's for the G0B1CB, the
+same die. No probe is named, so the one ST-LINK attached is taken; with
+several, `adapter serial` goes through `openOCDPreConfigLaunchCommands`.
+Three choices in CMake Tools must agree before a session starts: the
+Active Folder `stm32g0/`, the configure preset the part's `-debug` one,
+and the launch target the app to debug. The sequence is verified on the
 Nucleo-G071RB, from VS Code and from the command line with the same
 OpenOCD and gdb: load, reset-halt, a breakpoint at `main` hit, source
-lines stepped; the step-by-step procedure, with each step's
-verification status, is [docs/learn/vscode.md](../learn/vscode.md). A
-session leaves DBGMCU_CR.DBG_STOP set (the target script's doing, above)
-until a power-on or a `brio flash`, which clears it; a Stop measured
-right after a debug session does not stop the clocks.
+lines stepped; the G0B1CB's entry is configured, not run. The step-by-step
+procedure, with each step's verification status, is
+[docs/learn/vscode.md](../learn/vscode.md). A session leaves
+DBGMCU_CR.DBG_STOP set (the target script's doing, above) until a power-on
+or a `brio flash`, which clears it; a Stop measured right after a debug
+session does not stop the clocks.
 
 ## Editor (clangd)
 
@@ -480,13 +485,12 @@ flash, on WeAct's core board ([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb
 Every application of the project builds for it but the two storage
 suites, `test_stm32_nvm` and `test_stm32_journal`: the 128 KB part has
 one flash bank (RM0444 3.3.2), so `nvm_flash.hpp` does not compile there
-([nvm.md](nvm.md)). Every suite's single-board set runs green on it, the
-passes by suite: platform 71, clock 41, analog 126, crc 32, dma 83, exti
-94, fdcan 95, i2c 17, lptim 87, rtc 121, rubato 39, serial 121, sleep 50,
-spi 41, tickless 47, tim 125 (the I2C and SPI sets' self-link letters skip:
-no such wire is fitted). The bench unit is revision Z (DBG_IDCODE
-0x10016467, [vendor/README.md](vendor/README.md)). Where a suite's pad on the Nucleo-64s is not bonded on
-the LQFP48 it takes another pad the data sheet gives the same signal,
+([nvm.md](nvm.md)). Every suite's single-board set runs green on it (the
+I2C and SPI sets' self-link letters skip: no such wire is fitted). The
+bench unit is revision Z (DBG_IDCODE 0x10016467,
+[vendor/README.md](vendor/README.md)). Where a suite's pad on the
+Nucleo-64s is not bonded on the LQFP48, or carries the board's LED, the
+suite takes another pad the data sheet gives the same signal,
 chosen by the package the build names, and where the package offers none
 the leg is compiled out and prints a SKIP line with its reason:
 
@@ -518,7 +522,7 @@ letters that drive one of those pads - in `test_stm32_tim`,
 `test_stm32_analog`, `test_stm32_lptim`, `test_stm32_serial` and
 `test_stm32_exti`, and the SPI and I2C self-link probes - drive the
 pair's wires as they do on the Nucleos, and run with the far board dark
-(halted or held in reset, its pads analog); each suite's header names
+(held in reset, its pads analog); each suite's header names
 its pads.
 
 `test_stm32_serial` and `test_stm32_spi` build as two images each there,

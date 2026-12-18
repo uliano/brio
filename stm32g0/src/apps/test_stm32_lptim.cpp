@@ -91,7 +91,7 @@
 // ON THE STM32G0B1CB the letters that drive PB5, LPTIM1_IN1 (the one IN1
 // pad the LQFP48 bonds, DS13560 tables 12, 15 and 17), drive a wire of the
 // board's pair (SPI1's MOSI), as on the Nucleos: they run with the far
-// board dark (halted or held in reset, its pads analog).
+// board dark (held in reset, its pads analog).
 //
 // build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: monitor_speed = 115200

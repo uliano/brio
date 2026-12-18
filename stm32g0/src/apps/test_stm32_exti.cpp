@@ -74,7 +74,7 @@
 //
 // ON THE STM32G0B1CB the letters that drive PB3 and PA8 drive wires of
 // the board's pair (SPI1's SCK, the MCO), as on the Nucleos: they run
-// with the far board dark (halted or held in reset, its pads analog).
+// with the far board dark (held in reset, its pads analog).
 //
 // build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: monitor_speed = 115200

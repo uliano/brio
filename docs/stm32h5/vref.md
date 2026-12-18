@@ -11,8 +11,9 @@ word on its VREF+ pad, `VrefPlus`, and `Vref`, the buffer. `Ref` and
 util/analog.hpp's `adc_mv()` and `dac_code()` take; no driver reads a
 `Ref`.
 
-On both bench boards VREF+ is VDDA - the LQFP64 bonds them inside the
-package, and the 100-pin board feeds VREF+ from VDDA through 47 Ohm - so
+On every bench board VREF+ is VDDA - the LQFP64 and the LQFP48 bond
+them inside the package, and the 100-pin board feeds VREF+ from VDDA
+through 47 Ohm - so
 the buffer must never drive the pad, and the smallest use is the reset
 state: the reference is `Ref::external`, the board's analog supply,
 measured rather than assumed (a complete function; ADC1 initialized as
@@ -38,8 +39,9 @@ bonded to VDDA and a free VREF+ fed 3.3 V look the same to software. So
 the two verbs that turn the buffer on, `enable()` and `hold()`, take the
 board file's word as a template argument,
 `Vref::enable<board::vref_plus>(scale)`, and do not compile where the
-word is `VrefPlus::tied_to_vdda` - both bench boards' - or where the
-package bonds VREF+ to VDDA (the LQFP64); the pull-down mode has no verb
+word is `VrefPlus::tied_to_vdda` - every bench board's - or where the
+package bonds VREF+ to VDDA (the STM32H562's LQFP64 and the STM32H523's
+LQFP48); the pull-down mode has no verb
 at all. `select_scale()` takes no word: it changes the level and its
 trim with the buffer off and drives nothing. And on a board that feeds
 VREF+ through a resistor, what the converters draw from it moves it:
@@ -90,8 +92,8 @@ the block's state - `init()` opens the gate before anything is read.
 
 | Offer | Taken? | Why |
 |---|---|---|
-| External reference mode (the reset state) | yes | the only mode both bench boards allow; `disable()` returns to it |
-| The buffer driving VREF+ | yes, under the board's word | `enable<board_pad>()`: refused at compile time on `VrefPlus::tied_to_vdda` and on the LQFP64 |
+| External reference mode (the reset state) | yes | the only mode the bench boards allow; `disable()` returns to it |
+| The buffer driving VREF+ | yes, under the board's word | `enable<board_pad>()`: refused at compile time on `VrefPlus::tied_to_vdda` and on the LQFP64 and the LQFP48 |
 | Hold mode | yes, under the same word | `hold<board_pad>()`: it drives nothing itself, but it only makes sense after the buffer charged the VREF+ capacitor, which `enable()` alone does, so it is refused where `enable()` is |
 | The pull-down mode | no | on a board that ties VREF+ to VDDA it is a short through the board; it buys nothing the external mode does not |
 | The scale selected with the buffer off | yes | `select_scale()`: drives nothing, loads the level's factory trim |
@@ -114,11 +116,11 @@ wants VDDA at least 2.8, 2.4 or 2.1 V for the 2.5, 2.048 or 1.8 V level
 
 ## Bench findings
 
-Run on both boards with the image as it stands, letter `l` inside `z`
-ten times on each.
+Run on both STM32H562 boards with the image as it stands, letter `l`
+inside `z` ten times on each.
 
 - **The reset state** read VREFBUF_CSR = 0x00000002 (ENVR 0, HIZ 1, VRR
-  0) on both boards.
+  0) on both STM32H562 boards.
 - **The factory trims differ by package.** On the STM32H562VGT6 (LQFP100)
   the three levels loaded TRIM 29, 28 and 27; on the STM32H562RGT6
   (LQFP64) all three read 63 - every bit set, the value of a trim never
@@ -135,7 +137,7 @@ Driver gaps, each with its reason:
 
 Implemented, not bench-verified - each with what would measure it:
 
-- **The buffer driving VREF+, its VRR and its levels; hold mode**: a
-  board whose VREF+ is free (VREF+ tied to VDDA on both bench boards: the
-  LQFP64's package bond, the 100-pin board's 47 Ohm from VDDA), then the
-  levels read through VREFINT against table 108.
+- **The buffer driving VREF+, its VRR and its levels; hold mode**: a board
+  whose VREF+ is free (VREF+ tied to VDDA on every bench board: the
+  LQFP64's and the LQFP48's package bond, the 100-pin board's 47 Ohm from
+  VDDA), then the levels read through VREFINT against table 108.

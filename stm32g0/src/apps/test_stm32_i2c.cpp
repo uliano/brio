@@ -178,7 +178,7 @@
 // USB-C connector's data lines and reach no header pin, so the self-link
 // cannot be wired there and its letters skip by the probe. The probe
 // drives PB8 and PB9, the pair's I2C wires: it runs with the far board
-// dark (halted or held in reset, its pads analog).
+// dark (held in reset, its pads analog).
 //
 // build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: groups = abcdefghijklmuxy,nopqrstE,vBCDF

@@ -545,16 +545,16 @@ for (;;) {
 
 ## Bench findings
 
-The suite `test_stm32h5_i2c` on both boards of the pair, each in turn the
-host with the other running `twi_peer`: `z` the letters one board judges
-alone (21 verdicts), `y` the letters that need the peer (35 with letter v),
-ten runs of each set with each board as the host, all green, and with
-letter v and the clock type that runs PLL3's R, `v` and `c` ten times, `z`
-and `y` once more with each board as the host, green. The suite as it
-stands - `z` 25 verdicts, two of them skipped (I2C3, below), `y` 58 -
-ran ten times more with each board as the host, all green; the figures
-of letter d's I2C2 and of letters h, j, l and w below are those runs'.
-Figures cover both boards.
+The suite `test_stm32h5_i2c` on both STM32H562 boards of their pair, each
+in turn the host with the other running `twi_peer`: `z` the letters one
+board judges alone (21 verdicts), `y` the letters that need the peer (35
+with letter v), ten runs of each set with each board as the host, all
+green, and with letter v and the clock type that runs PLL3's R, `v` and
+`c` ten times, `z` and `y` once more with each board as the host, green.
+The suite as it stands - `z` 25 verdicts, two of them skipped (I2C3,
+below), `y` 58 - ran ten times more with each board as the host, all
+green; the figures of letter d's I2C2 and of letters h, j, l and w below
+are those runs'. Figures cover both STM32H562 boards.
 
 - **The registers** (a): 53.9's reset values on I2C1..I2C4; the three new
   CR1 bits read back; TIMINGR, DNF and ANFOFF writes under PE ignored
@@ -587,15 +587,15 @@ Figures cover both boards.
   reads 01 and `kernel_hz()` the type's 50 MHz.
 - **The address NACK** (d): every shape on I2C1 and I2C4, interrupt and
   dma, ends `i2c_nack_addr` in one interrupt, TXDR empty and no channel
-  claimed after. I2C2 on PB10/PB12, up on the pads' own pull-ups, the
-  same at Sm on the interrupt. I2C3 on PA8/PC9 is skipped on both boards:
-  PA8 reads low under the pad's pull-up and its pull-down alike, with the
-  far board running or held in reset, so the letter finds the pads not
-  both high and runs nothing there. On both WeAct boards PA8 goes through
-  10 kOhm to the microSD socket's card-detect contacts, which here hold it
-  to ground - stronger than the pad's 30..50 kOhm pull-up (DS14258 table
-  58); a pushed-pulled PA8, as the SPI letters' ready line, is not
-  affected. These packages bond no other I2C3 SCL.
+  claimed after. I2C2 on PB10/PB12, up on the pads' own pull-ups, the same
+  at Sm on the interrupt. I2C3 on PA8/PC9 is skipped on both STM32H562
+  boards: PA8 reads low under the pad's pull-up and its pull-down alike,
+  with the far board running or held in reset, so the letter finds the
+  pads not both high and runs nothing there. On both STM32H562 boards PA8
+  goes through 10 kOhm to the microSD socket's card-detect contacts, which
+  here hold it to ground - stronger than the pad's 30..50 kOhm pull-up
+  (DS14258 table 58); a pushed-pulled PA8, as the SPI letters' ready line,
+  is not affected. These packages bond no other I2C3 SCL.
 - **Integrity** (q): five host configurations (I2C1 and I2C4, each on the
   interrupt and on the engines, and I2C4's engined host on the interrupt)
   against I2C1 and I2C4 clients at Sm, Fm and Fm+ - thirty actions of
@@ -678,37 +678,38 @@ Figures cover both boards.
 ### The STM32H523CE against an STM32G0B1CB
 
 The STM32H523CE board's partner is an STM32G0B1CB (its board file's
-`pair_peer_kind`, 0x03), running the stm32g0 `twi_peer` on its I2C1
-(PB8 SCL, PB9 SDA at AF6), 11 cm of wire and the 1.5 kOhm pull-ups:
-`y` twenty runs of twenty with the H523 the host, 51 verdicts and two
-skips. The STM32G0's I2C has no ADDRACLR, no STOPFACLR and no CSI
-(RM0444 ch. 32 and 5), so letters `u` and `e` are compiled out against
-it, each printing its reason; the part has no I2C4, so those legs of
-`q`, `n` and `v` are out too. For this host the G0 peer serves the
-STM32H5 suite's serve (10-bit addressing, OA2 masked whole with the
-general call, the Fm+ drive, the row its delays are solved for) and the
-host read of letter `w` from its own I2C1.
+`pair_peer_kind`, 0x03), running the stm32g0 `twi_peer` on its I2C1 (PB8
+SCL, PB9 SDA at AF6), 11 cm of wire and the 1.5 kOhm pull-ups: `y` green
+twenty runs of twenty with the H523 the host. The STM32G0's I2C has no
+ADDRACLR, no STOPFACLR and no CSI (RM0444 ch. 32 and 5), so letters `u`
+and `e` are compiled out against it, each printing its reason; neither
+part has an I2C4, so those legs of `q`, `n` and `v` are out too, each
+printing which end lacks it (the host's I2C4 hosts, the partner's I2C4
+clients). With this host the G0 peer serves the STM32H5 suite's target
+requests that its silicon has (10-bit addressing, OA2 masked whole with
+the general call, the Fm+ drive, the timing row its delays were solved
+for), and letter `w`'s host reads from its own I2C1.
 
-What this partner measures that the STM32H562 peer could not: a
-TARGET OF ANOTHER FAMILY on every shape the host has. Writes, reads and
-combined tenures exact at Sm, Fm and Fm+ on the interrupt and the
-engines (q); 255-byte writes at the three speeds with the period the
-address phase's, 2558 to 2560, 661 and 288 core cycles, so the G0's target never
-stretched either (g); 10-bit addressing against the G0's OA1 in 10-bit
-mode, ADDCODE 0x7A for 0x2C5 (t); a target acknowledging every address
-that counted one match, the legal one (r); the stretch of letter `s`
-held by a core counting on its HSI16, so a 400 us hold lasts 393.9 to
-407.5 us (DS13560 table 44, -1.85 to +1.56 %) and the bound takes 7 us
-less and 8 more, plus its turn, counted in the release listing of its
-serve loop at 282 cycles at most (one idle turn of 52 instructions, the
-path to the hold, the call into the delay and the byte after it, the
-flash's wait states on every taken branch), 4.4 us, taken as 5: a write
-of eight in 3264 to 3270 us, a read in 3668 to 3673. The held lines of
-letter `h` are the G0's: its stretch of 60 ms, and its SDA pulled low
-once both lines have been high 40 us and let go at its 200 ms (its
-HSI16, up to 1.85 % long, and its deadline read every 256 turns of a
-loop the listing counts at 10 to 15 cycles, 60 us at most: 203.8 ms, so
-the host waits 210).
+What this partner measures that the STM32H562 peer could not: a TARGET OF
+ANOTHER FAMILY on every shape the host has. Writes, reads and combined
+tenures exact at Sm, Fm and Fm+ on the interrupt and the engines (q);
+255-byte writes at the three speeds, the SCL period equal to the address
+phase's (2558 to 2560, 661 and 288 of the host's core cycles at Sm, Fm and
+Fm+), so the G0's target never stretched either (g); 10-bit addressing
+against the G0's OA1 in 10-bit mode, ADDCODE 0x7A for 0x2C5 (t); a target
+acknowledging every address that counted one match, the legal one (r); the
+stretch of letter `s` held by a core counting on its HSI16, so a 400 us
+hold lasts 393.9 to 407.5 us (DS13560 table 44, -1.85 to +1.56 %) and the
+bound takes 7 us less and 8 more, plus its turn, counted in the release
+listing of its serve loop at 282 cycles at most (one idle turn of 52
+instructions, the path to the hold, the call into the delay and the byte
+after it, the flash's wait states on every taken branch), 4.4 us, taken as
+5: a write of eight in 3264 to 3270 us, a read in 3668 to 3673. The held
+lines of letter `h` are the G0's: its stretch of 60 ms, and its SDA pulled
+low once both lines have been high 40 us and let go at its 200 ms (its
+HSI16, up to 1.85 % long, and its deadline read every 256 turns of a loop
+the listing counts at 10 to 15 cycles, 60 us at most: 203.8 ms, so the
+host waits 210).
 
 
 ## Not covered yet

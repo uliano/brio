@@ -68,7 +68,7 @@ while VBATEN is set (table 104): enable it, convert, disable it. The
 pad's channel comes from the data sheet's map on the STM32H562 and H563,
 and a different number is a compile error. And a reading is in volts
 only once the reference is known: VREF+ is the converter's reference,
-on both bench boards it is VDDA, and `vdda_mv()` measures it - as it is
+on every bench board it is VDDA, and `vdda_mv()` measures it - as it is
 at that moment. On a board that feeds VREF+ through a resistor, as the
 100-pin bench board does, every load on VREF+ moves it: the DAC's two
 enabled channels lowered it by some 20 mV there (letter `h`, below), so the
@@ -291,7 +291,7 @@ the road. On the synchronous road, the default, HCLK / 4 gives 62.5 MHz at
 HSI gives 64 MHz at most under an `hsi` clock type (4.27 Msps), and PLL2's R
 output at 75 MHz - a `Clock` type asking for it, PRESC / 1 - gives table
 95's ceiling, 5.00 Msps; neither was measured. The table's note 4 scopes
-its rates to BGA packages; both bench chips are LQFP. The
+its rates to BGA packages; the bench chips are all LQFP. The
 stream is measured at 500 ksps, the pace letter `i` chose: each 2 us
 period gives the DAC 1.5 us after its update before the conversion
 starts, and every sample was read at the level played - a choice of the
@@ -577,7 +577,7 @@ beside the verdict.
   with it on, on that board.
 - **The loop through the pads is a few LSB, not the bound's 46**
   (letter `c`): the DAC's code read back by the ADC through PA4 and PA5,
-  buffered over codes 300..3800, at most 3 LSB off on both boards;
+  buffered over codes 300..3800, at most 3 LSB off on both STM32H562 boards;
   unbuffered, codes 64..4032 sampled 640.5 cycles, at most 5 and 4. The
   bound - 46 LSB buffered, 32 unbuffered - is DS14258 table 99's DAC
   worst case plus table 97's ADC worst case plus five standard
@@ -690,8 +690,8 @@ Implemented, not bench-verified - each with what would measure it:
   JEXTSEL.
 - **The dual modes other than regular simultaneous, and MDMA's data**:
   a stream of ADC_CDR into a word ring.
-- **Channel 0 and ADC1_OR.OP0**: PA0 is free on both boards; a level on
-  it (a wire from a driven pad, or a jumper from PA4).
+- **Channel 0 and ADC1_OR.OP0**: PA0 is free on both STM32H562 boards; a
+  level on it (a wire from a driven pad, or a jumper from PA4).
 - **The sampler over this converter** (util/analog_sampler.hpp, one
   interrupt a result) and `select()`'s stop and restart under a hardware
   pace: the sampler in a kernel, as the AVR's and the G0's suites run it.

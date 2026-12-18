@@ -76,8 +76,9 @@
 // Bus: I2C1 at AF6, open drain, the SAME PIN NAMES the DUT hosts on -
 //   PB8  SCL
 //   PB9  SDA
-// on the two-wire node with its external 2.2 kOhm pull-ups and a
-// dedicated GND. The kernel clock is PCLK (64 MHz).
+// on the two-wire node with its external pull-ups (2.2 kOhm on the
+// Nucleos' link, 1.5 kOhm on the STM32G0B1CB's pair) and a dedicated
+// GND. The kernel clock is PCLK (64 MHz).
 //
 // Console: USART2 PA2/PA3 at 115200 on the ST-LINK's virtual COM port,
 // observability only.
@@ -91,8 +92,9 @@
 //
 // The ident label is the 96-bit unique device ID's first word in hex
 // (RM0444 41.1 through brio::DeviceUid); ident.xtal is
-// ALWAYS 0, because a Nucleo-64 fits no HSE crystal and
-// this stratum has no HSE root at all.
+// ALWAYS 0, because this stratum has no HSE root at all: the
+// STM32G0B1CB's 8 MHz crystal is fitted and unused, and a Nucleo-64
+// fits none.
 //
 // build: boards = g071rb,g0b1re,g031k8,g0b1cb
 // build: monitor_speed = 115200

@@ -68,7 +68,7 @@ A `Pin` on an absent port is refused at compile time on the header
 where it is absent - the family fixture proves it on all three.
 
 **Which pads a port brings out is the PACKAGE's, and the build names
-it.** The part number's pin-count letter (the ninth character:
+it.** The part number's pin-count letter (the tenth character:
 `stm32g0b1cb` is a C, 48 pins) is read by
 `stm32g0/cmake/stm32g0-parts.cmake` and handed to every image as
 `BRIO_STM32G0_PACKAGE_PINS`; the reserve turns it into `brio::package`
@@ -295,8 +295,10 @@ row: ports A and B whole, and of ports C, D and F only PC6, PC7,
 PC13..PC15, PD0..PD3 and PF0..PF2 (DS13560 table 12). Its UCPD pads are
 the G0B1RE's - PA8 and PB15 for UCPD1, PD0 and PD2 for UCPD2 - and the
 FDCAN suite, whose CAN pads move to PD0/PD1 there, spends UCPD2's strobe
-before it believes PD0. Nothing in this chapter has been measured on
-that board yet.
+before it believes PD0. The suites that measure this chapter on the
+Nucleos pass on that board too, the EXTI suite's pad walk and the RTC
+suite's release of PB15's dead-battery pull-down among them
+([README.md](README.md), "The WeAct STM32G0B1CB").
 
 ## On the STM32G031K8
 

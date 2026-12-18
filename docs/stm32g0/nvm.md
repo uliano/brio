@@ -282,7 +282,7 @@ a caller that tries gets the silicon's PROGERR back unedited.
 **A part that is not this one is refused, not guessed at.** The device
 select macro is `STM32G0B1xx` for the 128, 256 and 512 Kbyte members
 alike, so the header cannot tell them apart; the part number the build
-names can. Its flash-size letter (the tenth character: `stm32g0b1cb` is a
+names can. Its flash-size letter (the eleventh character: `stm32g0b1cb` is a
 B, 128 KB) is read by `stm32g0/cmake/stm32g0-parts.cmake` and handed to
 every image as `BRIO_STM32G0_FLASH_KB`, the reserve's `flash_part_kb`.
 Three things follow from it. `nvm_flash.hpp` does not compile for a part

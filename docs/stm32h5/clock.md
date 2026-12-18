@@ -168,7 +168,7 @@ the core's own ceiling, so the task keeps every prescaler at 1 and
 for the drivers' surface and answers `hz`.
 
 **The reset state is 32 MHz, not 64.** Out of reset RCC_CR reads
-0x0000002B on both bench chips: the HSI on and ready, HSIDIV = /2, so
+0x0000002B on both STM32H562 bench chips: the HSI on and ready, HSIDIV = /2, so
 SYSCLK is 32 MHz, as 11.4 says ("configured at 32 MHz"); FLASH_ACR
 reads 0x13 (three wait states, WRHIGHFREQ 01) and the regulator is at
 VOS3. RM0481 7.3.4's prose says the flash is clocked after power-on "by
@@ -399,9 +399,9 @@ such member); 2.2.1 (the LSE may be
 disturbed while PC13 toggles on the LQFP packages: the suite's rate
 letter is run with the boards' key untouched). On the STM32H523 the same
 items are ES0621's 2.2.1, 2.2.8 (the LSE drive), 2.2.11 (the LSE bypass),
-2.2.13 (PLL1PEN) and 2.10.4 (the LPTIM on PLL2's P); ES0621 has no HSE
-item (its one revision, A, oscillates) and no counterpart of 2.2.9 or
-2.2.18.
+2.2.13 (PLL1PEN) and 2.10.4 (the LPTIM on PLL2's P); ES0621 has no
+counterpart of ES0565 2.2.3 (a revision-A HSE that does not oscillate),
+nor of 2.2.9 or 2.2.18.
 
 ## Types and verbs
 
@@ -926,10 +926,11 @@ findings".
 
 ## Bench findings
 
-`test_stm32h5_clock` and `test_stm32h5_round`, on both boards, each suite
-run twenty times on each board, every run green. The pack: 250 and 100 MHz
-from the crystal through PLL1, the HSI's 32 MHz, the bare crystal's 8 MHz,
-with PLL2's Q at 50 MHz and PLL3's R at 2 MHz on the crystal.
+`test_stm32h5_clock` and `test_stm32h5_round`, on both STM32H562 boards,
+each suite run twenty times on each board, every run green. The pack: 250
+and 100 MHz from the crystal through PLL1, the HSI's 32 MHz, the bare
+crystal's 8 MHz, with PLL2's Q at 50 MHz and PLL3's R at 2 MHz on the
+crystal.
 
 - **PLL2 and PLL3 run through every switch** (letter b): over 80 switches,
   their lock flags (PLL2RDYF and PLL3RDYF, set by the hardware at each
@@ -951,7 +952,7 @@ with PLL2's Q at 50 MHz and PLL3's R at 2 MHz on the crystal.
   its `commit()`, the users' work included. The cycle counter runs at the
   old rate, the HSI's and the new one in turn, so a span is a bracket: its
   cycles at the faster of the two rates and at the slower. Core cycles,
-  both boards:
+  both STM32H562 boards:
 
   | from \ to | 250 MHz | 100 MHz | 32 MHz | 8 MHz |
   |---|---|---|---|---|
@@ -967,19 +968,18 @@ with PLL2's Q at 50 MHz and PLL3's R at 2 MHz on the crystal.
   250 to 32 MHz and back: 8 us from the post to the switch and 30 us from
   it to the answer on the way down, 46 and 4 us on the way up.
 
-`test_stm32h5_platform` letters e, f, i and m, on both boards (the
+`test_stm32h5_platform` letters e, f, i and m, on both STM32H562 boards (the
 STM32H562RGT6 and the STM32H562VGT6, revision X), the whole suite run
 fifteen times on each board, every run green:
 
-- **250 MHz, as the registers hold it** (letter e): RCC_CR 0x0303002B
-  (the HSI, the HSE and PLL1 on and ready), RCC_CFGR1 0x1B (SW and SWS
-  PLL1), RCC_PLL1CFGR 0x0001020B (PLL1PEN, M 2, RGE 10, the HSE),
-  RCC_PLL1DIVR 0x0001027C (N 125, P 2, Q at its reset /2 and R at 0, both
-  disabled),
+- **250 MHz, as the registers hold it** (letter e): RCC_CR 0x0303002B (the
+  HSI, the HSE and PLL1 on and ready), RCC_CFGR1 0x1B (SW and SWS PLL1),
+  RCC_PLL1CFGR 0x0001020B (PLL1PEN, M 2, RGE 10, the HSE), RCC_PLL1DIVR
+  0x0001027C (N 125, P 2, Q at its reset /2 and R at 0, both disabled),
   FLASH_ACR 0x125 (5 wait states, WRHIGHFREQ 10, the prefetch on),
   PWR_VOSCR 0x30 and PWR_VOSSR 0xE008 (VOS0 requested, applied and
-  settled), ICACHE_CR 0x5 (on, two ways); read over SWD on both boards
-  and verdict by verdict by the suite.
+  settled), ICACHE_CR 0x5 (on, two ways); read over SWD on both STM32H562
+  boards and verdict by verdict by the suite.
 - **Every root against the LSE crystal** (letter f), each rate set by
   `Clock::init()` from the suite's own 250 MHz, counted over 8192 LSE
   periods (250 ms, 62.5 million cycles at 250 MHz) and the suite's rate
@@ -1051,7 +1051,7 @@ fifteen times on each board, every run green:
 - **The read-only area with the cache on**: a CPU load of the unique ID
   (0x08FFF800) faulted (a precise bus fault, CFSR 0x8200, escalated to a
   HardFault) before the MPU region existed, and reads the ID, the flash
-  size and the package code since, on both boards.
+  size and the package code since, on both STM32H562 boards.
 
 - **The PLLs' outputs** (`test_stm32h5_pll`, the whole suite, 48 verdicts,
   twenty times on each board, every run green; nothing to wire). The suite's
@@ -1208,13 +1208,13 @@ Implemented but not bench-verified:
   MCO2SEL), and the one field that takes it is the H543/H553's Ethernet
   PTP clock: a board with one of those parts and that block would
   measure it.
-- **The PLLs' outputs on every RM0481 part but the H562** (the H523/H533,
-  H543/H553, H563 and H573): compiled for every header (PLL3's absence on
-  the H543/H553 and the PLL2 outputs its fields name instead included), run
-  on the STM32H562 alone. The STM32H523's data sheet (DS14540) and errata
-  (ES0621) are read, and its PLL windows and kernel ceilings are
-  DS14258's figure for figure; the clock suite builds for its board and
-  has not run there. The H543/H553's errata and data sheet are not on the
+- **The PLLs' outputs on every RM0481 part but the H562 and the H523**
+  (the H533, H543/H553, H563 and H573): compiled for every header (PLL3's
+  absence on the H543/H553 and the PLL2 outputs its fields name instead
+  included), run on the STM32H562 and the STM32H523. The STM32H523's data
+  sheet (DS14540) and errata (ES0621) are read, its PLL windows and kernel
+  ceilings are DS14258's figure for figure, and the clock and PLL suites
+  run on its board. The H543/H553's errata and data sheet are not on the
   desk, and neither is the H573's data sheet: the windows (DS14258 tables
   48 and 49) and the ceilings (table 21) the type and the drivers enforce
   there are the H562's and H563's. The board and the part's own data

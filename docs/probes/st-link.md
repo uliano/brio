@@ -1,10 +1,11 @@
 # ST-LINK
 
 The ST-LINK/V2.1 every Nucleo and the 32F469IDISCOVERY carry on board,
-the V2-B of the STM32F429I-DISC1, and the standalone STLINK-V3 (whose
-own UART bridge is a console): probe and console in one USB device with
-a real serial, so the bench manifest addresses both by it, the console
-as `/dev/serial/by-id/...<serial>-if02` and the probe as `adapter serial
+the V2-B of the STM32F429I-DISC1, and the standalone ST-LINK/V2-1 and
+STLINK-V3 (whose own UART bridges are consoles): probe and console in
+one USB device with a real serial, so the bench manifest addresses both
+by it, the console as `/dev/serial/by-id/...<serial>-if02` (`-if01` on
+the standalone ST-LINK/V2-1) and the probe as `adapter serial
 <serial>`. This page says how `bin/brio` drives it, what a flash leaves
 behind on an STM32G0, the two reads a debugger gets wrong, and the two
 ways back in when the debug port goes silent.
@@ -80,6 +81,20 @@ that leaves the debug pads alone. Its UART bridge is a second CDC port
 under the same serial and serves as the board's console, its RX to the
 target's TX. The connector's TX/RX labels proved ambiguous on the desk:
 no banner at boot means swap the two wires.
+
+## The ST-LINK/V2-1 as a standalone probe
+
+A probe for a board that has none of its own, the STM32G0B1CB and
+STM32H523CE core boards among them: SWD to the board's four-pin header, through the same
+`interface/stlink.cfg` (on the STM32H523 with the STM32H5 OpenOCD build
+and `target/st/stm32h5x.cfg`, [../stm32h5/README.md](../stm32h5/README.md),
+"Upload"). Neither board brings NRST to its SWD header, so the flash's
+connection under reset needs the probe's NRST pin wired by hand to the
+board's NRST pin ([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md),
+[../boards/weact-h523ce.md](../boards/weact-h523ce.md)). Its virtual COM
+port enumerates as the device's interface 01, not 02 as on a Nucleo, and
+its TX and RX pins wired to the board's console USART make it the
+console.
 
 ## Debugging
 

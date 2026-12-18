@@ -198,10 +198,10 @@ On the two boards (the STM32H562RGT6 and the STM32H562VGT6), PLL1 at
 250 MHz:
 
 - **The LED** on PB2 lit and went dark on the commands of the console
-  program of [usart.md](usart.md), on the STM32H562RGT6; on both boards
-  GPIOB_ODR read 0 over SWD with the LED dark at the end of the runs.
+  program of [usart.md](usart.md), on the STM32H562RGT6; on both STM32H562
+  boards GPIOB_ODR read 0 over SWD with the LED dark at the end of the runs.
 - **USART1's pads**, PA9 and PA10 at AF7, carry the platform suite's
-  console both ways at 115200 on both boards ([usart.md](usart.md)).
+  console both ways at 115200 on both STM32H562 boards ([usart.md](usart.md)).
 - **The package register** reads 0 on the STM32H562RGT6 and 2 on the
   STM32H562VGT6, the codes of the LQFP64 and the LQFP100 (RM0481 67.3),
   each equal to the package the build names (the platform suite's
@@ -228,9 +228,10 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
-- **Everything on the STM32H523CET6**: the LQFP48's pads and its package
-  code (5, RM0481 67.3) are compiled and asserted, not read on the
-  board; the pin suites build for it, none has run there.
+- **The STM32H523CET6's pads beyond the suites' wires**: the package code
+  (5, RM0481 67.3) and the flash size are read and judged on the board by
+  the platform suite, and the pin suites run there; the pads no letter
+  drives are compiled and asserted only.
 - **The key's input with its pull-down**: the bench has no hand to press
   it; a suite with a wire from another pad to PC13 would measure it.
 - **The four speeds, and the pads with a job on the board or a wire of

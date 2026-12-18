@@ -207,7 +207,7 @@ that only the event can end the wait):
 
 ## Bench findings
 
-On both boards, release build at 250 MHz from flash with the
+On both STM32H562 boards, release build at 250 MHz from flash with the
 instruction cache on, the suite `test_stm32h5_exti` (a menu of
 single-letter tests over the console) with letters a b c d e f l w:
 14 runs on the STM32H562RGT6 and 3 on the STM32H562VGT6, every run
@@ -244,22 +244,20 @@ skip on the LQFP64, which bonds no port E, 42 on the LQFP100).
 - **The latency, from the cycle before the store that raises PC4 to the
   third instruction of EXTI4's handler (two literal loads precede the
   stamp): 27 cycles, 108 ns, on every one of 20 edges in each of those
-  runs, on both boards** (the printed samples; the verdict bounds the latency at 40
-  cycles and its spread at 4), with the main loop interrupted in a run
-  of NOPs, the handler entered once and one untimed edge sent through
-  the loop before the timed edges (without that edge the first timed one
-  entered 4 to 7 cycles later on some runs, its loop not yet in the
-  instruction cache). The
-  figure contains the core's exception entry
-  (PM0264 2.4.7.1: an eight-word frame stacked while the vector is
+  runs, on both STM32H562 boards** (the printed samples; the verdict
+  bounds the latency at 40 cycles and its spread at 4), with the main loop
+  interrupted in a run of NOPs, the handler entered once and one untimed
+  edge sent through the loop before the timed edges (without that edge the
+  first timed one entered 4 to 7 cycles later on some runs, its loop not
+  yet in the instruction cache). The figure contains the core's exception
+  entry (PM0264 2.4.7.1: an eight-word frame stacked while the vector is
   fetched - ARM quotes 12 cycles for the M33, a figure none of the
   documents of record prints), the store's trip to AHB2, the GPIO input's
   sampling on the AHB clock (13.3.8), the EXTI's clocked stage and the
-  NVIC; the parts were not measured apart. A handler whose code is not
-  in the instruction cache enters later: `test_stm32h5_tim` measured up
-  to 8 cycles more on a first edge after a letter that evicted the
-  handler's lines, so a timing that matters to the cycle warms its
-  handler first.
+  NVIC; the parts were not measured apart. A handler whose code is not in
+  the instruction cache enters later: `test_stm32h5_tim` measured up to 8
+  cycles more on a first edge after a letter that evicted the handler's
+  lines, so a timing that matters to the cycle warms its handler first.
 - A `WFE` with EMR set and interrupts masked ended 25035 cycles after a
   one-pulse timer was started for an edge 25000 counts away, in every run;
   the event left no pending bit.

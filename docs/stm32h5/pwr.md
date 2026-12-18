@@ -188,11 +188,11 @@ established.
 ### The clock a Stop gives back
 
 11.4.9 says a Stop clears PLL1ON..PLL3ON, HSEON and HSI48ON and keeps
-every other RCC register. On both bench chips it clears CSION too. The
-system restarts on the HSI at the rate HSIDIV gave it, or on the CSI with
-RCC_CFGR1.STOPWUCK (`Rcc::stop_wake_on_csi()`), and STOPKERWUCK starts the
-other one as a kernel clock (table 119); HSIKERON and CSIKERON keep an
-oscillator running, gated, through the Stop (table 120,
+every other RCC register. On both STM32H562 bench chips it clears CSION
+too. The system restarts on the HSI at the rate HSIDIV gave it, or on the
+CSI with RCC_CFGR1.STOPWUCK (`Rcc::stop_wake_on_csi()`), and STOPKERWUCK
+starts the other one as a kernel clock (table 119); HSIKERON and CSIKERON
+keep an oscillator running, gated, through the Stop (table 120,
 `Rcc::hsi_on_in_stop()`, `Rcc::csi_on_in_stop()`). 10.5.2: the regulator
 comes back at VOS3.
 
@@ -242,7 +242,7 @@ inside it masks interrupts for 35 us ([clock.md](clock.md)).
 | Sleep (WFI, SLEEPDEEP clear) | yes | the kernel's idle on every timebase |
 | Stop at SVOS3, SVOS4, SVOS5 | yes | the two deep rungs' prices; SVOS5 the SysTick site's default deep rung, SVOS3 the tickless one's |
 | FLPS (the flash in low-power mode) | yes | the deep rungs' default; with the instruction cache serving the wake its price is not seen at all (the latency table) |
-| SRAM shut-off in Stop | offered | `StopConfig::sram_off`, refused at run time for a block the program lives in: SRAM1 (static data) and the block of the stack's top - SRAM3 on the H562 and H523 images - so SRAM2 and the Ethernet SRAM are what is left |
+| SRAM shut-off in Stop | offered | `StopConfig::sram_off`, refused at run time for a block the program lives in: SRAM1 (static data) and the block of the stack's top - SRAM3 on the H562 and H523 images - so SRAM2, and the Ethernet SRAM where the class has one (not the STM32H523), are what is left |
 | STOPWUCK (wake on the CSI) | offered | 19 to 25 us slower than the HSI at 64 MHz at every scale (the latency table), and the clock task restarts from the HSI anyway; nothing defaults to it |
 | STOPKERWUCK, HSIKERON, CSIKERON | offered | HSIKERON buys 2.2 us at SVOS3 on the 32 MHz HSI at its running current; for a peripheral's kernel clock in Stop, the USART's chapter decides |
 | Standby | offered, off the ladder | its wake is a reset (the ladder) |

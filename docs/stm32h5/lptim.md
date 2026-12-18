@@ -269,7 +269,7 @@ const bool ok = Lse::setup(brio::LptimPrescaler::div16, brio::LptimCapture2Sourc
 
 ## Bench findings
 
-On both boards at 250 MHz, release build, unless a finding names one.
+On both STM32H562 boards at 250 MHz, release build, unless a finding names one.
 The suite `test_stm32h5_lptim` (a menu of single-letter tests over the
 console, `z` running every letter) with letters a b c d e f g i: every
 run of `z` `ALL: 34 pass, 0 fail`, and the figures below the spread over

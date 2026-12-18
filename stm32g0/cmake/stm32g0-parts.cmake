@@ -11,7 +11,7 @@
 #   - the LINKER SCRIPT, which is per PART (the size letter decides the
 #     flash): ld/<part>.ld;
 #   - the PACKAGE, from the part number's pin-count letter (ST's ordering
-#     code, DS13560 section 7 and DS12232/DS12992 section 8: J = 8,
+#     code, section 7 of DS13560, DS12232 and DS12992: J = 8,
 #     Y = 18, F = 20, E = 25, G = 28, K = 32, C = 48, N = 52, R = 64,
 #     M = 80, V = 100), handed to the compiler as
 #     BRIO_STM32G0_PACKAGE_PINS so that a pad the package does not bond is

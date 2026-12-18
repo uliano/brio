@@ -593,18 +593,18 @@ select inactive.
 
 ## Bench findings
 
-The suite `test_stm32h5_spi` on both boards of the pair, each in turn the
-host with the other running `spi_peer`; `z` the letters one board judges
-alone, `y` the letters that need the peer; `z` ten times and `y` ten times
-on each board as host, every run green, and with letter w and its clock
-type (two PLL outputs beside the board's 250 MHz) `w` twenty times, `z` and
-`y` once more on each board as host, green. Figures are the STM32H562RGT6
-host's unless both are named. The suite as it stands - `z` 80 verdicts on
-the STM32H562RGT6 and 82 on the STM32H562VGT6 (SPI4, which only the
-LQFP100 bonds), `y` 35 - ran ten times more on each board as host, all
-green; the figures of letter b's leads, of c's SPI2 and SPI4, of l's
-channel left enabled, of o and of t's early fall below are those runs',
-on both boards.
+The suite `test_stm32h5_spi` on both STM32H562 boards of their pair, each
+in turn the host with the other running `spi_peer`; `z` the letters one
+board judges alone, `y` the letters that need the peer; `z` ten times and
+`y` ten times on each board as host, every run green, and with letter w
+and its clock type (two PLL outputs beside the board's 250 MHz) `w` twenty
+times, `z` and `y` once more on each board as host, green. Figures are the
+STM32H562RGT6 host's unless both are named. The suite as it stands - `z`
+80 verdicts on the STM32H562RGT6 and 82 on the STM32H562VGT6 (SPI4, which
+only the LQFP100 bonds), `y` 35 - ran ten times more on each board as
+host, all green; the figures of letter b's leads, of c's SPI2 and SPI4, of
+l's channel left enabled, of o and of t's early fall below are those
+runs', on both STM32H562 boards.
 
 - **The two classes** (a): all six instances read 58.11's reset values; SPI1
   keeps every bit written to CFG1's sizes, CRCPOLY and UDRDR, SPI6 drops
@@ -763,21 +763,21 @@ on both boards.
 The STM32H523CE board's partner is an STM32G0B1CB (its board file's
 `pair_peer_kind`, 0x03), running the stm32g0 `spi_peer` on its SPI1
 (PB3 SCK, PB4 MISO, PB5 MOSI, PA15 NSS at AF0, PA8 the D/C line), 11 cm
-of wire: `y` twenty runs of twenty with the H523 the host, 27 verdicts
-and two skips. The STM32G0's SPI has no RDY output and no underrun
+of wire: `y` green twenty runs of twenty with the H523 the host. The
+STM32G0's SPI has no RDY output and no underrun
 register (RM0444 ch. 35), so letters `r` and `u` are compiled out
 against it, each printing its reason, and the part has no SPI6, so those
-legs of `q` are out too. The rates are judged to 10 MHz, the lower of
-what the G0's data sheet promises its client on this wiring and what the
-pads that drive the wire are rated to, at the load two pads (CIO 5 pF
+legs of `q` are out too. The ceiling on this wiring is 10 MHz, the
+lower of what the G0's data sheet promises its client and what the pads
+that drive the wire are rated to, at the load two pads (CIO 5 pF
 each) and 11 cm of breadboard wire fit, taken as some 25 pF and not
 measured: the client is specified to 32 MHz in full duplex (DS13560
 table 76, at OSPEEDR 11), 28.5 MHz with its 14 ns tv(SO) and this host's
 3.5 ns tsu(MI) (1 / (2 x 17.5 ns)), but its MISO answers at `medium`,
 which that table does not characterize, and DS13560 table 58 rates that
 class 10 MHz at 50 pF; this host's SCK and MOSI at `medium` reach 50 MHz
-at 30 pF (DS14540 table 61). Every rate the letters judge sits under it,
-4 MHz at most; `/4`, 8 MHz, runs and is printed.
+at 30 pF (DS14540 table 61). The letters judge rates up to 4 MHz, under
+that ceiling, and print `/4`, 8 MHz, which runs.
 
 What this partner measures that the STM32H562 peer could not: the host's
 timing seen by a CAPTURE TIMER on another clock. The G0 peer stamps the

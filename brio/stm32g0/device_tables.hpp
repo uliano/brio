@@ -180,15 +180,16 @@ constexpr uint32_t gpio_port_clock_mask(char letter) {
 // One pin count is not always one pinout. The G0B1's 32-, 48- and 64-pin
 // packages come in a general-purpose ("GP") and an "N" version
 // (DS13560 table 12, two columns each: the N version gives two pads to
-// VDDIO2 and VSS), and the version is the last character of the ordering
-// code (DS13560 section 7: "x = N"), which the part number a build names
-// (stm32g0b1cb) does not carry. The pads stated here are the GP
+// VDDIO2 and VSS), and the version is the first character of the
+// ordering code's options field, the x of "xyy" (DS13560 section 7:
+// "x = N"), which the part number a build names (stm32g0b1cb) does not
+// carry. The pads stated here are the GP
 // version's, the one every board of this desk carries; a build for an
 // N-version part names the same pin count and is not told apart.
 
 /// The packages this stratum knows, by their pin counts: the counts of
-/// the ordering codes' pin-count letters (DS13560 section 7, DS12232 and
-/// DS12992 section 8: J = 8, Y = 18, F = 20, E = 25, G = 28, K = 32,
+/// the ordering codes' pin-count letters (section 7 of DS13560, DS12232
+/// and DS12992: J = 8, Y = 18, F = 20, E = 25, G = 28, K = 32,
 /// C = 48, N = 52, R = 64, M = 80, V = 100). A count names the pinout
 /// column it shares with its twins: the LQFP32 and the UFQFPN32 are one
 /// column, the LQFP48 and the UFQFPN48 another.

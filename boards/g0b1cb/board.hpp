@@ -7,8 +7,12 @@
 // is and what goes in it is docs/boards/README.md's, "The board file".
 //
 // THE SOURCE: WeAct's schematic of the V1.0 (the
-// WeActStudio.STM32G0B1CoreBoard repository on GitHub). Nothing here has
-// been checked against the board on the bench yet.
+// WeActStudio.STM32G0B1CoreBoard repository on GitHub). The stratum's
+// suites exercise the console's route, the LSE crystal, the key's pad
+// (read floating with the key released) and the LED's pad on this board
+// (docs/stm32g0/README.md, "The WeAct STM32G0B1CB"); the HSE crystal, a
+// key press, the LED itself and the resistor values are the schematic's
+// alone.
 //
 // Constants and type aliases only: nothing here forms code, and nothing
 // under brio/ includes it.
@@ -79,18 +83,23 @@ inline constexpr brio::PinSel console_rx{'A', 3, brio::PinFunction::af1};
 
 /// VREF+ has a pin of its own on this package (DS13560 table 12, LQFP48
 /// pin 5), and the board feeds it from the 3.3 V rail through a ferrite
-/// bead: the pin is not free, so the reference buffer stays off
-/// (`brio::Vref::enable()` asks for `board_vref_pin_is_free`).
+/// bead: the pin is not free, and the reference buffer must not drive it.
+/// A program hands this fact to `brio::Vref::enable()` as
+/// `board_vref_pin_is_free`, which refuses while it is false.
 inline constexpr bool vref_plus_pin_free = false;
 
-/// The BOOT0 key on PA14-BOOT0, which a 10 kOhm resistor pulls to ground:
-/// the system boots from the user flash unless the key is held at reset.
+/// The BOOT0 key on PA14-BOOT0, which a 10 kOhm resistor pulls to ground.
+/// The pin counts only while FLASH_OPTR's nBOOT_SEL (bit 24) is 0: then
+/// the key held at reset boots ST's boot loader (with nBOOT1, bit 25, at
+/// 1; at 0 it boots the SRAM), and the user flash boots otherwise. With
+/// nBOOT_SEL at 1, its factory value (RM0444 table 17), the pin is ignored
+/// and the nBOOT0 option bit decides (RM0444 2.5, table 8, and 3.7.8).
 /// PA14 is also SWCLK.
 inline constexpr bool has_boot0_key = true;
 
 /// The USB-C connector on PA11/PA12 (its CC lines pulled down by 5.1 kOhm
-/// each, a sink), with no driver in this stratum yet. PA11, PA12, PA13 and
-/// PA14 reach no header pin.
+/// each, a sink), with no driver in this stratum yet. PA11 and PA12 reach
+/// no header pin, and PA13 and PA14 only the four-pin SWD header.
 inline constexpr bool has_usb_c = true;
 
 /// The pair's partner: the implementation of the bench protocols' peer

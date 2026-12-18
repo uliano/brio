@@ -142,8 +142,9 @@ SRAM2 has ECC and SRAM3 optional ECC), a tamper event erases SRAM2 and
 not SRAM1 (table 43), and on these parts a backup-domain reset erases
 SRAM2 as well (ES0565 2.2.14). Whether a system reset clears SRAM1 is
 the option bit SRAM1_3_RST (programmed through RM0481 7.11.24, read back
-in 7.11.23 as SRAM13_RST); both bench chips read 1 (not cleared,
-FLASH_OPTSR2_CUR 0xC300017C), and on a part provisioned otherwise the
+in 7.11.23 as SRAM13_RST); the three bench chips read 1 (not cleared;
+FLASH_OPTSR2_CUR 0xC300017C on the two STM32H562s, 0xC300015C on the
+STM32H523, whose bit 5 is reserved), and on a part provisioned otherwise the
 record does not survive a reset - nothing checks the bit ("Not covered
 yet").
 
@@ -213,7 +214,7 @@ if (!brio::delay_us(clock, 20)) {
 
 `test_stm32h5_platform`, letters a, b, c, d, g, m and t (a suite is a
 test program driven over the console, each of its tests named by a
-letter, [README.md](README.md), "Build"), on both boards (the
+letter, [README.md](README.md), "Build"), on both STM32H562 boards (the
 STM32H562RGT6 and the STM32H562VGT6, revision X), PLL1 at 250 MHz with
 the instruction cache on, the whole suite run fifteen times on each
 board, every run green:

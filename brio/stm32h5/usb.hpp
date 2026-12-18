@@ -32,8 +32,8 @@
  * table 42, the same figures; stm32h5/crs.hpp) - so init() refuses that
  * path on every other part by name - or a PLL output at 48 MHz from the
  * crystal (`UsbOn<UsbKernel::pll3_q>`, `pll1_q`), which compiles on every
- * RM0481 class. Both have run on the STM32H562 alone. The pads (PA11/PA12
- * at AF10) are DS14258 table 16's and DS14540 table 15's.
+ * RM0481 class. Both have run on the STM32H562 and the STM32H523. The
+ * pads (PA11/PA12 at AF10) are DS14258 table 16's and DS14540 table 15's.
  *
  * Who calls what, and from where. The device's dispatch calls init<P>(),
  * release<P>() and connect<P>(); its init() calls line_down<P>() after a

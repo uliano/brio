@@ -1505,28 +1505,30 @@ G0B1RE's, so every instance, the I2S of SPI1 and SPI2 and every refusal
 are the same; the package is the LQFP48, which bonds neither PC2 nor PD4
 (DS13560 table 12). SPI2's MISO and MOSI therefore take the other pads
 table 15 gives them at AF0, PB14 and PB11, so the self-link reads SPI1
-PB3/PB4/PB5/PA15 to SPI2 PB10/PB14/PB11/PB12, and the I2S letter's
-I2S2_MCK and I2S2_SD move with them; the suite chooses by the package the
-build names. SPI1's four pads are the pair's wires on this desk, as on
-the Nucleo-64s, so the self-link letters skip on the probe's answer
-there; `spi_peer` runs on the same four pads.
+PB3/PB4/PB5/PA15 to SPI2 PB10/PB14/PB11/PB12 (SCK, MISO, MOSI, NSS), and
+the I2S letter's I2S2_MCK and I2S2_SD move with them; the suite chooses by
+the package the build names. SPI1's four pads are the pair's wires, as on
+the Nucleo-64s, so the self-link letters skip on the probe's answer there;
+`spi_peer` runs on the same four pads.
 
 THE PARTNER IS AN STM32H523CE (the board file's `pair_peer_kind`, 0x0A)
 running the stm32h5 `spi_peer` on its SPI1 (PA5 SCK, PA6 MISO, PA7 MOSI,
-PA4 NSS at AF5, PA8 the D/C line), 11 cm of wire. Both groups' `P`
-sets ran twenty times of twenty, green (27 verdicts and one skip, 45),
-and letters `t` and `x` once. What this partner measures that the
-STM32F446RE could not:
+PA4 NSS at AF5, PA8 the D/C line), 11 cm of wire. Both images' `P` sets
+ran green twenty times of twenty, and letters `t` and `x` once. What this
+partner measures that the STM32F446RE could not:
 
 - **THE RATES ARE JUDGED TO 10 MHz.** A rung is judged only up to the
   lower of what the H523's data sheet promises its client on this wiring
   and what the data sheets rate the pads that drive the wire to, at the
-  load row two pads (CIO 5 pF each, DS13560 table 55, DS14540 table 56)
+  load row two pads (CIO 5 pF each, DS13560 table 55, and table 56 of
+  DS14540, the STM32H523's data sheet, Rev 3,
+  [../stm32h5/vendor/README.md](../stm32h5/vendor/README.md))
   and 11 cm of breadboard wire fit - taken as some 25 pF, not measured:
   the 30 pF both SPI tables are characterized at, and table 58's 50 pF
   row where its class has no 30 pF one. The client: 43 MHz in slave
   transmitter mode (DS14540 table 109) holds for a master with a setup
-  time of 0 and a MISO at OSPEEDR 11 (its note 3); with this host's 1 ns
+  time of 0 and a MISO at OSPEEDR 11 (the table's stated conditions and
+  its note 3); with this host's 1 ns
   (DS13560 table 76) it is 1 / (2 x (11.5 + 1) ns) = 40 MHz, and the
   H523's MISO runs at its driver's default, `medium`, which table 109
   does not characterize, so its reach is DS14540 table 61's, 50 MHz at
@@ -1557,34 +1559,37 @@ STM32F446RE could not:
   board's client runs are judged against a host of a third design.
 
 THE G0 `spi_peer` AS AN INSTRUMENT (`test_stm32h5_spi`, key `y`, on the
-H523, twenty runs of twenty): for an STM32H5 host the peer serves two
-ops of spi_link's beyond the exchange. `watch` stamps every edge of
-the select and SCK with TIM2's capture channels (PA15 and PB3 at AF2,
-DS13560 tables 13 and 15), each copied by a DMA channel, so the
-resolution is one count of the 64 MHz core clock rather than a polled
-loop's turn, and every figure is scaled by the LSE tracker's rate of
-the core over the watch's own span, from the select's first fall to the
-end of the watch (`hz_over()`, clock.md). A tracker not running yet - a
-crystal slower to start than the boot's half-second wait, DS13560 table
-43 giving 2 s as typical - is stepped on by the idle loop and once more
-by every `watch`, so the op is refused only while the crystal is not
-ready. The pads are claimed for
-the timer before its channels are configured, since a channel sees its
-pad only in AF mode and the hand-over would otherwise be an edge.
-`framed` rides the exchange's DMA engines and, interrupts masked from
-the select's fall to the window's end, reads the D/C line each time the
+H523, twenty runs of twenty): for an STM32H5 host the peer serves two ops
+of the peer protocol beyond the exchange (`Op::watch` and `Op::framed` in
+`avrxt/src/apps/spi_link.hpp`). `watch` stamps every edge of the select
+and SCK with TIM2's capture channels (PA15 and PB3 at AF2, DS13560 tables
+13 and 15), each copied by a DMA channel, so the resolution is one count
+of the 64 MHz core clock rather than a polled loop's turn, and every
+figure is scaled by the LSE tracker's rate of the core over the watch's
+own span, from the select's first fall to the end of the watch
+(`hz_over()`, clock.md). A tracker not running yet - a crystal slower to
+start than the boot's half-second wait, DS13560 table 43 giving 2 s as
+typical - is stepped on by the idle loop and once more by every `watch`,
+so the op is refused only while the crystal is not ready. The pads are
+claimed for the timer before its channels are configured, since a channel
+sees its pad only in AF mode and the hand-over would otherwise be an edge.
+`framed` rides the exchange's DMA engines and, interrupts masked from the
+select's fall to the window's end, reads the D/C line each time the
 receive channel's count moves, a loop of one CNDTR load and a compare
 (unmasked, a tick landing in it let two frames be read with the next
 phase's D/C, once in twenty runs): the H5 host's command phase is low
-through four frames and high through sixty in all four modes, polled
-and on the engines. The host's MSSI 0, 4 and 9 put 63 to 64, 318 to 319
-and 636 to 638 core cycles before the first edge, MIDI 0, 3 and 7 a gap
-of 31 to 32, 222 to 224 and 477 to 479, and its SCK on PLL2's P a half
-period 0 to 234 ppm from the nominal over thirty runs, against a bound
-of 1038: the two crystals, 50 ppm each; the tracker's conversion, a fixed
-0.47 us over the watch's span (clock.md, "Its error, measured"), the span
-at least the 64 frames' 512 SCK periods, 1638.4 us, so 287 ppm; and one
-count over a frame's fifteen half periods of 102.4 counts, 651 ppm.
+through four frames and high through sixty in all four modes, polled and
+on the engines. The STM32H5 host's MSSI (its delay from the select's fall
+to the first edge, in SCK periods) at 0, 4 and 9 put 63 to 64, 318 to 319
+and 636 to 638 core cycles before the first edge; its MIDI (its idle SCK
+periods between frames) at 0, 3 and 7 a gap of 31 to 32, 222 to 224 and
+477 to 479 ([../stm32h5/spi.md](../stm32h5/spi.md)); and its SCK, from
+PLL2's P output (the H5's second PLL), a half period 0 to 234 ppm from the
+nominal over thirty runs, against a bound of 1038: the two crystals, 50
+ppm each; the tracker's conversion, a fixed 0.47 us over the watch's span
+(clock.md, "Its error, measured"), the span at least the 64 frames' 512
+SCK periods, 1638.4 us, so 287 ppm; and one count over a frame's fifteen
+half periods of 102.4 counts, 651 ppm.
 
 ## On the STM32G071RB
 

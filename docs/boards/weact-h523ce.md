@@ -9,8 +9,10 @@ board type `h523ce` (the example bench manifest names it `h523`,
 clock tree on two crystals, a LED, a key, a USB-C connector and a
 four-pin debug header; the console is USART1 on two pads of the side
 header. Its board file is `boards/h523ce/board.hpp`. The board is in
-bring-up: every application of the project builds for it, and none has
-run on it yet ([../../README.md](../../README.md)'s target table).
+bring-up ([../../README.md](../../README.md)'s target table): every
+application of the project builds for it, every suite's single-board
+letters run on it, the USB suites' among them, and so do the SPI and
+I2C letters against an STM32G0B1CB, with either board the host.
 
 The documents of record are the STM32H523 data sheet DS14540 for
 the pins, RM0481 for the chip and ES0621 for its errata
@@ -40,8 +42,8 @@ trusted to be the same (an `mdw 0x40022070`, RM0481 7.11.23).
 - **Clock**: an 8 MHz crystal on PH0/PH1 (the HSE) and a 32.768 kHz
   crystal on PC14/PC15 (the LSE), so those four pads belong to the
   crystals. The board file's `board::Clock` runs PLL1 from the 8 MHz
-  crystal to 250 MHz ([../stm32h5/clock.md](../stm32h5/clock.md)). The
-  LSE takes 0.3 to 0.4 s to start. WeAct's factory program leaves it
+  crystal to 250 MHz ([../stm32h5/clock.md](../stm32h5/clock.md)).
+  WeAct's factory program leaves the LSE
   running at the medium-low drive, and the backup domain keeps it so
   through every reset and reflash: `Rcc::lse_enable()` at another drive
   then answers false with the crystal running, which the drivers accept
@@ -50,10 +52,10 @@ trusted to be the same (an `mdw 0x40022070`, RM0481 7.11.23).
 - **Supply**: a 3.3 V regulator (an ME6231A33M3G) from the USB-C's
   VBUS through a Schottky diode, or from the 5 V pins of the side
   headers; the chip's own LDO for the core, two 2.2 uF on VCAP; VBAT
-  from the 3.3 V rail through a BAT54C. On the bench each board is fed
-  by its own USB-C cable, which the USB suites need anyway; the probe
-  carries ground and the signals and feeds nothing, its 3.3 V pin left
-  open.
+  from the 3.3 V rail through a BAT54C. The debug header's 3.3 V pin is
+  the 3.3 V rail itself, so a probe that drives its 3.3 V pin feeds the
+  board through it; the USB suites need the USB-C cable plugged in any
+  case.
 - **VREF+**: the LQFP48 bonds VREF+ to VDDA (pin 9, VDDA/VREF+), fed
   from the 3.3 V rail through a ferrite bead, so the converters'
   reference is the 3.3 V supply and VREFBUF is not available. The board
@@ -76,12 +78,12 @@ trusted to be the same (an `mdw 0x40022070`, RM0481 7.11.23).
   ST-LINK V3, driven by the OpenOCD build that knows the STM32H5 with
   `interface/stlink.cfg`.
 - **LED**: blue, on PC13, its anode on 3.3 V through 5.1 kOhm, so it
-  lights when the pad is LOW (`board::led_active_high = false`): PC13
-  is a backup-domain pad that may sink a few mA and must never source
-  one (DS14540 table 13, note 2). A red LED shows the supply. No app
-  lights the blue one by itself but the teaching example `blink`. On
-  this package the LSE may be disturbed while PC13 toggles (ES0621
-  2.2.1): a measurement against the LSE is taken with the LED still.
+  lights when the pad is LOW (`board::led_active_high = false`): PC13 is a
+  backup-domain pad that may sink only a limited current and must never
+  source one (DS14540 table 13, note 2). A red LED shows the supply. No
+  app lights the blue one by itself but the teaching example `blink`. On
+  this package the LSE may be disturbed while PC13 toggles (ES0621 2.2.1):
+  a measurement against the LSE is taken with the LED still.
 - **Keys**: the user key on PA0, which ties the pad to ground through
   330 Ohm when pressed and leaves it floating when released, so a
   program reads it with the pad's pull-up (`board::key_pull`); PA0 is
@@ -106,9 +108,11 @@ PA2/PA3 for the serial link (USART2, AF7), PA4 to PA8 for the SPI link
 (I2C1 at AF4, with 1.5 kOhm pull-ups on the bus, the board file's
 `board::i2c_pair_pullup_ohm`, from which the I2C suite derives its rate
 bounds). The peer programs `spi_peer`,
-`twi_peer` and `usart_peer` build for it and serve on those pads; what
-the part lacks (SPI6, I2C4) is refused by the peer with an empty report
-and a line of its own at boot. PB3 and PB5 carry FDCAN2 at AF9 and
+`twi_peer` and `usart_peer` build for it and serve on those pads; a
+request for what the part lacks (SPI6, I2C4) is answered with a report
+that says the leg did not run (`report_cfg_failed` from `spi_peer`, no
+`report_ran` from `twi_peer`), and the peer's boot line names the
+instance it lacks. PB3 and PB5 carry FDCAN2 at AF9 and
 are kept free of the pair's wires. The partner is a board fact: the
 board file's `pair_peer_kind` names the peer the far board runs (0x03,
 the STM32G0B1CB on the desk), and the SPI and I2C suites compile their
@@ -116,13 +120,12 @@ peer letters, and the peers their additions, for that partner alone.
 
 ## Not covered yet
 
-- The letters that need a second board beyond SPI and I2C: every
-  suite's single-board letters, the USB suites' with a PC as the host
-  among them, run on it, and the SPI and I2C sets against its partner on
-  the desk, an STM32G0B1CB (the board file's `pair_peer_kind`); the
-  serial set has not run against a far board, and the letters only an
-  STM32H5 partner serves (RDY, the client's underrun, I2C4, the
-  automatic clears, the CSI) wait for one.
+- The serial letters against a far board have not run. The SPI and I2C
+  letters that only an STM32H5 partner serves wait for one: RDY and the
+  client's underrun (SPI `r`, `u`), the automatic clears and the CSI
+  (I2C `u`, `e`). Every single-board letter runs, the USB suites' with a
+  PC as the host among them, and the rest of the SPI and I2C sets run
+  against the STM32G0B1CB partner (the board file's `pair_peer_kind`).
 - The STM32H523's 16-bit SPI class, SPI4, reaches no pad the suites may
   take here (PA0 is the key, PB7 and PA8 are the pair's wires): the SPI
   suite reads its registers and runs none of its transfers.

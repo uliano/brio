@@ -210,7 +210,7 @@
 // clocks and its errata, and judging the set against the H523CE is not
 // done yet. The single-board letters that drive PA9, PA10, PB3, PB4 and
 // PB9 drive the pair's wires on that board as on the Nucleos: they run
-// with the far board dark (halted or held in reset, its pads analog).
+// with the far board dark (held in reset, its pads analog).
 //
 // ONE OWNER A CHANNEL (docs/design/dma.md, "The ownership rule"): letter
 // 6's copy pair owns DMA1's channels 1 and 2 (below the ring on 3, which

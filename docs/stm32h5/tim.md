@@ -291,7 +291,7 @@ the STM32H562RGT6's.
 - **TIM6 at 10 kHz**: 1001 interrupts in 100 ms; the handler's body
   (`isr()` with its two timestamps) 22 cycles - DIER and SR loaded, SR
   stored. TIM4, TIM7, TIM8, TIM12, TIM13, TIM14 and TIM17 the same - 1001
-  interrupts, 22 cycles - on both boards.
+  interrupts, 22 cycles - on both STM32H562 boards.
 
 ## Not covered yet
 

@@ -181,23 +181,21 @@ the sequences are `cli/bench/flash.py`'s).
 
 ## The board file
 
-A board page is the prose about an assembly, written for a person; a
-board file is the same assembly's facts written for the compiler. It is
-one C++ header, `boards/<type>/board.hpp` at the repository's root
-beside `brio/`, one directory per board type that has a board: today
-the STM32G0 project's `g0b1cb`,
-the CH32V00x project's `v006k8`, `v006f8` and `v003f4`, the AVR
+A board page is the prose about an assembly, written for a person; a board
+file is the same assembly's facts written for the compiler. It is one C++
+header, `boards/<type>/board.hpp` at the repository's root beside `brio/`,
+one directory per board type that has a board: today the STM32G0 project's
+`g0b1cb`, the CH32V00x project's `v006k8`, `v006f8` and `v003f4`, the AVR
 project's `db48`, `db64`, `da48` and `ea48`, the CH32V203/CH32V303
-project's `v203c8` and `v303cb`, the STM32H5 project's `h562rg` and
-`h562vg`, and the RP2350 project's `weact2350a` and `weact2350b` - one
-directory for each of these last two boards, which its two
-architectures' types share (`weact2350a-rv` reads
-`boards/weact2350a/`), the configure choosing it by the package it
-builds for. The AVR types with no board, `db28` and `db32`, whose
-presets exist to link the family's guard, have no directory, and neither
-have the CH32V203/CH32V303 project's eleven other types (the
-evaluation board's `v303vc` among them, its facts on its page alone).
-The STM32H5 project's `h523ce` has its directory too.
+project's `v203c8` and `v303cb`, the STM32H5 project's `h562rg`, `h562vg`
+and `h523ce`, and the RP2350 project's `weact2350a` and `weact2350b` - one
+directory for each of these last two boards, which its two architectures'
+types share (`weact2350a-rv` reads `boards/weact2350a/`), the configure
+choosing it by the package it builds for. The AVR types with no board,
+`db28` and `db32`, whose presets exist to link the family's guard, have no
+directory, and neither have the CH32V203/CH32V303 project's eleven other
+types (the evaluation board's `v303vc` among them, its facts on its page
+alone).
 
 **The build chooses the file; the program asks nothing.** A project
 puts `boards/<type>` on the include path of every app it configures for
@@ -232,17 +230,17 @@ constants only and forms no code.
 
 **What never goes in.** The chip's own facts - its package, the pads it
 bonds, its instances, its errata - stay in the target stratum under
-`brio/`, where every program for the part finds them. The board file
-only states that the part the build names is the one fitted, with a
-`static_assert` on the stratum's part identity (`brio::device::part`
-and `brio::device::package` on the CH32V00x, `brio::avr_die` and
-`brio::package_pins` on the AVR, `brio::package` on the RP2350 and on
-the STM32H5, whose board files also refuse any device header but the
-part it names), so a board file compiled for another part is a compile
-error. Nor does the
-wiring between two boards go in: the plan of a pair (which pads of each
-end carry the SPI, I2C and serial links) belongs to the pair, and stays
-in a header beside the apps that use it
+`brio/`, where every program for the part finds them. The board file only
+states that the part the build names is the one fitted, with a
+`static_assert` on the stratum's part identity (`brio::device::part` and
+`brio::device::package` on the CH32V00x, `brio::avr_die` and
+`brio::package_pins` on the AVR, `brio::package` and `brio::flash_part_kb`
+on the STM32G0, `brio::package` on the RP2350 and on the STM32H5; the
+STM32G0's and the STM32H5's board files also refuse any device header but
+the part they name), so a board file compiled for another part is a
+compile error. Nor does the wiring between two boards go in: the plan of a
+pair (which pads of each end carry the SPI, I2C and serial links) belongs
+to the pair, and stays in a header beside the apps that use it
 (`ch32v00x/src/apps/ch32_pair.hpp`, `rp2350/src/apps/rp2350_pair.hpp`),
 which keys on `board::is()`.
 

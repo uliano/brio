@@ -36,7 +36,7 @@ bool set_level(uint16_t mv, uint16_t vdda_mv) {
 ```
 
 What decides correctness even there. The output is VREF+ x code / 4096
-(RM0481 30.4.7), and on both bench boards VREF+ is VDDA - so the code
+(RM0481 30.4.7), and on every bench board VREF+ is VDDA - so the code
 for a voltage needs VDDA, which stm32h5/adc.hpp's `vdda_mv()` measures
 ([adc.md](adc.md)). A channel's mode, trigger and wave are written with
 the channel disabled, and `configure()` refuses an enabled channel: the

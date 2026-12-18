@@ -68,7 +68,7 @@ ARE in the repository (Apache-2.0 allows it) so a fresh clone builds:
 | Nucleo-G0B1RE (MB1360) | STM32G0B1RE, 512 KB / 144 KB, LQFP64 | **0x10016467** (DEV_ID 0x467, REV_ID 0x1001 = **revision Z**, ES0548 table 2) | ES0548 Rev 3 | yes, in hand |
 | Nucleo-G071RB | STM32G071RB, 128 KB / 36 KB, LQFP64 | **0x20006460** (DEV_ID 0x460, REV_ID 0x2000 = **revision B**, ES0418 table 2) | ES0418 Rev 5 | yes, in hand |
 | Nucleo-G031K8 (Nucleo-32) | STM32G031K8, 64 KB / 8 KB, LQFP32 | **0x10036466** (DEV_ID 0x466, REV_ID 0x1003 = **revision Y**, ES0487 table 2) | ES0487 Rev 6 | yes, in hand |
-| WeAct STM32G0B1 core board V1.0 | STM32G0B1CB, 128 KB / 144 KB, LQFP48 | **0x10016467** (DEV_ID 0x467, REV_ID 0x1001 = **revision Z**, ES0548 table 2), read over SWD | ES0548 Rev 3 | the IDCODE and FLASH_OPTR read; no suite run |
+| WeAct STM32G0B1 core board V1.0 | STM32G0B1CB, 128 KB / 144 KB, LQFP48 | **0x10016467** (DEV_ID 0x467, REV_ID 0x1001 = **revision Z**, ES0548 table 2), read over SWD | ES0548 Rev 3 | yes: the IDCODE, the flash size register and FLASH_OPTR read over SWD; ES0548 is the G0B1RE's sheet, the same die and revision, and the suites' runs on the board are [../README.md](../README.md)'s, "The WeAct STM32G0B1CB" |
 
 Every bench suite prints `part DEV_ID .. REV_ID ..` at boot from
 `DeviceIdcode::read()`, because a measurement that differs between two

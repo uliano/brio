@@ -327,7 +327,7 @@ revision X - at 250 MHz from the 8 MHz crystal, by the suite
 resets it eight times, resuming from a token in `.noinit`): `z` 12 runs
 on the STM32H562VGT6 (17 verdicts), letter `i` (28 verdicts) 28 runs,
 27 of them with every verdict passing and one that lost its token (the
-last finding); `z` and `i` 3 runs each on both boards with the
+last finding); `z` and `i` 3 runs each on both STM32H562 boards with the
 closing refresh as `arm()` makes it today (the finding on the lost
 refresh below), every verdict passing.
 
@@ -381,15 +381,15 @@ refresh below), every verdict passing.
   600), a closing refresh sent at once after `configure()` came back left
   the counter running from the RESET reload, 0xFFF, under the new
   prescaler: the early flag 864.5 ms after the arm instead of 150 (the
-  power suite's Standby letter, leg 5, on both boards). The EWCR and WINR
-  writes start refreshes of their own, and a refresh sent while one is
-  still crossing is ignored (49.4.4's note to figure 680; table 546:
-  TDRefresh up to 2 Tk + Tp). `arm()` waits out 2 Tk + Tp at the
+  power suite's Standby letter, leg 5, on both STM32H562 boards). The EWCR
+  and WINR writes start refreshes of their own, and a refresh sent while
+  one is still crossing is ignored (49.4.4's note to figure 680; table
+  546: TDRefresh up to 2 Tk + Tp). `arm()` waits out 2 Tk + Tp at the
   LSI's floor before its refresh (336 us at /8), and with that wait the
   early flag came 148.7 ms (STM32H562RGT6) and 150.5 ms (STM32H562VGT6)
-  after the arm, every run, against 601 counter steps of each board's
-  LSI. The reset suite's own legs keep the prescaler at its reset value,
-  where the lost refresh does not show.
+  after the arm, every run, against 601 counter steps of each board's LSI.
+  The reset suite's own legs keep the prescaler at its reset value, where
+  the lost refresh does not show.
 - **The IWDG through Stop**: with the bench option bytes' IWDG_STOP 1 the
   counter runs through a Stop (EWIF standing at the wake), the early
   interrupt does not end the Stop (ES0565 2.12.1), and the reset does
@@ -446,27 +446,27 @@ refresh below), every verdict passing.
   software or watchdog, warm, matching the flags; a Standby's exit reads
   other, warm ([pwr.md](pwr.md), "A wake-up pin's edge ends a
   Standby").
-- **One token lost in 28 runs, not explained.** In the first run after
-  a flash, the boot after `Iwdg::force_reset()` found the suite's
-  `.noinit` token invalid and printed the menu instead of resuming. The
-  boot line prints the token's words, and in the other 27 runs and the
-  six on both boards the token held. A boot that loses `.noinit` would
-  lose the panic record the same way; the cause (an SRAM erase, a
-  second reset, the write's timing) is not established. A loss came back
-  in one image of the suite at leg 4's boot (the WWDG's time-out), 4 runs
-  of 4 on the STM32H562RGT6, and went away when the image's code moved;
-  its cause is not established either. The token's first word, then
-  SRAM1's first word, read 0x00020841 there - 133 185, in microseconds
-  the leg's own elapsed count, about 1 ms before its reset - so the
-  linker script keeps SRAM1's first eight bytes as a landing that holds no
-  object (`stm32h5/ld/stm32h562rg.ld`). Letters `l` and `m` probe what
-  writes there: a loop storing a counted pattern until a WWDG reset, its
-  phase stepped one cycle at a time across the store loop's five cycles,
-  `m` with leg 4's early interrupt and SysTick live. In 32 runs of each
-  letter on each board (all five phases on every one) the landing words
-  were never written and no other word moved: neither a store in flight
-  at the reset nor the early interrupt's path reproduces the loss. The
-  landing stays as a precaution at the cost of eight bytes.
+- **One token lost in 28 runs, not explained.** In the first run after a
+  flash, the boot after `Iwdg::force_reset()` found the suite's `.noinit`
+  token invalid and printed the menu instead of resuming. The boot line
+  prints the token's words, and in the other 27 runs and the six on both
+  STM32H562 boards the token held. A boot that loses `.noinit` would lose
+  the panic record the same way; the cause (an SRAM erase, a second reset,
+  the write's timing) is not established. A loss came back in one image of
+  the suite at leg 4's boot (the WWDG's time-out), 4 runs of 4 on the
+  STM32H562RGT6, and went away when the image's code moved; its cause is
+  not established either. The token's first word, then SRAM1's first word,
+  read 0x00020841 there - 133 185, in microseconds the leg's own elapsed
+  count, about 1 ms before its reset - so the linker script keeps SRAM1's
+  first eight bytes as a landing that holds no object
+  (`stm32h5/ld/stm32h562rg.ld`). Letters `l` and `m` probe what writes
+  there: a loop storing a counted pattern until a WWDG reset, its phase
+  stepped one cycle at a time across the store loop's five cycles, `m`
+  with leg 4's early interrupt and SysTick live. In 32 runs of each letter
+  on each board (all five phases on every one) the landing words were
+  never written and no other word moved: neither a store in flight at the
+  reset nor the early interrupt's path reproduces the loss. The landing
+  stays as a precaution at the cost of eight bytes.
 
 ## Not covered yet
 
