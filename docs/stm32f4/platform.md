@@ -56,8 +56,8 @@ a component of a brio program with its own event queue, served one
 event at a time by the kernel,
 [docs/learn/introduction.md](../learn/introduction.md)); `run()` never
 returns. A short wait inside a handler is `delay_us()`, which answers
-false and waits nothing for a millisecond or more ("How to use it"
-below).
+false and waits nothing for a millisecond or more, and under a dynamic
+clock while its rate is not settled ("How to use it" below).
 
 Three things decide whether that works. The clock task must have run
 first: `Ticker::init()` computes SysTick's reload from the rate the
@@ -263,7 +263,11 @@ A vector is bound by defining its strong symbol beside `main()`:
 `extern "C" void USART1_IRQHandler() { ... }`. A short wait inside a
 dispatch: `if (!brio::delay_us(clock, 20)) { ... }` - it answers false,
 spending no time, when SysTick is not counting or the request is a
-millisecond or more, which is a `TimeEvent`'s work.
+millisecond or more, which is a `TimeEvent`'s work; and, under a dynamic
+clock, while its rate is not settled - a switch in progress, which a
+dispatch preempting the power manager's round can meet, or a Stop's
+wake before the sleep site's `disarm()` ([the Cortex-M stratum page](../cortexm/README.md), "A wait when the rate
+moves under it").
 
 The same program under the preemptive kernel: the platform type, the
 two naked vectors and one call more.

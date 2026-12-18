@@ -53,7 +53,10 @@ What decides correctness even there:
   console's divisor and SysTick's reload are wrong, and a peripheral on a
   PLL output has no kernel clock, until the site's `disarm()` (or
   `resume_clock()`, which a wake handler may call first thing) puts the
-  clock task's tree back. That takes the crystal's start, which grows with
+  clock task's tree back. Under a dynamic clock a `delay_us()` asked in
+  that window is refused, false at once: the site's `arm()` marks the
+  rate unsettled for a deep rung (the clock's `stop_armed()`) and the
+  clock's `restore()` settles it again. That takes the crystal's start, which grows with
   the time the crystal was off: 0.2 ms after a Stop of 5 ms, 0.4 after
   20 ms, 1.0 to 1.3 ms after a second ("The clock a Stop gives back", below,
   with what each oscillator does and what the HSI48's users owe).

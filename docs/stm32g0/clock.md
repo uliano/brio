@@ -718,6 +718,23 @@ Driver gaps:
   end still extrapolated across the interval in progress - where the
   0.4 s runs that need the precision already have it; born with a user
   whose stretches are short and must be exact.
+- A `delay_us()` that a preempting clock round cuts. Under the Rubato
+  platform (`Stm32g0RubatoPlatform`) with SysTick read by the wait - a
+  `BasicTicker` or a `SysTickCounter` among the dynamic clock's users -
+  a lower dispatch's `delay_us(clock, us)` can be preempted by a higher
+  one that runs a clock round. The round's commit writes SysTick's LOAD
+  and clears VAL, the resumed wait reads the cleared VAL as a whole
+  period gone by, and it ends at its next poll: early. The STM32F4's,
+  STM32G4's and STM32H5's dynamic clocks count their rate's moves
+  (`rate_changes()`) and refuse a wait begun while the rate is not
+  settled (`rate_settled()`), so a cut wait there starts again in full
+  ([the Cortex-M stratum page](../cortexm/README.md), "A wait when the
+  rate moves under it"); this clock answers neither, and its waits take
+  the plain form. Under the cooperative kernel no dispatch runs inside
+  another's wait, and nothing else moves this clock's rate (it has no
+  crystal failure body). Until this clock counts its moves, a Rubato
+  program that rescales calls `delay_us()` only from the dispatch that
+  runs the clock round, or from no dispatch a round can preempt.
 
 Implemented, not bench-verified: `FlashAccel`'s instruction-cache
 setter and its flush (the cache is on from reset, and no suite turns it

@@ -69,7 +69,10 @@ idiom as `print(serial, ...)`.
   arithmetic be expanded per rate at compile time and selected by an
   index byte at run time (the target's `delay_us` dispatches this way
   and never divides at wait time) instead of being recomputed from
-  `hz()` as a value.
+  `hz()` as a value. A dynamic clock whose rate can move under a wait
+  in progress (the STM32F4's, the STM32G4's and the STM32H5's) also
+  counts every write of its rate record and answers the count with
+  `rate_changes()`. A wait reads it to see that the rate moved.
 
 The two are sibling types with the same driver-facing surface: a
 driver written for `init(clock)` and `clock_hz(clock)` serves both,
@@ -523,8 +526,19 @@ the forced commit's verbs.
 The pack must name the fallback where the clock indexes its rates (the
 HSI's rate on the STM32F4, the STM32H5 and the CH32, the HSI16's on the
 STM32G4), checked where the
-body is bound; until the forced commit `delay_us()` runs on a rate index whose
-rate is never below the fallback's, so every delay stays "at least".
+body is bound. From the body on, a `delay_us()` begun after it
+dispatches on a rate index whose rate is never below the silicon's, so
+it stays "at least" until the forced commit. A `delay_us()` the failure
+cuts is the other case. On the STM32F4, the STM32G4 and the STM32H5 the
+body counts its write of the record (`rate_changes()`), and the wait
+starts again in full at the rate recorded
+([the Cortex-M stratum page](../cortexm/README.md), "A wait when the
+rate moves under it"). On the CH32V203, the CH32V303 and the CH32V00x
+the wait is not watched: their tick's commit clears the STK's count
+under it, and a wait in progress when the failure lands can end early
+(`qingke/delay.hpp`). The same is true of a driver's wait on a rate
+the driver stored at its last commit, until `follow_failure()` tells
+it the fallback's rate.
 On the STM32H5 the silicon also stops the PLLs the crystal fed, the
 kernel PLLs among them: a peripheral on one has no kernel clock after the
 fall, `follow_failure()` answers `failed` when a kernel PLL of the pack is
@@ -564,7 +578,18 @@ fixed and dynamic clocks both take the CSS's fall over an HSE boot.
   `clock_hz(clock)`: folded for a static clock, computed for a dynamic
   one. How the wait is produced is per target (a cycle-calibrated loop
   where the core is deterministic, a hardware counter where it is
-  not).
+  not). Where a dynamic clock counts its rate's moves (`rate_changes()`),
+  a wait that a move cuts starts again at the new rate. The move can be
+  a crystal's failure, or a preempting dispatch's clock round under
+  Rubato. The wait then lasts under the time asked twice, never less
+  than it. Such a clock also answers `rate_settled()`, false while its
+  record names a rate the core is not running - a switch from its first
+  store to its return, a Stop from the sleep site's `arm()` to the
+  clock's `restore()` - and a wait asked then is refused, false at
+  once: a wait the function serves is never early, and these are the
+  waits it does not serve. The STM32G0's dynamic clock counts nothing,
+  and under its Rubato platform a preempting round cuts a wait short
+  ([the STM32G0 clock page](../stm32g0/clock.md), "Not covered yet").
 
 ## The other targets: the SAM C21's static clock, the STM32G0's tuple
 

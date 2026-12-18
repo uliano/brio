@@ -65,6 +65,12 @@
 //   i  the surface nothing on this board can stage: the PVD at every
 //      threshold and its EXTI line, the wake-up pins and the one flag
 //      they share, the backup regulator, and the DBGMCU bits AS FOUND
+//   j  a crystal's fall inside a delay_us() in progress, staged by hand
+//      from the tick's interrupt - SYSCLK to the HSI, the PLL and the
+//      crystal off, the failure body run through its flag's seam - from
+//      the board's top rate (a fall to a slower clock) and from the
+//      crystal undivided (8 MHz, to a FASTER one; 25 MHz on the STM32F411,
+//      slower again), the wait timed on the RTC's wall
 //   w  THE WFE PATH, Pwr::enter(sleep, true), with PRIMASK set: an event
 //      waiting ends it at once; emptied, the masked tick does not and the
 //      RTC's EXTI line in event mode does; with SEVONPEND the masked tick's
@@ -82,10 +88,13 @@
 
 #include <stdint.h>
 
+#include <atomic>
+
 #include "kernel/post.hpp"
 #include "kernel/tenuto.hpp"
 #include "kernel/time_event.hpp"
 #include "stm32f4/clock.hpp"
+#include "stm32f4/delay.hpp"
 #include "stm32f4/dwt.hpp"
 #include "stm32f4/exti.hpp"
 #include "stm32f4/nvic.hpp"
@@ -148,6 +157,7 @@ using R2 = Clock<ClockSource::pll_hse, 48'000'000, 25'000'000>;
 using Rh = Clock<ClockSource::hse, 25'000'000, 25'000'000>;
 using R3 = Clock<ClockSource::hsi, 16'000'000>;
 using RatePack = Rates<R0, R2a, R1, R2, Rh, R3>;
+using Rb = Rh;   // letter j's second fall starts at the crystal undivided: 25 MHz, ABOVE the HSI's 16
 #define POWER_SCALE2_AND_PLL_HSI 1
 #define POWER_HSE_UNDIVIDED 1
 #elif defined(STM32F429xx) || defined(STM32F469xx)
@@ -156,8 +166,11 @@ using R1 = Clock<ClockSource::pll_hse, 168'000'000, 8'000'000>;
 using R2 = Clock<ClockSource::pll_hse, 120'000'000, 8'000'000>;
 using R3 = Clock<ClockSource::pll_hse, 84'000'000, 8'000'000>;
 using R4 = Clock<ClockSource::pll_hse, 48'000'000, 8'000'000>;
+// The 8 MHz crystal UNDIVIDED, the one rate of the pack under the HSI's 16:
+// letter j's fall to a faster clock starts here.
+using Rb = Clock<ClockSource::hse, 8'000'000, 8'000'000>;
 using R5 = Clock<ClockSource::hsi, 16'000'000>;
-using RatePack = Rates<R0, R1, R2, R3, R4, R5>;
+using RatePack = Rates<R0, R1, R2, R3, R4, Rb, R5>;
 #else
 // Two rungs the STM32F429 and STM32F469 packs have not: 144 MHz, the one rate of the pack
 // in regulator scale 2's band (RM0390 3.4.1 note: scale 3 to 120 MHz, scale 2
@@ -170,8 +183,11 @@ using R2 = Clock<ClockSource::pll_hse, 120'000'000, 8'000'000, HseMode::bypass>;
 using R2a = Clock<ClockSource::pll_hsi, 96'000'000>;
 using R3 = Clock<ClockSource::pll_hse, 84'000'000, 8'000'000, HseMode::bypass>;
 using R4 = Clock<ClockSource::pll_hse, 48'000'000, 8'000'000, HseMode::bypass>;
+// The ST-LINK's 8 MHz UNDIVIDED, the one rate of the pack under the HSI's
+// 16: letter j's fall to a faster clock starts here.
+using Rb = Clock<ClockSource::hse, 8'000'000, 8'000'000, HseMode::bypass>;
 using R5 = Clock<ClockSource::hsi, 16'000'000>;
-using RatePack = Rates<R0, R1, R1a, R2, R2a, R3, R4, R5>;
+using RatePack = Rates<R0, R1, R1a, R2, R2a, R3, R4, Rb, R5>;
 #define POWER_SCALE2_AND_PLL_HSI 1
 #endif
 
@@ -1778,6 +1794,217 @@ void ts_standby() {
           ", RTC ISR ", hex(Rtc::status()), crlf);
 }
 
+// =============================================================================
+// j - a crystal's fall inside a delay_us() in progress
+// =============================================================================
+//
+// No letter can stop the crystal, so the fall is staged by hand from an
+// interrupt that lands inside a delay_us(clock, 500) of main context: the
+// tick's own, at the first SysTick wrap after the wait began. Its handler
+// does to the chip what the clock security system does (RM0390 6.2.7,
+// RM0090 7.2.7, RM0383 6.2.7, RM0386 6.2.7: SYSCLK to the HSI, the HSE off
+// and the PLL it fed off; the scale, over-drive, the prescalers and the
+// latency kept) and runs the failure body whole through its flag's seam
+// (SysClock::failure_isr<StagedCss>(), a flag that stands and a clear that
+// clears nothing). The body records the fall - the HSI's 16 MHz - and
+// restarts the tick there: a new SysTick LOAD and VAL cleared, under the
+// wait. The wait must see it (cortexm/delay.hpp: the clock's
+// rate_changes() moved) and start again in full at 16 cycles a
+// microsecond.
+//
+// Two falls: from the board's top rate (to a slower clock) and from the
+// crystal undivided - 8 MHz, a fall to a clock twice FASTER, on the
+// STM32F429, F446 and F469; 25 MHz on the STM32F411, whose pack has no
+// rate under the HSI's 16 MHz, so both its falls are to a slower clock.
+// The wait starts when SysTick's VAL is 100 to 200 us before the wrap, so
+// the handler lands that far in.
+//
+// THE RULER is the RTC's wall (wall(), the sub-second counter at ck_apre,
+// 30.5 us a step on the LSE and the F429's weighed LSI's 21 to 59 us),
+// which no change of HCLK moves: four reads - t0 before the call, h0 and
+// h1 at the handler's entry and exit, t1 after the return. A read is the
+// count of whole steps up to a moment at most two RTCCLK periods - two
+// steps, ck_apre being RTCCLK here - before the read (the shadow
+// registers are copied every two RTCCLK periods), so it stands for a time
+// up to three steps before the read, never after it. A span read as w
+// microseconds is then a time T with |w - T| < 3 q, q one step, plus
+// wall_us()'s rounding down, 1 us: the margin m = 3 q + 1.
+//
+// THE BOUNDS, DERIVED.
+//  - The whole wait, t0 to t1, AT LEAST the 500 us asked: w > 500 - m.
+//    The repaired wait lasts the 100 to 200 us before the fall, the
+//    handler, and 8000 HSI cycles after it, at least
+//    8000 / (16 MHz x 1.045) = 478.5 us at the HSI's fastest (letter f's
+//    +4.5 %, the four parts' sheets over -40 to 105 C): T > 578 us. The
+//    wait of the tree before the repair read the cleared VAL as a period
+//    gone by and answered at its next poll: T = 100 to 200 us and the
+//    handler, some tens of us, under 250 us, read under 250 + 3 q. Where
+//    the wall is the LSE (q = 30.5 us, m = 95) that is under 342 against
+//    the 405 the verdict asks: it fails. On the STM32F429, whose wall is
+//    the LSI (q up to 59 us, m up to 181), it may pass; the next bound
+//    is the one that fails that tree on every part.
+//  - The wait after the fall alone, h1 to t1, started again IN FULL: the
+//    8000 cycles, 478.5 us at the HSI's fastest and 543.5 us at its
+//    slowest (-8 %), and around them the exception's return, the
+//    restart's reads, the last turn past the deadline, the return and the
+//    read of t1 - under 50 instructions, 200 cycles at 4 an instruction,
+//    13.6 us at the slowest HSI: 478.5 - m < w < 557.1 + m. One that
+//    ended at once, the tree before the repair, reads under 3 q - at most
+//    177 us against 478 - m, at least 297: it fails.
+//  - After the body: the record the HSI's rate (its index, 16 MHz, the
+//    state `failed`) and SysTick's reload 15999; then follow_failure()
+//    done, and the round back to the rate the letter found done.
+// The span before the fall (t0 to h0) and the handler's own (h0 to h1)
+// are printed, not judged.
+struct StagedCss {
+    static bool css_failed() { return true; }
+    static void clear_css() {}
+};
+
+// The request, and the whole wait's floor: the contract's "at least",
+// T >= 500 us, read as w > 500 - m with m = 3 q + 1 (above).
+constexpr uint32_t fall_asked_us = 500u;
+constexpr uint32_t fall_lead_us = 200u;   // the wait begins 100 to 200 us before the wrap
+constexpr uint32_t fall_after_min_us = 478u;   // 8000 / (16 MHz x 1.045) = 478.5
+constexpr uint32_t fall_after_max_us = 558u;   // 8000 / (16 MHz x 0.92) + 200 / 14.72 MHz = 557.1
+
+volatile bool fall_armed = false;
+volatile bool fall_staged = false;
+volatile bool fall_body = false;
+volatile bool fall_in_wait = false;   // main is between its ruler's read and the call's return
+volatile bool fall_inside = false;    // the handler found main there
+volatile uint32_t fall_h0 = 0;
+volatile uint32_t fall_h1 = 0;
+
+/// What the clock security system leaves: SYSCLK on the HSI, the PLL and
+/// the HSE off. False when a bounded wait ran out.
+bool stage_fall() {
+    Rcc::hsi_enable(true);
+    bool ok = Rcc::hsi_wait_ready();
+    Rcc::sysclk_select(SysclkSource::hsi);
+    ok = Rcc::sysclk_wait(SysclkSource::hsi) && ok;
+    Rcc::pll_enable(false);
+    ok = Rcc::pll_wait(false) && ok;
+    Rcc::hse_enable(false, false);
+    return ok && Rcc::sysclk_status() == SysclkSource::hsi;
+}
+
+/// The tick's handler, and the staged fall when a letter armed it.
+void on_tick() {
+    Ticker::tick();
+    if (fall_armed) {
+        fall_armed = false;
+        fall_inside = fall_in_wait;
+        fall_h0 = wall();
+        fall_staged = stage_fall();
+        fall_body = SysClock::failure_isr<StagedCss>();
+        fall_h1 = wall();
+    }
+}
+
+struct FallRun {
+    bool from_done = false;
+    bool phased = false;
+    bool inside = false;
+    bool served = false;
+    bool staged = false;
+    bool body = false;
+    bool record = false;
+    bool followed = false;
+    bool back = false;
+    bool read = false;
+    uint32_t before_us = 0;
+    uint32_t handler_us = 0;
+    uint32_t after_us = 0;
+    uint32_t whole_us = 0;
+};
+
+FallRun fall_from(uint8_t from, uint8_t start) {
+    FallRun f{};
+    feed();
+    console_drain();
+    f.from_done = SysClockRounds::set_index(from) == RateChange::done;
+    const uint32_t lead = fall_lead_us * (SysClock::rate_hz(from) / 1'000'000u);
+    fall_staged = false;
+    fall_body = false;
+    fall_inside = false;
+    // The wait begins inside the window: VAL from 200 us to 100 us before
+    // the wrap (a poll is far shorter than the window's 100 us, and the
+    // ruler's read before the call far shorter than the 100 us left).
+    f.phased = brio::wait_until<Ruler>(
+        [&] {
+            const uint32_t v = SysTick->VAL;
+            return v <= lead && v >= lead / 2u;
+        },
+        10'000u);
+    fall_armed = true;
+    const uint32_t t0 = wall();
+    fall_in_wait = true;
+    f.served = delay_us(clock, fall_asked_us);
+    fall_in_wait = false;
+    const uint32_t t1 = wall();
+    fall_armed = false;
+    f.inside = fall_inside;
+    f.staged = fall_staged;
+    f.body = fall_body;
+    // The record is plain words the handler wrote: without a compiler
+    // barrier a read here may reuse a load made before the wait (seen on
+    // silicon against a wait with no fence of its own), so the verdict
+    // reads them fresh whatever the wait does.
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    f.record = SysClock::state() == ClockState::failed && SysClock::rate_index() == hsi_rate_index &&
+               SysClock::hz() == 16'000'000u && SysTick->LOAD == 16'000u - 1u;
+    f.read = t0 != 0xFFFFFFFFu && t1 != 0xFFFFFFFFu && fall_h0 != 0xFFFFFFFFu && fall_h1 != 0xFFFFFFFFu;
+    f.before_us = wall_us(wall_delta(t0, fall_h0));
+    f.handler_us = wall_us(wall_delta(fall_h0, fall_h1));
+    f.after_us = wall_us(wall_delta(fall_h1, t1));
+    f.whole_us = wall_us(wall_delta(t0, t1));
+    f.followed = SysClock::follow_failure() == RateChange::done;
+    console_drain();
+    f.back = SysClockRounds::set_index(start) == RateChange::done && SysClock::rate_index() == start;
+    print(serial, "  from ", SysClock::rate_hz(from), " Hz: delay_us(", fall_asked_us, ") ",
+          f.served ? "served" : "REFUSED", " in ", f.whole_us, " us of wall: ", f.before_us, " before the fall, ",
+          f.handler_us, " in the handler, ", f.after_us, " after it", f.staged ? "" : ", STAGING FAILED",
+          f.body ? "" : ", THE BODY ANSWERED FALSE", f.record ? "" : ", THE RECORD WRONG",
+          f.phased ? "" : ", NOT PHASED", f.inside ? "" : ", THE FALL OUTSIDE THE WAIT", f.read ? "" : ", THE WALL UNREAD", crlf);
+    return f;
+}
+
+void tj_fall_in_delay() {
+    feed();
+    if (!wall_up()) {
+        bench.verdict("the wall clock reads", false);
+        return;
+    }
+    const uint8_t start = SysClock::rate_index();
+    const FallRun slower = fall_from(0u, start);
+    const FallRun bare = fall_from(SysClock::index_of<Rb>(), start);
+    // The margin of a span on the wall: three steps and the rounding
+    // (above); wall_us(1) rounds a step down, so each step counts one more.
+    const uint32_t m = 3u * (wall_us(1u) + 1u) + 1u;
+    print(serial, "  the wall's margin ", m, " us; the wait after the fall within ", fall_after_min_us, " .. ",
+          fall_after_max_us, " us, the margin each side", crlf);
+    auto setup = [](const FallRun& f) {
+        return f.from_done && f.phased && f.inside && f.staged && f.body && f.record && f.followed && f.back && f.read;
+    };
+    auto whole = [&](const FallRun& f) { return f.served && f.whole_us + m > fall_asked_us; };
+    auto after = [&](const FallRun& f) {
+        return f.after_us + m > fall_after_min_us && f.after_us < fall_after_max_us + m;
+    };
+    bench.verdict("each fall staged inside the wait: the rate left reached, the wait phased, the fall inside it, SYSCLK on the HSI with "
+                  "the PLL and the crystal off, the body true, the record the HSI's 16 MHz with SysTick's reload "
+                  "15999, follow_failure() done, the round back done",
+                  setup(slower) && setup(bare));
+    bench.verdict("a fall from the top rate to a slower clock: the wait served, at least 500 us on the wall",
+                  whole(slower));
+    bench.verdict(Rb::hz < 16'000'000u
+                      ? "a fall from the crystal's 8 MHz to a FASTER clock: the wait served, at least 500 us on the wall"
+                      : "a fall from the crystal's 25 MHz undivided: the wait served, at least 500 us on the wall",
+                  whole(bare));
+    bench.verdict("both falls: the wait after the fall alone started again in full, 478 .. 558 us on the wall",
+                  after(slower) && after(bare));
+}
+
 void banner() {
     print(serial, crlf, "test_stm32f4_power - PWR, the sleep sites and the dynamic clock",
           crlf);
@@ -1794,7 +2021,7 @@ extern "C" void USART3_IRQHandler() { (void)Serial::isr(); }
 #else
 extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
 #endif
-extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
+extern "C" void SysTick_Handler() { on_tick(); }
 
 extern "C" void RTC_WKUP_IRQHandler() {
     if (site_owns_wakeup) {
@@ -1878,6 +2105,8 @@ int main() {
     bench.letter('g', "a Stop through a real kernel", tg_kernel_stop);
     bench.letter('h', "the timed site: the deadline met on the wall", th_timed_site);
     bench.letter('i', "the surface nothing here can stage", ti_surface);
+    bench.letter('j', "a crystal's fall staged inside a delay_us(): from the top rate and the crystal undivided",
+                 tj_fall_in_delay);
     bench.letter('w', "the WFE path: an event waiting, the RTC's EXTI event, SEVONPEND", tw_wfe);
     bench.letter('u', "a baud change never waits: the console under a line, then idle", tu_baud_change);
     bench.letter('v', "a dynamic clock's switch never waits: busy under the console's line, then done",

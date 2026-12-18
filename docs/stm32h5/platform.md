@@ -129,7 +129,11 @@ the LSE), is not the kernel's; the platform suite borrows it, with the
 LSE, as the independent ruler for the clock's rate
 ([clock.md](clock.md)). **`delay_us()`** spins on SysTick's VAL, so it
 needs the counter running and never its interrupt, and refuses a wait of
-a millisecond or more (a time event's job).
+a millisecond or more (a time event's job) - and, under a dynamic clock,
+one asked while the rate is not settled: from a handler during a switch,
+or after a Stop's wake before the sleep site's `disarm()`
+([the Cortex-M stratum page](../cortexm/README.md), "A wait when the rate
+moves under it").
 
 **The DWT's cycle counter** (RM0481 66.6) counts HCLK, 4 ns a count at
 250 MHz; the suite times everything with it.
@@ -204,7 +208,8 @@ waited:
 
 ```cpp
 if (!brio::delay_us(clock, 20)) {
-    // a millisecond or more, or no SysTick running: a time event's job
+    // a millisecond or more, no SysTick running, or a dynamic clock's
+    // rate not settled (a switch in progress, a Stop's wake before disarm())
 }
 ```
 

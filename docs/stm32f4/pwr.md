@@ -57,7 +57,11 @@ takes the timed site. Until the site's `disarm()` re-runs the clock
 task, at the manager's next dispatch after the wake, code runs on the
 16 MHz HSI with dividers computed for 180 MHz - the interrupt handler
 that woke the chip among it - which is why the timed site's `isr()`
-restores the clock first. The timed site's `init()` answers false when
+restores the clock first. Under a dynamic clock the site's `arm()`
+marks the rate unsettled for a deep rung (the clock's `stop_armed()`)
+and the clock's `restore()` settles it again: a `delay_us()` asked in
+between is refused, false at once, rather than counted at the
+recorded rate on a core at 16 MHz. The timed site's `init()` answers false when
 the RTC domain refuses (another clock source already selected, an
 oscillator that never started), and the site then works as the plain
 one, so the caller looks at the answer; its vector `RTC_WKUP_IRQHandler`

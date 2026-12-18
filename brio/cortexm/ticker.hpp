@@ -283,8 +283,13 @@ public:
      * new rate on the old reload, and commit() restarts it (ENABLE set) -
      * the time the switch takes is lost to kernel time, late and never
      * early; a crystal's failure commits it from the failure's own
-     * handler, before anything else runs, which is legal here because
-     * commit() is three stores and touches nothing a handler shares.
+     * handler, before anything else runs. That handler is the
+     * non-maskable interrupt and lands anywhere, inside a delay_us() in
+     * progress too, whose sum of VAL deltas the cleared VAL and the new
+     * LOAD would cut short: the clock counts the record it writes before
+     * this commit (its rate_changes()), and the delay, seeing the count
+     * move, starts its wait again at the new rate and period
+     * (cortexm/delay.hpp).
      */
     static constexpr bool clock_tick = true;
     static void hold() { SysTick->CTRL = SysTick->CTRL & ~SysTick_CTRL_ENABLE_Msk; }

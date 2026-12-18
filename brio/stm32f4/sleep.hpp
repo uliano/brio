@@ -30,7 +30,10 @@
  * the oscillators' and the PLL's ready flags, each wait bounded by
  * Rcc::ready_spins (stm32f4/clock.hpp). Until that disarm(), code runs on
  * the 16 MHz HSI with dividers computed for the task's rate - the
- * interrupt handler that woke the chip among it. The timed site's init()
+ * interrupt handler that woke the chip among it - and, under a dynamic
+ * clock, a delay_us() asked there is refused (the deep rungs' arm()
+ * calls the clock's stop_armed(), its restore() settles the rate
+ * again). The timed site's init()
  * is main()'s, once, after the clock init and before the manager's first
  * round: it waits, bounded, for the LSE crystal's start
  * (RtcDomain::lse_ready_spins, about 10 s at 100 MHz for a crystal that
@@ -337,6 +340,14 @@ struct Stm32f4SleepSite {
                     return false;
                 }
                 armed_ = d;
+                if constexpr (!C::is_static) {
+                    // The wake leaves SYSCLK on the HSI with the clock's
+                    // record unchanged, and handlers run before disarm()
+                    // puts the rate back: the record is unsettled until
+                    // restore() (stm32f4/clock.hpp, rate_settled()), and a
+                    // delay_us() asked meanwhile refuses.
+                    C::stop_armed();
+                }
                 if constexpr (pauses_tick) {
                     TB::pause();
                 }

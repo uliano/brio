@@ -260,6 +260,13 @@ park is what a switch costs, and it is measured.
   nothing moved, `refused`, `failed` with the rate it left back); `fallback_index()`,
   `failure_isr()` (the NMI's body: the fall to the HSI recorded, the tick
   reloaded) and `follow_failure()` (the forced commit, main context);
+  `rate_changes()`, the count of the rate record's writes - a switch's or
+  a failure's - by which a `delay_us()` that a move cuts starts again at
+  the new rate; `rate_settled()`, false while a switch runs (the whole
+  of `commit()`) and from a Stop armed (`stop_armed()`, the sleep site's
+  call) to the `restore()` that ends it, while which a `delay_us()` is
+  refused, false at once ([the Cortex-M stratum
+  page](../cortexm/README.md), "A wait when the rate moves under it");
   `restore()` (the CURRENT rate again after a Stop, no switch) and
   `switching()`. A fixed `Clock`'s `failure_isr<P>()` answers the same
   fall with a clock fault, `CrystalFaultPanic<P>` by default; `Rcc`
@@ -371,8 +378,11 @@ four boards:
   84 MHz by name.
 
 **The dynamic clock, walked** (`test_stm32f4_power` letter f, on the
-Nucleo-F446RE): a pack of six rates from the top down to the HSI, the
-kernel ticker and the console among the users it commits. Each rate
+Nucleo-F446RE): a pack of nine rates from the top down to the HSI, the
+kernel ticker and the console among the users it commits; the table
+holds the eight the letter has measured, and the ninth, the 8 MHz
+crystal undivided that letter j's fall to a faster clock starts from, is
+not yet measured (below, "Implemented, not bench-verified"). Each rate
 weighed as 100 kernel ticks against the LSE crystal, which is what says
 the PLL, the prescalers and the ticker's reload all followed:
 
@@ -447,7 +457,17 @@ Driver gaps:
   chapter's controller enumerates on it at 168 MHz, which is its
   measurement ([usb.md](usb.md)).
 
-Implemented, not bench-verified: `Rcc::css`, `mco1`/`mco2` (no pad
+Implemented, not bench-verified: a `delay_us()` that a crystal's
+failure cuts (letter j of `test_stm32f4_power` stages the fall from the
+tick's interrupt inside a `delay_us(clock, 500)` - SYSCLK to the HSI,
+the PLL and the crystal off, the failure body run through its flag's
+seam - from the top rate and from the crystal undivided, timed on the
+RTC's sub-seconds: compiled, not run on a board; the STM32F411's pack
+has no rate under the HSI's 16 MHz, so its two falls are both to a
+slower clock), the 8 MHz crystal undivided that the STM32F429's,
+STM32F446's and STM32F469's packs name for that letter's fall to a
+faster clock (letter `f` walks it too, and no run has measured it: the
+table above is the pack without it), `Rcc::css`, `mco1`/`mco2` (no pad
 driven, no counter on the other end), `ahb2_clock`/`ahb3_clock` and the
 reset pulses (no letter of this chapter judges them; the drivers on
 those buses - [rng.md](rng.md), [fmc.md](fmc.md),

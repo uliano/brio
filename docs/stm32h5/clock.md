@@ -451,7 +451,13 @@ nor of 2.2.9 or 2.2.18.
     with the rate it left back), `switching()`.
   - The failure: `fallback_index()` (the pack's first `hsi` rate),
     `failure_isr()` (the NMI's body: the fall recorded, the tick reloaded)
-    and `follow_failure()` (the forced commit, main context).
+    and `follow_failure()` (the forced commit, main context);
+    `rate_changes()`, the count of the rate record's writes, by which a
+    `delay_us()` that a move cuts starts again at the new rate, and
+    `rate_settled()`, false while a switch runs and from a Stop armed
+    (`stop_armed()`, the sleep site's call) to the `restore()` that ends
+    it, while which a `delay_us()` is refused ([the Cortex-M stratum
+    page](../cortexm/README.md), "A wait when the rate moves under it").
   - The sleep: `restore()` (nothing written after a Sleep, the rate in
     force again after a Stop, no user told; true at once while a switch is
     in progress) and `kernel_lost()` (a kernel PLL left stopped by a
@@ -901,6 +907,13 @@ lost, and the next `restore()` starts it.
 (`Rcc::css_arm()`) with the NMI's handler calling the manager's
 `failure_isr()`, as in the program above: the silicon moves SYSCLK to the
 HSI, 32 MHz, and stops the HSE and every PLL the crystal fed (11.4.10). The
+body records that rate, counts the write (`rate_changes()`) and restarts
+the tick there; a `delay_us()` the failure cut starts again in full at the
+HSI's rate, late and never early. One asked while the rate is not
+settled is refused instead, false at once: during a switch (the record
+names the new rate before SYSCLK runs it) and from a Stop the sleep site
+arms to the `restore()` that ends it (the wake runs on the HSI or the
+CSI with the record unchanged). The
 core runs on at the pack's `hsi` rate, the fallback a pack with a crystal
 rate must hold, its flash latency already enough (the HSI's floor). The
 manager runs `follow_failure()` in its next dispatch: the `hsi` rate
@@ -1190,7 +1203,12 @@ Implemented but not bench-verified:
 - **A crystal's failure under a `DynamicClock`** (`failure_isr()`,
   `follow_failure()`, `restore()` with a kernel PLL lost, a kernel PLL
   brought back after it): compiled; staging it wants the crystal stopped,
-  as below.
+  as below. Letter i of `test_stm32h5_clock` stages what the security
+  system does from the tick's interrupt inside a `delay_us(clock, 500)` -
+  SYSCLK to the HSI, PLL1, PLL2, PLL3 and the crystal off, the failure
+  body run through its flag's seam - from 250 MHz and from the bare
+  crystal's 8 MHz, timed on LPTIM2 counting the LSE; it is compiled and
+  has not been run on a board.
 
 - **The clock security system's fault** (`Rcc::css_arm()`,
   `Clock::failure_isr<P>()`): compiled on every header; firing it wants

@@ -130,10 +130,12 @@ declined:
 - **SysTick's clock** (7.2): HCLK or HCLK / 8, nothing independent of
   the core's own clock, so the bench's ruler is not SysTick: TIM16's
   input capture takes the LSE (TISEL = 5, RM0440 table 305) while
-  counting HCLK (`LseRuler`). ES0430's timer items (2.12.1 one-pulse
-  triggers, 2.12.2 and 2.12.3 compare events, 2.12.4 output-compare
-  clear, 2.12.5 bidirectional break) concern none of what the ruler uses,
-  an input capture on channel 1.
+  counting HCLK (`LseRuler`), and TIM15 counts the LSE's edges in
+  external clock mode 1 (TISEL = 1, the same table; SMCR's SMS 0111 on
+  TI1FP1, 31.7.3), a stopwatch no change of HCLK moves (`LseCounter`).
+  ES0430's timer items (2.12.1 one-pulse triggers, 2.12.2 and 2.12.3
+  compare events, 2.12.4 output-compare clear, 2.12.5 bidirectional
+  break) concern none of what the two use, channel 1's input.
 - **The trims and the prescalers**: the HSI16's trim (RCC_ICSCR), the
   AHB prescaler as a rate and the APB prescalers are not offered (below,
   "Not covered yet"); the LSE in bypass is not either.
@@ -196,7 +198,7 @@ declined:
 | name | what it is |
 |---|---|
 | `Clock<src, hz, regime, hse_hz, hse_mode>` | the clock task: `init()`, `hz`, `regime`, `pll`, `wait_states` (the table's `table_wait_states` and the HSI16's floor), `sysclk_source`, `pclk1_hz`, `pclk2_hz`, `hse_clock_hz`, `hse_pins`, `failure_isr<P, OnFault>()` |
-| `DynamicClock<Rates<R0, ...>, Users...>` | the rates a program moves between, R0 the boot rate: `init()`, `init(hz)`, `init<hz>()`, `hz()`, `rate_count`, `rate_hz(i)`, `rate_index()`, `index_of<R>()`, `index_of(hz)`, `rate_source(i)`, `rate_regime(i)`, `rate_wait_states(i)`, `rate_from_crystal(i)`, `regime()`, `state()`, `restore()`, `failure_isr()`, `follow_failure()`, `fallback_index()`; the switch is the power manager's (`util/power.hpp`) |
+| `DynamicClock<Rates<R0, ...>, Users...>` | the rates a program moves between, R0 the boot rate: `init()`, `init(hz)`, `init<hz>()`, `hz()`, `rate_count`, `rate_hz(i)`, `rate_index()`, `index_of<R>()`, `index_of(hz)`, `rate_source(i)`, `rate_regime(i)`, `rate_wait_states(i)`, `rate_from_crystal(i)`, `regime()`, `state()`, `restore()`, `rate_changes()`, `rate_settled()`, `stop_armed()`, `failure_isr()`, `follow_failure()`, `fallback_index()`; the switch is the power manager's (`util/power.hpp`) |
 | `clock_every_rate<C>(f)`, `clock_fastest_hz<C>()` | constexpr: whether a check holds at every rate of a clock, static or dynamic, and the fastest of them - the one line a driver asks either kind |
 | `PowerRegime` | `range1_boost`, `range1`, `range2` |
 | `ClockSource`, `HseMode` | the root; `crystal` or `bypass` |
@@ -208,6 +210,7 @@ declined:
 | `Rcc` | the oscillators, the PLL, the switch, the bus gates and resets, the kernel-clock selections, the LSE, the clock security system (`css_arm()`, `css_failed()`, `clear_css()`) |
 | `ahb_transition(hz, to, from)` | constexpr: whether a rate's sequence divides the AHB around the switch, 7.2.7's rule or 6.1.5's |
 | `LseRuler::cycles_over<periods>()` | HCLK cycles over a number of LSE periods, by TIM16's capture: a multiple of 8 up to 2^19 (16 s; the 32-bit sum at 170 MHz), each refused at compile time |
+| `LseCounter` | `start()`, `now()`, `stop()`: the LSE's periods counted by TIM15, free over 16 bits (a wrap every 2 s), for a span that crosses a change of HCLK; it borrows TIM15 and gives its gate back |
 
 What is refused at compile time, each with a negative under
 `test/family_stm32g4/neg/`: a rate above the range's ceiling (170 in
@@ -495,8 +498,17 @@ will make.
 and raises the NMI; where the HSE drives SYSCLK, directly or through the
 PLL, it also moves SYSCLK to the HSI16 and turns that PLL off (7.2.9,
 which makes both conditional). The body clears CSSC, records the rate
-the silicon left (SWS, the PLL, HPRE), and restarts the tick at that
-rate; the core runs on at the HSI16 with the flash latency it had, never
+the silicon left (SWS, the PLL, HPRE), counts that write of the record
+(`rate_changes()`), and restarts the tick at that rate. A `delay_us()`
+the failure cut sees the count move and starts again in full at the
+HSI16's rate, so it ends late, never early ([the Cortex-M stratum
+page](../cortexm/README.md), "A wait when the rate moves under it").
+What it does not serve it refuses: a `delay_us()` asked while a switch is
+in progress (`rate_settled()` false, from the switch's first store to its
+return: the record names the new rate before SYSCLK runs it) answers
+false at once. The STM32G4 has no sleep site, so no Stop's wake window
+arises here; `stop_armed()` is the verb a site would call. The
+core runs on at the HSI16 with the flash latency it had, never
 under the HSI16's floor. `failure_isr()` answers false when CSSF is
 down: the NMI came from elsewhere (an SRAM parity error, RM0440 2.4.1;
 a flash ECC double error, 3.3.2), which the program above stops on
@@ -714,18 +726,6 @@ Driver gaps:
   the core idle until the interrupt, is born with the first program that
   minds the milliseconds. The PLL's 15 to 40 us lock is under a tick and
   stays a bounded spin.
-- **The crystal's failure inside a `delay_us()`**: the failure body
-  restarts the tick at the HSI16's rate from the NMI, and the SysTick
-  ticker's commit (`brio/cortexm/ticker.hpp`, shared with the STM32F4 and
-  the STM32H5) writes the counter to zero with the new reload. A
-  `delay_us()` in progress at that moment (`brio/cortexm/delay.hpp`) read
-  the old period once at its entry and reads the restarted count as a
-  wrap: from 170 MHz, a 500 us delay asked 1 us before the failure
-  answers about 1 us after it began. So a delay that the crystal's
-  failure interrupts may end EARLY, once; every delay begun after the
-  failure body is exact again. The repair is the Cortex-M strata's (the
-  commit leaving the count in progress alone, and the delay reading the
-  period at each wrap), shared by the three families.
 - **A pack that keeps the HSE running at a rate that does not use it**:
   a switch to such a rate turns the crystal off, so the way back pays its
   start; a pack-wide choice to keep the crystal running, for a program
@@ -799,6 +799,15 @@ Implemented but not bench-verified:
   stops the crystal; a board whose crystal can be shorted or removed
   under a running program would run it. What letter g runs is the
   crystal's wait running out, its bound timed.
+- **A `delay_us()` the failure cuts** (letter h of `test_stm32g4_clock`):
+  the letter stages the fall from the tick's interrupt inside a
+  `delay_us(clock, 500)` - SYSCLK to the HSI16, the PLL and the crystal
+  off, the failure body run whole through its flag's seam - from 170 MHz
+  and from the bare crystal's 8 MHz. It times the wait on `LseCounter`
+  and judges it at least 500 us, and the part after the fall 16 to 18
+  LSE periods. It is compiled and has not been run on a board; the
+  wait's loop under a staged move is proven on the host
+  (`test/test_cortexm_delay`).
 - **The AHB /2 step and its 1 us hold inside a rate's sequence**, on
   either rule: a transient no letter sees, and no pin shows (the MCO outputs
   SYSCLK and the oscillators, not HCLK, RM0440 7.2.15); the decision is

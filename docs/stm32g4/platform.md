@@ -144,9 +144,14 @@ restarted with the new rate's reload, so the tick in progress and the
 switch's own time are lost to kernel time - late, never early
 (`cortexm/ticker.hpp`). `delay_us(clock, us)` reads the rate in
 force through a table of the pack's rates built at compile time, so no
-division runs at wait time; it is no user and needs no listing. One
-delay may end early: the one a crystal's failure interrupts
-([clock.md](clock.md), "Not covered yet").
+division runs at wait time; it is no user and needs no listing. A
+crystal's failure that lands inside a delay restarts the tick under it;
+the delay sees the clock's count of its rate's moves change and starts
+again at the new rate, so it ends late, never early. A delay asked while
+a switch is in progress - from a handler that interrupts the power
+manager's round - is refused instead, false and no time spent: the
+clock's record names the new rate before SYSCLK runs it
+([clock.md](clock.md), "A dynamic clock").
 
 ## Bench findings
 

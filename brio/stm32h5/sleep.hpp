@@ -115,9 +115,12 @@
  *    runs on the wake clock with dividers computed for the task's rate, and
  *    a peripheral on a PLL output has no kernel clock at all - the handler
  *    that woke the chip among it - and a wake path that needs either at
- *    once calls `resume_clock()` first thing. The HSI48 is not the clock
- *    task's and stays off: the RNG and the USB on it are set up again by
- *    the program (docs/stm32h5/pwr.md says what each needs).
+ *    once calls `resume_clock()` first thing. Under a dynamic clock a
+ *    delay_us() asked there is refused: the deep rungs' arm() calls the
+ *    clock's stop_armed(), and its restore() settles the rate again. The
+ *    HSI48 is not the clock task's and stays off: the RNG and the USB on
+ *    it are set up again by the program (docs/stm32h5/pwr.md says what
+ *    each needs).
  *
  * ## The timed site
  *
@@ -334,6 +337,15 @@ struct Stm32h5SleepSite {
             case SleepDepth::deep:
                 if (!Pwr::arm(PwrMode::stop, d == SleepDepth::standby ? standby_cfg : deep_cfg)) {
                     return false;
+                }
+                if constexpr (!C::is_static) {
+                    // The wake leaves SYSCLK on the HSI (the CSI under
+                    // STOPWUCK) with the clock's record unchanged, and
+                    // handlers run before disarm() puts the rate back: the
+                    // record is unsettled until restore() (stm32h5/clock.hpp,
+                    // rate_settled()), and a delay_us() asked meanwhile
+                    // refuses.
+                    C::stop_armed();
                 }
                 if constexpr (pauses_tick) {
                     TB::pause();

@@ -1860,6 +1860,27 @@ public:
 
     static constexpr uint32_t rate_hz(uint8_t i) { return rate_hz_[i]; }
     static uint8_t rate_index() { return idx_; }
+    /// How many times the rate record - hz() and rate_index() - has been
+    /// written since reset, wrapping at 2^32: by every switch's entry, the
+    /// boot, the park and the crystal's failure body. A busy-wait in progress
+    /// (cortexm/delay.hpp) compares it at each poll, because the failure
+    /// body moves the rate from the non-maskable interrupt, under any wait;
+    /// when it moved, the wait starts again at the rate then in force. Any
+    /// context; one load.
+    static uint32_t rate_changes() { return changes_; }
+    /// Whether the rate record names the rate the silicon runs: false from
+    /// a switch's first store to its return (commit(), and the entries of
+    /// restore() and follow_failure()), and from a Stop the sleep site arms
+    /// (stop_armed()) to the restore() that brings the rate back - a Stop
+    /// leaves SYSCLK on the HSI (the CSI under STOPWUCK) with the record unchanged. A busy-wait
+    /// (cortexm/delay.hpp) refuses to begin while it is false, because the
+    /// record would count its cycles at a rate the core is not running.
+    /// Any context; two loads.
+    static bool rate_settled() { return !switching_ && !stopped_; }
+    /// The sleep site's call as it arms a Stop (its arm() for the deep
+    /// rungs): the rate is unsettled from here to the restore() that puts
+    /// it back. Main context.
+    static void stop_armed() { stopped_ = true; }
     static constexpr SysclkSource rate_source(uint8_t i) { return rate_source_[i]; }
     static constexpr RateRegime rate_regime(uint8_t i) { return rate_regime_[i]; }
     /// The wait states written for rate i: table 48's, the HSI's floor kept
@@ -2008,6 +2029,7 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
         const uint8_t i = pending_;
         const uint8_t from = idx_;
         pending_ = no_rate;
+        const SwitchWindow window;   // unsettled to the return (rate_settled())
         users_hold_tick<Users...>();
         const bool ok = enter(i, false);
         if (failed_) {
@@ -2090,16 +2112,23 @@ public:
         const bool lost = kernel_lost_ || failed_;
         if (Rcc::sysclk_status() == rate_source_[idx_] && Pwr::active_scale() == rate_regime_[idx_].scale &&
             (lost || kernel_plls_running())) {
+            stopped_ = false;   // the record names the silicon's rate again
             return Rcc::csi_restore();
         }
-        return enter(idx_, lost) && Rcc::csi_restore();
+        if (!enter(idx_, lost)) {
+            return false;
+        }
+        stopped_ = false;
+        return Rcc::csi_restore();
     }
     /// Whether the last entry was a lenient one (follow_failure(), the way
     /// back, the landing) that left a kernel PLL of the pack stopped: what
     /// restore() reads so as not to wait on a dead root. The next entry
     /// that locks every kernel PLL clears it.
     static bool kernel_lost() { return kernel_lost_; }
-    /// A switch is between its first and its last store.
+    /// A switch is in progress: commit() from its first store to its
+    /// return, or an entry's sequence (restore(), follow_failure(), the
+    /// park).
     static bool switching() { return switching_; }
 
     // ---- the failure of the crystal -------------------------------------------------------
@@ -2132,10 +2161,21 @@ public:
      * records the fall - the state `failed`, HCLK as the tree holds it,
      * the index of the pack's smallest rate at or above it - and reloads
      * the kernel tick where it rides the core clock (the users marked
-     * `clock_tick`), so kernel time neither races nor crawls. Everything
+     * `clock_tick`), so kernel time neither races nor crawls. The record
+     * moves rate_changes(), so a delay_us() the handler interrupted starts
+     * its wait again at the rate fallen to (cortexm/delay.hpp). Everything
      * else is follow_failure()'s, in main context: a non-maskable handler
      * can cut a register sequence inside a masked section.
+     *
+     * `Css` is where the security system's flag is read and cleared: Rcc,
+     * the silicon's HSECSSF and HSECSSC, in every program. A suite that
+     * stages a fall by hand - SYSCLK moved to the HSI and the crystal and
+     * the PLLs it fed stopped, as 11.4.10 does, with no failure to raise
+     * the flag - names a type whose css_failed() answers true and whose
+     * clear_css() clears nothing, and so runs this body whole
+     * (test_stm32h5_clock's letter i).
      */
+    template <typename Css = Rcc>
     [[gnu::always_inline]] static bool failure_isr() {
         static_assert((Rs::hse_runs || ...),
                       "brio DynamicClock: the failure body watches the HSE, and no rate of the pack runs it");
@@ -2143,10 +2183,10 @@ public:
                       "brio DynamicClock: the clock security system falls to the HSI, and the Rates pack must "
                       "name that rate (Clock<ClockSource::hsi, 32'000'000>, the pack's HSIDIV) for the clock "
                       "to know where it is after a failure");
-        if (!Rcc::css_failed()) {
+        if (!Css::css_failed()) {
             return false;
         }
-        Rcc::clear_css();
+        Css::clear_css();
         failed_ = true;
         record_fall();
         users_commit_tick<Users...>(hz_);
@@ -2215,6 +2255,7 @@ private:
     /// scale left where it is: the state every switch passes through,
     /// waiting for nothing but the HSI.
     static void park() {
+        const bool outer = switching_;   // commit()'s window, kept
         switching_ = true;
         (void)FlashLatency::set(FlashLatency::max_wait_states);
         Rcc::hsi_enable(true);
@@ -2224,8 +2265,9 @@ private:
         Rcc::pll1_enable(false);
         hz_ = hsi_hz;
         idx_ = park_index();
+        changes_ = changes_ + 1u;
         kernel_lost_ = !kernel_plls_running();   // the landing's last resort is lenient too
-        switching_ = false;
+        switching_ = outer;
     }
 
     /// The position whose rate is the smallest at or above `hz`, or the
@@ -2273,6 +2315,7 @@ private:
         const uint32_t hpre = (RCC->CFGR2 & RCC_CFGR2_HPRE_Msk) >> RCC_CFGR2_HPRE_Pos;
         hz_ = (hpre & 0x8u) != 0u ? sysclk / hpre_div[hpre & 0x7u] : sysclk;
         idx_ = index_at_or_above(hz_);
+        changes_ = changes_ + 1u;
     }
 
     static ClockReady prepare_rate(uint8_t i) {
@@ -2298,7 +2341,8 @@ private:
     static bool boot(uint8_t i, IcacheMode cache) {
         bool ok = false;
         uint8_t k = 0;
-        ((k == i ? (hz_ = Rs::hz, idx_ = k, ok = Rs::template init_in_pack<pll1_idle_src>(cache), true)
+        ((k == i ? (hz_ = Rs::hz, idx_ = k, changes_ = changes_ + 1u,
+                    ok = Rs::template init_in_pack<pll1_idle_src>(cache), true)
                  : (++k, false)) ||
          ...);
         kernel_lost_ = false;   // a boot waits for every root: nothing is known lost
@@ -2323,12 +2367,14 @@ private:
     /// lenient one that left a kernel PLL stopped, cleared by any other.
     template <typename R>
     static bool enter_rate(uint8_t i, bool lenient) {
+        const bool outer = switching_;   // commit()'s window, kept
         switching_ = true;
         hz_ = R::hz;
         idx_ = i;
+        changes_ = changes_ + 1u;
         const bool ok = sequence<R>(lenient);
         kernel_lost_ = lenient && !kernel_plls_running();
-        switching_ = false;
+        switching_ = outer;
         return ok;
     }
 
@@ -2465,6 +2511,14 @@ private:
 
     static inline uint32_t hz_ = rate_hz_[0];
     static inline uint8_t idx_ = 0;
+    /// rate_changes(): moved with every write of hz_ and idx_. Volatile, so
+    /// that a wait's poll loads it each turn; one word, so a load sees
+    /// either side of a store. The failure body's increment can cut a
+    /// switch's in main context and be lost in it, which no reader minds:
+    /// a wait compares the count with the value it read itself, and every
+    /// context that moves the rate under a wait finishes its increment
+    /// before the wait polls again.
+    static inline volatile uint32_t changes_ = 0;
     static inline uint8_t pending_ = no_rate;
     /// The state, one byte per fact: the failure body runs as the NMI
     /// handler, which no critical section keeps out, so neither side
@@ -2478,6 +2532,20 @@ private:
     /// apart (switching_).
     static inline volatile bool kernel_lost_ = false;
     static inline volatile bool switching_ = false;
+    /// A Stop armed and the rate not yet put back: set by stop_armed() in
+    /// main context, cleared by restore() (main context, or the wake's
+    /// handler) once SYSCLK runs the recorded rate again - plain stores on
+    /// both sides, no read-modify-write.
+    static inline volatile bool stopped_ = false;
+    /// A commit()'s window: switching_ from its first store to whichever
+    /// return it takes, so the record is never read as settled between a
+    /// failed entry and the way back, or before the landing.
+    struct SwitchWindow {
+        SwitchWindow() { switching_ = true; }
+        ~SwitchWindow() { switching_ = false; }
+        SwitchWindow(const SwitchWindow&) = delete;
+        SwitchWindow& operator=(const SwitchWindow&) = delete;
+    };
 };
 
 // ---- the LSE as a ruler -----------------------------------------------------------------
