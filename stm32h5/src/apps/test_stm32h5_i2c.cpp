@@ -36,13 +36,16 @@
 // Fm+'s 120 ns below 94 pF under 1.5 kOhm.
 // Letter c prints the bound its PCLK periods put on the capacitance.
 //
-// THE PEER THE `y` SET NEEDS TODAY is an STM32H5 board on `twi_peer`, and
-// for every leg an STM32H562 one: letter p judges an STM32H5 ident, and the
-// letters past it speak twi_link_h5.hpp's additions, which only this
-// family's peer serves. On the STM32H523's build letters q and v ask the
-// peer's I2C4 client only when the ident names the STM32H5 peer; the
-// ident names no part, so an STM32H523 peer is asked and refuses those
-// legs. The letters against another family's peer are not written yet.
+// THE PEER THE `y` SET NEEDS is the board file's partner
+// (board::pair_peer_kind, `partner` below) on `twi_peer`. An STM32H5 peer,
+// for every leg an STM32H562 one: letter p judges its ident, and the
+// letters past it speak twi_link_h5.hpp's additions. On an STM32H523
+// build with an STM32H5 partner letters q and v ask the peer's I2C4 client
+// only when the ident names the STM32H5 peer; the ident names no part, so
+// an STM32H523 peer is asked and refuses those legs. An STM32G0 peer (the STM32H523CE's partner,
+// the STM32G0B1CB) serves the additions its silicon has; the legs it has
+// not (I2C4, ADDRACLR and STOPFACLR, the CSI) are compiled out for it, each
+// printing its reason, and letter s's and h's bounds count its HSI16.
 //
 // THE KERNEL CLOCKS' RATES: the PCLK is the core's own clock (PLL1 from the
 // board's 8 MHz crystal), exact against the cycle counter; the HSI is within
@@ -163,6 +166,17 @@ constexpr UartPins console_pins{.tx = board::console_tx, .rx = board::console_rx
 using Serial = Uart<board::console_usart, console_pins>;
 constexpr Serial serial;
 TwoKeyTestBench<Serial, 'y'> bench;
+
+/// THE PARTNER (board::pair_peer_kind): the peer the far board runs,
+/// decided at compile time. The STM32H5 peer (kind 0x0A) serves every leg
+/// here; the STM32G0 peer (kind 0x03, the STM32G0B1CB beside the
+/// STM32H523CE) has no I2C4, no ADDRACLR or STOPFACLR and no CSI (RM0444
+/// ch. 32 and 5), so the legs that ask for them are compiled out for it,
+/// each with a line saying so.
+constexpr uint8_t partner = board::pair_peer_kind;
+constexpr bool partner_g0 = partner == twilink::peer_stm32g0;
+static_assert(partner == twilink::peer_stm32h5 || partner_g0,
+              "test_stm32h5_i2c: the peer letters are written for an STM32H5 or an STM32G0 partner");
 
 bool drain_console() { return console_drain<Ruler, Serial>(); }
 void settle_ms(uint32_t ms) { spin_us<Ruler>(ms * 1000u); }
@@ -990,8 +1004,9 @@ void tp_peer() {
         }
         print(serial, "  peer ", label, " fw ", hex(d.version), crlf);
     }
-    bench.verdict("its ident names the STM32H5 peer (kind 0x0A) and carries the sanity byte",
-                  got && twilink::peer_kind(d.version) == twilink::peer_stm32h5 && d.sanity == twilink::ident_sanity);
+    bench.verdict(partner_g0 ? "its ident names the STM32G0 peer (kind 0x03), the partner's, and carries the sanity byte"
+                             : "its ident names the STM32H5 peer (kind 0x0A) and carries the sanity byte",
+                  got && twilink::peer_kind(d.version) == partner && d.sanity == twilink::ident_sanity);
 }
 
 // =============================================================================
@@ -1107,9 +1122,14 @@ void tq_integrity() {
         return;
     }
 #if !defined(I2C4_BASE)
-    peer_i2c4 = peer_is_stm32h5();
-    if (!peer_i2c4) {
-        print(serial, "  the peer's ident is not the STM32H5's: its I2C4 client is not asked for", crlf);
+    if constexpr (partner_g0) {
+        peer_i2c4 = false;
+        print(serial, "  the partner's I2C4 client legs: compiled out, the STM32G0 has no I2C4", crlf);
+    } else {
+        peer_i2c4 = peer_is_stm32h5();
+        if (!peer_i2c4) {
+            print(serial, "  the peer's ident is not the STM32H5's: its I2C4 client is not asked for", crlf);
+        }
     }
 #endif
     // Five host configurations (I2C1 on the interrupt, I2C1 on the engines,
@@ -1159,9 +1179,14 @@ void tv_pll_hosts() {
     bool entries_ok = true;
     uint16_t runs = 0;
 #if !defined(I2C4_BASE)
-    peer_i2c4 = peer_is_stm32h5();
-    if (!peer_i2c4) {
-        print(serial, "  the peer's ident is not the STM32H5's: its I2C4 client is not asked for", crlf);
+    if constexpr (partner_g0) {
+        peer_i2c4 = false;
+        print(serial, "  the partner's I2C4 client legs: compiled out, the STM32G0 has no I2C4", crlf);
+    } else {
+        peer_i2c4 = peer_is_stm32h5();
+        if (!peer_i2c4) {
+            print(serial, "  the peer's ident is not the STM32H5's: its I2C4 client is not asked for", crlf);
+        }
     }
 #endif
     for (uint8_t client : {uint8_t{0}, h5twi::opt_i2c4}) {
@@ -1349,8 +1374,22 @@ bool stretch_run(I2cEngine e, bool read, uint32_t& took_us) {
     const uint32_t per_us = SysClock::hz / 1'000'000u;
     const uint32_t holds = read ? 9u : 8u;
     const uint32_t periods = read ? 18u : 19u;
-    const uint32_t lo = holds * hold + periods * fm.low / per_us;
-    const uint32_t hi = holds * (hold + 2u) + ((periods + 2u) * fm.high + per_us - 1u) / per_us + 50u;
+    // THE STM32G0 PEER'S HOLD is counted in its core's cycles (delay_us on
+    // its SysTick), and its core runs on the HSI16 through the PLL, inside
+    // DS13560 table 44's -1.85 .. +1.56 %: a 400 us hold lasts 393.9 to
+    // 407.5 us, taken as hold - 7 and hold + 8. Its turn, counted in the
+    // release listing of twi_peer's serve loop: a flag that rises just after
+    // it was polled waits one idle turn (52 instructions, 76 cycles with no
+    // wait state, 108 with the flash's two on each of its eight taken
+    // branches and two on each of its seven I2C reads), then the path to
+    // the hold (64 cycles, 88), the call into delay_us and back (52, 62)
+    // and the byte written after it (20, 24): 212 cycles with no wait state
+    // and 282 with them, 4.4 us at 64 MHz at most, taken as 5 us. The STM32H5 peer's is counted on its
+    // crystal, its turn 2 us.
+    constexpr uint32_t hold_lo = partner_g0 ? hold - (hold * 16u + 999u) / 1000u : hold;
+    constexpr uint32_t hold_hi = partner_g0 ? hold + (hold * 19u + 999u) / 1000u + 5u : hold + 2u;
+    const uint32_t lo = holds * hold_lo + periods * fm.low / per_us;
+    const uint32_t hi = holds * hold_hi + ((periods + 2u) * fm.high + per_us - 1u) / per_us + 50u;
     const bool ok = st == i2c_ok && bytes && took_us >= lo && took_us <= hi;
     if (!ok) {
         print(serial, "    ", read ? "read" : "write", ": status ", st, " took ", took_us, " us (", lo, "..", hi, ")",
@@ -1591,6 +1630,11 @@ void tg_rates() {
 // =============================================================================
 
 void tu_autoclear() {
+    if constexpr (partner_g0) {
+        bench.skip_rest("ADDRACLR and STOPFACLR: compiled out, the partner's I2C (the STM32G0's, RM0444 ch. 32) has "
+                        "neither");
+        return;
+    }
     if (!need_peer()) {
         return;
     }
@@ -1706,6 +1750,11 @@ uint16_t staged_errors(uint32_t word, bool csi) {
 }
 
 void te_erratum() {
+    if constexpr (partner_g0) {
+        bench.skip_rest("ES0565 2.14.1 is the STM32H5 target's, staged with its kernel on the CSI: compiled out, the "
+                        "partner is an STM32G0 (no CSI, and not the erratum's silicon)");
+        return;
+    }
     if (!need_peer()) {
         return;
     }
@@ -2686,7 +2735,12 @@ void th_held() {
     // The hold's 200 ms deadline from the action's start, of which a few ms
     // have gone: 200 ms more are waited for SDA to rise, which with SCL high
     // is a STOP on the wire.
-    const bool sda_back = wait_until<Ruler>([] { return SdaPin::read() && SclPin::read(); }, 200'000u);
+    // The STM32G0 peer's 200 ms are its HSI16's, up to 1.85 % long (DS13560
+    // table 44), 3.7 ms more, and it reads its deadline every 256 turns of
+    // its loop, at most 60 us (twi_peer's run_hold_sda, counted in its
+    // release listing): 203.8 ms, taken as 210.
+    constexpr uint32_t back_us = partner_g0 ? 210'000u : 200'000u;
+    const bool sda_back = wait_until<Ruler>([] { return SdaPin::read() && SclPin::read(); }, back_us);
     spin_us<Ruler>(100);
     const bool free_after = !Raw1::busy();
     twilink::Report hr{};

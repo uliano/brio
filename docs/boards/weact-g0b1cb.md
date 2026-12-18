@@ -78,8 +78,9 @@ pins, the data sheet DS13560 ([../stm32g0/vendor/README.md](../stm32g0/vendor/RE
 - The board's partner on the desk is the STM32H523CE over PA8 (MCO),
   PA9/PA10 (USART1), PA15/PB3/PB4/PB5 (SPI1) and PB8/PB9 (I2C1). A
   single-board letter that drives one of those pads runs with the far
-  board dark, and the two-board sets are not yet judged against that
-  partner ([../stm32g0/README.md](../stm32g0/README.md), "The WeAct
+  board dark. The SPI and I2C two-board sets are judged against that
+  partner, the serial and Rubato ones not yet
+  ([../stm32g0/README.md](../stm32g0/README.md), "The WeAct
   STM32G0B1CB").
 
 ## Flashing

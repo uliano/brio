@@ -109,13 +109,20 @@ bounds). The peer programs `spi_peer`,
 `twi_peer` and `usart_peer` build for it and serve on those pads; what
 the part lacks (SPI6, I2C4) is refused by the peer with an empty report
 and a line of its own at boot. PB3 and PB5 carry FDCAN2 at AF9 and
-are kept free of the pair's wires.
+are kept free of the pair's wires. The partner is a board fact: the
+board file's `pair_peer_kind` names the peer the far board runs (0x03,
+the STM32G0B1CB on the desk), and the SPI and I2C suites compile their
+peer letters, and the peers their additions, for that partner alone.
 
 ## Not covered yet
 
-- The letters that need a second board: every suite's single-board
-  letters, the USB suites' with a PC as the host among them, run on it;
-  none has run against a far board.
+- The letters that need a second board beyond SPI and I2C: every
+  suite's single-board letters, the USB suites' with a PC as the host
+  among them, run on it, and the SPI and I2C sets against its partner on
+  the desk, an STM32G0B1CB (the board file's `pair_peer_kind`); the
+  serial set has not run against a far board, and the letters only an
+  STM32H5 partner serves (RDY, the client's underrun, I2C4, the
+  automatic clears, the CSI) wait for one.
 - The STM32H523's 16-bit SPI class, SPI4, reaches no pad the suites may
   take here (PA0 is the key, PB7 and PA8 are the pair's wires): the SPI
   suite reads its registers and runs none of its transfers.

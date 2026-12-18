@@ -70,7 +70,10 @@ of flash in two 256 KB banks and 272 KB of SRAM, and the peripheral set
 of its class (DS14540): SPI1 to SPI4, I2C1 to I2C3, LPTIM1 and LPTIM2,
 no TIM13, TIM14, TIM16 or TIM17; its board file is
 `boards/h523ce/board.hpp`. Every suite's single-board letters run on it,
-the USB suites' among them; the letters against a second board do not yet.
+the USB suites' among them, and the SPI and I2C letters against its
+partner on the desk, an STM32G0B1CB (the board file's `pair_peer_kind`;
+[spi.md](spi.md) and [i2c.md](i2c.md), "The STM32H523CE against an
+STM32G0B1CB"); the serial letters against a second board do not yet.
 
 The two boards are a pair for the suites that need a peer: PA4..PA8
 straight between them (the SPI letters), PB6/PB7 with 1.5 kOhm pull-ups
@@ -334,9 +337,8 @@ RM0481's too (a PLL output on the H503 or the H5Ex/H5Fx is refused,
 `neg/clock_pll_on_unread_class.cpp`), and PLL3 is missing on the H543/H553
 (11.4.5): a PLL3 output is refused there (`neg/clock_pll3_absent.cpp`),
 and the I2C's and the USB's PLL code names the PLL2 output the field gives
-in its place. The bench proves the STM32H562 in two packages; every app links for
-the STM32H523 and its board, none has run there; for the other ten
-headers the sweep is the only check there is.
+in its place. The bench proves the STM32H562 in two packages and the STM32H523 in
+one; for the other ten headers the sweep is the only check there is.
 
 ## What is not in this stratum, and why
 

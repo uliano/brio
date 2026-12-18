@@ -758,6 +758,49 @@ on both boards.
   1933 ppm (the two crystals' 100 ppm, and one turn of the peer's 22-cycle
   loop over a frame's fifteen half periods).
 
+### The STM32H523CE against an STM32G0B1CB
+
+The STM32H523CE board's partner is an STM32G0B1CB (its board file's
+`pair_peer_kind`, 0x03), running the stm32g0 `spi_peer` on its SPI1
+(PB3 SCK, PB4 MISO, PB5 MOSI, PA15 NSS at AF0, PA8 the D/C line), 11 cm
+of wire: `y` twenty runs of twenty with the H523 the host, 27 verdicts
+and two skips. The STM32G0's SPI has no RDY output and no underrun
+register (RM0444 ch. 35), so letters `r` and `u` are compiled out
+against it, each printing its reason, and the part has no SPI6, so those
+legs of `q` are out too. The rates are judged to 10 MHz, the lower of
+what the G0's data sheet promises its client on this wiring and what the
+pads that drive the wire are rated to, at the load two pads (CIO 5 pF
+each) and 11 cm of breadboard wire fit, taken as some 25 pF and not
+measured: the client is specified to 32 MHz in full duplex (DS13560
+table 76, at OSPEEDR 11), 28.5 MHz with its 14 ns tv(SO) and this host's
+3.5 ns tsu(MI) (1 / (2 x 17.5 ns)), but its MISO answers at `medium`,
+which that table does not characterize, and DS13560 table 58 rates that
+class 10 MHz at 50 pF; this host's SCK and MOSI at `medium` reach 50 MHz
+at 30 pF (DS14540 table 61). Every rate the letters judge sits under it,
+4 MHz at most; `/4`, 8 MHz, runs and is printed.
+
+What this partner measures that the STM32H562 peer could not: the host's
+timing seen by a CAPTURE TIMER on another clock. The G0 peer stamps the
+select and SCK with TIM2's capture channels, each copied by a DMA
+channel, one count of its 64 MHz core (15.6 ns) where the H562 peer's
+loop polls every 22 cycles of 250 MHz (88 ns), and scales its counts by
+its core's rate read against its 32.768 kHz crystal. In its cycles:
+MSSI 0, 4 and 9 put 63 to 64, 318 to 319 and 636 to 638 before the
+first edge (4 and 9 periods of 64 over the first), MIDI 0, 3 and 7 a gap
+of 31 to 32, 222 to 224 and 477 to 479, SSOM three rises among four
+frames; the last SCK
+pulse after the host's end is a whole half period (252 of 252);
+`frame_gap` 7 adds its seven periods (478 against 32); the command phase
+of `v` keeps D/C low through four frames and high through sixty, the
+four modes, polled and on the engines; and SPI1 on PLL2's P runs its SCK
+within 0 to 234 ppm of the nominal over thirty runs, against a bound of
+1038: the two crystals, 50 ppm each; the G0's conversion of its counts,
+read against its crystal over the watch's own span, a fixed 0.47 us
+([the STM32G0 clock page](../stm32g0/clock.md), "Its error, measured")
+over at least the 64 frames' 512 SCK periods, 1638.4 us, so 287 ppm; and
+one count over a frame's fifteen half periods of 102.4 counts, 651 ppm.
+
+
 ## Not covered yet
 
 Driver gaps:
@@ -784,11 +827,15 @@ Driver gaps:
 
 Implemented, not bench-verified:
 
-- Everything on the STM32H523: the suite and the peer build for its
-  board, none has run there. Its 16-bit class has one instance, SPI4,
-  whose pads on the LQFP48 are PA0 (the board's key), PB7 and PA8 (the
-  pair's wires): the suite reads SPI4's registers and compiles every SPI6
-  leg out, so no transfer of that class is planned on that board.
+- The STM32H523's 16-bit class: one instance, SPI4, whose pads on the
+  LQFP48 are PA0 (the board's key), PB7 and PA8 (the pair's wires): the
+  suite reads SPI4's registers and compiles every SPI6 leg out, so no
+  transfer of that class is planned on that board.
+- Letters `r` (RDY) and `u` (the client's underrun) with the STM32H523
+  the host: its partner is an STM32G0, whose SPI has neither; they wait
+  for an STM32H5 partner of that board. The H523's `spi_peer` itself is
+  judged from the STM32G0B1CB's suite ([the STM32G0 SPI
+  page](../stm32g0/spi.md), "On the STM32G0B1CB").
 - SPI2 and SPI4 beyond letter c's polled runs on the host's own pads (no
   pad of theirs is wired to the peer), SPI5 (compiled on every header, no
   SCK bonded on the two bench packages), and SPI3 beyond letter l's polled

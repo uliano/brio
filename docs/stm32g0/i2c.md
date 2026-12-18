@@ -1444,13 +1444,46 @@ ES0548 2.10.2's spurious BERR counted 0 over the runs above.
 ## On the STM32G0B1CB
 
 `test_stm32_i2c` and `twi_peer` build for WeAct's STM32G0B1CB board
-([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md)), unchanged: the
-die is the G0B1RE's and the LQFP48 bonds both links' pads (DS13560
-table 12). Nothing has run there yet. The self-link's second node,
-I2C2 on PA11/PA12, is wired on that board to the USB-C connector's data
-lines and to no header pin, so the self-link cannot be fitted and its
-letters skip on the probe's answer; the peer letters run over I2C1's
-PB8/PB9, the pair's wires.
+([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md)): the die is the
+G0B1RE's and the LQFP48 bonds both links' pads (DS13560 table 12). The
+self-link's second node, I2C2 on PA11/PA12, is wired on that board to
+the USB-C connector's data lines and to no header pin, so the self-link
+cannot be fitted and its letters skip on the probe's answer, and so do
+the peer letters `s`, `t` and `E`, whose node is I2C2; the other peer
+letters run over I2C1's PB8/PB9, the pair's wires.
+
+THE PARTNER IS AN STM32H523CE (the board file's `pair_peer_kind`, 0x0A)
+running the stm32h5 `twi_peer` on its I2C1 (PB6 SCL, PB7 SDA at AF4),
+11 cm of wire and 1.5 kOhm pull-ups. The `w` set ran twenty times of
+twenty, green, 27 verdicts and three skips. What this partner measures
+that the STM32F446RE could not:
+
+- **Fm+ against an Fm+ target.** The H523's I2C is an Fm+ peripheral
+  whose target solves its delays for the row it is told, so letter `q`
+  serves each rung on its own row: the write's SCL at 952 to 953, 866
+  and 730 to 731 thousandths of 100 kHz, 400 kHz and 1 MHz, every byte
+  exact both ways. Served on the Sm row, the same Fm+ write ran at 419
+  thousandths: that row's SCLDEL stretches each byte the target
+  acknowledges.
+- **The stretch model against a crystal.** The H523's holds are counted
+  on its 8 MHz crystal, so letter `p`'s 8-byte tenure at 2 ms a byte took
+  16245 to 16254 us against the floor of 15895 (this end's HSI16 at its
+  slowest).
+
+THIS BOARD'S `twi_peer` AS THE STM32H5 SUITE'S TARGET
+([../stm32h5/i2c.md](../stm32h5/i2c.md), "The STM32H523CE against an
+STM32G0B1CB", twenty runs of twenty): for an STM32H5 host the peer
+serves that suite's serve with what this I2C has - the row its delays
+are solved for, a 10-bit OA1, OA2 masked whole with the general call,
+the Fm+ drive on PB8, PB9 and the instance - and a host read from its
+own I2C1, and refuses the rest with a report that says it never ran
+(I2C4, the automatic clears, the CSI). Measured from that side: this
+client at Sm, Fm and Fm+ on its own rows never stretched a 255-byte
+write (the period the address phase's); a 10-bit OA1 of 0x2C5 answers
+writes, reads and HEAD10R reads, ADDCODE 0x7A; with every address
+acknowledged, the far host's sixteen reserved addresses never reached
+it (one match, the legal address); and its hold of SCL for 60 ms and of
+SDA for 200 ms are the held lines of that suite's letter `h`.
 
 ## On the STM32G071RB
 
@@ -1538,9 +1571,9 @@ Driver gaps:
   vector posting "the host reads" and leaving SCL held, a dispatch giving
   the byte) is the one place a held-off reader would stretch the clock;
   no util service serves a target that way (`I2cClient` is served from
-  its vector), and the peer board, the STM32F446RE's `twi_peer`, has no
-  `host_read` to read from this board's target. Born with the first util
-  target object.
+  its vector), and the STM32F446RE's `twi_peer` has no `host_read` to read
+  from this board's target (the STM32H523CE's has, which no letter here
+  asks yet). Born with the first util target object.
 
 - **No client engine parameters.** `I2cClient` has none, as `SpiClient`
   has none, and a pair waits for a device-shaped user. The target

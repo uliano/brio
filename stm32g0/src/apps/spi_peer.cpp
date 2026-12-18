@@ -150,13 +150,19 @@
 #include "stm32g0/clock.hpp"
 #include "stm32g0/dma.hpp"
 #include "stm32g0/flash.hpp"
+#include "stm32g0/lse_tracker.hpp"
 #include "stm32g0/nvic.hpp"
 #include "stm32g0/pin.hpp"
+#include "stm32g0/pwr.hpp"
+#include "stm32g0/rtc.hpp"
 #include "stm32g0/spi.hpp"
 #include "stm32g0/ticker.hpp"
+#include "stm32g0/tim.hpp"
 #include "stm32g0/usart.hpp"
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
+
+#include "pair_peer.hpp"
 
 // THE PROTOCOL HEADER IS SHARED, NOT COPIED: pure encoding, not one
 // register, and every architecture on this link compiles the same
@@ -208,14 +214,25 @@ using Raw = Spi<1>;
 using MisoPin = Pin<link_pins.miso.port, link_pins.miso.pin>;
 using NssPin = Pin<link_pins.nss.port, link_pins.nss.pin>;
 
-constexpr uint16_t firmware_version = 0x0302;   ///< see spi_link.hpp's Ident
+/// The instrument ops (spi_link.hpp's Op::watch and Op::framed) are served
+/// where the far host is the STM32H5 suite that asks for them - the
+/// STM32G0B1CB paired with the STM32H523CE (pair_peer.hpp); elsewhere
+/// they are unknown ops, dropped in silence, and the revision is 2.
+constexpr bool instrument = pairing::h5;
+
+constexpr uint16_t firmware_version = instrument ? 0x0303 : 0x0302;   ///< see spi_link.hpp's Ident
 
 /// THE ANSWER LINE'S EDGE RATE (see the header): VERY-HIGH in the two
 /// modes that sample on the rising edge, MEDIUM in the two that sample on
 /// the falling one - where this edge lands on an SCK just settled high.
 /// Every init that drives the output names it in the client's Config
 /// (miso_class()); the console's 's' and 'f' cycle the two for the bench.
-PinSpeed miso_rising = PinSpeed::very_high;
+/// ON THE BREADBOARD beside the STM32H523CE (pairing::h5) the class is
+/// MEDIUM in every mode, the bench's rule for flying wires: at very-high in
+/// mode 0 that host's letter q read 3 of 48 windows at its /8 (4 MHz)
+/// broken at both ends from one frame on - a slip, the edge coupling into
+/// SCK - and 0 of 144 at medium (docs/stm32g0/spi.md, "The pads").
+PinSpeed miso_rising = instrument ? PinSpeed::medium : PinSpeed::very_high;
 PinSpeed miso_falling = PinSpeed::medium;
 /// The class the last init asked for.
 PinSpeed miso_applied = PinSpeed::very_high;
@@ -834,6 +851,472 @@ spilink::Report run_host_burst(const spilink::Params& a) {
     return r;
 }
 
+// ---- the instrument ops (spi_link.hpp), for the STM32H5 host ----------------------
+//
+// Served where `instrument` stands, and compiled out of the image elsewhere
+// (nothing below is referenced then).
+
+/// The STM32H5 suite's D/C line (its PA8, wire to this board's PA8): an
+/// input with its pull-down while a framed window reads it, analog
+/// otherwise.
+using DcPin = Pin<'A', 8>;
+using SckPin = Pin<link_pins.sck.port, link_pins.sck.pin>;
+
+/// THE STAMPS ARE THE TIMER'S, NOT THE CORE'S. TIM2, the 32-bit counter
+/// (RM0444 22.3), free-running at TIMPCLK - the 64 MHz core clock, the APB
+/// prescaler at 1 - CAPTURES both pads itself: the select (PA15) is
+/// TIM2_CH1 and SCK (PB3) TIM2_CH2, both at AF2 (DS13560 tables 13 and
+/// 15), each channel capturing both edges (22.3.5) and each capture copied
+/// by a DMA channel into a buffer of its own, no CPU and no interrupt per
+/// edge. Asked and chosen over the pad-polling loop the STM32H5 peer runs
+/// at 250 MHz: this core has no cycle counter (no DWT CYCCNT on the
+/// Cortex-M0+), and the loop that reads two ports and the timer, compares
+/// and stores came to some forty cycles a turn in the release listing -
+/// more than the 32 of an SCK half period at the far host's /32 - where a
+/// capture is one timer count wide. Both channels pass the same input
+/// filter (four samples at the timer clock, 62.5 ns: a ringing edge is one
+/// edge), a delay common to every stamp that every difference cancels.
+using Stamp = Tim<2>;
+using NssPad = TimPad<PinSel{'A', 15, PinFunction::af2}>;
+using SckPad = TimPad<PinSel{'B', 3, PinFunction::af2}>;
+/// DMA1 channels 4 and 5 (1 and 2 are the exchange's engines, 3 the
+/// tracker's).
+using NssCopy = DmaChannel<1, 4>;
+using SckCopy = DmaChannel<1, 5>;
+constexpr uint32_t capture_ccr = dma_ccr_config({.direction = DmaDirection::peripheral_to_memory,
+                                                 .memory_increment = true,
+                                                 .peripheral_width = DmaWidth::word,
+                                                 .memory_width = DmaWidth::word,
+                                                 .priority = DmaPriority::very_high});
+
+/// THE CORE AGAINST THE LSE: the stratum's LseTracker (TIM16 capturing the
+/// crystal every eight periods, DMA1 channel 3 filling the ring, no CPU and
+/// no interrupt). The core runs on the HSI16 through the PLL, inside DS13560
+/// table 44's -1.85..+1.56 % and wandering hundreds of ppm over seconds
+/// (docs/stm32g0/clock.md), so a watch's counts are scaled by the core's
+/// rate read against the crystal into cycles of the nominal 64 MHz
+/// (spi_link.hpp's Op::watch).
+using Tracker = LseTracker<1, 3, 4096>;
+bool tracking = false;
+
+/// The tracker's timer counts in one capture interval: eight LSE periods
+/// of the 64 MHz timer clock, 8 x 64 000 000 / 32 768.
+constexpr uint32_t tracker_interval = 15'625u;
+
+// The instrument's functions are templates, instantiated only where an
+// `if constexpr (instrument)` names them: as ordinary functions they were
+// compiled for every board, never called, and their calls still weighed in
+// the inliner's choices - Spi<1>::enable() and a pad write went out of line
+// in the Nucleos' images, which must not move.
+
+/// ONE STEP TOWARD A RUNNING TRACKER, waiting for nothing: the crystal
+/// switched on if it is not (behind PWR's DBP gate, closed again at once),
+/// and the tracker started once the crystal reports ready. True while the
+/// tracker runs. DS13560 table 43 gives the LSE's start-up time as 2 s
+/// typical "for a standard crystal", and this board's crystal measured 125
+/// ms from a backup domain reset; neither is a bound a boot can wait out
+/// for sure, so the boot waits a while and the idle loop and the watch go
+/// on stepping until the tracker runs.
+template <bool On = instrument>
+bool tracker_step() {
+    if (Tracker::running()) {
+        return true;
+    }
+    Pwr::bus_clock(true);
+    if (!RtcDomain::lse_enabled()) {
+        Pwr::rtc_domain_unlock(true);
+        RtcDomain::lse_enable(true);
+        Pwr::rtc_domain_unlock(false);
+    }
+    return RtcDomain::lse_ready() && Tracker::start(clock);
+}
+
+/// The boot's wait: half a second for the crystal (four times this board's
+/// measured 125 ms); a crystal slower than that is stepped on by the idle
+/// loop and by every watch.
+template <bool On = instrument>
+bool tracker_boot() {
+    return brio::wait_until<Ruler>([] { return tracker_step(); }, 500'000u);
+}
+
+/// The captures, one buffer a pad; the merged record the figures are
+/// computed from: a stamp and the two pads' levels after it (bit 0 the
+/// select, bit 1 SCK).
+constexpr uint16_t nss_cap = 64;
+constexpr uint16_t sck_cap = 1200;
+constexpr uint16_t watch_cap = 1200;
+uint32_t nss_stamps[nss_cap];
+uint32_t sck_stamps[sck_cap];
+uint32_t watch_t[watch_cap];
+uint8_t watch_v[watch_cap];
+
+/// THE PAD WATCHER (spi_link.hpp, Op::watch) over the captures above. The
+/// main loop merges the two buffers in time order as they fill - an entry
+/// is taken once the other buffer holds a later one, or once the counter
+/// has run 64 counts (1 us) past it, the bound on a capture's way through
+/// the DMA - and applies the op's rules to the merged record as the STM32H5
+/// peer applies them to its polled one: from the select's first fall, the
+/// end at its rise (or the deadline, or a full buffer). The resolution is
+/// one timer count; got reports 1. A tracker not yet running is stepped
+/// once more (tracker_step) before the watch arms; still not running, or
+/// holding too few intervals for the span when the figures are scaled, the
+/// op is refused (report_cfg_failed): the figures would be the HSI16's
+/// cycles, not the nominal ones the op promises.
+template <bool On = instrument>
+spilink::Report run_watch(const spilink::Params& a) {
+    spilink::Report r{};
+    if (!tracking) {
+        tracking = tracker_step();
+    }
+    if (!tracking) {
+        r.flags |= spilink::report_cfg_failed;
+        return r;
+    }
+    constexpr uint32_t nss_bit = 1u;
+    constexpr uint32_t sck_bit = 2u;
+    Client::release();
+    // The pads to the timer FIRST, its channels still off: a timer input
+    // sees its pad only once the pad is in alternate-function mode on the
+    // timer's AF, so the handover is an edge on TI1 or TI2 wherever the
+    // line rests high (the select always, SCK under CPOL = 1) - measured:
+    // captured, it was taken for the select's fall. The channels are
+    // configured after it, and the levels read from the IDR, which follows
+    // the pad in that mode too.
+    (void)Stamp::channel_enable(0, false);
+    (void)Stamp::channel_enable(1, false);
+    NssPad::claim_input((a.flags & spilink::watch_nss_pull) != 0u ? PinPull::up : PinPull::none);
+    SckPad::claim_input(PinPull::none);
+    const TimCaptureConfig both{.polarity = TimCapturePolarity::both, .filter = 2};
+    (void)Stamp::capture_channel(0, both);
+    (void)Stamp::capture_channel(1, both);
+    NssCopy::set_peripheral(Stamp::ccr_address(0));
+    SckCopy::set_peripheral(Stamp::ccr_address(1));
+    (void)DmaMux::request(NssCopy::mux_channel, Stamp::dma_compare_request(0));
+    (void)DmaMux::request(SckCopy::mux_channel, Stamp::dma_compare_request(1));
+    NssCopy::restart(capture_ccr, nss_stamps, nss_cap);
+    SckCopy::restart(capture_ccr, sck_stamps, sck_cap);
+    Stamp::clear_flags(Stamp::compare_flag(0) | Stamp::compare_flag(1) | Stamp::overcapture_flag(0) |
+                       Stamp::overcapture_flag(1));
+    Stamp::interrupts(Stamp::compare_dma(0) | Stamp::compare_dma(1), true);
+    // The levels the first captures toggle. The far host moves nothing
+    // until this peer's acknowledgement has been read and the watch is up
+    // (the op's contract in spi_link.hpp), so no edge falls between the
+    // capture's start above and this read.
+    uint32_t level = (NssPin::read() ? nss_bit : 0u) | (SckPin::read() ? sck_bit : 0u);
+
+    const uint32_t start = Stamp::count();
+    const uint32_t budget = a.ms * (SysClock::hz / 1000u);
+    uint16_t taken_n = 0;
+    uint16_t taken_s = 0;
+    uint16_t n = 0;
+    bool fell = false;
+    bool done = false;
+    while (!done) {
+        const uint32_t now = Stamp::count();
+        const uint16_t have_n = static_cast<uint16_t>(nss_cap - NssCopy::count());
+        const uint16_t have_s = static_cast<uint16_t>(sck_cap - SckCopy::count());
+        const bool more_n = taken_n < have_n;
+        const bool more_s = taken_s < have_s;
+        bool from_n = false;
+        if (more_n && more_s) {
+            from_n = static_cast<int32_t>(nss_stamps[taken_n] - sck_stamps[taken_s]) <= 0;
+        } else if (more_n) {
+            from_n = now - nss_stamps[taken_n] > 64u;
+            if (!from_n) {
+                continue;
+            }
+        } else if (more_s) {
+            if (now - sck_stamps[taken_s] <= 64u) {
+                continue;
+            }
+        } else {
+            if (now - start > budget) {
+                r.flags |= spilink::report_timed_out;
+                done = true;
+            } else if (have_n == nss_cap || have_s == sck_cap) {
+                done = true;   // a buffer full: the op's end on a full buffer
+            }
+            continue;
+        }
+        const uint32_t t = from_n ? nss_stamps[taken_n++] : sck_stamps[taken_s++];
+        const uint32_t last = level;
+        level ^= from_n ? nss_bit : sck_bit;
+        if (!fell) {
+            if ((level & nss_bit) == 0u) {
+                fell = true;
+                watch_t[0] = t;
+                watch_v[0] = static_cast<uint8_t>(level);
+                n = 1;
+            }
+            continue;
+        }
+        watch_t[n] = t;
+        watch_v[n] = static_cast<uint8_t>(level);
+        ++n;
+        if ((level & nss_bit) != 0u && (last & nss_bit) == 0u && n > 2u &&
+            (a.flags & spilink::watch_count_pulses) == 0u) {
+            done = true;
+        }
+        if (n == watch_cap) {
+            done = true;
+        }
+    }
+    Stamp::interrupts(Stamp::compare_dma(0) | Stamp::compare_dma(1), false);
+    NssCopy::stop();
+    SckCopy::stop();
+    (void)DmaMux::release(NssCopy::mux_channel);
+    (void)DmaMux::release(SckCopy::mux_channel);
+    const bool lost = Stamp::flag(Stamp::overcapture_flag(0) | Stamp::overcapture_flag(1));
+    (void)Stamp::channel_enable(0, false);
+    (void)Stamp::channel_enable(1, false);
+    if (lost) {
+        r.flags |= spilink::report_cfg_failed;   // an edge was lost: no figure is promised
+    }
+    // The core's rate against the crystal: every figure below is a
+    // difference of stamps or a sum of them, so it is scaled once, at the
+    // end, into nominal cycles. The rate is read over the watch's own span,
+    // the select's first fall to now (a few microseconds after its last
+    // rise): a stretch converted at its own hz_over carries a fixed time of
+    // error, within 0.47 us (docs/stm32g0/clock.md, "Its error, measured"),
+    // where a longer window would carry the HSI16's wander outside the span.
+    // A tracker started moments ago holds fewer intervals than the span
+    // needs (hz_over takes the span's intervals and two more, sixteen at
+    // least), and its reading is no figure.
+    const uint32_t stretch = Stamp::count() - (fell ? watch_t[0] : start);
+    const uint32_t need = stretch / tracker_interval + 2u;
+    const auto hz = Tracker::filled() >= (need < 16u ? 16u : need) ? Tracker::hz_over(stretch) : std::nullopt;
+    const uint32_t real = hz ? *hz : SysClock::hz;
+    if (!hz) {
+        r.flags |= spilink::report_cfg_failed;
+    }
+    const auto nominal = [real](uint32_t c) {
+        return static_cast<uint32_t>((static_cast<uint64_t>(c) * SysClock::hz + real / 2u) / real);
+    };
+    r.got = 1;   // one timer count
+    uint16_t edges = 0;
+    uint32_t first_sck = 0;
+    uint32_t prev_sck = 0;
+    uint32_t last_width = 0;
+    uint32_t min_gap = 0xFFFF'FFFFu;
+    uint32_t max_gap = 0;
+    uint16_t nss_rises = 0;
+    uint32_t last_fall = watch_t[0];
+    uint8_t falls_before = 1;
+    const uint16_t per_frame = static_cast<uint16_t>(2u * (a.aux8 != 0u ? a.aux8 : 8u));
+    uint32_t halves[64] = {};
+    uint8_t halves_n = 0;
+    uint32_t in_sum = 0;
+    uint32_t in_n = 0;
+    uint32_t min_half = 0xFFFF'FFFFu;
+    for (uint16_t i = 1; i < n; ++i) {
+        const uint8_t d = static_cast<uint8_t>(watch_v[i] ^ watch_v[i - 1]);
+        if ((d & sck_bit) != 0u) {
+            const uint32_t t = watch_t[i];
+            if (edges == 0u) {
+                first_sck = t;
+            } else {
+                const uint32_t dt = t - prev_sck;
+                if (edges % per_frame == 0u) {
+                    if (dt < min_gap) min_gap = dt;
+                    if (dt > max_gap) max_gap = dt;
+                } else {
+                    if (dt < min_half) min_half = dt;
+                    if (halves_n < 64u) {
+                        halves[halves_n++] = dt;
+                    }
+                    in_sum += dt;
+                    ++in_n;
+                }
+                last_width = dt;
+            }
+            prev_sck = t;
+            ++edges;
+        }
+        if ((d & nss_bit) != 0u && (watch_v[i] & nss_bit) != 0u && edges != 0u && i + 1u < n) {
+            ++nss_rises;
+        }
+        if ((d & nss_bit) != 0u && (watch_v[i] & nss_bit) == 0u && edges == 0u) {
+            last_fall = watch_t[i];
+            if (falls_before < 255u) {
+                ++falls_before;
+            }
+        }
+    }
+    for (uint8_t i = 1; i < halves_n; ++i) {
+        for (uint8_t j = i; j > 0 && halves[j - 1] > halves[j]; --j) {
+            const uint32_t x = halves[j];
+            halves[j] = halves[j - 1];
+            halves[j - 1] = x;
+        }
+    }
+    const uint32_t median = nominal(halves_n != 0u ? halves[halves_n / 2u] : 0u);
+    const uint32_t lead = nominal(edges != 0u ? first_sck - last_fall : 0u);
+    min_gap = min_gap == 0xFFFF'FFFFu ? min_gap : nominal(min_gap);
+    max_gap = nominal(max_gap);
+    if (falls_before > 1u) {
+        r.flags |= 0x80u;
+    }
+    r.count = edges;
+    r.sum = static_cast<uint16_t>(lead > 0xFFFFu ? 0xFFFFu : lead);
+    r.mism = static_cast<uint16_t>(min_gap > 0xFFFFu ? 0xFFFFu : min_gap);
+    r.aux0 = static_cast<uint8_t>(max_gap > 0xFFFFu ? 0xFFu : max_gap);
+    r.aux1 = static_cast<uint8_t>(max_gap > 0xFFFFu ? 0xFFu : (max_gap >> 8));
+    r.idx = static_cast<uint8_t>(nss_rises > 255u ? 255u : nss_rises);
+    const uint32_t width = nominal((a.flags & spilink::watch_shortest) != 0u
+                                       ? (min_half == 0xFFFF'FFFFu ? 0u : min_half)
+                                       : last_width);
+    r.aux2 = static_cast<uint8_t>(width / 4u > 255u ? 255u : width / 4u);
+    r.aux3 = static_cast<uint8_t>(median / 4u > 255u ? 255u : median / 4u);
+    if ((a.flags & spilink::watch_span) != 0u) {
+        const uint32_t sum = nominal(in_sum);
+        r.sum = static_cast<uint16_t>(sum & 0xFFFFu);
+        r.mism = static_cast<uint16_t>(sum >> 16);
+        r.aux0 = static_cast<uint8_t>(in_n & 0xFFu);
+        r.aux1 = static_cast<uint8_t>(in_n >> 8);
+    }
+    const uint32_t early = nominal(last_fall - watch_t[0]) / 64u;
+    r.exp = static_cast<uint8_t>(early > 255u ? 255u : early);
+    NssPin::input(PinPull::up);
+    (void)go_dark();
+    return r;
+}
+
+/// A FRAMED WINDOW (spi_link.hpp, Op::framed): SPI1, 8-bit frames, one
+/// window of `count` frames, the first `aux8` the host's command phase,
+/// PA8 read as the host's D/C line at every frame received.
+///
+/// THE FRAMES RIDE THE EXCHANGE'S DMA ENGINES and the core only watches.
+/// A polled loop that reads each frame, samples PA8, stores and refills the
+/// TXFIFO came to some sixty instructions a frame in the release listing,
+/// three of them calls, against the 128 core cycles of a frame at the far
+/// host's 4 MHz, and on the bench it fell frames behind, read D/C late and
+/// lost frames (measured: 44 of 64 received). Here the receive channel
+/// copies every frame (the dma_serve() order, the TXFIFO preloaded by the
+/// transmit channel before the select falls) and the loop reads the
+/// receive channel's count - one CNDTR load - and PA8 when it moves: the
+/// D/C of frame i is the line's level within one turn of the loop after
+/// frame i's last bit, so a command frame but the last reads the command
+/// phase's level and the last races the host's move to the data phase
+/// (reported, not judged). This block has no underrun flag: aux2 bit 3
+/// stays clear.
+template <bool On = instrument>
+spilink::Report run_framed(const spilink::Params& a) {
+    spilink::Report r{};
+    r.flags |= spilink::report_extended;
+    const uint16_t n = a.count < exchange_cap ? a.count : exchange_cap;
+    const uint8_t cmd = a.aux8;
+    const bool tail_ones = (a.flags & spilink::framed_tail_ones) != 0;
+    uint8_t* const out = out_bytes();
+    uint8_t* const in = in_bytes();
+    {
+        spilink::Stream st(a.pattern, a.seed_b);
+        for (uint16_t i = 0; i < n; ++i) {
+            out[i] = st.next();
+            in[i] = 0;
+        }
+    }
+    DcPin::input(PinPull::down);
+    if (n == 0u || !dma_ok || !apply_cfg(spilink::Cfg{.apply = 1, .mode = a.cfg.mode, .dord = a.cfg.dord})) {
+        r.flags |= spilink::report_cfg_failed;
+        DcPin::release();
+        (void)go_dark();
+        return r;
+    }
+    (void)Client::disable();
+    (void)Raw::dma_receive(true);
+    (void)PeerRx::start(std::span<uint8_t>(in, n));
+    (void)PeerTx::start(std::span<const uint8_t>(out, n));
+    (void)Raw::dma_transmit(true);
+    Raw::enable();
+    // The select's fall, then the window counted on spins: the loop below
+    // runs masked, where the ruler's ticker stands still.
+    uint32_t left = brio::wait_until<Ruler>([] { return Client::selected(); }, a.ms * 1000u) ? spins_for_ms(a.ms) : 0u;
+    uint16_t i = 0;
+    uint8_t cmd_low = 0;
+    uint16_t data_high = 0;
+    uint8_t last_cmd = 0xFF;
+    bool closed = false;
+    const auto note = [&](uint16_t fresh) {
+        const bool dc = DcPin::read();
+        for (const uint16_t to = static_cast<uint16_t>(i + fresh); i < to; ++i) {
+            if (cmd != 0u && i + 1u < cmd) {
+                if (!dc) ++cmd_low;
+            } else if (cmd != 0u && i + 1u == cmd) {
+                last_cmd = dc ? 1u : 0u;
+            } else if (dc) {
+                ++data_high;
+            }
+        }
+    };
+    // The turn: one CNDTR load (the receive channel's remaining count) and
+    // a compare; PA8 and the bookkeeping only when it moved, the select pad
+    // only when it did not. Through take() and the select's call each turn
+    // it came to some 100 cycles in the release image (TIM2 stamps around
+    // it), against a frame of 128 at the far host's 4 MHz, and the frames
+    // came counted in pairs, the second read with the next phase's D/C.
+    // Masked from the select's fall to the count's end, at most `ms`: an
+    // interrupt landing in the loop (the tick's) holds it
+    // for its entry, body and exit, and a frame whose copy lands then is
+    // read with the next one's D/C: unmasked, two frames came noted after
+    // the host's D/C had risen once in twenty runs of the far letter (some
+    // four hundred windows), at the far host's 4 MHz, a frame 128 core
+    // cycles.
+    {
+        InterruptGuard masked;
+        uint32_t remaining = n;
+        while (i < n && left != 0u) {
+            if (const uint32_t now = PeerRx::remaining(); now != remaining) {
+                remaining = now;
+                note(static_cast<uint16_t>(n - now - i));
+                continue;
+            }
+            if (!Client::selected()) {
+                // The select up: the host's last frame is in, but its copy may
+                // not have landed yet - the rise can come within a few cycles of
+                // the frame's last bit, and the receive channel's write follows
+                // that bit by RXNE's resynchronization and the channel's
+                // arbitration (measured: a window's last frame counted after
+                // the select read high, ten windows in 65). Two microseconds
+                // more, then the count, and closed only if short.
+                (void)delay_us(clock, 2);
+                note(static_cast<uint16_t>(n - PeerRx::remaining() - i));
+                closed = i < n;
+                break;
+            }
+            --left;
+        }
+    }
+    PeerTx::stop();
+    PeerRx::stop();
+    wait_nss_high(20);
+    const uint32_t sr = Client::status();
+    for (uint16_t k = 0; k < i; ++k) {
+        const uint8_t want = (k >= cmd && tail_ones) ? uint8_t{0xFF} : spilink::pattern_value(a.pattern, a.seed_a, k);
+        if (in[k] != want) {
+            if (r.mism == 0) {
+                r.idx = static_cast<uint8_t>(k < 255u ? k : 255u);
+                r.got = in[k];
+                r.exp = want;
+            }
+            ++r.mism;
+        }
+        r.sum = static_cast<uint16_t>(r.sum + in[k]);
+    }
+    r.count = i;
+    r.aux0 = cmd_low;
+    r.aux1 = static_cast<uint8_t>(data_high > 255u ? 255u : data_high);
+    if (Client::selected()) r.aux2 |= 0x01;
+    if (closed) r.aux2 |= 0x02;
+    if ((sr & SpiFlag::overrun) != 0u) r.aux2 |= 0x04;
+    r.aux3 = last_cmd;
+    if (r.count < n) {
+        r.flags |= spilink::report_timed_out;
+    }
+    DcPin::release();
+    (void)go_dark();
+    return r;
+}
+
 // ---- the command handler --------------------------------------------------------
 
 char label8[9] = {};   ///< the unique ID's word 0 in hex: this board's name
@@ -888,8 +1371,21 @@ void handle(const spilink::Frame& f) {
         case Op::host_burst: r = run_host_burst(a); break;
         // Op::mspi asks for a USART in host-SPI mode and this
         // stratum's USART has no such mode; cfg_failed says "not on this
-        // peer" rather than pretending.
-        default: r.flags |= spilink::report_cfg_failed; break;
+        // peer" rather than pretending. The instrument ops where they are
+        // served.
+        default:
+            if constexpr (instrument) {
+                if (op == Op::watch) {
+                    r = run_watch(a);
+                    break;
+                }
+                if (op == Op::framed) {
+                    r = run_framed(a);
+                    break;
+                }
+            }
+            r.flags |= spilink::report_cfg_failed;
+            break;
     }
     if ((r.flags & spilink::report_cfg_failed) == 0) r.flags |= spilink::report_ran;
     const uint32_t took = Ticker::millis() - started;
@@ -901,6 +1397,10 @@ void handle(const spilink::Frame& f) {
 }
 
 // ---- the console ----------------------------------------------------------------
+
+/// The ops this peer serves: the repertoire, and the instrument ops where
+/// `instrument` stands.
+bool known(Op op) { return spilink::is_command(op) || (instrument && spilink::is_instrument_command(op)); }
 
 void help() {
     print(console, "spi_peer: ? help | i status | 0 back to the dark client | 3 trace | "
@@ -970,6 +1470,13 @@ int main() {
     PeerRx::arm(Raw::data_address(), Raw::dma_rx_request());
     dma_ok = true;
 
+    if constexpr (instrument) {
+        Stamp::init();
+        (void)Stamp::configure(TimConfig{.prescaler = 0, .period = 0xFFFF'FFFFu});
+        Stamp::enable(true);
+        tracking = tracker_boot();
+    }
+
     // The select pad readable (and held up) before the first go_dark():
     // its wait for a released select reads the pad, and a pad still in
     // its analog reset state has no input buffer to read.
@@ -987,12 +1494,21 @@ int main() {
     print(console, "boot: clk=", clock_ok ? "PLL 64 MHz" : "FAILED",
           " tick=", tick_ok ? "SysTick" : "FAILED",
           " console=", console_ok ? "USART2" : "FAILED", crlf);
+    if constexpr (instrument) {
+        print(console, "instrument ops served (watch, framed; D/C on PA8), the core tracked against the LSE: ",
+              tracking ? "running" : "not yet (the crystal is not ready: retried until it is)", crlf);
+    }
     (void)go_dark();
     last_byte_ms = Ticker::millis();
     help();
     print(console, "> ");
 
     for (;;) {
+        if constexpr (instrument) {
+            if (!tracking) {
+                tracking = tracker_step();
+            }
+        }
         uint8_t c;
         if (Console::read_byte(c)) {
             if (c != '\r' && c != '\n') {
@@ -1008,9 +1524,14 @@ int main() {
                     print(console, trace ? "  trace on" : "  trace off", crlf);
                 } else if (c == 's') {
                     miso_rising = next_class(miso_rising);
-                    print(console, "  MISO pad speed in modes 0/3 now ", speed_name(miso_rising),
-                          " (applied at the next answer window; very_high is the default)",
-                          crlf);
+                    if constexpr (instrument) {
+                        print(console, "  MISO pad speed in modes 0/3 now ", speed_name(miso_rising),
+                              " (applied at the next answer window; medium is the default)", crlf);
+                    } else {
+                        print(console, "  MISO pad speed in modes 0/3 now ", speed_name(miso_rising),
+                              " (applied at the next answer window; very_high is the default)",
+                              crlf);
+                    }
                 } else if (c == 'f') {
                     miso_falling = next_class(miso_falling);
                     print(console, "  MISO pad speed in modes 1/2 now ", speed_name(miso_falling),
@@ -1029,10 +1550,10 @@ int main() {
         last_byte_ms = Ticker::millis();
         switch (decoder.feed(static_cast<uint8_t>(*v))) {
             case spilink::Decoder::Result::frame:
-                if (spilink::is_command(decoder.frame().op)) handle(decoder.frame());
+                if (known(decoder.frame().op)) handle(decoder.frame());
                 break;
             case spilink::Decoder::Result::bad_checksum:
-                if (spilink::is_command(decoder.pending_op()) && engaged()) {
+                if (known(decoder.pending_op()) && engaged()) {
                     ack(decoder.pending_op(), decoder.frame().sum, false);
                     ++naks;
                 }

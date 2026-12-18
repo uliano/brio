@@ -505,10 +505,15 @@ THE PAIR. The board's partner on the desk is the STM32H523CE
 ([../stm32h5/README.md](../stm32h5/README.md)), over the Nucleo-64s'
 link pads: USART1 on PA9/PA10, SPI1 on PA15/PB3/PB4/PB5, I2C1 on PB8/PB9
 and the MCO on PA8. The two-board sets of `test_stm32_serial`,
-`test_stm32_spi`, `test_stm32_rubato_link` and `test_stm32_rubato_i2c`
-expect that board's peers (peer kind 0x0A, each suite's ident verdict
-names it per board), while their bounds are still the STM32F446RE's:
-judging them against the STM32H523CE is not done yet. The single-board
+`test_stm32_spi`, `test_stm32_i2c`, `test_stm32_rubato_link` and
+`test_stm32_rubato_i2c` expect that board's peers (peer kind 0x0A, which each suite's ident
+verdict names): `test_stm32_spi` and `test_stm32_i2c` read the partner
+from the board file's `pair_peer_kind`, the other three from the package
+(the LQFP48 is that board). The SPI and I2C sets are judged against it,
+twenty runs of twenty
+([spi.md](spi.md) and [i2c.md](i2c.md), "On the STM32G0B1CB"); the
+serial and Rubato sets' bounds are still the STM32F446RE's, and judging
+them against the STM32H523CE is not done yet. The single-board
 letters that drive one of those pads - in `test_stm32_tim`,
 `test_stm32_analog`, `test_stm32_lptim`, `test_stm32_serial` and
 `test_stm32_exti`, and the SPI and I2C self-link probes - drive the

@@ -31,6 +31,19 @@
 //  - host_burst, sink_slow, ss_pulse and mspi are answered
 //    report_cfg_failed: the STM32H5 suite exercises this family's client in
 //    this peer, judged from the host's side, and asks none of them.
+//  - FOR AN STM32G0 HOST (board::pair_peer_kind names the STM32G0 peer: the
+//    far board runs the STM32G0 suite), three things the STM32G0 suite asks
+//    and the STM32H5 suite does not, decided at compile time so no other
+//    board's image carries them. host_burst: this end becomes the bus host
+//    for a bounded burst, SPI1 on the same pads with the select PA4 driven
+//    as a GPIO for the whole burst, aux16 a division of the host's 32 MHz
+//    kernel clock (the HSI's), the BR code that gives at most 32 MHz /
+//    aux16. A select pulse with no clock under it does not end a window: a
+//    run that the select closes before its first frame is armed again until
+//    the deadline (the STM32G0 suite's letter K stages exactly that).
+//    Under spare_crc the report's aux3 is RXCRC's low byte, the CRC this
+//    client computed over what it received (letter w compares it with the
+//    host's).
 //
 // Link: SPI1 at AF5 (SPI6 at AF8 for flag_spi6) on the same pads as the
 // DUT, straight wires: PA4 NSS (input here, pulled up), PA5 SCK, PA6 MISO
@@ -117,6 +130,12 @@ struct C6 {
 #endif
 using NssPin = Pin<'A', 4>;
 using SckPin = Pin<'A', 5>;
+
+/// The far board runs the STM32G0 suite (the file header).
+constexpr bool g0_host = board::pair_peer_kind == spilink::peer_stm32g0;
+/// The STM32H5 peer's revision 5: the three additions for an STM32G0 host.
+constexpr uint16_t firmware_version =
+    g0_host ? static_cast<uint16_t>((spilink::peer_stm32h5 << 8) | 0x05u) : h5link::firmware_version;
 using RdyPin = Pin<'A', 8>;
 using PortA = Port<'A'>;
 
@@ -334,6 +353,23 @@ spilink::Report exchange_on(const spilink::Params& a, uint16_t n, bool wide) {
         saw_ovr = saw_ovr || C::overrun();
         saw_udr = C::underrun();
         run = {i, i == n ? C::RunEnd::complete : (closed ? C::RunEnd::closed : C::RunEnd::stalled)};
+    } else if constexpr (g0_host) {
+        const auto once = [&] {
+            if (receive_only) {
+                return C::receive(std::span<T>(in, n), spins);
+            }
+            if (answer_only) {
+                return C::answer(std::span<const T>(out, n), spins);
+            }
+            return C::exchange(std::span<const T>(out, n), std::span<T>(in, n), spins);
+        };
+        run = once();
+        // A select that fell and rose with no frame under it: the window
+        // armed again, until the command's deadline.
+        while (run.end == C::RunEnd::closed && run.count == 0u && Ticker::millis() - t0 < a.ms) {
+            wait_nss_high(20);
+            run = once();
+        }
     } else if (receive_only) {
         run = C::receive(std::span<T>(in, n), spins);
     } else if (answer_only) {
@@ -353,6 +389,11 @@ spilink::Report exchange_on(const spilink::Params& a, uint16_t n, bool wide) {
     if (saw_ovr) r.aux2 |= 0x04;
     if (saw_udr) r.aux2 |= 0x08;
     r.aux3 = fifo_at_pause;
+    if constexpr (g0_host) {
+        if (crc) {
+            r.aux3 = static_cast<uint8_t>(C::Resource::rx_crc());
+        }
+    }
     if (crc && (sr & SpiFlag::crc_error) != 0u) {
         r.flags |= spilink::report_crcerr;
     }
@@ -684,6 +725,95 @@ spilink::Report run_watch(const spilink::Params& a) {
 
 // ---- the command handler ----------------------------------------------------------
 
+// ---- the roles inverted, for an STM32G0 host ----------------------------------------
+
+/// SPI1 as a HOST on the link's data pads, the select PA4 a GPIO the burst
+/// holds: the STM32G0 suite's host_burst (spi_link.hpp). Its kernel is the
+/// HSI at 32 MHz, the host's default (stm32h5/spi.hpp).
+constexpr SpiPins host_pins{
+    .sck = {'A', 5, PinFunction::af5},
+    .miso = {'A', 6, PinFunction::af5},
+    .mosi = {'A', 7, PinFunction::af5},
+};
+using BurstHost = SpiHost<1, host_pins>;
+uint8_t burst_tx[1];
+uint8_t burst_rx[1];
+
+/// THE ROLES INVERT (spi_link.hpp, host_burst): the ack served, both boards
+/// count the same lead-in milliseconds, then this end clocks `count` frames
+/// of the seed_a stream one polled request each, spilink::gap_us apart, the
+/// select low for the whole burst, and judges what comes back against the
+/// seed_b stream. aux16 divides the host's kernel clock: the rate the BR
+/// code gives at most that (aux1 reports the division / 4). The mode is
+/// primed before the select falls (SpiHost::prime()).
+spilink::Report run_host_burst(const spilink::Params& a) {
+    spilink::Report r{};
+    C1::release();
+    NssPin::output(true);
+    const uint32_t lead = a.aux8 != 0u ? a.aux8 : 20u;
+    const uint32_t t0 = Ticker::millis();
+    brio::spin_us<Ruler>(lead * 1000u);
+    uint16_t div = a.aux16 != 0u ? a.aux16 : spilink::command_division;
+    if (div < 2u) {
+        div = 2u;
+    }
+    if (!BurstHost::init(clock)) {
+        r.flags |= spilink::report_cfg_failed;
+        NssPin::input(PinPull::up);
+        return r;
+    }
+    const auto code = BurstHost::clock_for(BurstHost::reference_hz() / div);
+    if (!code) {
+        r.flags |= spilink::report_cfg_failed;
+        BurstHost::release();
+        NssPin::input(PinPull::up);
+        return r;
+    }
+    const SpiClock rate = *code;
+    r.aux1 = static_cast<uint8_t>(BurstHost::reference_hz() / BurstHost::sck_hz(rate) / 4u);
+    BurstHost::bit_order(a.cfg.dord != 0);
+    BurstHost::prime(mode_of(a.cfg.mode), rate);
+    brio::spin_us<Ruler>(200);
+    spilink::Stream out(a.pattern, a.seed_a);
+    spilink::Stream want(a.pattern, a.seed_b);
+    NssPin::clear();
+    brio::spin_us<Ruler>(spilink::gap_us);
+    while (r.count < a.count && Ticker::millis() - t0 < lead + a.ms) {
+        burst_tx[0] = out.next();
+        burst_rx[0] = 0;
+        BurstHost::Request req{};
+        req.tx = lend<Lease::reply>(static_cast<const uint8_t*>(burst_tx));
+        req.rx = lend<Lease::reply>(burst_rx);
+        req.len = 1;
+        req.clock = rate;
+        req.mode = mode_of(a.cfg.mode);
+        req.engine = SpiEngine::polled;
+        if (!BurstHost::start(req)) {
+            break;   // a polled request completes inside start()
+        }
+        const uint8_t w = want.next();
+        if (burst_rx[0] != w) {
+            if (r.mism == 0u) {
+                r.idx = static_cast<uint8_t>(r.count < 255u ? r.count : 255u);
+                r.got = burst_rx[0];
+                r.exp = w;
+            }
+            ++r.mism;
+        }
+        r.sum = static_cast<uint16_t>(r.sum + burst_rx[0]);
+        ++r.count;
+        brio::spin_us<Ruler>(spilink::gap_us);
+    }
+    NssPin::set();
+    r.aux0 = static_cast<uint8_t>(BurstHost::status());
+    if (r.count < a.count) {
+        r.flags |= spilink::report_timed_out;
+    }
+    BurstHost::release();
+    NssPin::input(PinPull::up);
+    return r;
+}
+
 char label8[9] = {};
 
 void handle(const spilink::Frame& f) {
@@ -705,7 +835,7 @@ void handle(const spilink::Frame& f) {
         }
         d.xtal = 1;
         d.sanity = spilink::ident_sanity;
-        d.version = h5link::firmware_version;
+        d.version = firmware_version;
         uint8_t p[spilink::ident_size];
         spilink::put_ident(p, d);
         answer(Op::ident_data, p, spilink::ident_size);
@@ -735,7 +865,16 @@ void handle(const spilink::Frame& f) {
     } else if (op == h5link::framed) {
         r = run_framed(a);
     } else {
-        r.flags |= spilink::report_cfg_failed;   // the header: not asked of this peer
+        bool served = false;
+        if constexpr (g0_host) {
+            if (op == Op::host_burst) {
+                r = run_host_burst(a);
+                served = true;
+            }
+        }
+        if (!served) {
+            r.flags |= spilink::report_cfg_failed;   // the header: not asked of this peer
+        }
     }
     if ((r.flags & spilink::report_cfg_failed) == 0) {
         r.flags |= spilink::report_ran;
@@ -782,7 +921,7 @@ int main() {
     NssPin::input(PinPull::up);
 
     print(console, crlf, "spi_peer - SPI instrument client (STM32H5 board ", label8, ", fw ",
-          hex(h5link::firmware_version), ")", crlf);
+          hex(firmware_version), ")", crlf);
 #if defined(SPI6_BASE)
     print(console, "client SPI1 AF5 (SPI6 AF8 on request): NSS PA4 (pulled up), SCK PA5, MISO PA6, MOSI PA7, "
                    "RDY PA8 on request; command mode = SPI mode 0, MSb first",

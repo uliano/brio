@@ -675,6 +675,42 @@ Figures cover both boards.
   `i2c_line_held` at once, the peer counting no SCL fall; the next tenure
   after each runs exact.
 
+### The STM32H523CE against an STM32G0B1CB
+
+The STM32H523CE board's partner is an STM32G0B1CB (its board file's
+`pair_peer_kind`, 0x03), running the stm32g0 `twi_peer` on its I2C1
+(PB8 SCL, PB9 SDA at AF6), 11 cm of wire and the 1.5 kOhm pull-ups:
+`y` twenty runs of twenty with the H523 the host, 51 verdicts and two
+skips. The STM32G0's I2C has no ADDRACLR, no STOPFACLR and no CSI
+(RM0444 ch. 32 and 5), so letters `u` and `e` are compiled out against
+it, each printing its reason; the part has no I2C4, so those legs of
+`q`, `n` and `v` are out too. For this host the G0 peer serves the
+STM32H5 suite's serve (10-bit addressing, OA2 masked whole with the
+general call, the Fm+ drive, the row its delays are solved for) and the
+host read of letter `w` from its own I2C1.
+
+What this partner measures that the STM32H562 peer could not: a
+TARGET OF ANOTHER FAMILY on every shape the host has. Writes, reads and
+combined tenures exact at Sm, Fm and Fm+ on the interrupt and the
+engines (q); 255-byte writes at the three speeds with the period the
+address phase's, 2558 to 2560, 661 and 288 core cycles, so the G0's target never
+stretched either (g); 10-bit addressing against the G0's OA1 in 10-bit
+mode, ADDCODE 0x7A for 0x2C5 (t); a target acknowledging every address
+that counted one match, the legal one (r); the stretch of letter `s`
+held by a core counting on its HSI16, so a 400 us hold lasts 393.9 to
+407.5 us (DS13560 table 44, -1.85 to +1.56 %) and the bound takes 7 us
+less and 8 more, plus its turn, counted in the release listing of its
+serve loop at 282 cycles at most (one idle turn of 52 instructions, the
+path to the hold, the call into the delay and the byte after it, the
+flash's wait states on every taken branch), 4.4 us, taken as 5: a write
+of eight in 3264 to 3270 us, a read in 3668 to 3673. The held lines of
+letter `h` are the G0's: its stretch of 60 ms, and its SDA pulled low
+once both lines have been high 40 us and let go at its 200 ms (its
+HSI16, up to 1.85 % long, and its deadline read every 256 turns of a
+loop the listing counts at 10 to 15 cycles, 60 us at most: 203.8 ms, so
+the host waits 210).
+
+
 ## Not covered yet
 
 Driver gaps:
@@ -704,10 +740,13 @@ Driver gaps:
 
 Implemented, not bench-verified:
 
-- Everything on the STM32H523: the suite and the peer build for its
-  board, none has run there. It has no I2C4, so every I2C4 leg of the
-  suite is compiled out with a printed line; its I2C3 takes PB4 for SDA,
-  a pad with no Fm+ drive.
+- On the STM32H523, letters `u` and `e` with it the host: its partner is
+  an STM32G0, which has neither ADDRACLR nor STOPFACLR nor a CSI; they
+  wait for an STM32H5 partner of that board. The part has no I2C4, so
+  every I2C4 leg of the suite is compiled out there with a printed line;
+  its I2C3 takes PB4 for SDA, a pad with no Fm+ drive. The H523's
+  `twi_peer` itself is judged from the STM32G0B1CB's suite ([the STM32G0
+  I2C page](../stm32g0/i2c.md), "On the STM32G0B1CB").
 - I2C2 as a target, at Fm and Fm+, and on the engines: letter d runs its
   host at Sm on the interrupt alone, the suite's image holding all sixteen
   GPDMA channels for other letters; an image of its own would.

@@ -218,6 +218,7 @@
 // is pure encoding - it names no register and includes nothing of brio -
 // so every architecture on this link compiles the same file.
 #include "../../../avrxt/src/apps/twi_link.hpp"
+#include "pair_peer.hpp"
 
 namespace {
 
@@ -4433,7 +4434,8 @@ void tp_peer_vocabulary() {
     const uint32_t base_us = cycles_us(Ruler::now() - t0);
     settle_ms(750);
 
-    // THE MODEL, from the F446 peer's run_serve: a hold at the address match
+    // THE MODEL, from the F446 peer's run_serve, the STM32H5 peer's the same
+    // shape (stm32h5/src/apps/twi_peer.cpp): a hold at the address match
     // and one before each byte it takes, and its block is one byte deep -
     // each later byte shifts in during the hold before the previous one's
     // take - so the tenure of a write of 8 holds the address's hold and
@@ -4441,7 +4443,8 @@ void tp_peer_vocabulary() {
     // the two byte times no hold overlaps (the address and the first byte,
     // 9 SCL periods each at 100 kHz). The holds are the peer's spin on its
     // cycle counter, at least hold_us on the crystal behind its PLL (the
-    // ST-LINK's MCO, UM1724 7.9.1; even 1000 ppm moves 16 ms by 16 us).
+    // F446's the ST-LINK's MCO, UM1724 7.9.1; the STM32H523CE's its board's
+    // 8 MHz crystal; even 1000 ppm moves 16 ms by 16 us).
     // THIS end's stopwatch runs on the HSI16: DS13560 table 44's 15.88 MHz
     // at 30 C and its drift row's -1 % over 0..85 C, -1.75 % in all, read
     // 16180 us as 15896 at the lowest (the microseconds truncated), and the
@@ -4508,6 +4511,13 @@ void tq_peer_speeds() {
         a.addr = twilink::dut_addr;
         a.seed = static_cast<uint8_t>(0x50u + i * 0x10u);
         a.pattern = twilink::pattern_counting;
+        // The STM32H5 peer's target solves its delays (SDADEL, SCLDEL) for
+        // the row `target` names, and the row of Sm stretches each byte it
+        // acknowledges by its SCLDEL: against it, served on Sm, the Fm+
+        // write ran at 419 thousandths, on its own row at 730.
+        if constexpr (pairing::h5) {
+            a.target = i;
+        }
         if (!peer_act(Op::serve, a)) {
             bench.verdict("the peer accepted the serve for this rung", false);
             return;
@@ -4556,7 +4566,7 @@ void tq_peer_speeds() {
     bench.verdict("Standard mode and Fast mode both carry a write and a read "
                   "byte-exact between TWO SEPARATE CHIPS",
                   sm_fm_ok);
-    // Never above: scl_ok()'s arithmetic. How far below is the F446 target's
+    // Never above: scl_ok()'s arithmetic. How far below is the peer target's
     // stretch (its polled serve, one byte late) and the wire's rise on top of
     // the request's own cost - nothing a document bounds, so the floor is the
     // design's quarter (scl_ok()); the thousandths are printed above.

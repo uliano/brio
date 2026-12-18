@@ -188,6 +188,8 @@ enum class Op : uint8_t {
     ss_pulse = 0x12,    ///< drive the shared SS wire low from PORT (a real demotion)
     mspi = 0x13,        ///< self-selected client against the DUT's USART Host SPI
     host_burst = 0x14,  ///< THE ROLES INVERT: the instrument becomes the bus HOST
+    watch = 0x15,       ///< THE PAD WATCHER: the host's select and clock timed (below)
+    framed = 0x16,      ///< a window with a command phase and its D/C line (below)
 
     ack = 0x40,
     nak = 0x41,
@@ -456,6 +458,79 @@ inline constexpr uint8_t spare_crc = 0x08;
 /// exchange's (a client that sends nothing has no CRC frame to send) and
 /// is refused beside it (report_cfg_failed).
 inline constexpr uint8_t spare_receive_only = 0x10;
+
+// THE INSTRUMENT OPS: two ops a peer may know beyond the repertoire above,
+// for a host whose select, clock and D/C line need a FOREIGN WITNESS.
+// is_command() does not list them - every peer that predates them drops
+// them in silence, as it drops any op it does not know - and a peer that
+// serves them says so in its own header (the stm32h5 and stm32g0 peers).
+//
+//  - Op::watch: the peer releases its SPI and reads its select and SCK
+//    pads as inputs with no pull (the select pulled up under
+//    watch_nss_pull), stamping every change with a counter of its core
+//    clock, from the select's fall to its rise (or `ms`, or a full
+//    buffer). The stm32h5 peer polls the pads with its interrupts masked,
+//    so a stamp is late by at most one turn of its loop; the stm32g0 peer
+//    hands them to a timer's capture channels, so a stamp is the timer's
+//    own, one count wide. The host moves neither line until the peer's
+//    acknowledgement is read. EVERY CYCLE FIGURE IS IN CYCLES OF THE
+//    PEER'S NOMINAL CORE CLOCK, which its header names, measured against a
+//    crystal: the stm32h5 peer's 250 MHz is its board's crystal through
+//    PLL1; the stm32g0 peer's 64 MHz is the HSI16 through the PLL, and it
+//    scales its counts by the core's rate over the watch, read against its
+//    LSE crystal. Params: aux8 the frame's bits; ms the deadline; flags
+//    bit 0 (watch_count_pulses) the rises inside are counted and only the
+//    deadline or the buffer ends the watch; bit 1 (watch_shortest) aux2
+//    reports the shortest pulse instead of the last; bit 2 (watch_span)
+//    sum and mism carry instead the sum of every interval between two
+//    edges inside a frame, low and high half of 32 bits, and aux0 and aux1
+//    how many such intervals, low and high byte - the mean half period,
+//    which a stamp's lateness spoils by one loop turn a frame rather than
+//    one an interval; bit 3 (watch_nss_pull) the select's input with its
+//    pull-up, the peer's end of the select pulled too. The Report:
+//      count       the SCK edges seen
+//      sum         cycles from the select's last fall before the first SCK
+//                  edge to that edge (saturated at 0xFFFF)
+//      mism        the shortest gap between frames (the last edge of a
+//                  frame to the first of the next)
+//      aux0, aux1  the longest such gap, low and high byte
+//      idx         the select's rises between the first and the last SCK
+//                  edge (SSOM's pulses)
+//      aux2        the last SCK pulse's width, or under watch_shortest the
+//                  shortest interval between two edges inside any frame,
+//                  in four-cycle units
+//      aux3        the median half period inside the frames, in four-cycle
+//                  units
+//      got         the stamps' resolution in cycles: the poll loop's
+//                  period, 1 for a capture
+//      exp         the select's first fall to its last fall before the
+//                  clock, in 64-cycle units (0 without a glitch)
+//      flags       bit 7 the select fell more than once before the first
+//                  edge; report_timed_out when the select never rose.
+//
+//  - Op::framed: A WINDOW WITH A COMMAND PHASE. The peer serves one window
+//    of `count` 8-bit frames in mode cfg.mode, answering the seed_b
+//    stream, and reads its D/C pad (the stm32h5 and stm32g0 peers' PA8) as
+//    the host's D/C line at every frame it receives. Params: aux8 the
+//    command frames at the window's head; flags bit 0 (framed_tail_ones)
+//    the frames after the command are judged against all-ones (a host
+//    request with no tx), else every frame against the seed_a stream. The
+//    Report: count, sum, mism, idx, got and exp as an exchange's; aux0 the
+//    command frames but the last that read D/C low; aux1 the frames after
+//    the command that read D/C high; aux2 bit 0 the select still active,
+//    bit 1 closed by the host, bit 2 OVR, bit 3 UDR (a peer whose silicon
+//    has no underrun flag leaves it clear); aux3 the last command frame's
+//    D/C read (0 or 1, 0xFF without a command): it races the host's move
+//    to the data phase, so it is printed and never judged.
+inline constexpr uint8_t watch_count_pulses = 0x01;
+inline constexpr uint8_t watch_shortest = 0x02;
+inline constexpr uint8_t watch_span = 0x04;
+inline constexpr uint8_t watch_nss_pull = 0x08;
+inline constexpr uint8_t framed_tail_ones = 0x01;
+
+/// Is this one of the instrument ops (above)? A peer that serves them asks
+/// this beside is_command().
+constexpr bool is_instrument_command(Op op) { return op == Op::watch || op == Op::framed; }
 
 /// The two sides of the write-collision boundary, and the byte the
 /// client writes over its own answer at each of them.

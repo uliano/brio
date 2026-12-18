@@ -204,13 +204,14 @@
 // and fails on "no peer answered" without it.
 //
 // ON THE STM32G0B1CB the peer letters' partner is the STM32H523CE's
-// spi_peer, peer kind 0x0A. The rate ladder's ceiling by peer kind
-// (peer_client_ceiling_hz()) has no row for it, so every rung is judged
-// against it, and the peer letters' bounds are the STM32F446RE's: judging
-// them against the H523CE is not done yet. The self-link probe drives
-// PB3, PB4, PB5 and PA15, the pair's SPI wires: it runs with the far board
-// dark (halted or held in reset, its pads analog), where it must answer
-// no.
+// spi_peer, peer kind 0x0A (the board file's pair_peer_kind, pair_peer.hpp):
+// the rates are judged to 10 MHz, the lower of its client's data-sheet
+// ceiling and the pads' on this wiring (peer_client_ceiling_hz()), the
+// faster rungs run and printed; the peer letters hand SCK the medium class
+// (peer_sck_speed) and letter y's unprimed pairs are judged by that client's
+// own behaviour (unprimed_h5_client()). The self-link probe drives PB3, PB4,
+// PB5 and PA15, the pair's SPI wires: it runs with the far board dark
+// (halted or held in reset, its pads analog), where it must answer no.
 //
 // build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: groups = abcdefghijklmnopqsK,rtuvwxySEBO
@@ -251,6 +252,7 @@
 // would be a second source of truth for a wire format, which is exactly
 // the thing that drifts.
 #include "../../../avrxt/src/apps/spi_link.hpp"
+#include "pair_peer.hpp"
 
 namespace {
 
@@ -800,7 +802,18 @@ void link_hold() { (void)delay_us(clock, 30); }
 /// letter's init() is handed; letter x moves the MOSI class for its
 /// back-to-back rung and puts it back.
 PinSpeed peer_mosi_speed = PinSpeed::high;
-Host::Config peer_link_config() { return {.mosi_speed = peer_mosi_speed}; }
+/// The clock pad's class on the peer link. The driver's default, very_high,
+/// against the Nucleo peers; MEDIUM against the STM32H523CE on the
+/// breadboard beside the STM32G0B1CB, 11 cm of wire: at the driver's
+/// default the far client double-clocks in letter o's modes 1 and 2 - the
+/// two that SAMPLE on the falling edge - both ends wrong from the third
+/// frame on, every run, and at high in mode 2, five runs of five, both at
+/// the command rate, 250 kHz: the driver's default is wrong for this wiring
+/// (docs/stm32g0/spi.md, "The pads"). At medium the rate is judged to 10
+/// MHz, the class's reach at 50 pF (peer_client_ceiling_hz()); the rungs
+/// above it run and are printed.
+constexpr PinSpeed peer_sck_speed = pairing::h5 ? PinSpeed::medium : PinSpeed::very_high;
+Host::Config peer_link_config() { return {.sck_speed = peer_sck_speed, .mosi_speed = peer_mosi_speed}; }
 
 bool link_command_mode() {
     peer_stop();
@@ -4329,13 +4342,46 @@ void to_peer_matrix() {
 /// every G0 data sheet (DS13560 table 76, DS12232 and DS12992 the same) -
 /// this ladder's top, so nothing above it. Zero for a kind whose data
 /// sheet this suite has not read: every rung judged.
+///
+/// THE STM32H5 PEER, on the STM32H523CE beside the STM32G0B1CB, is judged
+/// up to the lower of what its data sheet promises its client on this
+/// wiring and what the data sheets rate the pads that drive the wire to, at
+/// the load row two pads and 11 cm of breadboard wire fit. That load: CIO 5
+/// pF a pad (DS13560 table 55, DS14540 table 56), 10 pF for the two, and the
+/// wire taken as 1 pF a centimetre with its two breadboard contacts, some
+/// 25 pF in all, not measured - the 30 pF both SPI tables are characterized
+/// at (DS13560 table 76, DS14540 table 109), and on DS13560 table 58, whose
+/// medium and high rows are 10 and 50 pF, the 50 pF row.
+///  - The client: 43 MHz in slave transmitter mode at 2.7..3.6 V (DS14540
+///    table 109) holds for a master whose tsu(MI) is 0 and a MISO at
+///    OSPEEDR 11 (note 3: tv(SO) and tsu(MI) inside half a period). This
+///    host's tsu(MI) is 1 ns (DS13560 table 76): 1 / (2 x (11.5 + 1) ns) =
+///    40 MHz at OSPEEDR 11. The peer's MISO runs at its driver's default,
+///    medium, a class table 109 does not characterize, so its reach is the
+///    I/O table's: DS14540 table 61, medium (01) at 30 pF, 50 MHz.
+///  - The pads: this end's SCK at medium (peer_sck_speed), DS13560 table 58,
+///    10 MHz at 50 pF; its MOSI at high (peer_mosi_speed), 30 MHz at 50 pF;
+///    the peer's MISO at medium, 50 MHz at 30 pF.
+/// The lowest of 40, 50, 10, 30 and 50 MHz: 10 MHz, this end's SCK pad.
+/// PCLK/8 = 8 MHz is judged; PCLK/4 and PCLK/2 run and are printed.
 uint32_t peer_client_ceiling_hz(uint8_t kind) {
+    if constexpr (pairing::h5) {
+        if (kind == spilink::peer_stm32h5) {
+            return 10'000'000u;
+        }
+    }
     switch (kind) {
         case spilink::peer_stm32f4: return 22'500'000u;
         case spilink::peer_stm32g0: return 32'000'000u;
         default: return 0u;
     }
 }
+
+/// The fastest BR code at or below the peer's judged ceiling on this
+/// board's pair, for the letters that judge one fast rung by name: PCLK/4
+/// (16 MHz) under the F446's 22.5 MHz, PCLK/8 (8 MHz) under the STM32H523CE
+/// pair's 10 MHz (peer_client_ceiling_hz()).
+constexpr SpiClock fast_judged_rung = pairing::h5 ? SpiClock::div8 : SpiClock::div4;
 
 void tp_peer_rates() {
     if (!need_peer()) {
@@ -4345,8 +4391,15 @@ void tp_peer_rates() {
     const uint32_t ceiling = peer_ident(id) ? peer_client_ceiling_hz(spilink::peer_kind(id.version))
                                             : 0u;
     if (ceiling != 0u) {
-        print(serial, "  the peer (fw ", hex(id.version), ") is specified as a client to ",
-              ceiling / 1000u, " kHz: a rung above it is printed, not judged", crlf);
+        if constexpr (pairing::h5) {
+            print(serial, "  the peer (fw ", hex(id.version), ") is judged to ", ceiling / 1000u,
+                  " kHz on this wiring (its client's data sheet and the pads', peer_client_ceiling_hz()): "
+                  "a rung above it is printed, not judged",
+                  crlf);
+        } else {
+            print(serial, "  the peer (fw ", hex(id.version), ") is specified as a client to ",
+                  ceiling / 1000u, " kHz: a rung above it is printed, not judged", crlf);
+        }
     } else {
         print(serial, "  no client ceiling known for this peer: every rung judged", crlf);
     }
@@ -4497,7 +4550,7 @@ void tq_peer_kernel() {
     kl::hand_cs = true;
     kl::rate = link_clock;
     Dma<1>::bus_clock(true);
-    (void)DmaHost::init(clock, {.mosi_speed = peer_mosi_speed});
+    (void)DmaHost::init(clock, {.sck_speed = peer_sck_speed, .mosi_speed = peer_mosi_speed});
     dma_host_live = true;
     bus_ao_live = true;
     host_swallow_completion = false;
@@ -4540,7 +4593,7 @@ void tq_peer_kernel() {
     // its claim on the vectors re-stated before the next leg, or every
     // later completion is consumed by the wrong branch and the arbiter
     // times out on a transaction that ran perfectly.
-    (void)DmaHost::init(clock, {.mosi_speed = peer_mosi_speed});
+    (void)DmaHost::init(clock, {.sck_speed = peer_sck_speed, .mosi_speed = peer_mosi_speed});
     dma_host_live = true;
     bus_ao_live = true;
     print(serial, "  kernel: ", kl::Driver::replies, " replies, ",
@@ -4932,7 +4985,7 @@ Outcome run(const Ext& e) {
     if (e.path == Path::engines) {
         Dma<1>::bus_clock(true);
         dma_host_live = true;
-        (void)DmaHost::init(clock, {.mosi_speed = peer_mosi_speed});
+        (void)DmaHost::init(clock, {.sck_speed = peer_sck_speed, .mosi_speed = peer_mosi_speed});
         DmaHost::prime(SpiMode::mode0, e.rate);
         CsPin::clear();
         link_hold();
@@ -5025,8 +5078,15 @@ void learn_ceiling() {
     spilink::Ident id{};
     ceiling = peer_ident(id) ? peer_client_ceiling_hz(spilink::peer_kind(id.version)) : 0u;
     if (ceiling != 0u) {
-        print(serial, "  the peer (fw ", hex(id.version), ") is specified as a client to ",
-              ceiling / 1000u, " kHz: a rung above it is printed, not judged", crlf);
+        if constexpr (pairing::h5) {
+            print(serial, "  the peer (fw ", hex(id.version), ") is judged to ", ceiling / 1000u,
+                  " kHz on this wiring (its client's data sheet and the pads', peer_client_ceiling_hz()): "
+                  "a rung above it is printed, not judged",
+                  crlf);
+        } else {
+            print(serial, "  the peer (fw ", hex(id.version), ") is specified as a client to ",
+                  ceiling / 1000u, " kHz: a rung above it is printed, not judged", crlf);
+        }
     }
 }
 
@@ -5149,8 +5209,9 @@ void tu_wide() {
                   path_ok[1]);
 
     // THE WIRE'S TIME: the frame period on the engines and the polled
-    // loop, against the frame's sixteen SCK periods, at PCLK/16 and PCLK/4.
-    static constexpr SpiClock timed[] = {SpiClock::div16, SpiClock::div4};
+    // loop, against the frame's sixteen SCK periods, at PCLK/16 and the
+    // fastest judged code (fast_judged_rung).
+    static constexpr SpiClock timed[] = {SpiClock::div16, fast_judged_rung};
     bool engines_wire = true;
     bool polled_wire = true;
     bool drained = true;
@@ -5178,9 +5239,12 @@ void tu_wide() {
     if (!drained) {
         bench.skip("the console did not drain: the timed windows would carry its interrupt");
     } else {
-        bench.verdict("THE ENGINES' 16-BIT FRAMES RUN AT THE WIRE'S TIME: a frame inside the window is its "
-                      "sixteen SCK periods, within one empty turn of the wait that ends a window "
-                      "(window_ok()), at PCLK/16 and PCLK/4",
+        bench.verdict(pairing::h5 ? "THE ENGINES' 16-BIT FRAMES RUN AT THE WIRE'S TIME: a frame inside the window is its "
+                                    "sixteen SCK periods, within one empty turn of the wait that ends a window "
+                                    "(window_ok()), at PCLK/16 and PCLK/8"
+                                  : "THE ENGINES' 16-BIT FRAMES RUN AT THE WIRE'S TIME: a frame inside the window is its "
+                                    "sixteen SCK periods, within one empty turn of the wait that ends a window "
+                                    "(window_ok()), at PCLK/16 and PCLK/4",
                       engines_wire);
         bench.verdict("...and so do the polled loop's, its two half-words in flight", polled_wire);
     }
@@ -5603,7 +5667,7 @@ void tw_crc() {
     // data with its last bit flipped. The peer must flag it; its own CRC
     // frame must still be the arithmetic of its stream.
     bool caught = true;
-    static constexpr SpiClock fast_judged[] = {SpiClock::div256, SpiClock::div4};
+    static constexpr SpiClock fast_judged[] = {SpiClock::div256, fast_judged_rung};
     for (uint8_t l = 0; l < 4u; ++l) {
         for (const SpiClock c : fast_judged) {
             const ext::Crc r = ext::run_crc(legs[l].wide, legs[l].poly, c, legs[l].spare, true,
@@ -5616,10 +5680,14 @@ void tw_crc() {
                      r.o.r.mism == 0u && r.o.mism == 0u && (r.frame & mask) == r.peer_ref;
         }
     }
-    bench.verdict("A WRONG CRC FRAME IS CAUGHT BY THE FOREIGN UNIT: one flipped bit in the "
-                  "frame where the CRC belongs and the peer reports CRCERR (report_crcerr), "
-                  "every data frame still exact, its own CRC frame still the arithmetic - both "
-                  "widths, both serves, at the command rate and at PCLK/4",
+    bench.verdict(pairing::h5 ? "A WRONG CRC FRAME IS CAUGHT BY THE FOREIGN UNIT: one flipped bit in the "
+                                "frame where the CRC belongs and the peer reports CRCERR (report_crcerr), "
+                                "every data frame still exact, its own CRC frame still the arithmetic - both "
+                                "widths, both serves, at the command rate and at PCLK/8"
+                              : "A WRONG CRC FRAME IS CAUGHT BY THE FOREIGN UNIT: one flipped bit in the "
+                                "frame where the CRC belongs and the peer reports CRCERR (report_crcerr), "
+                                "every data frame still exact, its own CRC frame still the arithmetic - both "
+                                "widths, both serves, at the command rate and at PCLK/4",
                   caught);
     (void)link_command_mode();
     bench.verdict("the command channel survives the CRC", command(Op::ping));
@@ -5939,6 +6007,64 @@ bool mode_exchange(uint8_t prev, uint8_t next, bool primed, Verify& v, spilink::
 
 }   // namespace simplex
 
+
+/// Section 6 of letter y against the STM32H523CE's client (pairing::h5).
+/// The flip's edge reaches that client as one edge more, and the client
+/// takes it by the NEW mode's phase as its shifter would any edge: landing
+/// in CPHA = 0 (modes 0 and 2) the flip is a trailing edge, the one its
+/// output shifts on, so its answer goes out one place early - the host
+/// reads every frame shifted left from the first - while what it receives
+/// stays exact; landing in CPHA = 1 (modes 1 and 3) the flip is a trailing
+/// edge again, now the one it samples on, so it receives one place late -
+/// its frames shifted right from the first - while its answer stays exact.
+/// A pair that keeps CPOL moves no edge. The slip is read off the first
+/// mismatching frame as for the F446 (the bit the far end shifted in is the
+/// wire's, and not judged).
+void unprimed_h5_client() {
+    uint8_t answer_early = 0, receive_late = 0, exact_as_said = 0;
+    for (uint8_t prev = 0; prev < 4u; ++prev) {
+        for (uint8_t next = 0; next < 4u; ++next) {
+            if (prev == next) {
+                continue;
+            }
+            Verify v{};
+            spilink::Report r{};
+            const bool ran = simplex::mode_exchange(prev, next, false, v, r);
+            const bool flips = ((prev ^ next) & 2u) != 0u;
+            const bool host_exact = ran && v.mism == 0u;
+            const bool client_exact = ran && r.count == 8u && r.mism == 0u;
+            const bool host_early = ran && v.mism != 0u && v.idx == 0u && (v.got >> 1) == (v.exp & 0x7Fu);
+            const bool client_late =
+                ran && r.count == 8u && r.mism != 0u && r.idx == 0u && (r.got & 0x7Fu) == (r.exp >> 1);
+            bool as_said = false;
+            if (!flips) {
+                as_said = host_exact && client_exact;
+                exact_as_said = static_cast<uint8_t>(exact_as_said + (as_said ? 1u : 0u));
+            } else if ((next & 1u) == 0u) {
+                as_said = host_early && client_exact;
+                answer_early = static_cast<uint8_t>(answer_early + (as_said ? 1u : 0u));
+            } else {
+                as_said = host_exact && client_late;
+                receive_late = static_cast<uint8_t>(receive_late + (as_said ? 1u : 0u));
+            }
+            if (!as_said) {
+                print(serial, "    mode ", prev, " -> ", next, ": host mism=", v.mism, " (idx ", v.idx, " got ",
+                      hex(v.got), " exp ", hex(v.exp), "), client count=", r.count, " mism=", r.mism, " (idx ",
+                      r.idx, " got ", hex(r.got), " exp ", hex(r.exp), ")  <-- not as the phase says", crlf);
+            }
+        }
+    }
+    print(serial, "    unprimed: of the 4 CPOL flips into CPHA = 0, ", answer_early,
+          " answered one place early with the client's read exact; of the 4 into CPHA = 1, ", receive_late,
+          " received one place late with the answer exact; ", exact_as_said, " of the 4 pairs with no flip exact",
+          crlf);
+    bench.verdict("UNPRIMED, a CPOL flip with the select already low is ONE EDGE MORE to the STM32H5's client: "
+                  "landing in CPHA = 0 its answer goes one place early, landing in CPHA = 1 it receives one "
+                  "place late, the other direction exact, from the first frame",
+                  answer_early == 4u && receive_late == 4u);
+    bench.verdict("...while a pair that keeps CPOL moves no edge: those four stay exact", exact_as_said == 4u);
+}
+
 void ty_simplex() {
     using namespace simplex;
     if (!need_peer()) {
@@ -6115,47 +6241,51 @@ void ty_simplex() {
     print(serial, "  6. prime() BY ITS ABSENCE: every ordered pair of modes, the select "
                   "falling before the second is applied",
           crlf);
-    uint8_t slips_as_said = 0, exact_as_said = 0;
-    for (uint8_t prev = 0; prev < 4u; ++prev) {
-        for (uint8_t next = 0; next < 4u; ++next) {
-            if (prev == next) {
-                continue;
-            }
-            Verify v{};
-            spilink::Report r{};
-            const bool ran = mode_exchange(prev, next, false, v, r);
-            const bool flips = ((prev ^ next) & 2u) != 0u;
-            const bool lands_cpha0 = flips && (next & 1u) == 0u;
-            const bool slip = ran && r.count == 8u && r.mism != 0u && r.idx == 0u &&
-                              v.mism != 0u && v.idx == 0u &&
-                              (r.got & 0x7Fu) == (r.exp >> 1) &&
-                              (v.got >> 1) == (v.exp & 0x7Fu);
-            const bool exact = ran && r.count == 8u && r.mism == 0u && v.mism == 0u;
-            if (lands_cpha0 ? slip : exact) {
-                if (lands_cpha0) {
-                    ++slips_as_said;
-                } else {
-                    ++exact_as_said;
+    if constexpr (pairing::h5) {
+        unprimed_h5_client();
+    } else {
+        uint8_t slips_as_said = 0, exact_as_said = 0;
+        for (uint8_t prev = 0; prev < 4u; ++prev) {
+            for (uint8_t next = 0; next < 4u; ++next) {
+                if (prev == next) {
+                    continue;
                 }
-            } else {
-                print(serial, "    mode ", prev, " -> ", next, ": host mism=", v.mism, " (idx ",
-                      v.idx, " got ", hex(v.got), " exp ", hex(v.exp), "), client count=",
-                      r.count, " mism=", r.mism, " (idx ", r.idx, " got ", hex(r.got), " exp ",
-                      hex(r.exp), ")  <-- not as the phase says", crlf);
+                Verify v{};
+                spilink::Report r{};
+                const bool ran = mode_exchange(prev, next, false, v, r);
+                const bool flips = ((prev ^ next) & 2u) != 0u;
+                const bool lands_cpha0 = flips && (next & 1u) == 0u;
+                const bool slip = ran && r.count == 8u && r.mism != 0u && r.idx == 0u &&
+                                  v.mism != 0u && v.idx == 0u &&
+                                  (r.got & 0x7Fu) == (r.exp >> 1) &&
+                                  (v.got >> 1) == (v.exp & 0x7Fu);
+                const bool exact = ran && r.count == 8u && r.mism == 0u && v.mism == 0u;
+                if (lands_cpha0 ? slip : exact) {
+                    if (lands_cpha0) {
+                        ++slips_as_said;
+                    } else {
+                        ++exact_as_said;
+                    }
+                } else {
+                    print(serial, "    mode ", prev, " -> ", next, ": host mism=", v.mism, " (idx ",
+                          v.idx, " got ", hex(v.got), " exp ", hex(v.exp), "), client count=",
+                          r.count, " mism=", r.mism, " (idx ", r.idx, " got ", hex(r.got), " exp ",
+                          hex(r.exp), ")  <-- not as the phase says", crlf);
+                }
             }
         }
+        print(serial, "    unprimed: ", slips_as_said, " of the 4 CPOL flips into CPHA = 0 "
+                      "slipped one bit at both ends, ", exact_as_said, " of the 8 other pairs (4 "
+                      "flips into CPHA = 1, 4 with no flip) stayed exact",
+              crlf);
+        bench.verdict("UNPRIMED, a CPOL flip with the select already low is ONE MORE BIT to a "
+                      "client landing in CPHA = 0 (modes 0 and 2): every such pair slips exactly "
+                      "one place at both ends from the first frame",
+                      slips_as_said == 4u);
+        bench.verdict("...while the same flip into CPHA = 1 (modes 1 and 3) is not counted, and "
+                      "a pair that keeps CPOL moves no edge: those eight stay exact",
+                      exact_as_said == 8u);
     }
-    print(serial, "    unprimed: ", slips_as_said, " of the 4 CPOL flips into CPHA = 0 "
-                  "slipped one bit at both ends, ", exact_as_said, " of the 8 other pairs (4 "
-                  "flips into CPHA = 1, 4 with no flip) stayed exact",
-          crlf);
-    bench.verdict("UNPRIMED, a CPOL flip with the select already low is ONE MORE BIT to a "
-                  "client landing in CPHA = 0 (modes 0 and 2): every such pair slips exactly "
-                  "one place at both ends from the first frame",
-                  slips_as_said == 4u);
-    bench.verdict("...while the same flip into CPHA = 1 (modes 1 and 3) is not counted, and "
-                  "a pair that keeps CPOL moves no edge: those eight stay exact",
-                  exact_as_said == 8u);
     uint8_t primed_ok = 0;
     static constexpr uint8_t primed_pairs[][2] = {{0, 2}, {3, 0}, {1, 2}, {2, 0}};
     for (const auto& pr : primed_pairs) {
@@ -6185,9 +6315,11 @@ void ty_simplex() {
 // failure and the request judged after it, and nothing re-initializes the host:
 // the peer's exchange is commanded FIRST, through the engineless host on the
 // same instance, then the engined host comes up and is not touched again until
-// the window has been clocked. The peer's DMA serve counts frames and takes no
-// notice of a select that falls and rises with no clock under it, so a stalled
-// request may frame itself with the real select and the window survives it.
+// the window has been clocked. The peer takes no notice of a select that falls
+// and rises with no clock under it - the STM32F4 peer's DMA serve counts frames,
+// the STM32H5 peer arms its run again when the select closes it before its
+// first frame - so a stalled request may frame itself with the real select and
+// the window survives it.
 //
 // A STALL IS STAGED WITH SPE DOWN UNDER THE HOST (S1::disable() on the resource):
 // the request's compare finds nothing to change, so the enable stays down, the
@@ -6272,7 +6404,7 @@ void host_up(SpiMode mode) {
     kl::way_mode = mode;
     software_cs_pads();
     dma_host_live = true;
-    (void)DmaHost::init(clock, {.mosi_speed = peer_mosi_speed});
+    (void)DmaHost::init(clock, {.sck_speed = peer_sck_speed, .mosi_speed = peer_mosi_speed});
     DmaHost::prime(mode, way_rate);
     brio::spin_us<Ruler>(1'000u);
 }
@@ -6787,7 +6919,7 @@ struct Window {
     bool dc_up = false;
 };
 
-DmaHost::Config link_config() { return {.mosi_speed = peer_mosi_speed}; }
+DmaHost::Config link_config() { return {.sck_speed = peer_sck_speed, .mosi_speed = peer_mosi_speed}; }
 
 /// One exchange of `cmd_len + len` 8-bit frames commanded of the peer and
 /// clocked on the engined host at `rate`, the first `cmd_len` the command
@@ -6966,16 +7098,27 @@ void tS_named() {
     bool one_ok = true;
     uint8_t seed = 0x31;
     for (const SpiClock rate : {SpiClock::div4, SpiClock::div8}) {
+        // Against the STM32H523CE PCLK/4 is above the pair's judged ceiling
+        // (peer_client_ceiling_hz()): run and printed, not judged.
+        const bool above = pairing::h5 && rate == SpiClock::div4;
+        if (above) {
+            print(serial, "    [informational, above the peer's ceiling]", crlf);
+        }
         const Window read = named::run(0, 1, rate, seed);
         named::print_window("one frame read", 1, rate, read);
         const Window written = named::run(0, 1, rate, static_cast<uint8_t>(seed + 7u), false);
         named::print_window("one frame written", 1, rate, written);
-        one_ok = one_ok && named::clean(read, 1) && named::clean(written, 1);
+        if (!above) {
+            one_ok = one_ok && named::clean(read, 1) && named::clean(written, 1);
+        }
         seed = static_cast<uint8_t>(seed + 23u);
     }
-    bench.verdict("A REQUEST NAMING THE ENGINES RUNS ON THEM AT THE SHORTEST LENGTH: one frame, read and "
-                  "written, at PCLK/4 and PCLK/8 - start() false, dma_isr() the end, one block, one "
-                  "completion, byte-exact at both ends",
+    bench.verdict(pairing::h5 ? "A REQUEST NAMING THE ENGINES RUNS ON THEM AT THE SHORTEST LENGTH: one frame, read "
+                                "and written, at PCLK/8 - start() false, dma_isr() the end, one block, one "
+                                "completion, byte-exact at both ends"
+                              : "A REQUEST NAMING THE ENGINES RUNS ON THEM AT THE SHORTEST LENGTH: one frame, read "
+                                "and written, at PCLK/4 and PCLK/8 - start() false, dma_isr() the end, one block, "
+                                "one completion, byte-exact at both ends",
                   one_ok);
 
     // PROOF TWO. Refused, every witness read; the next request exact.
@@ -7002,7 +7145,7 @@ void tS_named() {
     dma_host_live = false;
     DmaHost::release();
     CsPin::output(true);
-    (void)ByteDmaHost::init(clock, ByteDmaHost::Config{.mosi_speed = peer_mosi_speed});
+    (void)ByteDmaHost::init(clock, ByteDmaHost::Config{.sck_speed = peer_sck_speed, .mosi_speed = peer_mosi_speed});
     ByteDmaHost::Request on_bytes{};
     on_bytes.tx = lend<Lease::reply>(static_cast<const uint8_t*>(named::tx));
     on_bytes.rx = lend<Lease::reply>(named::rx);
@@ -7434,7 +7577,7 @@ void one_pass(Ahead ahead, SpiClock rate, bool rxdmaen_down, uint8_t seed, Row& 
     software_cs_pads();
     Dma<1>::bus_clock(true);
     dma_host_live = true;
-    (void)DmaHost::init(clock, {.mosi_speed = peer_mosi_speed});
+    (void)DmaHost::init(clock, {.sck_speed = peer_sck_speed, .mosi_speed = peer_mosi_speed});
     DmaHost::prime(SpiMode::mode0, rate);
     brio::spin_us<Ruler>(1'000u);
     if (ahead == Ahead::fault) {
@@ -7571,7 +7714,7 @@ void by_hand(uint8_t standing, uint32_t hold_us, Hand hand, bool wide, Row& row)
     software_cs_pads();
     Dma<1>::bus_clock(true);
     dma_host_live = true;
-    (void)DmaHost::init(clock, {.mosi_speed = peer_mosi_speed});
+    (void)DmaHost::init(clock, {.sck_speed = peer_sck_speed, .mosi_speed = peer_mosi_speed});
     DmaHost::prime(SpiMode::mode0, SpiClock::div256, wide ? SpiDataSize::bits16 : SpiDataSize::bits8);
     brio::spin_us<Ruler>(1'000u);
     if (hand == Hand::down || hand == Hand::raised_on_it) {

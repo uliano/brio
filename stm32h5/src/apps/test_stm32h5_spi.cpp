@@ -34,13 +34,17 @@
 // both classes of table 645 serve both roles. The roles swap by flashing
 // the two images the other way round.
 //
-// THE PEER THE `y` SET NEEDS TODAY is an STM32H5 board on `spi_peer`, and
-// for every leg an STM32H562 one: letter p judges an STM32H5 ident, and the
-// letters past it speak spi_link_h5.hpp's additions, which only this
-// family's peer serves. On the STM32H523's build letter q asks the peer's
-// SPI6 client only when the ident names the STM32H5 peer; the ident names
-// no part, so an STM32H523 peer is asked and refuses those legs. The
-// letters against another family's peer are not written yet.
+// THE PEER THE `y` SET NEEDS is the board file's partner
+// (board::pair_peer_kind, `partner` below) on `spi_peer`. An STM32H5 peer,
+// for every leg an STM32H562 one: letter p judges its ident, and the
+// letters past it speak spi_link_h5.hpp's additions. On an STM32H523 build
+// with an STM32H5 partner letter q asks the peer's SPI6 client; the partner
+// names no part, so an STM32H523 peer is asked too and refuses those legs.
+// An STM32G0 peer (the STM32H523CE's partner, the
+// STM32G0B1CB) serves the instrument ops spi_link.hpp states (watch,
+// framed); the legs its silicon has not (SPI6, RDY, the underrun) are
+// compiled out for it, each printing its reason, and the timing bounds
+// count its 64 MHz core on the HSI16.
 //
 // The kernel clock of every host here but letter w's is the HSI at 32 MHz
 // (the driver's default): bypass 32 MHz, /2 16 MHz, /4 8 MHz, /8 4 MHz, /16
@@ -173,9 +177,50 @@ TwoKeyTestBench<Serial, 'y'> bench;
 
 bool drain_console() { return console_drain<Ruler, Serial>(); }
 
+/// THE PARTNER (board::pair_peer_kind): the peer the far board runs, decided
+/// at compile time. The STM32H5 peer (kind 0x0A) serves every leg here; the
+/// STM32G0 peer (kind 0x03, the STM32G0B1CB beside the STM32H523CE) has no
+/// SPI6, no RDY output and no underrun pattern (RM0444 ch. 35), so those
+/// legs are compiled out for it, each with a line saying so.
+constexpr uint8_t partner = board::pair_peer_kind;
+constexpr bool partner_g0 = partner == spilink::peer_stm32g0;
+static_assert(partner == spilink::peer_stm32h5 || partner_g0,
+              "test_stm32h5_spi: the peer letters are written for an STM32H5 or an STM32G0 partner");
+/// The unit of the peer's pad watcher (spi_link.hpp, Op::watch): cycles of
+/// its nominal core clock - the STM32H5 peer's 250 MHz from its crystal,
+/// the STM32G0 peer's 64 MHz, the HSI16 through the PLL read against its
+/// LSE crystal and its counts scaled to the nominal.
+constexpr uint32_t peer_hz = partner_g0 ? 64'000'000u : SysClock::hz;
+/// The peer's cycles in one microsecond: an SCK period at /32 on this
+/// board's 32 MHz kernel.
+constexpr uint32_t peer_per_us = peer_hz / 1'000'000u;
+/// The HSI's share of a watched span of `cycles` of the peer's: its
+/// tolerance (below), rounded up.
+constexpr uint32_t hsi_share(uint32_t cycles);
+
 /// The hosts' kernel clock, the HSI at 32 MHz: 7.8125 core cycles a kernel
 /// cycle at 250 MHz.
 constexpr uint32_t kernel_hz = 32'000'000u;
+
+/// THE RATE THE PEER LETTERS JUDGE UP TO against the STM32G0 peer, the
+/// STM32G0B1CB on the breadboard, 11 cm of wire: the lower of what its data
+/// sheet promises its client on this wiring and what the data sheets rate
+/// the pads that drive the wire to, at the load row two pads and the wire
+/// fit (CIO 5 pF a pad, DS14540 table 56 and DS13560 table 55, the wire some
+/// 1 pF a centimetre with its contacts, some 25 pF in all, not measured: the
+/// 30 pF both SPI tables are characterized at; on DS13560 table 58, whose
+/// medium rows are 10 and 50 pF, the 50 pF row).
+///  - The client: 32 MHz in full duplex at 2.7..3.6 V (DS13560 table 76),
+///    at OSPEEDR 11; with its tv(SO) of 14 ns and this host's tsu(MI) of 3.5
+///    ns (DS14540 table 109), 1 / (2 x 17.5 ns) = 28.5 MHz. Its MISO runs at
+///    medium (spi_peer's answer class against this board), which table 76
+///    does not characterize: DS13560 table 58, medium (01) at 50 pF, 10 MHz.
+///  - The pads: this end's SCK and MOSI at the driver's default, medium,
+///    DS14540 table 61, 50 MHz at 30 pF.
+/// The lowest, 10 MHz, the peer's MISO pad. Every rate these letters judge
+/// sits under it (the static_asserts at q and j; w's 2.5 MHz); the faster
+/// rungs, /4 at 8 MHz among them, are printed.
+constexpr uint32_t g0_judged_hz = 10'000'000u;
 /// One frame of `bits` at `div` in core cycles, rounded up (the wire).
 constexpr uint32_t wire_cycles(uint32_t div, uint32_t bits) {
     return static_cast<uint32_t>((static_cast<uint64_t>(div) * bits * SysClock::hz + kernel_hz - 1u) / kernel_hz);
@@ -328,6 +373,7 @@ SpiMode mode_of(uint8_t m) { return static_cast<SpiMode>(m & 3u); }
 /// 45's factory calibration (63.7..64.3 MHz at 30 C, 4.7) plus its drift
 /// over TJ -20..105 C (10) and over VDD (1.2): 15.9, taken as 16.
 constexpr uint32_t hsi_tolerance_permille = 16;
+constexpr uint32_t hsi_share(uint32_t cycles) { return (cycles * hsi_tolerance_permille + 999u) / 1000u; }
 
 
 /// A raw instance for the resource letters: gate open, RCC pulse, the HSI as
@@ -2240,25 +2286,14 @@ void tp_peer() {
         label[i] = d.label[i];
     }
     print(serial, "  peer ", label, " version ", hex(d.version), crlf);
-    bench.verdict("its ident names the STM32H5 peer (kind 0x0A) and carries the sanity byte",
-                  got && spilink::peer_kind(d.version) == spilink::peer_stm32h5 && d.sanity == spilink::ident_sanity);
+    bench.verdict(partner_g0 ? "its ident names the STM32G0 peer (kind 0x03), the partner's, and carries the sanity byte"
+                             : "its ident names the STM32H5 peer (kind 0x0A) and carries the sanity byte",
+                  got && spilink::peer_kind(d.version) == partner && d.sanity == spilink::ident_sanity);
 }
 
 // =============================================================================
 // q - integrity both ways
 // =============================================================================
-
-#if !defined(SPI6_BASE)
-/// Whether the peer's SPI6 client is asked for (letter q): only of a peer
-/// whose ident names the STM32H5 implementation (kind 0x0A). The ident
-/// names no part, so an STM32H523 peer, which has no SPI6, is asked too
-/// and refuses (the file header).
-bool peer_is_stm32h5() {
-    spilink::Frame f;
-    const bool got = query(Op::ident, f) && f.op == Op::ident_data && f.len == spilink::ident_size;
-    return got && spilink::peer_kind(spilink::get_ident(f.data).version) == spilink::peer_stm32h5;
-}
-#endif
 
 void tq_integrity() {
     if (!need_peer()) {
@@ -2268,9 +2303,12 @@ void tq_integrity() {
 #if defined(SPI6_BASE)
     for (uint8_t host : {1, 6}) {
 #else
-    const bool peer_spi6 = peer_is_stm32h5();
-    if (!peer_spi6) {
-        print(serial, "  the peer's ident is not the STM32H5's: its SPI6 client is not asked for", crlf);
+    // The peer's SPI6 client is asked of an STM32H5 partner alone; the
+    // partner names no part, so an STM32H523 peer, which has no SPI6, is
+    // asked too and refuses (the file header).
+    constexpr bool peer_spi6 = !partner_g0;
+    if constexpr (!peer_spi6) {
+        print(serial, "  the partner's SPI6 client legs: compiled out, the STM32G0 has no SPI6", crlf);
     }
     for (uint8_t host : {1}) {   // no SPI6 host on this part; the peer's SPI6 client served where it has one
 #endif
@@ -2313,6 +2351,7 @@ void tq_integrity() {
 #endif
 
     // The rates, SPI1 host against SPI1 client: /32 to /8 judged, /4 printed.
+    static_assert(!partner_g0 || kernel_hz / 8u <= g0_judged_hz, "q judges /8 against the STM32G0 peer");
     bool rates_ok = true;
     for (SpiClock c : {SpiClock::div32, SpiClock::div16, SpiClock::div8, SpiClock::div4}) {
         for (bool engines : {false, true}) {
@@ -2355,6 +2394,10 @@ void tq_integrity() {
 // =============================================================================
 
 void tr_ready() {
+    if constexpr (partner_g0) {
+        bench.skip_rest("RDY: compiled out, the partner's SPI (the STM32G0's, RM0444 ch. 35) has no RDY output");
+        return;
+    }
     if (!need_peer()) {
         return;
     }
@@ -2406,6 +2449,11 @@ void tr_ready() {
 // =============================================================================
 
 void tu_underrun() {
+    if constexpr (partner_g0) {
+        bench.skip_rest("the client's underrun: compiled out, the partner's SPI (the STM32G0's, RM0444 ch. 35) has "
+                        "no UDRDR or UDRCFG");
+        return;
+    }
     if (!need_peer()) {
         return;
     }
@@ -2561,11 +2609,13 @@ void tt_timing() {
     if (!need_peer()) {
         return;
     }
-    // At /32 an SCK period is 1 us: 250 cycles of the peer's 250 MHz (its
-    // clock from the board's crystal, whose few tens of ppm are under a
-    // cycle here), the host's HSI within hsi_tolerance_permille (1.6 %) - so
-    // d periods measure d x 250 +- (4 d + 2 polls), a difference of two
-    // stamps being one poll period off at most at each end.
+    // At /32 an SCK period is 1 us: peer_per_us cycles of the peer's
+    // nominal clock (250 on the STM32H5 peer, its crystal's few tens of ppm
+    // under a cycle here; 64 on the STM32G0 peer, its counts scaled against
+    // its LSE crystal, the tracker's few ppm likewise), the host's HSI within
+    // hsi_tolerance_permille (1.6 %) - so d periods measure d x peer_per_us
+    // +- (hsi_share() of that + 2 polls), a difference of two stamps being
+    // one poll period off at most at each end.
     Watch base = watched(0, 0, false, 4, false);
     Watch m4 = watched(4, 0, false, 4, false);
     Watch m9 = watched(9, 0, false, 4, false);
@@ -2580,17 +2630,28 @@ void tt_timing() {
     bench.verdict("the watcher saw four 8-bit frames (64 edges) each time", base.ok && m4.ok && m9.ok &&
                                                                               base.edges == 64u && m4.edges == 64u &&
                                                                               m9.edges == 64u);
-    bench.verdict("MSSI adds its periods before the first edge: 4 and 9 periods of 250 cycles, measured across "
-                  "the wire",
-                  near(m4.lead - base.lead, 1000u, 16u + 2u * p) && near(m9.lead - base.lead, 2250u, 36u + 2u * p));
+    // 4 x 64 = 256 +- 5 and 9 x 64 = 576 +- 10 of the STM32G0 peer's cycles
+    // (4 x 250 = 1000 +- 16 and 9 x 250 = 2250 +- 36 of the STM32H5's), each
+    // + 2 polls: hsi_share() is 16 / 1000 of the span, rounded up.
+    bench.verdict(partner_g0 ? "MSSI adds its periods before the first edge: 4 and 9 periods of 64 of the peer's "
+                               "cycles, measured across the wire"
+                             : "MSSI adds its periods before the first edge: 4 and 9 periods of 250 cycles, measured "
+                               "across the wire",
+                  near(m4.lead - base.lead, 4u * peer_per_us, hsi_share(4u * peer_per_us) + 2u * p) &&
+                      near(m9.lead - base.lead, 9u * peer_per_us, hsi_share(9u * peer_per_us) + 2u * p));
 
     Watch g3 = watched(0, 3, false, 4, false);
     Watch g7 = watched(0, 7, false, 4, false);
     print(serial, "  MIDI 0, 3, 7: the shortest gap between frames ", base.min_gap, ", ", g3.min_gap, ", ",
           g7.min_gap, " cycles; the longest ", base.max_gap, ", ", g3.max_gap, ", ", g7.max_gap, crlf);
-    bench.verdict("MIDI adds its periods between frames: 3 and 7 periods of 250 cycles over MIDI 0's gap",
-                  g3.ok && g7.ok && near(g3.min_gap - base.min_gap, 750u, 12u + 2u * p) &&
-                      near(g7.max_gap - base.max_gap, 1750u, 28u + 2u * p));
+    // 3 x 64 = 192 +- 4 and 7 x 64 = 448 +- 8 of the STM32G0 peer's cycles
+    // (3 x 250 = 750 +- 12 and 7 x 250 = 1750 +- 28 of the STM32H5's), each
+    // + 2 polls.
+    bench.verdict(partner_g0 ? "MIDI adds its periods between frames: 3 and 7 periods of 64 of the peer's cycles over "
+                               "MIDI 0's gap"
+                             : "MIDI adds its periods between frames: 3 and 7 periods of 250 cycles over MIDI 0's gap",
+                  g3.ok && g7.ok && near(g3.min_gap - base.min_gap, 3u * peer_per_us, hsi_share(3u * peer_per_us) + 2u * p) &&
+                      near(g7.max_gap - base.max_gap, 7u * peer_per_us, hsi_share(7u * peer_per_us) + 2u * p));
 
     Watch s = watched(0, 4, true, 4, true);
     print(serial, "  SSOM, MIDI 4: the select rose ", s.pulses, " times between the first and the last edge", crlf);
@@ -2601,7 +2662,8 @@ void tt_timing() {
     // apart - the pads handed to the block, 12 us, the configuration, 24 us,
     // the enable, 12 us, the frames and CSTART - so the peer's stamp of an
     // early fall, read as its distance to the select's last fall before the
-    // clock (the report's exp, 64-cycle units, 0.256 us, saturating at 65 us),
+    // clock (the report's exp, 64-cycle units: 0.256 us of the STM32H5 peer,
+    // saturating at 65 us; 1 us of the STM32G0 peer's 64 MHz),
     // falls in one step's window: a step T before CSTART puts it at T plus
     // CSTART's own lag to the fall (letter i: some five SCK periods, 5 us at
     // /32, taken as 0 to 10 us): the pads [48, 58] us, the configuration
@@ -2614,7 +2676,10 @@ void tt_timing() {
     spilink::Frame idf;
     const bool idgot = query(Op::ident, idf) && idf.op == Op::ident_data && idf.len == spilink::ident_size;
     const uint16_t peer_ver = idgot ? spilink::get_ident(idf.data).version : uint16_t{0};
-    const bool pull_served = (peer_ver & 0xFFu) >= 4u && spilink::peer_kind(peer_ver) == spilink::peer_stm32h5;
+    // watch_nss_pull: the STM32H5 peer from its revision 4, the STM32G0 peer
+    // from its revision 3 (its first with the instrument ops).
+    constexpr uint8_t pull_revision = partner_g0 ? 3u : 4u;
+    const bool pull_served = (peer_ver & 0xFFu) >= pull_revision && spilink::peer_kind(peer_ver) == partner;
     bool stage = pull_served;
     for (bool pulled : {false, true}) {
         uint8_t early[4] = {};   // the pads, the configuration, the enable, elsewhere
@@ -2627,7 +2692,7 @@ void tt_timing() {
                 ++clean;
                 continue;
             }
-            const uint32_t us = e.early / (SysClock::hz / 1'000'000u);
+            const uint32_t us = e.early / peer_per_us;
             const uint8_t at = (us >= 48u && us <= 58u)   ? 0u
                                : (us >= 36u && us <= 46u) ? 1u
                                : (us >= 12u && us <= 22u) ? 2u
@@ -2641,8 +2706,10 @@ void tt_timing() {
               ", the enable ", early[2], ", elsewhere ", early[3], crlf);
     }
     print(serial, "  the peer's version ", hex(peer_ver), crlf);
-    bench.verdict("the early-fall stage: the peer serves watch_nss_pull (revision 4) and timed four frames in each of "
-                  "six runs, three with its end of PA4 floating and three pulled up",
+    bench.verdict(partner_g0 ? "the early-fall stage: the peer serves watch_nss_pull (revision 3) and timed four frames "
+                               "in each of six runs, three with its end of PA4 floating and three pulled up"
+                             : "the early-fall stage: the peer serves watch_nss_pull (revision 4) and timed four frames "
+                               "in each of six runs, three with its end of PA4 floating and three pulled up",
                   stage);
 }
 
@@ -2707,7 +2774,8 @@ void tx_truncation() {
     if (!need_peer()) {
         return;
     }
-    // /256: a half period of 4 us, 1000 of the peer's cycles. One frame,
+    // /256: a half period of 4 us, 4 x peer_per_us of the peer's cycles
+    // (1000 of the STM32H5 peer's, 256 of the STM32G0 peer's). One frame,
     // mode 0, the select a GPIO on PA4.
     spilink::Params a{};
     a.aux8 = 8;
@@ -2785,9 +2853,11 @@ void tx_truncation() {
           ", report ", raw_report, crlf);
     print(serial, "  the last SCK pulse: after SPE cleared at EOT ", 4u * r1.aux2, " cycles, after the host's end ",
           4u * r2.aux2, " cycles; the half period ", half, " (", 4u * r1.aux3, ")", crlf);
-    // The full last pulse is a half period: 1000 cycles, the HSI's 1.6 % (16),
-    // a poll period at each end and the report's four-cycle unit.
-    const uint32_t tol = 16u + 2u * r2.got + 4u;
+    // The full last pulse is a half period: 4 x peer_per_us cycles, the HSI's
+    // 1.6 % of it (16 of the STM32H5 peer's 1000, 5 of the STM32G0 peer's
+    // 256), a poll period at each end and the report's four-cycle unit.
+    constexpr uint32_t half_tol = hsi_share(4u * peer_per_us);
+    const uint32_t tol = half_tol + 2u * r2.got + 4u;
     bench.verdict("the host's own end leaves the last pulse whole: a half period, measured across the wire",
                   own_ok && r2.count == 16u && 4u * r2.aux2 + tol >= half && 4u * r2.aux2 <= half + tol);
     bench.verdict("ES0565 2.18.2 reproduced: SPE cleared right at EOT cuts the last pulse short (CPHA 0)",
@@ -2807,7 +2877,7 @@ void tx_truncation() {
             uint8_t poll = 0;
             const bool ran = engines ? two_phase_watch<Link1Dma>(m, true, edges, width, poll)
                                      : two_phase_watch<Link1>(m, false, edges, width, poll);
-            const uint32_t t = 16u + 2u * poll + 4u;
+            const uint32_t t = half_tol + 2u * poll + 4u;
             const bool ok = ran && edges == 64u && width + t >= half && width <= half + t;
             if (!ok) {
                 print(serial, "    mode ", m, engines ? " engines" : " polled", ": ran ", ran, ", edges ", edges,
@@ -2983,9 +3053,13 @@ void tv_request_paths() {
     const uint8_t p = p0 > p7 ? p0 : p7;
     print(serial, "  the host's frame_gap 0 and 7 at /32: the shortest gap between frames ", g0, " and ", g7,
           " cycles (the peer's poll ", p, ")", crlf);
-    // 7 periods of 250 cycles, the HSI's 1.6 % (28) and a poll at each end.
+    // 7 periods of peer_per_us cycles, the HSI's 1.6 % of them and a poll at
+    // each end: 7 x 64 = 448 +- 8 of the STM32G0 peer's cycles, 7 x 250 =
+    // 1750 +- 28 of the STM32H5 peer's, each + 2 polls.
+    constexpr uint32_t gap7 = 7u * peer_per_us;
+    constexpr uint32_t gap7_tol = hsi_share(gap7);
     bench.verdict("Config::frame_gap = 7 adds 7 SCK periods between the host's frames, measured across the wire",
-                  w0 && w7 && g7 - g0 + 28u + 2u * p >= 1750u && g7 - g0 <= 1750u + 28u + 2u * p);
+                  w0 && w7 && g7 - g0 + gap7_tol + 2u * p >= gap7 && g7 - g0 <= gap7 + gap7_tol + 2u * p);
 }
 
 // =============================================================================
@@ -3038,19 +3112,30 @@ PllWatch pll_watch(SpiClock c, uint16_t frames) {
 }
 
 /// SCK at kernel / 256 timed by the peer: the half period against the
-/// kernel's, judged. The bound: the two boards' crystals, 50 ppm each; and
-/// the stamps, each late by up to one turn of the peer's loop (`poll`
-/// cycles), so a frame's fifteen intervals sum to its span within one turn,
-/// which over a frame's 15 half periods is poll / (15 x half) of the mean.
+/// kernel's, judged. The bound: the two boards' crystals, 50 ppm each; for
+/// the STM32G0 peer, whose figures are its LSE crystal's (its counts scaled
+/// by the core's rate read against the crystal over the watch's own span),
+/// that conversion's fixed time of error, 0.47 us over the span
+/// (docs/stm32g0/clock.md, "Its error, measured"), the span at least the 64
+/// frames' 512 SCK periods; and the stamps, each late by up to one turn of
+/// the peer's loop (`poll` cycles), so a frame's fifteen intervals sum to
+/// its span within one turn, which over a frame's 15 half periods is poll /
+/// (15 x half) of the mean.
 template <typename H>
 bool pll_sck_line(const char* name) {
     const PllWatch w = pll_watch<H>(SpiClock::div256, 64);
     const uint32_t ker = H::reference_hz();
-    // The peer counts its own 250 MHz: half = 250 MHz / (2 x ker / 256).
-    const uint32_t want_x1000 = static_cast<uint32_t>(1000ULL * 256u * SysClock::hz / (2ULL * ker));
+    // The peer counts its nominal clock: half = peer_hz / (2 x ker / 256).
+    const uint32_t want_x1000 = static_cast<uint32_t>(1000ULL * 256u * peer_hz / (2ULL * ker));
     const uint32_t err = want_x1000 > w.half_x1000 ? want_x1000 - w.half_x1000 : w.half_x1000 - want_x1000;
     const uint32_t ppm = want_x1000 != 0u ? static_cast<uint32_t>(static_cast<uint64_t>(err) * 1'000'000u / want_x1000) : 0u;
-    const uint32_t bound = 100u + static_cast<uint32_t>(1'000'000ULL * w.poll * 1000u / (15ULL * want_x1000));
+    // The STM32G0 peer's conversion: 470 ns over the span, at least 64 x 8
+    // SCK periods of 256 kernel cycles - at 80 MHz 1 638 400 ns, 287 ppm
+    // (rounded up); at 40 MHz 3 276 800 ns, 144 ppm.
+    const uint64_t span_ns = 64ULL * 8u * 256u * 1'000'000'000ULL / ker;
+    const uint32_t lse_ppm = partner_g0 ? static_cast<uint32_t>((470ULL * 1'000'000u + span_ns - 1u) / span_ns) : 0u;
+    const uint32_t clocks_ppm = 100u + lse_ppm;
+    const uint32_t bound = clocks_ppm + static_cast<uint32_t>(1'000'000ULL * w.poll * 1000u / (15ULL * want_x1000));
     // Hundredths of a cycle, two digits: 400.05 is not 400.5.
     const auto hundredths = [](uint32_t x1000) {
         const uint32_t f = (x1000 % 1000u) / 10u;
@@ -3159,6 +3244,7 @@ void tj_contention() {
     }
     Copies::arm();
     Copies::prime();
+    static_assert(!partner_g0 || kernel_hz / 8u <= g0_judged_hz, "j judges /8 against the STM32G0 peer");
     constexpr uint8_t runs = 10;
     uint8_t good = 0;
     uint32_t extra_irq = 0;

@@ -41,6 +41,33 @@
 //    which rung is coming, so it is solved for Fm+ - the fastest of the
 //    three - and the same delays serve the slower rungs.
 //
+// FOR AN STM32H5 HOST (the board file's pair_peer_kind names the STM32H5
+// peer: the far board runs test_stm32h5_i2c, the STM32G0B1CB beside the
+// STM32H523CE), what that suite asks beyond the base repertoire, decided at
+// compile time so no other board's image carries it:
+//  - host_read (twi_link.hpp's extended repertoire): arb's rendezvous,
+//    then this end's host READS `count` bytes from `target`, `aux8` reads
+//    back to back (four at most), each at 100 kHz.
+//  - serve_h5 (twi_link_h5.hpp): serve with the options this silicon has.
+//    `target` names the row the client's delays are solved for (0 Sm, 1 Fm,
+//    2 Fm+); opt_ten_bit takes `aux16` as a 10-bit OA1; opt_wide masks OA2
+//    whole (OA2MSK 7) and turns the general call on, so every address but
+//    the reserved ones, and 0x00, is acknowledged (32.4.8, 32.9.4);
+//    opt_fmp raises the Fm+ drive on PB8 and PB9 and on the instance
+//    (SYSCFG_CFGR1's bits, stm32g0/i2c.hpp's instance_fast_plus()) for the
+//    serve. The options this I2C does not have -
+//    I2C4, ADDRACLR, STOPFACLR, the CSI - and those the suite does not ask
+//    of this peer - NOSTRETCH and the DMA serves, asked only beside the
+//    automatic clears - are answered with a report that says the serve
+//    never ran (no report_ran).
+//  - hold_sda waits for both lines high 40 us in a row before it pulls SDA
+//    down, so the hold never falls inside the closing STOP of the read that
+//    collected its acknowledgement: a START every peripheral on the bus
+//    sees.
+// The Report of serve_h5 is serve's, field for field; an action's count
+// ends it at the STOP of the tenure that reached it, as twi_link.hpp
+// states, where serve alone ends at the first STOP after it.
+//
 // COEXISTENCE is the protocol header's own argument: the
 // command channel is ONE exact target address (0x6B) - no mask, no
 // general call, no second address - so nothing the DUT's wireless
@@ -82,14 +109,26 @@
 #include "stm32g0/ticker.hpp"
 #include "stm32g0/usart.hpp"
 #include "util/print.hpp"
+#include "util/test_wait.hpp"
 
 // THE PROTOCOL HEADER IS SHARED, NOT COPIED: pure encoding, not one
 // register, and every architecture on this link compiles the same
 // file.
 #include "../../../avrxt/src/apps/twi_link.hpp"
+#include "../../../stm32h5/src/apps/twi_link_h5.hpp"
+#include "pair_peer.hpp"
 
 using SysClock = brio::Clock<brio::ClockSource::pll, 64'000'000>;
 constexpr SysClock clock{};
+
+/// The waits' ruler (util/test_wait.hpp): the kernel ticker's cycles()
+/// composed across SysTick's reload, so it needs interrupts enabled, which
+/// they are wherever this app waits on it.
+struct Ruler {
+    static uint32_t now() { return brio::Ticker::cycles(); }
+    static constexpr uint32_t hz() { return SysClock::hz; }
+};
+static_assert(brio::CycleRuler<Ruler>);
 
 namespace {
 
@@ -119,7 +158,20 @@ using Raw = I2c<1>;
 using SclPin = Pin<bus_pins.scl.port, bus_pins.scl.pin>;
 using SdaPin = Pin<bus_pins.sda.port, bus_pins.sda.pin>;
 
-constexpr uint16_t firmware_version = 0x0300;   ///< see twi_link.hpp's Ident
+/// The far host is the STM32H5 suite (the file header).
+constexpr bool h5_host = pairing::h5;
+
+/// See twi_link.hpp's Ident; revision 1 serves the STM32H5 host's ops.
+constexpr uint16_t firmware_version = h5_host ? 0x0301 : 0x0300;
+
+/// The ops this peer serves: the base repertoire, and for an STM32H5 host
+/// the extended one's host_read and serve_h5.
+constexpr bool serves(Op op) {
+    return twilink::is_command(op) || (h5_host && (op == Op::host_read || op == h5twi::serve_h5));
+}
+constexpr bool takes_params(Op op) {
+    return twilink::is_action(op) || (h5_host && (op == Op::host_read || op == h5twi::serve_h5));
+}
 
 bool trace = false;
 
@@ -187,9 +239,50 @@ bool go_command() {
     return ok;
 }
 
+/// A serve_h5 in progress (the file header): apply_client() takes its
+/// options instead of serve's. Set and cleared around the serve by
+/// run_pending().
+bool serve_h5_live = false;
+uint8_t serve_h5_opt = 0;
+
+/// serve_h5's client: the 7-bit address as serve's or the 10-bit one,
+/// OA2 masked whole with the general call under opt_wide, the delays
+/// solved for the `target` row, the Fm+ drive under opt_fmp.
+bool apply_client_h5(const twilink::Params& a) {
+    const bool ten = (serve_h5_opt & h5twi::opt_ten_bit) != 0u;
+    const bool wide = (serve_h5_opt & h5twi::opt_wide) != 0u;
+    I2cAddressConfig ac{};
+    ac.own = ten ? static_cast<uint16_t>(a.aux16 & 0x3FFu)
+                 : static_cast<uint16_t>((a.flags & twilink::flag_deaf) ? twilink::deaf_addr
+                                                                         : (a.addr ? a.addr : twilink::command_addr));
+    ac.mode = ten ? I2cAddressMode::ten_bit : I2cAddressMode::seven_bit;
+    if (wide) {
+        ac.second = 0x10;
+        ac.second_mask = I2cOa2Mask::all;
+        ac.second_enable = true;
+    }
+    const I2cSpeed row = static_cast<I2cSpeed>(a.target <= 2u ? a.target : 2u);
+    if (!Client::init(clock, ac, row)) {
+        return false;
+    }
+    if ((a.flags & twilink::flag_general_call) != 0u || wide) {
+        Client::general_call(true);
+    }
+    const bool fmp = (serve_h5_opt & h5twi::opt_fmp) != 0u;
+    Raw::instance_fast_plus(fmp);
+    (void)Raw::pad_fast_plus(bus_pins.scl.port, bus_pins.scl.pin, fmp);
+    (void)Raw::pad_fast_plus(bus_pins.sda.port, bus_pins.sda.pin, fmp);
+    return true;
+}
+
 /// What an action asked this target to become.
 bool apply_client(const twilink::Params& a) {
     host_live = false;
+    if constexpr (h5_host) {
+        if (serve_h5_live) {
+            return apply_client_h5(a);
+        }
+    }
     const uint16_t addr = (a.flags & twilink::flag_deaf)
                               ? twilink::deaf_addr
                               : (a.addr ? a.addr : twilink::command_addr);
@@ -229,7 +322,7 @@ void service_command() {
         const uint8_t v = Client::take();
         switch (decoder.feed(v)) {
             case twilink::Decoder::Result::frame:
-                if (twilink::is_command(decoder.frame().op)) prepare(decoder.frame());
+                if (serves(decoder.frame().op)) prepare(decoder.frame());
                 else prepare_nak(decoder.frame().op, decoder.frame().sum);
                 break;
             case twilink::Decoder::Result::bad_checksum:
@@ -287,7 +380,7 @@ void prepare(const twilink::Frame& f) {
         print(console, "  [cmd op=", hex(twilink::byte_of(f.op)), " len=", f.len, "]",
               crlf);
     }
-    if (twilink::is_action(f.op) && f.len < twilink::params_size) {
+    if (takes_params(f.op) && f.len < twilink::params_size) {
         prepare_nak(f.op, f.sum);
         return;
     }
@@ -295,7 +388,7 @@ void prepare(const twilink::Frame& f) {
     set_response(Op::ack, p, 2);
     pending_ = f.op;
     has_pending_ = true;
-    if (twilink::is_action(f.op)) pending_params_ = twilink::get_params(f.data);
+    if (takes_params(f.op)) pending_params_ = twilink::get_params(f.data);
 }
 
 // ---- the actions ----------------------------------------------------------------
@@ -322,13 +415,25 @@ twilink::Report run_serve(const twilink::Params& a, bool fixed_byte) {
     uint16_t rx = 0, tx = 0;
     uint16_t decided = 0;
     bool first_taken = false;
+    // For an STM32H5 host the count ends the action at the STOP of the
+    // tenure that met it, as twi_link.hpp states it: a STOP seen earlier in
+    // the action does not count (the STM32H5 suite's three-tenure serves).
+    bool reached = false;
+    bool done = false;
     const uint32_t t0 = Ticker::millis();
     for (;;) {
         if (Ticker::millis() - t0 >= a.ms) {
             r.flags |= twilink::report_timed_out;
             break;
         }
-        if (a.count != 0 && static_cast<uint16_t>(rx + tx) >= a.count && r.stops != 0) {
+        if constexpr (h5_host) {
+            if (done) {
+                break;
+            }
+            if (a.count != 0 && static_cast<uint16_t>(rx + tx) >= a.count) {
+                reached = true;
+            }
+        } else if (a.count != 0 && static_cast<uint16_t>(rx + tx) >= a.count && r.stops != 0) {
             break;
         }
         if (Client::addressed()) {
@@ -398,6 +503,7 @@ twilink::Report run_serve(const twilink::Params& a, bool fixed_byte) {
         if (Client::stop_seen()) {
             if (r.stops < 255) ++r.stops;
             Client::clear_stop();
+            done = reached;
             continue;
         }
         if ((Raw::flags() & I2cFlag::errors) != 0u) {
@@ -493,6 +599,103 @@ twilink::Report run_arb(const twilink::Params& a) {
     return r;
 }
 
+/// HOST_READ for an STM32H5 host (the file header): arb's rendezvous, then
+/// `aux8` reads (one to four) of `count` bytes from `target` at 100 kHz.
+/// The Report: count and sum over every byte read, first the first read's
+/// first byte, aux0 the last read's first, addr_hits the reads completed,
+/// mstatus the host's status, aux1 the bytes a read takes.
+twilink::Report run_host_read(const twilink::Params& a) {
+    twilink::Report r{};
+    Client::release();
+    host_live = true;
+    if (!Host::init(clock)) {
+        host_live = false;
+        (void)go_command();
+        return r;
+    }
+    const uint32_t t0 = Ticker::millis();
+    bool armed = false;
+    while (Ticker::millis() - t0 < a.ms) {
+        if (Raw::busy()) {
+            armed = true;
+            break;
+        }
+    }
+    if (!armed) {
+        r.flags |= twilink::report_timed_out;
+        host_live = false;
+        Host::release();
+        (void)go_command();
+        return r;
+    }
+    if (a.aux16) hold_us(a.aux16);
+    static uint8_t burst[32];
+    const uint8_t n = a.count < sizeof burst ? static_cast<uint8_t>(a.count)
+                                             : static_cast<uint8_t>(sizeof burst);
+    const uint8_t reads = static_cast<uint8_t>(a.aux8 == 0u ? 1u : (a.aux8 > 4u ? 4u : a.aux8));
+    r.flags |= twilink::report_host_ran;
+    for (uint8_t k = 0; k < reads; ++k) {
+        host_done = false;
+        const bool sync_done = Host::start({.addr = a.target,
+                                            .tx = {},
+                                            .tx_len = 0,
+                                            .rx = lend<Lease::reply>(burst),
+                                            .rx_len = n,
+                                            .reply = {},
+                                            .speed = I2cSpeed::standard_100k});
+        if (sync_done) {
+            host_status = Host::status();
+            host_done = true;
+        } else {
+            // The rest of the action's deadline, from its start.
+            const uint32_t spent = Ticker::millis() - t0;
+            (void)brio::wait_until<Ruler>([] { return host_done; }, spent < a.ms ? (a.ms - spent) * 1000u : 0u);
+        }
+        if (!host_done) {
+            r.flags |= twilink::report_timed_out;
+            (void)Host::recover();
+            break;
+        }
+        r.mstatus = host_status;
+        if (host_status != i2c_ok) {
+            if (host_status == i2c_arb_lost) r.flags |= twilink::report_arblost;
+            break;
+        }
+        ++r.addr_hits;
+        for (uint8_t i = 0; i < n; ++i) {
+            r.sum = static_cast<uint16_t>(r.sum + burst[i]);
+        }
+        if (k == 0u) r.first = burst[0];
+        r.aux0 = burst[0];
+        r.count = static_cast<uint16_t>(r.count + n);
+    }
+    if (r.mstatus == i2c_ok && (r.flags & twilink::report_timed_out) == 0u) {
+        r.flags |= twilink::report_host_ok;
+    }
+    r.aux1 = n;
+    host_live = false;
+    Host::release();
+    (void)go_command();
+    return r;
+}
+
+/// Both lines high for `quiet_us` microseconds in a row, before the
+/// deadline `ms` from `t0`: false when the deadline came first.
+bool wait_wire_quiet(uint32_t t0, uint32_t ms, uint32_t quiet_us) {
+    uint32_t quiet = 0;
+    while (Ticker::millis() - t0 < ms) {
+        if (SclPin::read() && SdaPin::read()) {
+            (void)delay_us(clock, 1);
+            if (++quiet >= quiet_us) {
+                return true;
+            }
+        } else {
+            quiet = 0;
+        }
+    }
+    return false;
+}
+
 /// A STUCK target, bit-banged: SDA held low from GPIO with the I2C off
 /// the pads, released after `aux8` SCL falling edges (0 = only the
 /// deadline). Open drain by hand: an OUTPUT over a clear ODR pulls the
@@ -501,6 +704,14 @@ twilink::Report run_hold_sda(const twilink::Params& a) {
     twilink::Report r{};
     Client::release();
     SclPin::input();
+    if constexpr (h5_host) {
+        // The START on a quiet wire (the file header).
+        SdaPin::input();
+        if (!wait_wire_quiet(Ticker::millis(), a.ms, 40u)) {
+            r.flags |= twilink::report_timed_out;
+            return r;
+        }
+    }
     SdaPin::output(false, {.open_drain = true});
     r.flags |= twilink::report_host_ran;
 
@@ -527,7 +738,21 @@ twilink::Report run_hold_sda(const twilink::Params& a) {
             ++falls;
             if (a.aux8 != 0 && falls >= a.aux8) break;
         }
-        if (++guard == 0 && Ticker::millis() - t0 >= a.ms) {
+        if constexpr (h5_host) {
+            // The deadline read every 256 turns, not every 65536: a quiet
+            // turn is seven instructions in the release listing (the EXTI's
+            // pending register loaded and tested, the counter's add, its low
+            // byte's extension and test, two taken branches), 10 cycles with
+            // no wait state and 15 with the flash's two on each taken
+            // branch and one on the EXTI's read, so 256 turns are 2560 to
+            // 3840 cycles, 40 to 60 us at 64 MHz (10 to 15 ms for 65536):
+            // the STM32H5 suite waits for the release with milliseconds of
+            // margin, not tens.
+            if (static_cast<uint8_t>(++guard) == 0u && Ticker::millis() - t0 >= a.ms) {
+                r.flags |= twilink::report_timed_out;
+                break;
+            }
+        } else if (++guard == 0 && Ticker::millis() - t0 >= a.ms) {
             r.flags |= twilink::report_timed_out;
             break;
         }
@@ -585,15 +810,38 @@ void run_pending() {
     const twilink::Params a = pending_params_;
     const uint32_t started = Ticker::millis();
     twilink::Report r{};
+    bool ran = true;
     switch (op) {
         case Op::serve: r = run_serve(a, false); break;
         case Op::coll: r = run_serve(a, true); break;
         case Op::arb: r = run_arb(a); break;
         case Op::hold_sda: r = run_hold_sda(a); break;
         case Op::quiet: r = run_quiet(a); break;
-        default: break;
+        default:
+            if constexpr (h5_host) {
+                if (op == Op::host_read) {
+                    r = run_host_read(a);
+                } else if (op == h5twi::serve_h5) {
+                    // What this I2C has not, and what the far suite does not
+                    // ask of it (the file header): the report says it never ran.
+                    constexpr uint8_t lacking = h5twi::opt_i2c4 | h5twi::opt_addr_aclr | h5twi::opt_stop_aclr |
+                                                h5twi::opt_csi | h5twi::opt_no_stretch;
+                    if ((a.aux8 & lacking) != 0u || a.spare != 0u) {
+                        ran = false;
+                    } else {
+                        serve_h5_live = true;
+                        serve_h5_opt = a.aux8;
+                        r = run_serve(a, false);
+                        serve_h5_live = false;
+                        Raw::instance_fast_plus(false);
+                        (void)Raw::pad_fast_plus(bus_pins.scl.port, bus_pins.scl.pin, false);
+                        (void)Raw::pad_fast_plus(bus_pins.sda.port, bus_pins.sda.pin, false);
+                    }
+                }
+            }
+            break;
     }
-    r.flags |= twilink::report_ran;
+    if (ran) r.flags |= twilink::report_ran;
     const uint32_t took = Ticker::millis() - started;
     r.ms = took > 255u ? 255u : static_cast<uint8_t>(took);
     r.op = twilink::byte_of(op);

@@ -93,4 +93,14 @@ inline constexpr bool has_boot0_key = true;
 /// PA14 reach no header pin.
 inline constexpr bool has_usb_c = true;
 
+/// The pair's partner: the implementation of the bench protocols' peer
+/// (spi_link.hpp, twi_link.hpp, usart_link.hpp under avrxt/src/apps) that
+/// the far board of this board's two-board letters runs, by the kind those
+/// protocols allocate in Ident::version's high byte - 0x0A, the STM32H5
+/// peer, run by the STM32H523CE. The board's pairing, like its pads a
+/// board fact: the two-board letters read it to decide at compile time which
+/// legs the partner's silicon can serve and whose clocks their bounds are
+/// derived from.
+inline constexpr uint8_t pair_peer_kind = 0x0Au;
+
 }  // namespace board
