@@ -489,7 +489,8 @@ switch depends on the kernel:
   "The switch is a sequence of its own"), so SCK keeps its
   rate through every switch; `prepare()` answers busy only while a
   request is on the engines, and `commit()` records the core rate (the
-  select's setup delay, the RDY wait's polls) and writes no register;
+  polled loops' bounds, the RDY wait's polls) and writes no register - the
+  select's setup wait reads the clock's own record when it runs;
 - on the bus clock, the kernel is the core's rate: the ceiling at
   `init()` is checked at the scale of every rate of the pack, so a pack
   with a rate above 50 MHz at VOS3 or above 125 MHz at VOS0 does not
@@ -826,6 +827,15 @@ Driver gaps:
   for bonding by the port alone.
 
 Implemented, not bench-verified:
+
+- The setup's wait refused, and the setup under a crystal's fall (`test_stm32h5_wait` letter a), their letters written and not yet run: SysTick
+  stopped, `start()` answers `spi_rejected` with the select, the D/C and the
+  block untouched (`test_stm32h5_wait` letter b). That is
+  the refusal a program can meet. The path for a wait refused after the select
+  fell is kept, because a wait's answer is read wherever a wait is made, and no
+  correct program reaches it today: the wait refuses only at its entry, and a
+  switch begun after the judge runs to its end before the request's context
+  resumes, so the wait restarts and is served. No letter stages it.
 
 - The STM32H523's 16-bit class: one instance, SPI4, whose pads on the
   LQFP48 are PA0 (the board's key), PB7 and PA8 (the pair's wires): the

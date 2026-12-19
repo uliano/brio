@@ -284,6 +284,24 @@ packs two frames an access). `Placement` is util/placement.hpp's tag,
 instance in SRAM, `placed_in_ram` says so, and the polled loop's figures
 follow it ("The host's placement" below).
 
+THE SELECT'S SETUP (`cs_setup_us`, 0..255 microseconds) is a wait on the
+clock `init()` bound, timed by SysTick, and `start()` asks before the
+select moves whether that wait can serve it. A setup it cannot serve is
+refused - `spi_rejected`, nothing on the wire, neither the select nor the
+D/C moved - in three cases: SysTick not running, a dynamic clock's rate
+not settled (a switch in progress, a Stop's wake before `restore()`), and
+a setup as long as one SysTick period or longer. The last is reached only
+at the slowest rates of the internal oscillator: the setup's cycles are
+its microseconds times the rate's cycles per microsecond rounded up, and
+the period is the rate divided by the ticker's ticks a second (1000 at
+the most, so a period of a millisecond or longer). With a 1 ms tick, at
+125 kHz (one cycle a microsecond, a period of 125 cycles) a setup of
+125 us or more is refused; at 250 kHz, one of 250 us or more; at 500 kHz
+and above, none (255 cycles against a period of 500; from 1 MHz up the
+setup's cycles are at most a quarter of the period). A program that needs a long setup at those rates gives the bus a
+faster rate for the transaction, or asks a shorter setup and waits the
+rest itself before calling.
+
 `LEN IS A FRAME COUNT.` With the default 8-bit frames a frame is a byte
 and `len` is a byte count. With `bits` above eight a frame occupies TWO
 bytes of the caller's buffer, low byte first, and `len` still counts
@@ -1724,6 +1742,15 @@ must reach the registers itself:
 
 **Implemented but not bench-verified** - the code is there and compiles
 on every header of the pack, but no silicon has run it:
+
+- The setup's wait refused, its letters written and not yet run: SysTick
+  stopped, `start()` answers `spi_rejected` with the select, the D/C and the
+  block untouched (`test_stm32_wait` letter a). That is
+  the refusal a program can meet. The path for a wait refused after the select
+  fell is kept, because a wait's answer is read wherever a wait is made, and no
+  correct program reaches it today: the wait refuses only at its entry, and a
+  switch begun after the judge runs to its end before the request's context
+  resumes, so the wait restarts and is served. No letter stages it.
 
 - The busy check's refusal answered in `start()`'s returned value, never in `status()`: `test_stm32_spi`'s busy-check letter judges it over 256 leads on the engines whose end lands beside a refused call; owed, no board of this family on the desk.
 - **`error_isr()` ending a block that lost a frame `spi_dma_fault`**, the

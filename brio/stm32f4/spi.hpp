@@ -77,9 +77,31 @@
  * cycle each, budget_for(); a rate, mode or width change's disable runs
  * before it, with
  * bounded waits of its own and an answer dropped), no interrupt of the block
- * or of a stream armed, and a Request's `cs_setup_us` is spent there too, on
- * SysTick's counter (stopped, the delay returns at once and the setup time
- * is skipped in silence, cortexm/delay.hpp); on a stall it releases the
+ * or of a stream armed, and a Request's `cs_setup_us` is spent there too:
+ * delay_us(clock, us) for the clock init() was given, which init() binds
+ * (cortexm/delay.hpp's DelayBound) and the request calls through the one
+ * pointer, so the wait reads the clock's record when it runs - the watched
+ * form under the dynamic clock, which starts again when a crystal's failure
+ * or a preempting round moves the rate under it - and nothing of it is
+ * stored at a commit. A setup the wait would refuse refuses the request:
+ * start() asks the bound judgement (delay_admits()) before anything moves,
+ * and a setup it would not serve - SysTick not running (no Ticker and no
+ * SysTickCounter started yet), the rate not settled (a switch in progress,
+ * a Stop's wake before restore()) - is answered `spi_rejected`, neither the
+ * select nor the D/C moved - the refusal a program can meet. A wait
+ * refused after the select fell is a path no correct program reaches
+ * today, kept because a wait's answer is read wherever a wait is made (a
+ * few instructions, out of line): the wait refuses only at its entry, and
+ * a switch that begins after the judgement runs to its end before this
+ * context resumes (a handler, or a preempting dispatch, runs to
+ * completion: docs/design/kernel.md section 1), so the wait finds the
+ * rate settled and its count moved, and starts again - served. Were it
+ * reached, it would release the select and the D/C and answer
+ * `spi_rejected` the same way, nothing clocked. The cap below one SysTick
+ * period is judged too and is not reachable: a uint8_t of microseconds
+ * against a period of a millisecond at this family's rates (HCLK
+ * undivided, a megahertz or more: 255 x 2 cycles against 1000). On a
+ * stall it releases the
  * select and the D/C, resets the block, sets `spi_stalled` and still returns true, so
  * status() is the answer and the program calls nothing before the next
  * request. A request naming the engines returns false at once and
@@ -1523,8 +1545,8 @@ public:
     static bool init(Clock clock, const Config& cfg) {
         static_assert(clock_follows<Clock, SpiHost>(),
                       "this SpiHost is initialized with a DynamicClock that does not list "
-                      "it among its Users: its SCK ceiling and its cs_setup timing would go "
-                      "stale on a clock change");
+                      "it among its Users: its SCK ceiling would go stale on a clock change");
+        wait_ = &delay_bound<Clock>;   // the select's setup, on this clock's own record
         State& s = st_;
         s.ceiling_hz = cfg.max_sck_hz;
         s.sck_speed = cfg.sck_speed;
@@ -1580,8 +1602,9 @@ public:
     /// The ClockUser verbs (util/clock.hpp), for a host a DynamicClock
     /// lists. A Request's `clock` is a DIVISION of the instance's APB clock
     /// and scales by itself; what follows the rate is the ceiling's
-    /// division, the cs_setup timing and the ratio the vector's wait for the
-    /// wire's end counts in. `hz` is SYSCLK, as every user's verbs take it,
+    /// division and the ratio the vector's wait for the wire's end counts
+    /// in (the select's setup reads the clock when it runs: init() bound
+    /// it). `hz` is SYSCLK, as every user's verbs take it,
     /// and the APB rate is DERIVED from it (`apb_hz_at`), never read back
     /// from the RCC (the I2C hosts measured what reading it back costs).
     ///
@@ -1647,9 +1670,9 @@ public:
         return lost;
     }
     static inline bool clock_lost_ = false;
-    /// The clock has reached `hz`: the APB rate, the ceiling's division,
-    /// the cs_setup timing and the wire's-end ratio re-derived for it - four
-    /// figures and no register, so a host that was brought up once has them
+    /// The clock has reached `hz`: the APB rate, the ceiling's division
+    /// and the wire's-end ratio re-derived for it - three figures and no
+    /// register, so a host that was brought up once has them
     /// told the truth whether it holds the block or not (a host never
     /// brought up has none). THE BUS MUST BE IDLE (prepare()'s ready).
     /// Never waits, masks nothing. Two callers reach it with no
@@ -1734,8 +1757,10 @@ public:
     /// Begin a transaction (SpiBus calls it from main context). The request
     /// runs on the engine it names and on no other. True when it ended inside
     /// the call: a polled request, the empty one, a refused one (spi_rejected,
-    /// nothing on the wire: a host with no engines, or what the engines cannot
-    /// carry, the class comment's list) and one whose command loop stalled.
+    /// nothing on the wire: a host with no engines, what the engines cannot
+    /// carry, the class comment's list, or a select setup the bound wait would
+    /// not serve, judged before the select moves or refused once it fell) and
+    /// one whose command loop stalled.
     /// False when the engines have it and dma_isr() will end it, a TransferDone
     /// following - exactly util/bus_master.hpp's engine contract. True is
     /// "ended", not "succeeded": a polled request whose budget ran out returns
@@ -1788,6 +1813,12 @@ public:
         if (total == 0u) {
             return true;
         }
+        // A setup the bound wait would refuse refuses the request, before
+        // anything moves (the class comment's paragraph on cs_setup_us).
+        if (r.cs_setup_us != 0u && !wait_(r.cs_setup_us, false)) [[unlikely]] {
+            s.status = spi_rejected;
+            return true;
+        }
         if constexpr (has_dma) {
             if (r.engine == SpiEngine::dma) {
                 return start_engines(r);   // false: dma_isr() is the completion edge
@@ -1797,7 +1828,9 @@ public:
         // Polled. The SPI's own interrupts are never armed by this host, so no
         // handler steals a frame; global interrupts STAY ENABLED. One budget
         // bounds the whole transaction.
-        open_window(r);
+        if (!open_window(r)) [[unlikely]] {
+            return setup_refused(r);
+        }
         const bool wide = spi_frame_is_halfword(r.bits);
         uint32_t budget = budget_for(total);
         bool ok = true;
@@ -2021,13 +2054,15 @@ private:
         uint32_t pclk_hz = 0;
         uint32_t ceiling_hz = 0;
         std::optional<SpiClock> ceiling{};
-        DelayRate cs_rate{};
         PinSpeed sck_speed = PinSpeed::very_high;
         PinSpeed mosi_speed = PinSpeed::very_high;
         uint8_t rx_sink = 0;
         uint16_t rx_sink16 = 0;
     };
     static inline State st_{};
+    /// The select's setup wait, bound by init() to its clock (cortexm/delay.hpp's
+    /// DelayBound); every wait refused until then.
+    static inline DelayBound wait_ = &delay_unbound;
     static constexpr uint8_t tx_dummy_ = 0xFF;
     static constexpr uint16_t tx_dummy16_ = 0xFFFF;
     /// What wire_ended() polls beyond half a bit: the pad's climb through its
@@ -2084,8 +2119,12 @@ private:
 
     /// The request's configuration in force, D/C at the first phase's level,
     /// the select asserted and its setup time spent: what either way runs
-    /// first, and what a refused request never reaches.
-    [[gnu::always_inline]] static void open_window(const Request& r) {
+    /// first, and what a refused request never reaches. False when the bound
+    /// wait refused the setup after the select fell - a path no correct
+    /// program reaches today (the class comment), its answer read because a
+    /// wait's answer is read wherever a wait is made - with nothing clocked:
+    /// setup_refused() is the caller's next step.
+    [[gnu::always_inline]] static bool open_window(const Request& r) {
         apply(r.mode, clamp(r.clock), r.bits);
         if (r.cmd_len != 0u) {
             r.dc.clear();   // low for a command phase
@@ -2093,9 +2132,17 @@ private:
             r.dc.set();     // high for data alone
         }
         r.cs.clear();   // assert, active low
-        if (r.cs_setup_us != 0u) {
-            (void)delay_us(st_.cs_rate, r.cs_setup_us);
-        }
+        return r.cs_setup_us == 0u || wait_(r.cs_setup_us, true);
+    }
+
+    /// A setup the bound wait refused once the select had fallen: the select
+    /// and the D/C released, nothing clocked and nothing on the streams, and
+    /// the request answered as one refused before it moved (spi_rejected).
+    [[gnu::noinline, gnu::cold]] static bool setup_refused(const Request& r) {
+        r.cs.set();
+        r.dc.set();
+        st_.status = spi_rejected;
+        return true;
     }
 
     /// A slower rate is a LARGER code, so the ceiling clamps from below;
@@ -2171,7 +2218,6 @@ private:
         const uint32_t ratio = pclk == 0u ? 1u : sysclk / pclk;
         s.apb_shift = static_cast<uint8_t>(std::countr_zero(ratio == 0u ? 1u : ratio));
         note_frame_shift();
-        s.cs_rate = delay_rate(sysclk);   // the busy-wait counts core cycles
     }
 
     static void apply_sck_pad() {
@@ -2392,7 +2438,9 @@ private:
             s.status = spi_rejected;
             return true;
         }
-        open_window(r);
+        if (!open_window(r)) [[unlikely]] {
+            return setup_refused(r);
+        }
         s.t.cs = r.cs;
         s.t.dc = r.dc;
         const bool wide = spi_frame_is_halfword(r.bits);

@@ -544,9 +544,13 @@ starts again in full at the rate recorded
 rate moves under it"). On the CH32V203, the CH32V303 and the CH32V00x
 the wait is not watched: their tick's commit clears the STK's count
 under it, and a wait in progress when the failure lands can end early
-(`qingke/delay.hpp`). The same is true of a driver's wait on a rate
-the driver stored at its last commit, until `follow_failure()` tells
-it the fallback's rate.
+(`qingke/delay.hpp`). A bus driver's own waits on the STM32F4, the
+STM32G0 and the STM32H5 (an SPI host's select setup, an I2C host's
+`unstick()` half bit) are this watched wait, bound to the clock by the
+driver's `init()` (`delay_bound()`, `cortexm/delay.hpp`) and never to a
+rate the driver stored; a driver that waits on a rate stored at its
+last commit keeps that rate until `follow_failure()` tells it the
+fallback's.
 On the STM32H5 the silicon also stops the PLLs the crystal fed, the
 kernel PLLs among them: a peripheral on one has no kernel clock after the
 fall, `follow_failure()` answers `failed` when a kernel PLL of the pack is

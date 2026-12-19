@@ -123,6 +123,20 @@
  * the sleep site's arm() is not seen. The STM32G4, which has no sleep
  * site, keeps a simpler Stop mark (stm32g4/clock.hpp, rate_settled()).
  *
+ * A DRIVER'S WAIT. A driver whose engine waits (a select's setup time, a
+ * recovery's half bit) cannot name the Clock type outside init(clock),
+ * and a rate it stored at a commit goes stale between a crystal's fall
+ * and the forced commit. So init() binds the wait to the clock itself
+ * (delay_bound(), a pointer to one function: the watched form where the
+ * clock counts its changes) and the engine calls what was bound. The
+ * binding also JUDGES (delay_admits(): every refusal the wait would
+ * answer, no time spent), so a driver can refuse the work before it
+ * moves what the wait is the setup of; an answer of false is a refusal
+ * the driver reports, never a wait taken as served. A time-out a driver
+ * counts in core cycles - polls, or the DWT's count - is counted at
+ * delay_fall_per_us()'s floor too, so a crystal's fall under it never
+ * shortens it.
+ *
  * WHAT THIS FILE DOES NOT SERVE, stated: a program with SysTick not
  * running (neither a BasicTicker nor a SysTickCounter started it) gets
  * false, not a fallback loop - a counted
@@ -152,9 +166,13 @@
 namespace brio {
 
 /// The cycles-per-microsecond factor, precomputed. delay_us(clock, us)
-/// folds it at compile time; a caller with only a RUNTIME rate (a
-/// driver a DynamicClock commits) stores one of these at each clock
-/// change and never divides at wait time.
+/// folds it at compile time, and a dynamic clock keeps one per rate of its
+/// pack (delay_rates below); a caller that stores one keeps it for a rate
+/// that cannot move under it (the SAM C21's and the PL022's select setup,
+/// the RP2040's I2C spin, each on a clock fixed at compile time) and never
+/// divides at wait time. A driver a DynamicClock commits stores none: a
+/// stored rate goes stale between a crystal's fall and the forced commit,
+/// so it binds its wait to the clock instead (delay_bound(), below).
 struct DelayRate {
     uint32_t cycles_per_us = 0;
 };
@@ -178,8 +196,9 @@ constexpr DelayRate delay_rate(uint32_t hz) {
 /// crystal's failure, or a preempting dispatch's clock round under Rubato
 /// (the header comment) - can end it early, and it is not refused while a
 /// clock's rate is unsettled. It is the form for a caller whose rate
-/// cannot move under the wait; any other calls delay_us(clock, us) below,
-/// which watches.
+/// cannot move under the wait, and the engine of delay_us(clock, us)
+/// below; any other caller calls that form, which watches, or - a driver,
+/// whose engine cannot name the clock - binds it at init() (delay_bound()).
 ///
 /// Callable with interrupts masked (pure VAL reads, wrap folded in) and
 /// from any context that is allowed to spend the time. The elapsed time
@@ -342,6 +361,96 @@ template <typename Clock>
     } else {
         (void)clock;
         return delay_us(delay_rates<Clock>[Clock::rate_index()], us);
+    }
+}
+
+/// Would delay_us(clock, us) serve `us` NOW? Every refusal it would answer
+/// is judged and no time is spent: SysTick not running, the cap at the rate
+/// and the period in force, and, under a clock that counts its rate's
+/// changes, a rate not settled (read in the same consistent reading the
+/// watched wait's entry makes, so a move landing inside it never pairs one
+/// rate with another's period). A driver asks it before it moves what the
+/// wait is the setup of - a select, a pad - so that a wait that would be
+/// refused refuses the work instead, nothing moved. The answer is the
+/// state at the call: a wait asked after it can still be refused (a switch
+/// begun in between), and the wait's own answer is the one that counts.
+template <typename Clock>
+[[nodiscard]] bool delay_admits(Clock clock, uint32_t us) {
+    if ((SysTick->CTRL & SysTick_CTRL_ENABLE_Msk) == 0u || us >= 65'536u) {
+        return false;
+    }
+    bool settled = true;
+    uint32_t per_us = 0;
+    uint32_t period = 0;
+    if constexpr (Clock::is_static) {
+        per_us = delay_rate(clock_hz(clock)).cycles_per_us;
+        period = SysTick->LOAD + 1u;
+    } else if constexpr (RateChangesCounted<Clock>) {
+        (void)clock;
+        uint32_t seen = 0;
+        do {
+            seen = Clock::rate_changes();
+            settled = Clock::rate_settled();
+            per_us = delay_rates<Clock>[Clock::rate_index()].cycles_per_us;
+            period = SysTick->LOAD + 1u;
+        } while (Clock::rate_changes() != seen);
+    } else {
+        (void)clock;
+        per_us = delay_rates<Clock>[Clock::rate_index()].cycles_per_us;
+        period = SysTick->LOAD + 1u;
+    }
+    return settled && per_us != 0u && us * per_us < period;
+}
+
+/// A DRIVER'S WAIT, BOUND TO ITS CLOCK. A driver's engine functions cannot
+/// name the Clock type - init(clock) is the one member that sees it - so
+/// init() binds the wait here and the engine calls what was bound: one
+/// pointer, one indirect call per wait. `serve` true is delay_us(clock,
+/// us) - the watched form where the clock counts its rate's changes, the
+/// static form at a constant rate where the clock is static, chosen at
+/// compile time - and false is delay_admits(clock, us), the judgement with
+/// no time spent. Nothing the driver stores at a commit takes part: the
+/// wait reads the clock's own record at the moment it runs, so a rate that
+/// moved under it, or a crystal's fall recorded before the driver's
+/// commit, is the clock's to tell and not the driver's to remember.
+using DelayBound = bool (*)(uint32_t us, bool serve);
+
+template <typename Clock>
+[[nodiscard]] bool delay_bound(uint32_t us, bool serve) {
+    return serve ? delay_us(Clock{}, us) : delay_admits(Clock{}, us);
+}
+
+/// What a driver holds before its init() binds a clock: every wait
+/// refused, no time spent.
+[[nodiscard]] inline bool delay_unbound(uint32_t, bool) { return false; }
+
+/// THE FLOOR OF A TIME-OUT COUNTED IN CORE CYCLES. A driver that bounds a
+/// wait for a flag by a count of polls, or by the DWT's cycle counter,
+/// counts CYCLES, not time: at a rate faster than the one it counted for,
+/// the bound runs out early. Between a crystal's failure and the forced
+/// commit (follow_failure()) the rate a driver recorded at its last commit
+/// is the rate the crystal left, and a failure that lands inside the bound
+/// moves the core under it; either way the core runs at most the faster of
+/// that rate and the rate the security system falls to. This is that
+/// fallback's cycles per microsecond - the rate the clock's
+/// fallback_index() names - for a dynamic clock with a failure body, and 0
+/// for every other clock (a static clock's failure is a panic, and a
+/// dynamic clock with no crystal has no fall). A bound counted at the
+/// larger of the two lasts at least its time through the fall; init()
+/// stores it, a constant of the clock type.
+template <typename Clock>
+constexpr uint32_t delay_fall_per_us() {
+    if constexpr (Clock::is_static) {
+        return 0u;
+    } else if constexpr (requires { Clock::fallback_index(); }) {
+        constexpr uint8_t f = Clock::fallback_index();
+        if constexpr (f < Clock::rate_count) {
+            return delay_rate(Clock::rate_hz(f)).cycles_per_us;
+        } else {
+            return 0u;   // a pack that names no fallback: the failure body's binding refuses it
+        }
+    } else {
+        return 0u;
     }
 }
 

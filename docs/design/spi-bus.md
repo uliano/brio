@@ -330,9 +330,12 @@ nothing can outlive `start()` there.
   bound as on one without. What the loop still depends on is the
   peripheral and, for a nonzero `cs_setup_us` on a 32-bit host, the timer
   `delay_us()` spins on, which must be running (its counter, never its
-  interrupt): with it stopped the delay returns at once, the setup time
-  skipped in silence ("Two silicon facts the engine honours" below). The
-  AVR's setup time is a counted loop and needs no timer.
+  interrupt): on the STM32F4, the STM32G0 and the STM32H5 a setup it
+  cannot time is refused, `start()` answering `spi_rejected` with nothing
+  moved; on the other 32-bit hosts the delay returns at once, the setup
+  time skipped in silence ("Chip-select setup time is a device
+  parameter" below). The AVR's setup time is a counted loop and needs no
+  timer.
 
   The peripheral's own interrupts are never armed. Global interrupts stay
   enabled, with one exception: the AVR masks them around the burst's last
@@ -757,10 +760,24 @@ host's `start()` serves both:
   host the spin is the family's `delay_us()`: it needs its timer running
   (SysTick's counter on the STM32, SAM C21 and RP2040 strata,
   `cortexm/delay.hpp`; the STK on the QingKe strata, `qingke/delay.hpp`;
-  the platform timer on the RP2350, `rp2350/delay.hpp`), and the host
-  ignores its answer, so with the timer stopped the setup time is skipped
-  in silence. The AVR's is a counted loop of the core's cycles
-  (`delay_us_runtime()`, `avrxt/delay.hpp`): no timer, never skipped.
+  the platform timer on the RP2350, `rp2350/delay.hpp`). On the
+  STM32F4, the STM32G0 and the STM32H5 the wait is the clock's own:
+  `init(clock)` binds it (`delay_bound()`, `cortexm/delay.hpp`), so a
+  rate that moves under it - a crystal's fall - starts it again at the
+  rate the move left, and `start()` judges it (`delay_admits()`) before
+  the select moves: a setup the timer cannot time, SysTick stopped or a
+  dynamic clock's rate not settled, is answered `spi_rejected` with the
+  select, the D/C and the block untouched - the refusal a program can
+  meet. A wait refused after the select fell would release the select
+  and answer the same; the path is kept because a wait's answer is read
+  wherever a wait is made, and no correct program reaches it today (the
+  wait refuses only at its entry, and a switch begun after the judgement
+  runs to its end before the request's context resumes, so the wait
+  restarts). On the STM32G0 the cap reaches a setup at the internal
+  root's slowest rates ([the STM32G0 SPI page](../stm32g0/spi.md)). The other 32-bit hosts ignore the wait's answer, so
+  with the timer stopped the setup time is skipped in silence. The AVR's
+  is a counted loop of the core's cycles (`delay_us_runtime()`,
+  `avrxt/delay.hpp`): no timer, never skipped.
 
 ## Transaction economics
 

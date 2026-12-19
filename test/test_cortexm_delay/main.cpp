@@ -24,6 +24,7 @@
 #include <doctest.h>
 
 #include <cstdint>
+#include <utility>
 
 // ---- the core's registers, as CMSIS-Core names them ------------------------------------
 //
@@ -359,4 +360,137 @@ TEST_CASE("a wait begun in a Stop's wake window is refused, no time spent past t
     const Run back = unsettled_wait<C>(8'000'000, 8'000'000, true, 500u);
     CHECK(back.served);
     CHECK(back.span_us >= 500.0);
+}
+
+// ---- the judge and the binding a driver's init() makes -----------------------------------
+//
+// delay_admits(clock, us) answers what delay_us(clock, us) would answer
+// NOW, with no time spent: a driver asks it before it moves what the wait
+// is the setup of (a select, a pad), so that a refused wait refuses the
+// work instead. delay_bound<Clock>(us, serve) is what init() stores: serve
+// true is the wait, false the judge. delay_unbound refuses both.
+
+namespace {
+
+/// A static clock: its rate a constant, SysTick's period the machine's.
+template <uint32_t Hz>
+struct StaticClock {
+    static constexpr bool is_static = true;
+    static constexpr uint32_t hz = Hz;
+};
+
+/// The machine at `hz` with the tick's period, the record settled at index
+/// 0, nothing armed.
+void quiet_machine(uint32_t hz) {
+    sim::m = sim::Machine{};
+    sim::m.hz = hz;
+    sim::m.load = hz / 1000u - 1u;
+    sim::m.val = sim::m.load / 2u;
+    sim::m.index = 0;
+    sim::m.changes = 5u;
+}
+
+/// The judge's answer and the time it spent.
+template <typename C>
+std::pair<bool, double> judged(uint32_t us) {
+    const double t0 = sim::m.wall_us;
+    const bool a = brio::delay_admits(C{}, us);
+    return {a, sim::m.wall_us - t0};
+}
+
+}   // namespace
+
+TEST_CASE("the judge agrees with the wait on every refusal and on every serve, and spends no time past its reads") {
+    using D = Clock<64'000'000, 16'000'000>;
+    using S = StaticClock<64'000'000>;
+    // The judge's reads: CTRL, then the count, the settled state, the index,
+    // LOAD, the count again - the watched entry's six - at 20 cycles each.
+    const double reads_us = static_cast<double>(entry_reads) * 20.0 / 64.0;
+    for (uint32_t us : {1u, 100u, 255u, 999u, 1000u, 70'000u}) {
+        CAPTURE(us);
+        quiet_machine(64'000'000);
+        const auto [admits, spent] = judged<D>(us);
+        CHECK(spent <= reads_us + 1e-9);
+        quiet_machine(64'000'000);
+        CHECK(admits == brio::delay_us(D{}, us));
+        quiet_machine(64'000'000);
+        const auto [s_admits, s_spent] = judged<S>(us);
+        CHECK(s_spent <= reads_us + 1e-9);
+        quiet_machine(64'000'000);
+        CHECK(s_admits == brio::delay_us(S{}, us));
+    }
+    // SysTick off: both forms refuse, the judge after one read.
+    quiet_machine(64'000'000);
+    sim::m.enabled = false;
+    CHECK_FALSE(brio::delay_admits(D{}, 100u));
+    CHECK(sim::m.accesses == 1u);
+    quiet_machine(64'000'000);
+    sim::m.enabled = false;
+    CHECK_FALSE(brio::delay_admits(S{}, 100u));
+    // A rate not settled: the dynamic judge refuses, as the wait does.
+    quiet_machine(64'000'000);
+    sim::m.settled = false;
+    CHECK_FALSE(brio::delay_admits(D{}, 100u));
+    quiet_machine(64'000'000);
+    sim::m.settled = false;
+    CHECK_FALSE(brio::delay_us(D{}, 100u));
+}
+
+TEST_CASE("the judge reads one consistent state: a move landing inside its reading is judged after the move") {
+    // A fall from 64 MHz to 16 MHz, the tick restarted at 16 MHz, landing
+    // before each of the judge's reads in turn. 900 us is 57600 cycles at
+    // 64 MHz (under its 64000 period: admitted) and 14400 at 16 MHz (under
+    // 16000: admitted); 1500 us is past both periods. The answer must be one
+    // of the two states', never a rate paired with the other's period.
+    using D = Clock<64'000'000, 16'000'000>;
+    for (uint32_t land = 1; land <= entry_reads + 2u; ++land) {
+        CAPTURE(land);
+        for (uint32_t us : {900u, 1500u}) {
+            quiet_machine(64'000'000);
+            sim::m.land_at = land;
+            sim::m.to_hz = 16'000'000;
+            sim::m.to_index = 1;
+            sim::m.commit_tick = true;
+            const bool a = brio::delay_admits(D{}, us);
+            CHECK(a == (us == 900u));
+        }
+    }
+    // The pairing the consistent reading prevents: the 64 MHz factor read
+    // before the move, the 16 MHz period after it - 900 us at 64 cycles is
+    // 57600, past 16000: a reading that mixed them would refuse 900 us.
+}
+
+TEST_CASE("the binding: serve is the wait, judge is delay_admits, unbound refuses both") {
+    using D = Clock<64'000'000, 16'000'000>;
+    const brio::DelayBound bound = &brio::delay_bound<D>;
+    quiet_machine(64'000'000);
+    const double t0 = sim::m.wall_us;
+    CHECK(bound(100u, true));
+    CHECK(sim::m.wall_us - t0 >= 100.0);
+    quiet_machine(64'000'000);
+    CHECK(bound(100u, false));
+    CHECK(sim::m.wall_us <= static_cast<double>(entry_reads) * 20.0 / 64.0 + 1e-9);
+    quiet_machine(64'000'000);
+    sim::m.enabled = false;
+    CHECK_FALSE(bound(100u, true));
+    CHECK_FALSE(bound(100u, false));
+    const brio::DelayBound none = &brio::delay_unbound;
+    quiet_machine(64'000'000);
+    CHECK_FALSE(none(100u, true));
+    CHECK_FALSE(none(100u, false));
+    CHECK(sim::m.accesses == 0u);
+}
+
+namespace {
+/// A dynamic clock with a failure body: its fallback the rate at index 1.
+struct FallingClock : Clock<250'000'000, 32'000'000, 8'000'000> {
+    static constexpr uint8_t fallback_index() { return 1u; }
+};
+}   // namespace
+
+TEST_CASE("the floor of a time-out through a fall: the fallback's cycles per microsecond, 0 where no fall exists") {
+    static_assert(brio::delay_fall_per_us<FallingClock>() == 32u);
+    static_assert(brio::delay_fall_per_us<Clock<64'000'000, 16'000'000>>() == 0u);   // no failure body
+    static_assert(brio::delay_fall_per_us<StaticClock<64'000'000>>() == 0u);
+    CHECK(true);
 }

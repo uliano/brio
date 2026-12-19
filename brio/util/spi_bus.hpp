@@ -71,10 +71,15 @@ using SpiDone = BusDone;
 enum class SpiEngine : uint8_t { dma = 0, polled = 1 };
 
 inline constexpr uint8_t spi_ok = bus_ok;
-/// The request never reached the wire: the arbiter's pending FIFO was full,
-/// or the host refused it - an asynchronous request on a host with no DMA
-/// engines, or one its engines cannot carry (docs/design/spi-bus.md, "Two
-/// ways to run a request").
+/// The request clocked nothing: the arbiter's pending FIFO was full, or the
+/// host refused it - an asynchronous request on a host with no DMA engines,
+/// or one its engines cannot carry (docs/design/spi-bus.md, "Two ways to run
+/// a request"), or a select setup (`cs_setup_us`) its wait cannot time on
+/// the hosts that judge it (SysTick stopped, a dynamic clock's rate not
+/// settled, or on the STM32G0 a setup of a SysTick period or longer at the
+/// slowest internal rates: refused before the select moves;
+/// docs/design/spi-bus.md, "Chip-select setup time is a device
+/// parameter").
 inline constexpr uint8_t spi_rejected = bus_rejected;
 /// The transaction never answered inside the arbiter's per-bus timeout:
 /// the arbiter itself has called the engine's recover() and the requester

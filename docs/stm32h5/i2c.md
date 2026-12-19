@@ -102,7 +102,9 @@ What decides correctness even there:
 - **A wire that is not free is answered at once.** `start()` reads BUSY
   and both pads before it writes the START. BUSY standing is watched for
   at least 100 us, twenty half bits of standard mode, as a count of polls at
-  the core rate with no timer read: falling in it - this host's own
+  the core rate with no timer read - the faster of the rate of the last
+  commit and the HSI's rate a crystal's fall lands on (RM0481 11.4.10), so a
+  fall under the watch never shortens it: falling in it - this host's own
   STOP landing after a transfer error ended a tenure before STOPF, or another
   tenure's STOP - lets the START go; the lines moving or one held low in it -
   another controller's tenure, or a held SDA that fell under a high SCL,
@@ -452,8 +454,9 @@ drives are among its listed users, or their `init()` does not compile
 (the client's refusal: `neg/i2c_client_not_listed_by_the_dynamic_clock.cpp`). On the HSI, the CSI or PLL3's R the kernel does not
 move - the pack holds the HSI's divider and PLL3 still
 ([clock.md](clock.md)) - so at a switch nothing is written and no PE
-cycle runs: the host records the core rate its setup delay counts, the
-client nothing. On the bus clock the kernel is the core's rate:
+cycle runs: the host records the core rate its time-outs count in, the
+client nothing (the unstick's half bit is a wait on the clock itself, read
+when it runs). On the bus clock the kernel is the core's rate:
 
 - the host answers busy to `prepare()` while a tenure is in flight, and
   at the commit solves the three speeds' TIMINGR again for the new rate
@@ -741,6 +744,13 @@ Driver gaps:
 
 Implemented, not bench-verified:
 
+- `unstick()`'s half bit refused, its letter written and not yet run: SysTick
+  stopped, the answer is `i2c_unstick_untimed` with both pads still the
+  peripheral's (`test_stm32h5_wait` letter c). That is
+  the refusal a program can meet. The path for a half bit refused once the
+  pulses began is kept, because a wait's answer is read wherever a wait is made,
+  and no correct program reaches it today: a switch begun under the pulses runs
+  to its end first, and the wait restarts, served. No letter stages it.
 - On the STM32H523, letters `u` and `e` with it the host: its partner is
   an STM32G0, which has neither ADDRACLR nor STOPFACLR nor a CSI; they
   wait for an STM32H5 partner of that board. The part has no I2C4, so

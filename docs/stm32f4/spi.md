@@ -72,10 +72,15 @@ What decides correctness even there. The select pad must already be an
 output parked high: `start()` drives it only through BSRR stores, so a pad
 still in its reset state, an input, never selects the device. `init()` after
 the clock's: it reads the bus rate from the clock type and not from the
-hardware, and the ceiling and the select's setup time are computed from that
-rate; a nonzero `cs_setup_us` also needs SysTick's counter running, since with
-it stopped the delay returns at once and the setup time is skipped in silence
-(`cortexm/delay.hpp`). And "it is done" is not "it succeeded": `start()`
+hardware, and the ceiling is computed from that rate; a nonzero `cs_setup_us`
+is a wait on the clock itself, read at the moment it runs, and needs SysTick's
+counter running. `init()`
+binds the setup's wait to the clock (`delay_bound()`, `cortexm/delay.hpp`) and
+`start()` judges it before the select moves: a setup the counter cannot time -
+SysTick stopped, or a dynamic clock's rate not settled - is refused, `start()`
+answering `spi_rejected` with the select, the D/C and the block untouched
+(`test_stm32f4_wait` letter b). Under a crystal's fall the wait starts again in
+full at the rate the fall left (letter a). And "it is done" is not "it succeeded": `start()`
 returns true on a polled request that stalled too (a flag the loop waited for
 never rose within its budget), with the select and the D/C released, the peripheral reset
 and `status()` answering `spi_stalled` instead of `spi_ok`, so a program that
@@ -880,10 +885,11 @@ const bool up = Peer::init(clock, {.mode = brio::SpiMode::mode0,
 **The clock round.** Under a `DynamicClock` the host must be one of the clock's
 users - `init()` does not compile otherwise - and it then follows every clock round
 ([clock.md](clock.md)). A request's `clock` is a division of the instance's APB
-clock and scales by itself; what follows the rate is the ceiling's division, the
-select's setup time and the ratio the wait for the wire's end counts in, all from
-the APB rate derived from the new core rate (`apb_hz_at`), never read back from the
-RCC.
+clock and scales by itself; what follows the rate is the ceiling's division and
+the ratio the wait for the wire's end counts in, both from the APB rate derived
+from the new core rate (`apb_hz_at`), never read back from the RCC. The select's
+setup time is not recomputed: its wait reads the clock's own record when it
+runs.
 
 - `serves()` is true at every rate: the ceiling is `init()`'s run-time figure.
 - `prepare()` answers `busy` while a request of this host is on the engines - its own
@@ -1128,7 +1134,7 @@ On the Nucleo-F446RE's SPI1 at 180 MHz with MISO floating, the host's costs:
   half a bit before the wire does.
 - **The listing.** `start()` is 662 bytes over the engined host and
   648 over the engineless one, both shapes inlined. The engineless host's has three
-  calls, every one cold: the rate's change, the select's setup time and the stall.
+  calls, every one cold: the rate's change, the select's setup wait and the stall.
   The engined host's has those three and two more, the owed reset and the engines'
   path. With `SpiEngine::polled` it reaches the loop past one byte test of `engine`;
   no call in either loop or in the tails' wait for the SCK pad (an IDR load, a compare,
@@ -1637,6 +1643,14 @@ Driver gaps:
   close it; none exists on this block.
 
 Implemented, not bench-verified (each with what would measure it):
+- The setup's wait refused, and the setup under a crystal's fall (`test_stm32f4_wait` letter a), their letters written and not yet run: SysTick
+  stopped, `start()` answers `spi_rejected` with the select, the D/C and the
+  block untouched (`test_stm32f4_wait` letter b). That is
+  the refusal a program can meet. The path for a wait refused after the select
+  fell is kept, because a wait's answer is read wherever a wait is made, and no
+  correct program reaches it today: the wait refuses only at its entry, and a
+  switch begun after the judge runs to its end before the request's context
+  resumes, so the wait restarts and is served. No letter stages it.
 - The busy check's refusal answered in `start()`'s returned value, never in `status()`:
   `test_stm32f4_spi` judges it over 256 leads on the streams whose end lands beside a
   refused call, letter `s` against the peer on the STM32F446RE and letter `i` on SPI1
@@ -1677,8 +1691,8 @@ Implemented, not bench-verified (each with what would measure it):
   and it lands on the HSI's 16 MHz, where the clamp is reached only by a host brought
   up at a rate whose APB is below 16 MHz; an HSE that can be stopped under a running
   pack would measure it. A transfer timed against the partner at every rate of a pack
-  would measure the rest of `commit()` (the select's setup time and the wire's-end
-  ratio at each rate).
+  would measure the rest of `commit()` (the wire's-end ratio at each rate) and the
+  select's setup wait at each rate.
 - The frame error (FRE): it is a TI slave's and an I2S slave's, and
   neither role has a peer here.
 - The wait for the wire's end in modes 2 and 3 is measured (letter `E`); its cost

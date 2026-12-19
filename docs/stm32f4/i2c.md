@@ -114,7 +114,10 @@ What decides correctness even there:
   after the bound below.
 - **`start()` waits in its caller, bounded.** 5 ms for the previous tenure's
   STOP to leave the wire, then 100 us for BUSY to fall, both on the DWT's cycle counter,
-  which `init()` turns on, so no ticker is needed. A STOP still standing
+  which `init()` turns on, so no ticker is needed. The counter counts cycles, so each
+  bound is counted at the faster of the rate of the last commit and the HSI's 16 MHz a
+  crystal's fall lands on (RM0090 7.2.7, RM0390 6.2.7): a fall inside the wait never
+  shortens it, and under a rate below 16 MHz the bound lasts longer than asked. A STOP still standing
   after 5 ms is that `i2c_timeout`, with a per-bus timeout or without one. CR1 stays
   untouched and `recover()` is not needed: the STOP goes out when the client lets go,
   and the next request runs. Each request `start()` answers this way costs its 5 ms in the
@@ -1359,6 +1362,13 @@ Driver gaps, each with its reason:
   target object.
 
 Implemented, not bench-verified (each with what would measure it):
+- `unstick()`'s half bit refused, its letter written and not yet run: SysTick
+  stopped, the answer is `i2c_unstick_untimed` with both pads still the
+  peripheral's (`test_stm32f4_wait` letter c). That is
+  the refusal a program can meet. The path for a half bit refused once the
+  pulses began is kept, because a wait's answer is read wherever a wait is made,
+  and no correct program reaches it today: a switch begun under the pulses runs
+  to its end first, and the wait restarts, served. No letter stages it.
 - `I2cClient::flush()` as the driver's verb: the same sequence - PE down
   across three reads of CR1, then up, at every closing NACK - ran by hand in
   the instrument that measured it (the target-half finding above), now with

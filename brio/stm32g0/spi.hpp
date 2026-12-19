@@ -1890,11 +1890,36 @@ private:
  * THE PER-REQUEST CHIP-SELECT DELAY:
  * cs_setup_us is spent spinning in start() (main context, bounded by the
  * byte) between the CS assertion and the first clock, timed by
- * cortexm/delay.hpp on a rate init()/commit() keep current. It is served
- * only while a Ticker runs (delay_us's own contract) and is capped below
- * one kernel tick - both stated there, neither reachable with a uint8_t
- * of microseconds on a 1000 Hz ticker. A zero costs one test and no
- * call.
+ * cortexm/delay.hpp's delay_us(clock, us) for the clock init() was given:
+ * init() binds that wait (cortexm/delay.hpp's DelayBound) and start()
+ * calls it through the one pointer, so the wait reads the clock's own
+ * record when it runs - the watched form under the dynamic clock, which
+ * starts again when a preempting round moves the rate under it - and
+ * nothing of it is stored at a commit. A SETUP THE WAIT WOULD REFUSE IS A
+ * REQUEST REFUSED: start() asks the bound judgement (delay_admits())
+ * before the select moves, and a setup it would not serve - SysTick not
+ * running (no Ticker and no SysTickCounter started yet), the rate not
+ * settled (a switch in progress, a Stop's wake before restore()) - is
+ * answered spi_rejected, nothing on the wire and neither the select nor
+ * the D/C moved. That refusal is the one a program can meet. A WAIT
+ * REFUSED AFTER THE SELECT FELL IS A PATH NO CORRECT PROGRAM REACHES
+ * TODAY, kept because a wait's answer is read wherever a wait is made (a
+ * few instructions, out of line): the wait refuses only at its entry, and
+ * a switch that begins after the judgement runs to its end before this
+ * context resumes (a handler, or a preempting dispatch, runs to
+ * completion: docs/design/kernel.md section 1), so the wait finds the
+ * rate settled and its count moved, and starts again - served. Were it
+ * reached, it would release the select and the D/C and answer
+ * spi_rejected the same way, nothing clocked.
+ * The cap below one SysTick period is judged too: a setup is refused when
+ * its cycles, at the rate's cycles per microsecond rounded up, reach the
+ * period (a millisecond or longer: a Ticker's tps divides 1000). At
+ * 500 kHz and above no byte of microseconds reaches it; the internal
+ * root's slowest rates do - with a 1 ms tick, at 125 kHz (1 cycle a
+ * microsecond, a period of 125 cycles) a setup of 125 us or more is
+ * refused, at 250 kHz one of 250 us or more - and the program gives the
+ * bus a faster rate or asks a shorter setup (docs/stm32g0/spi.md). A zero
+ * costs one test and no call.
  *
  * THE TWO OPTIONAL DMA ENGINE SLOTS (stm32g0/usart.hpp's shape, for
  * the same reason: an engineless build must stay byte-identical, so the
@@ -1944,7 +1969,7 @@ private:
  * WHAT A CLOCK SWITCH DOES TO A TRANSFER IN FLIGHT: it breaks it. BR is
  * a DIVISION of PCLK, so a rate change moves SCK under the frame being
  * shifted and the client's sampling point with it; commit() therefore
- * only re-resolves the ceiling and the cs_setup timing, and A DYNAMIC
+ * only re-resolves the ceiling, and A DYNAMIC
  * CLOCK MUST NOT BE SWITCHED WITH A TRANSACTION IN FLIGHT. The bus AO
  * is the natural place to enforce that (it knows when the queue is
  * empty) and util/bus_master.hpp's PrepareSleep voter is the pattern; no
@@ -2143,8 +2168,8 @@ public:
     static bool init(Clock clock, const Config& cfg) {
         static_assert(clock_follows<Clock, SpiHost>(),
                       "this SpiHost is initialized with a DynamicClock that does not "
-                      "list it among its Users: its SCK ceiling and its cs_setup timing "
-                      "would go stale on a clock change");
+                      "list it among its Users: its SCK ceiling would go stale on a clock change");
+        wait_ = &delay_bound<Clock>;   // the select's setup, on this clock's own record
 
         const uint32_t max_sck_hz = cfg.max_sck_hz;
         ceiling_hz_ = max_sck_hz;
@@ -2216,8 +2241,9 @@ public:
     /// PCLK changed (a DynamicClock's commit).
     ///
     /// A Request's `clock` is a DIVISION of PCLK and scales with it by
-    /// itself, so what is recomputed here is the CEILING and the
-    /// cs_setup timing. The bus must be idle: a rate change under a
+    /// itself, so what is recomputed here is the CEILING (the select's
+    /// setup reads the clock when it runs: init() bound it). The bus must
+    /// be idle: a rate change under a
     /// frame in flight breaks it (the class comment's paragraph on what
     /// a clock switch does to a transfer in flight).
     /// The ClockUser trio (util/clock.hpp): serves() is true for every
@@ -2267,9 +2293,6 @@ public:
     static void commit(uint32_t hz) {
         pclk_hz_ = hz;
         ceiling_ = ceiling_hz_ ? spi_rate_for(hz, ceiling_hz_) : std::optional<SpiClock>{};
-        // The one division delay_rate() costs is paid here, never at
-        // wait time (cortexm/delay.hpp's contract).
-        cs_rate_ = delay_rate(hz);
     }
 
     /// The BR code that produces at most `hz` of SCK at the PCLK last
@@ -2356,8 +2379,10 @@ public:
     /// runs on the engine it names and on no other. True when it ended inside
     /// the call: a polled request, the empty one, a refused one (spi_rejected,
     /// nothing on the wire and neither the select nor the D/C moved: this
-    /// host's own block still on the engines, a host with no engines, or what
-    /// the engines cannot carry, the class comment's list) and one whose
+    /// host's own block still on the engines, a host with no engines, what
+    /// the engines cannot carry, the class comment's list, or a select setup
+    /// the bound wait would not serve - and, the select then released, one
+    /// whose setup wait was refused after the select fell) and one whose
     /// command loop stalled.
     /// False when the engines have it and dma_isr() will end it, a TransferDone
     /// following. Exactly util/bus_master.hpp's engine contract. True is
@@ -2406,6 +2431,12 @@ public:
         if (r.cmd_len == 0u && r.len == 0u) {
             return true;   // nothing to move: complete on the spot
         }
+        // A setup the bound wait would refuse refuses the request, before the
+        // select moves (the class comment's paragraph on the chip-select delay).
+        if (r.cs_setup_us != 0u && !wait_(r.cs_setup_us, false)) [[unlikely]] {
+            status_ = spi_rejected;
+            return true;
+        }
         if constexpr (has_dma) {
             if (r.engine == SpiEngine::dma) {
                 return start_engines(r);   // false: dma_isr() is the completion edge
@@ -2415,7 +2446,9 @@ public:
         // Polled. The block's own interrupts are never armed, so nothing is
         // silenced here; what blocks is this dispatch, and global interrupts
         // stay enabled under it.
-        open_window(r);
+        if (!open_window(r)) [[unlikely]] {
+            return setup_refused(r);
+        }
         const bool ok = polled_transaction(r);
         r.cs.set();   // release: transaction done, and before any reset, which can move SCK
         if (!ok) {
@@ -3068,7 +3101,9 @@ private:
             status_ = spi_rejected;
             return true;
         }
-        open_window(r);
+        if (!open_window(r)) [[unlikely]] {
+            return setup_refused(r);
+        }
         tenure_cs_ = r.cs;
         tenure_dc_ = r.dc;
         const bool wide = spi_frame_is_halfword(r.bits);
@@ -3237,8 +3272,12 @@ private:
 
     /// The request's configuration in force, D/C at the first phase's level,
     /// the select asserted and its setup time spent: what either way runs
-    /// first, and what a refused request never reaches.
-    [[gnu::always_inline]] static void open_window(const Request& r) {
+    /// first, and what a refused request never reaches. False when the bound
+    /// wait refused the setup after the select fell - a path no correct
+    /// program reaches today (the class comment), its answer read because a
+    /// wait's answer is read wherever a wait is made - with nothing clocked:
+    /// setup_refused() is the caller's next step.
+    [[gnu::always_inline]] static bool open_window(const Request& r) {
         apply(r.mode, clamp(r.clock), r.bits);
         if (r.cmd_len != 0u) {
             r.dc.clear();
@@ -3246,9 +3285,17 @@ private:
             r.dc.set();
         }
         r.cs.clear();   // assert, active low
-        if (r.cs_setup_us != 0u) {
-            (void)delay_us(cs_rate_, r.cs_setup_us);
-        }
+        return r.cs_setup_us == 0u || wait_(r.cs_setup_us, true);
+    }
+
+    /// A setup the bound wait refused once the select had fallen: the select
+    /// and the D/C released, nothing clocked and nothing on the engines, and
+    /// the request answered as one refused before it moved (spi_rejected).
+    [[gnu::noinline, gnu::cold]] static bool setup_refused(const Request& r) {
+        r.cs.set();
+        r.dc.set();
+        status_ = spi_rejected;
+        return true;
     }
 
     // ---- the state -----------------------------------------------------------
@@ -3287,7 +3334,9 @@ private:
     static inline uint32_t pclk_hz_ = 0;
     static inline uint32_t ceiling_hz_ = 0;
     static inline std::optional<SpiClock> ceiling_{};
-    static inline DelayRate cs_rate_{};
+    /// The select's setup wait, bound by init() to its clock (cortexm/delay.hpp's
+    /// DelayBound); every wait refused until then.
+    static inline DelayBound wait_ = &delay_unbound;
     /// The two driven pads' classes (Config, the verbs).
     static inline PinSpeed sck_speed_ = PinSpeed::medium;
     static inline PinSpeed mosi_speed_ = PinSpeed::medium;

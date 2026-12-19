@@ -59,8 +59,13 @@ ARMv6-M, ARMv7-M and ARMv8-M architectures.
   round of a preempting dispatch - starts again at the new rate when the
   rate moves, and one asked while that clock's rate is not settled (a
   switch in progress, a Stop's wake before the rate is back) is refused
-  (the next section). The form that takes a `DelayRate` a driver stored
-  is not watched (the same section, "What the stratum leaves alone").
+  (the next section). A driver's own wait is bound to its clock by its
+  `init(clock)`: `delay_bound<Clock>` (the wait, or with `serve` false
+  `delay_admits()`, the judge of the same refusals with no time spent),
+  stored as a `DelayBound`, one pointer; `delay_fall_per_us<Clock>()` is
+  the floor a driver counts a cycle-counted time-out at (the next
+  section). The form that takes a `DelayRate` a caller stored is not
+  watched (the same section, "What the stratum leaves alone").
 - **`cortexm/dwt.hpp`**, for the cores that have it: the DWT's cycle
   counter, `CycleCounter`. CYCCNT is the free-running count of processor
   cycles that ARMv7-M and ARMv8-M main define and ARMv6-M has not; it is
@@ -269,13 +274,15 @@ What the stratum leaves alone:
   count.
 - A Stop entered other than through a sleep site's `arm()` is not seen:
   the record reads settled through its wake.
-- A wait on a `DelayRate` (`delay_us(DelayRate, us)`, the form a driver
-  uses with the rate it stored at its last commit: the SPI hosts'
-  chip-select setup, the I2C hosts' half-bit spins) is not watched: a
-  crystal's failure or a preempting clock round inside it can end it
-  early, and the driver's next commit puts the rate right. It is the form
-  for a caller whose rate cannot move under the wait; any other calls
-  the clock's form.
+- A wait on a `DelayRate` (`delay_us(DelayRate, us)`, the form a caller
+  uses with a rate it stored) is not watched: a crystal's failure or a
+  preempting clock round inside it can end it early. It is the form for
+  a caller whose rate cannot move under the wait - its users are the
+  SAM C21's and the PL022's chip-select setup and the RP2040's I2C
+  spin, each on a clock fixed at compile time - and the engine of the
+  clock's own form. Any other caller calls the clock's form, and a
+  driver under a dynamic clock binds it (`delay_bound()`, above): the
+  STM32F4's, STM32G0's and STM32H5's SPI and I2C hosts.
 
 What no software closes: the silicon moves SYSCLK before the handler's
 first instruction. A poll the core completes between the two counts its

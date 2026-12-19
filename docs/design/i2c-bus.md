@@ -687,7 +687,12 @@ multi-host backoff remain on demand.
   releases SDA, [the AVR TWI page](../avrxt/twi.md); it reads SCL first
   and at every release, and a clock held low is no pulse's to move: every
   host answers it `i2c_unstick_clock_held`, the pulses stopped and no STOP
-  made, `util/i2c_bus.hpp`) and the timeout
+  made, `util/i2c_bus.hpp`; on the STM32F4, the STM32G0 and the STM32H5 a
+  half bit the host's wait cannot time - SysTick stopped, a dynamic clock's
+  rate not settled - is answered `i2c_unstick_untimed`, the pads untouched,
+  judged before they move; the path for a refusal once the pulses began is
+  kept for the wait's answer and reached by no correct program today) and
+  the timeout
   above notices the wedge and reports it; the policy connecting them,
   when to unstick, when to retry, when to take the bus out of service,
   is the application's, or a future policy type's, born with the

@@ -1604,6 +1604,14 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
+- `unstick()`'s half bit refused, its letter written and not yet run: SysTick
+  stopped, the answer is `i2c_unstick_untimed` with both pads still the
+  peripheral's (`test_stm32_wait` letter b). That is
+  the refusal a program can meet. The path for a half bit refused once the
+  pulses began is kept, because a wait's answer is read wherever a wait is made,
+  and no correct program reaches it today: a switch begun under the pulses runs
+  to its end first, and the wait restarts, served. No letter stages it.
+
 - **The host's clock round over a client of its own instance**: letter F of
   `test_stm32_i2c` releases both I2C1 hosts, brings an `I2cClient` up on I2C1 and
   judges its TIMINGR, PE and OA1EN unmoved across a round to 16 MHz and back; it

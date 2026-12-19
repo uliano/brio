@@ -908,6 +908,43 @@ inline constexpr uint8_t spi_dma_fault = bus_engine_status;
  * CPHA = 0 modes the loop then waits for the SCK pad to read its idle
  * level, the last edge half a bit after EOT.
  *
+ * THE SELECT'S SETUP TIME (Request::cs_setup_us) is delay_us(clock, us)
+ * for the clock init() was given: init() binds that wait (cortexm/delay.hpp's
+ * DelayBound) and the phase calls it through the one pointer, so it reads
+ * the clock's record when it runs - the watched form under the dynamic
+ * clock, which starts again when a crystal's failure moves the rate under
+ * it - and nothing of it is stored at a commit. A SETUP THE WAIT WOULD
+ * REFUSE IS A REQUEST REFUSED: start() asks the bound judgement
+ * (delay_admits()) before anything moves, and a setup it would not serve -
+ * SysTick not running (no Ticker and no SysTickCounter started yet), the
+ * rate not settled (a switch in progress, a Stop's wake before restore())
+ * - is answered spi_rejected, neither the select nor the D/C moved: the
+ * refusal a program can meet. A WAIT REFUSED AFTER THE SELECT FELL IS A
+ * PATH NO CORRECT PROGRAM REACHES TODAY, kept because a wait's answer is read wherever a wait is made (a
+ * few instructions, out of line): the wait refuses only at its entry, and
+ * a switch that begins after the judgement runs to its end before this
+ * context resumes (a handler, or a preempting dispatch, runs to
+ * completion: docs/design/kernel.md section 1), so the wait finds the
+ * rate settled and its count moved, and starts again - served. Were it
+ * reached, it would release the select and the D/C, reset the block (the
+ * frames already in its FIFO, the channels already armed, put away) and
+ * answer spi_rejected the same way, no edge clocked.
+ * The cap below one SysTick period is judged too and is not reachable: a
+ * uint8_t of microseconds against a period of a millisecond at this
+ * family's rates (HCLK undivided, a megahertz or more: 255 x 2 cycles
+ * against 1000).
+ *
+ * THE POLLED BOUNDS ARE COUNTED IN CORE CYCLES (a frame's wire time, the
+ * idle pad's half bit, the RDY wait), at the faster of the core rate the
+ * last commit recorded and the rate a crystal's failure drops the core to
+ * (cortexm/delay.hpp's delay_fall_per_us(): the pack's HSI rate, 11.4.10's
+ * fall, under a dynamic clock; none under a static one, whose failure is a
+ * panic). On a kernel the fall does not stop (the HSI, the CSI) SCK keeps
+ * its rate while the core runs faster than a rate under the HSI's recorded,
+ * so a bound counted at the recorded rate alone would run out before the
+ * wire and answer a sound transfer spi_stalled; at the larger of the two it
+ * cannot. The price is a longer bound at a rate under the HSI's.
+ *
  * THE ENGINES (SpiEngine::dma): the receive channel on RXDR at `high`,
  * the transmit channel on TXDR at `low_weight_high` armed for its errors
  * alone; one interrupt a request, the receive block's completion, after
@@ -1050,6 +1087,8 @@ public:
     static bool init(Clock clock, const Config& cfg) {
         static_assert(clock_follows<Clock, SpiHost>(),
                       "this SpiHost is fed by a DynamicClock that does not list it among its Users");
+        wait_ = &delay_bound<Clock>;   // the select's setup, on this clock's own record
+        fall_hz_ = delay_fall_per_us<Clock>() * 1'000'000u;   // the polled bounds' floor through a fall
         static_assert(spi_kernel_runs<Clock>(kernel),
                       "brio SpiHost: the clock task does not run this kernel clock - the CSI or the HSE while "
                       "nothing in the Clock type uses it, or a PLL output the Clock type does not ask for "
@@ -1146,8 +1185,8 @@ public:
 
     /// The ClockUser verbs (util/clock.hpp), for a host a DynamicClock
     /// lists. A Request's `clock` is a DIVISION of the kernel clock; what
-    /// follows the core's rate is the setup delay's rate, the polled
-    /// bounds (counted in core cycles) and the RDY wait's poll count - and,
+    /// follows the core's rate is the polled bounds (counted in core
+    /// cycles) and the RDY wait's poll count - and,
     /// on the bus-clock kernel (SpiKernel::pclk) alone, the kernel rate and
     /// with it the ceiling's division. On any other kernel SCK does not
     /// move: the HSI, the CSI, the HSE and PLL2 or PLL3 run through every
@@ -1327,6 +1366,12 @@ public:
         if (r.cmd_len == 0u && r.len == 0u) {
             return true;
         }
+        // A setup the bound wait would refuse refuses the request, before
+        // anything moves (the class comment's paragraph on the select).
+        if (r.cs_setup_us != 0u && !wait_(r.cs_setup_us, false)) [[unlikely]] {
+            status_ = spi_rejected;
+            return true;
+        }
         if constexpr (has_dma) {
             if (r.engine == SpiEngine::dma) {
                 return start_engines(r);
@@ -1429,17 +1474,21 @@ public:
 
 private:
     /// init()'s and commit()'s common part: the core and (on the bus-clock
-    /// kernel) the kernel rate, the ceiling's division, the setup delay's
-    /// rate; the bounds follow at the next apply.
+    /// kernel) the kernel rate and the ceiling's division; the bounds follow
+    /// at the next apply.
     static void retune(uint32_t hz) {
         core_hz_ = hz;
         if constexpr (kernel == SpiKernel::pclk) {
             kernel_hz_ = hz;
         }
         ceiling_ = spi_rate_for(kernel_hz_, ceiling_hz_);
-        cs_rate_ = delay_rate(hz);
         applied_key_ = invalid_key;   // the bounds follow at the next apply
     }
+
+    /// The core rate the polled bounds count at: the rate the last commit
+    /// recorded, or the rate a crystal's failure drops the core to where that
+    /// is faster (the class comment's paragraph on the polled bounds).
+    static uint32_t bound_hz(uint32_t hz) { return hz > fall_hz_ ? hz : fall_hz_; }
 
     /// Whether this host holds the instance now: brought up (a core rate
     /// recorded), its bus clock gated on, and CFG2.MASTER set - what a
@@ -1465,7 +1514,7 @@ private:
     /// init() kept (a DynamicClock only; init() refused a wait whose count
     /// passes 0x7FFF'FFFF at the pack's fastest rate).
     static uint32_t ready_polls(uint32_t hz) {
-        return static_cast<uint32_t>(static_cast<uint64_t>(ready_us_) * (hz / 1'000'000u));
+        return static_cast<uint32_t>(static_cast<uint64_t>(ready_us_) * (bound_hz(hz) / 1'000'000u));
     }
     static inline uint32_t ready_us_ = 0;
 
@@ -1679,8 +1728,12 @@ private:
         }
         if (first) {
             r.cs.clear();
-            if (r.cs_setup_us != 0u) {
-                (void)delay_us(cs_rate_, r.cs_setup_us);
+            if (r.cs_setup_us != 0u && !wait_(r.cs_setup_us, true)) [[unlikely]] {
+                // Refused after the select fell: no CSTART, so no edge; the
+                // caller releases the select and stalled() resets the block,
+                // which keeps this answer.
+                status_ = spi_rejected;
+                return false;
             }
         }
         S::regs().CR1 = cr1_ | SPI_CR1_SPE | SPI_CR1_CSTART;
@@ -1747,8 +1800,14 @@ private:
         return (S::regs().CFG2 & SPI_CFG2_MASTER) != 0u;
     }
 
+    /// A polled loop that ran out (spi_stalled), or a select's setup the bound
+    /// wait refused once the select had fallen (run_phase() has answered it
+    /// spi_rejected, kept here): the block reset either way, its FIFO's
+    /// prefilled frames with it. The caller has released the select.
     [[gnu::noinline, gnu::cold]] static void stalled() {
-        status_ = spi_stalled;
+        if (status_ == spi_ok) {
+            status_ = spi_stalled;
+        }
         (void)reset_block();
     }
 
@@ -1840,8 +1899,8 @@ private:
             reg.IFCR = SpiFlag::clearable;
             if (first) {
                 r.cs.clear();
-                if (r.cs_setup_us != 0u) {
-                    (void)delay_us(cs_rate_, r.cs_setup_us);
+                if (r.cs_setup_us != 0u && !wait_(r.cs_setup_us, true)) [[unlikely]] {
+                    return setup_refused(r);
                 }
             }
             reg.CR1 = cr1_ | SPI_CR1_SPE | SPI_CR1_CSTART;
@@ -1851,6 +1910,23 @@ private:
             status_ = spi_rejected;
             return true;
         }
+    }
+
+    /// A select's setup the bound wait refused once the select had fallen, the
+    /// channels armed and SPE set but no CSTART, so no edge clocked: both
+    /// channels put away, the select and the D/C released, the block reset,
+    /// and the request answered as one refused before it moved (spi_rejected).
+    [[gnu::noinline, gnu::cold]] static bool setup_refused(const Request& r) {
+        if constexpr (has_engines) {
+            dma_active_ = false;   // before the channels stop
+            TxEngine::stop();
+            RxEngine::stop();
+        }
+        r.cs.set();
+        r.dc.set();
+        status_ = spi_rejected;
+        (void)reset_block();
+        return true;
     }
 
     /// A launch the receive channel refused after engines_carry() said yes:
@@ -2020,8 +2096,9 @@ private:
         // One frame's wire time in core cycles, rounded up: the division times
         // the frame's bits and the gap, over the kernel clock.
         const uint64_t ker_cycles = static_cast<uint64_t>(spi_division(c)) * (bits + gap_);
-        frame_cycles_ = static_cast<uint32_t>((ker_cycles * core_hz_ + kernel_hz_ - 1u) / kernel_hz_);
-        const uint64_t half = static_cast<uint64_t>(spi_division(c)) * core_hz_;
+        const uint32_t core = bound_hz(core_hz_);   // the class comment's paragraph on the polled bounds
+        frame_cycles_ = static_cast<uint32_t>((ker_cycles * core + kernel_hz_ - 1u) / kernel_hz_);
+        const uint64_t half = static_cast<uint64_t>(spi_division(c)) * core;
         half_bit_polls_ = static_cast<uint32_t>((half + 2u * kernel_hz_ - 1u) / (2u * kernel_hz_)) + 16u;
         // budget_for()'s ceiling: (frames + 2) x frame_cycles_ + ready_extra_
         // within 32 bits (ready_extra_ is at most 0x7FFF'FFFF, init()).
@@ -2070,10 +2147,15 @@ private:
     static inline uint32_t half_bit_polls_ = 0;
     static inline uint32_t ready_extra_ = 0;
     static inline uint32_t core_hz_ = 0;
+    /// The rate a crystal's failure drops the core to, in hertz (init(): 0
+    /// under a static clock): the polled bounds' floor (bound_hz()).
+    static inline uint32_t fall_hz_ = 0;
+    /// The select's setup wait, bound by init() to its clock (cortexm/delay.hpp's
+    /// DelayBound); every wait refused until then.
+    static inline DelayBound wait_ = &delay_unbound;
     static inline uint32_t kernel_hz_ = 0;
     static inline uint32_t ceiling_hz_ = 0;
     static inline std::optional<SpiClock> ceiling_{};
-    static inline DelayRate cs_rate_{};
 };
 
 // =============================================================================

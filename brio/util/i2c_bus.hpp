@@ -106,6 +106,20 @@ inline constexpr uint8_t i2c_bus_busy = bus_engine_status + 6;
 /// STOP is i2c_unstick_short: something that does not count clocks.
 inline constexpr uint8_t i2c_unstick_clock_held = 0xFE;
 inline constexpr uint8_t i2c_unstick_short = 0xFF;
+/// The unstick could not time its half bits: a host whose half bit is a
+/// microsecond wait that can be refused (the SysTick wait of the STM32F4,
+/// STM32G0 and STM32H5 hosts: SysTick not running, or the core's rate not
+/// settled - a switch in progress, a Stop's wake before the clock's
+/// restore()) answers this rather than clock pulses of no length. Judged
+/// before anything moves, the pads are left as they were: the case a
+/// program meets (SysTick not yet started, or the call made inside a switch
+/// or a Stop's wake window). A half bit refused once the pulses began - a
+/// path the hosts keep for their wait's answer, which no correct program
+/// reaches today (a switch begun under the pulses runs to its end first,
+/// and the wait restarts) - would stop them, both pads released and handed
+/// back to the peripheral, no STOP made. The wire is as unknown as before
+/// the call, and the program asks again once the wait can be served.
+inline constexpr uint8_t i2c_unstick_untimed = 0xFD;
 
 /// The 7-bit addresses a Request may name: 0x08 to 0x77, the range the
 /// I2C specification leaves to devices (NXP UM10204 3.1.12). The sixteen
