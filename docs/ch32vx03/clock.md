@@ -332,10 +332,22 @@ before `init()` or calls `init()` again; and, for `init()`, one that nobody
 has followed when it is called - it then enters no root (`init(hz)` answers
 false there with nothing done, as it does once the kernel runs). One that
 lands after the call's last test, a few instructions before the return,
-leaves the answer true: `state()` names it, as it names any later one. The
-crystal's rate is taken back by a clock round after `follow_failure()`, not
-by `init()`. A round with a failure inside its switch answers `failed` on the
-same tree.
+leaves the answer true: `state()` names it, as it names any later one.
+
+Once `follow_failure()` has followed a failure, a clock round takes the
+crystal's rate back and tells every user. `init()` enters the root too, and tells
+the kernel tick alone, whose rate was the HSI's; the other users wait for a round.
+With the root still dead it answers false on the pack's bare HSI rate. `init(hz)`
+is refused until an `init()` has brought the root back.
+
+A round with a failure inside its switch answers `failed` on the
+same tree, and so does one whose users are being told the rate as the failure
+lands: the rate they are told is loaded ahead of the first of them, so the
+tick the failure has told the HSI's rate would be told the root's behind it. The
+question is asked again behind each telling - the rate asked, the rate gone back
+to, the landing - and the same last act tells the tick the HSI's. A pack with no
+crystal in it asks nothing there. `init()` asks after the one telling it makes,
+behind a followed failure.
 
 The driver itself puts SYSCLK back on the HSI and stops the PLL and the HSE,
 as the last thing it does, because the sequence goes on after the failure: a
@@ -604,17 +616,31 @@ HALVED input, which is what exercises the EXTEN bit.
   answers true, SYSCLK on the HSI, the crystal off, and the record names the
   8 MHz the core runs at.
 - **A start and a clock round with a crystal's fall landing inside** (letter
-  `h`, twenty runs on each board, the fall made the same way, the PLL left
-  enabled where it is not the system clock). 48 falls a run are walked along
-  each of three sequences; 42 of them land inside `init()` called
-  again at 96 MHz, 27 to 28 inside `init<8'000'000>()`, the bare crystal,
-  and 29 to 32 inside a round from the HSI to 96 MHz: all 4012 end
-  on the HSI, the crystal off, the record the core's 8 MHz, `state()`
+  `h`, the fall made the same way, the PLL left enabled where it is not the
+  system clock). 48 falls are walked along each of three sequences. `init()`
+  called again at 96 MHz and a round from the HSI to 96 MHz are walked in every
+  run, twenty on each board: 42 falls a run land inside the first, 29 or 30
+  inside the second. `init<8'000'000>()`, the bare crystal, is refused once the
+  kernel runs and is walked once a start, as the program starts: five starts of
+  each board, 27 falls inside on the CH32V203C8T6 and 28 on the CH32V303CBT6. All
+  3154 end on the HSI, the crystal off, the record the core's 8 MHz, `state()`
   `failed`, a start answering false and a round `failed`. (A fall past the
-  call's last test leaves the answer as it was, true from a start and `done`
-  from a round whose users are being told; `state()` names it.) `init()` over a
+  call's last test leaves the answer as it was; `state()` names it.) `init()` over a
   fall nobody has followed ends there too, with 4 ticks (+- 1) in 4 ms of the
   core's clock.
+- **A start after a failure that was followed** (the same letter, staged once a
+  start, the same five starts of each board): `init<8'000'000>()` is refused and moves
+  nothing, the HSI, the record and the tick as they were, 4 ticks in 4 ms;
+  `init()` then brings the crystal's 96 MHz back with the tick at that rate, 4
+  ticks in 4 ms, and `init<8'000'000>()` is served again behind it. With the root
+  still dead (letter `i`, twenty runs on each board) `init()` answers false on the HSI's
+  8 MHz, the tick with it.
+- **A fall while the users are told the rate** (letter `i`, the same twenty runs, the
+  fall made by a clock user listed ahead of the tick): a round from the HSI to 96 MHz,
+  and one to a root that never starts, caught as it goes back to 96 MHz, both answer
+  `failed` on the HSI, the record the core's 8 MHz, 4 ticks in 4 ms. Without the question
+  behind the telling the first answers `done`, and after both no tick comes in those
+  4 ms: the tick counts 96 MHz cycles on an 8 MHz core.
 - **The PLL does not outlive its crystal**: 2 ms after the HSE was stopped
   under a locked PLL that did not carry SYSCLK, PLLRDY reads 0, and a PLL
   started without the HSE does not report ready in 100 000 polls (the same
@@ -665,6 +691,9 @@ Implemented but not bench-verified:
 - **The silicon's own fall under a wait, inside `restore()` or inside a
   start.** The falls measured above are made by hand, no flag raised and no
   NMI: what would measure the rest is letter `m`'s hand at the crystal.
+- **A fall after the landing on the HSI.** The third telling of a round, where neither
+  the rate asked nor the one left comes up, asks the same question; no letter stages
+  it: it takes a PLL that never locks over a crystal that runs.
 - **`delay_us()` refused inside `init()`, `restore()` and `follow_failure()`**
   has no letter: it is argued from the mark `rate_settled()` reads, which all
   three raise.

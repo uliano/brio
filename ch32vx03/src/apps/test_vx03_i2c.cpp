@@ -160,8 +160,8 @@
 //   w  A REQUEST INTO A TENURE ANOTHER CONTROLLER IS CLOCKING: the peer's long
 //      write, the post's moment swept, both speeds, this board's block at 100
 //      kHz and again at 400 (its window a completed 400 kHz probe): no reset
-//      taken, and at 20 kHz the other controller's tenure not ended in
-//      i2c_bus_error
+//      taken, the other controller's tenure whole at 100 and 400 kHz and not
+//      ended in i2c_bus_error at 20
 //   v  THE REMEDIES UNDER A HELD CLOCK: letter t's 45 ms hold, and into it
 //      unstick() - i2c_unstick_clock_held in its one half bit, the standing STOP
 //      out at the hold's end - and release() - stop_drain_us and no
@@ -350,7 +350,10 @@ volatile bool live_client = false;
 /// request posted into the foreign tenure). While it has none, the client half's
 /// entries end in the client's own code: the host's isr() in its idle phase puts the
 /// event and buffer enables down, which would silence the client half after its
-/// first entry and leave its block stretching SCL behind the next byte.
+/// first entry and leave its block stretching SCL behind the next byte. start()
+/// answers a refusal by going back to that phase, some reads before the letter can
+/// take this flag down, and a byte of 400 kHz lands there in a few rounds of a
+/// hundred: the handler asks the host's own busy() beside it.
 volatile bool live_host = false;
 volatile uint16_t live_count = 0;
 volatile uint16_t live_sum = 0;
@@ -5478,13 +5481,17 @@ void tt_bounds() {
 // START:
 //  - AT 100 AND 400 kHz, 24 BYTES of 0x55. A tenure past nine clocks needs an
 //    acknowledge and no third chip is on the wire, so this board's own client half
-//    gives it from the event vector and takes every byte (bytes taken, printed),
-//    the host's idle isr() kept off its entries while the host has no request in
-//    hand (live_host) - that isr() puts the enables down, and a client half
-//    silenced after its first entry stretches SCL behind the next byte, a clock
-//    standing still that start() rightly reads as held. 7 is prime to the 10 us bit and lands on five phases of the 2.5 us
-//    one, 18 to 235 us behind, the peer's START being on the wire by the first; the
-//    225 bits are 2250 us and 562 us, so the bound ends inside them.
+//    gives it from the event vector and takes every byte, the host's idle isr()
+//    kept off its entries while the host has no request in hand (live_host, busy()) - that
+//    isr() puts the enables down, and a client half silenced after its first entry
+//    stretches SCL behind the next byte, a clock standing still that start()
+//    rightly reads as held. start() answers the request from the wire, some 100 us
+//    into the tenure, and writes neither CTLR1 nor CTLR2, so the client half goes
+//    on; the letter keeps it up past that answer, to the last byte, and judges the
+//    peer's tenure whole: the 24 bytes taken here, i2c_ok there. 7 is prime to the
+//    10 us bit and lands on five phases of the 2.5 us one, 18 to 235 us behind, the
+//    peer's START being on the wire by the first; the 225 bits are 2250 us and
+//    562 us, so the bound ends inside them.
 //  - AT 20 kHz, ITS PROBE OF NOBODY: nine clocks of 50 us, 450 us, this board not
 //    addressed, its block a bystander as it would be beside a third chip, the moment
 //    40 to 257 us behind. What the peer's tenure ends with is then the reset's doing.
@@ -5541,6 +5548,8 @@ void print_row(const char* name, const uint8_t (&row)[9]) {
 /// The foreign tenures: `arb`'s aux8 at the peer (its header): 0, 1 and 2 as the
 /// names say, 3 a probe at 50 kHz, and 100 kHz under any other value.
 enum class Foreign : uint8_t { bytes_100k = 0, bytes_400k = 1, probe_20k = 2, probe_50k = 3, probe_100k = 4 };
+constexpr uint8_t foreign_bytes = 24;   ///< what it writes at 100 and 400 kHz
+constexpr bool writes_bytes(Foreign kind) { return kind == Foreign::bytes_100k || kind == Foreign::bytes_400k; }
 
 /// The peer's tenure armed, and for its bytes the client half up; its START follows
 /// the STOP of the window made here.
@@ -5555,7 +5564,7 @@ bool live_arm(Foreign kind) {
         a.target = nobody_addr;
     } else {
         a.target = twilink::dut_addr;
-        a.count = 24;
+        a.count = foreign_bytes;
         a.seed = 0x55;
     }
     if (!peer_act(Op::arb, a)) {
@@ -5655,6 +5664,10 @@ void live_round(LiveTally& t, Foreign kind, uint32_t delay, I2cSpeed speed = lin
     }
     const uint8_t st = sync || host_done ? Host::status() : no_answer;
     live_host = false;
+    if (writes_bytes(kind)) {
+        // 5 ms: twice the tenure's 2.25 ms at 100 kHz.
+        (void)brio::wait_until<Ruler>([] { return live_count >= foreign_bytes; }, 5'000u);
+    }
     live_client = false;
     if (!sync && !host_done) {
         // Unanswered in 10 ms, over 20 tenures of the peer's. What stands then is
@@ -5689,8 +5702,16 @@ void live_round(LiveTally& t, Foreign kind, uint32_t delay, I2cSpeed speed = lin
     twilink::Report r{};
     const bool reported = peer_report(r);
     t.peer_reports = static_cast<uint8_t>(t.peer_reports + (reported ? 1u : 0u));
-    const uint8_t peer_row = reported ? status_row(r.mstatus) : uint8_t{5};
+    // A tenure the peer gave up on leaves mstatus at zero, i2c_ok's value: an ok is
+    // one only with the report's own flag beside it. Row 8 is "other".
+    const bool ended = reported && (r.mstatus != i2c_ok || (r.flags & twilink::report_host_ok) != 0u);
+    const uint8_t peer_row = ended ? status_row(r.mstatus) : uint8_t{8};
     t.peer[reset][peer_row] = static_cast<uint8_t>(t.peer[reset][peer_row] + 1u);
+}
+
+/// Every tenure of bytes whole: its 24 taken here, row 0 (i2c_ok) there.
+bool tenures_whole(const LiveTally& t, uint8_t rounds) {
+    return t.peer[0][0] == rounds && t.taken == uint16_t{rounds} * foreign_bytes;
 }
 
 /// One whole tenure read by the thread, no request posted: how many reads found
@@ -5788,6 +5809,7 @@ void tw_live_tenure() {
     bool no_reset = true;
     bool all_busy = true;
     bool bystander_clean = true;
+    bool whole = true;
     bool fast_windows = true;
     bool fast_refused = true;
     for (const Foreign kind : {Foreign::bytes_100k, Foreign::bytes_400k, Foreign::probe_20k}) {
@@ -5819,6 +5841,8 @@ void tw_live_tenure() {
         all_busy = all_busy && t.busy == t.rounds;
         if (kind == Foreign::probe_20k) {
             bystander_clean = t.peer[0][4] == 0u && t.peer[1][4] == 0u;
+        } else {
+            whole = whole && tenures_whole(t, rounds);
         }
     }
     // THIS PERIPHERAL AT 400 kHz: the round's window a completed 400 kHz probe of
@@ -5839,7 +5863,7 @@ void tw_live_tenure() {
         print(serial, "  THIS REQUEST AT 400 kHz, the block at 400 kHz from its window, into the peer's ",
               kind == Foreign::probe_20k ? "probe of nobody at 20" : kind == Foreign::bytes_400k ? "24 bytes at 400" : "24 bytes at 100",
               " kHz: ", t.rounds, " posted, the bound ran out in ", t.ran_out, ", RESETS TAKEN ", t.resets,
-              ", unanswered in 10 ms ", t.stalls, ", i2c_bus_busy ", t.busy, ", the peer reporting in ", t.peer_reports, crlf);
+              ", unanswered in 10 ms ", t.stalls, ", i2c_bus_busy ", t.busy, ", bytes taken ", t.taken, ", the peer reporting in ", t.peer_reports, crlf);
         print_row("    the peer's tenure, no reset", t.peer[0]);
         print(serial, crlf);
         print(serial, "    the peer's START ", t.lat_min, " to ", t.lat_max, " us after the window, seen in ", t.peer_seen,
@@ -5864,6 +5888,8 @@ void tw_live_tenure() {
         fast_windows = fast_windows && t.fast_held == t.rounds && t.peer_seen == t.rounds;
         if (kind == Foreign::probe_20k) {
             bystander_clean = bystander_clean && t.peer[0][4] == 0u && t.peer[1][4] == 0u;
+        } else {
+            whole = whole && tenures_whole(t, rounds);
         }
     }
     host_ready();
@@ -5892,6 +5918,8 @@ void tw_live_tenure() {
                   fast_refused);
     bench.verdict("and at 20 kHz, this block a bystander, the other controller's tenure is not ended in i2c_bus_error",
                   bystander_clean);
+    bench.verdict("and at 100 and 400 kHz its tenure is whole: the 24 bytes of every round taken here, i2c_ok there",
+                  whole);
     bench.verdict("and the command channel is back", command(Op::ping));
 }
 
@@ -6051,7 +6079,7 @@ BRIO_CH32_VECTOR(i2c1_ev_handler) {
             live_count = live_count + 1u;
             live_sum = live_sum + v;
         }
-        if (!live_host) {
+        if (!live_host || !Host::busy()) {
             // The foreign tenure's STOP, the client half's flag: its sequence (STAR1
             // read above, then a CTLR1 write), or the level re-enters for ever.
             if ((s1 & i2c_stopf) != 0u) {

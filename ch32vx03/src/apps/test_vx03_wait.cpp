@@ -68,13 +68,25 @@
 //      where it is the system clock. init(hz) is served only until the first
 //      clock round, so its falls are staged as the program starts and the
 //      letter judges that reading. Then init() over a fall nobody has
-//      followed: the same end, the kernel tick at the rate the core runs
+//      followed: the same end, the kernel tick at the rate the core runs.
+//      And after a fall that was followed, read as the program starts too:
+//      init(hz) refused with nothing done, init() the crystal's 96 MHz back and
+//      the tick at its rate
+//   i  A FALL WHILE THE RATE IS TOLD: a clock user listed ahead of the tick
+//      makes the fall in its commit(), so the tick is told the root's 96 MHz
+//      behind the failure body: in a clock round to 96 MHz, every user told,
+//      and in a round to a root that never starts, gone back to 96 MHz, the
+//      tick alone. The round `failed`, SYSCLK on the HSI, the record the
+//      silicon's, state() failed, the tick at the rate the core runs. Then
+//      init() after a fall followed with a root that never starts: false, the
+//      HSI's own rate kept
 // and `z` runs them all.
 //
 // build: boards = v203c8,v303cb
 // build: monitor_speed = 115200
 
 #include <stdint.h>
+#include <type_traits>
 
 #include "board.hpp"
 #include "ch32vx03/clock.hpp"
@@ -96,6 +108,7 @@
 #include "util/print.hpp"
 #include "util/spi_bus.hpp"
 #include "util/test_cut_wait.hpp"
+#include "util/test_fall_walk.hpp"
 #include "util/test_rate.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
@@ -131,7 +144,10 @@ using WaitCheck = WaitProbe<PendTim3>;
 using Top = Clock<ClockSource::pll, 96'000'000, board::xtal_hz>;
 using Bare = Clock<ClockSource::crystal, board::xtal_hz, board::xtal_hz>;
 using Hsi = Clock<ClockSource::internal, 8'000'000>;
-using SysClock = DynamicClock<Rates<Top, Bare, Hsi>, Ticker, Serial, Host, Wire, WaitCheck>;
+/// Letter i's fall, ahead of the tick in the order the users are told.
+void told_fall();
+using ToldFall = NamedFallWhileTold<told_fall>;
+using SysClock = DynamicClock<Rates<Top, Bare, Hsi>, ToldFall, Ticker, Serial, Host, Wire, WaitCheck>;
 constexpr SysClock clock;
 constexpr uint8_t top_index = SysClock::index_of<Top>();
 constexpr uint8_t bare_index = SysClock::index_of<Bare>();
@@ -515,8 +531,10 @@ void te_switch_refusal() { switch_refusal_letter<Round, WaitCheck, Serial>(bench
 
 /// Letter f's net: the independent watchdog, fed by the tick. LSI / 32
 /// over 4096 counts is 2.2 to 5.2 s at the datasheets' 60 to 25 kHz, far
-/// over the 20 ms of a Stop and the longest the tick is held or slow in this
-/// suite (letter g: 1.2 ms at a twelfth of its rate, 12 ms a tick).
+/// over the 20 ms of a Stop and the longest a letter but i has the tick held or
+/// slow (letter g: 1.2 ms at a twelfth of its rate, 12 ms a tick). Letter i holds
+/// it through the whole time-out of a crystal that never starts; that wait feeds
+/// the watchdog at every poll (ch32vx03/watchdog_wait.hpp).
 volatile bool net_armed = false;
 bool arm_net() {
     if (!net_armed) {
@@ -731,8 +749,10 @@ Restored standing(bool answer) {
     r.tree_hz = hsi_hz / hpre_divider(Rcc::hpre_code());
     return r;
 }
-/// `late`: a fall behind the switch, the call's answer already given or about to
-/// be, may leave it true (clock.hpp, init(); a round tells its users there).
+/// `late`: a fall behind the switch may be past the call's last question, which
+/// leaves the answer true (clock.hpp, init() and commit()). The walk cannot tell
+/// it from one ahead of that question, so either answer is taken here; that a
+/// round asks behind its users' telling is letter i's.
 bool fell_as_asked(const Restored& r, bool late = false) {
     return (late || !r.answer) && r.on_hsi && r.hz == r.tree_hz && SysClock::state() == ClockState::failed;
 }
@@ -813,18 +833,6 @@ void print_started(const char* name, const Started& s) {
     print(serial, s.bracketed ? "" : ", NOT BRACKETED", s.back ? "" : ", A STEP FAILED", crlf);
 }
 
-Started at_rate{};
-
-/// The falls inside init(hz), in main() before anything moves the rate. The
-/// rate is the crystal's own 8 MHz, the one of the pack that the figure names.
-void walk_init_at_rate() {
-    static_assert(SysClock::index_of(Bare::hz) == bare_index);
-    at_rate = start_walk(fine_step, [] { return SysClock::init(); }, [] { return SysClock::init<Bare::hz>(); });
-    // init() tells no user the rate: the console and the tick, left at the
-    // last fall's, are bound again.
-    at_rate.back = SysClock::init() && Serial::init(clock, 115200) && Ticker::init(clock) && at_rate.back;
-}
-
 // THE TICK'S BOUND. Four ticks' worth of the HCLK the core runs on, whichever
 // root that is, on TIM2 over 8: 48000 counts at 96 MHz, inside its 16 bits. The
 // count begins and ends anywhere in a tick, so 3 to 5 ticks are read; a tick
@@ -838,6 +846,35 @@ uint32_t ticks_in_span() {
     const uint32_t t0 = Ticker::ticks();
     while (watch() < tick_span * (hclk / 1'000u) / watch_divider) {}
     return Ticker::ticks() - t0;
+}
+bool tick_right(uint32_t ticks) { return ticks >= tick_span - 1u && ticks <= tick_span + 1u; }
+
+Started at_rate{};
+
+/// A start after a fall that was followed: init(hz), then init().
+struct AfterFollowed {
+    bool staged = false;      ///< the fall made and followed
+    Restored refused{};       ///< after init(hz)
+    uint32_t refused_ticks = 0;
+    bool back = false;        ///< after init(): true, the PLL, 96 MHz in the record
+    uint32_t back_ticks = 0;
+    bool served = false;      ///< init(hz) served again behind it
+} followed;
+
+/// The falls inside init(hz), in main() before anything moves the rate. The
+/// rate is the crystal's own 8 MHz, the one of the pack that the figure names.
+void walk_init_at_rate() {
+    static_assert(SysClock::index_of(Bare::hz) == bare_index);
+    at_rate = start_walk(fine_step, [] { return SysClock::init(); }, [] { return SysClock::init<Bare::hz>(); });
+    followed.staged = stage_fall() && SysClock::failure_isr<StagedCss>() && SysClock::follow_failure() == RateChange::done;
+    followed.refused = standing(SysClock::init<Bare::hz>());
+    followed.refused_ticks = ticks_in_span();
+    followed.back = SysClock::init() && Rcc::sysclk_status() == SysclkSource::pll && SysClock::hz() == Top::hz;
+    followed.back_ticks = ticks_in_span();
+    followed.served = SysClock::init<Bare::hz>() && SysClock::rate_index() == bare_index;
+    // init() tells no user but the tick: the console is bound again, and the
+    // tick with it.
+    at_rate.back = SysClock::init() && Serial::init(clock, 115200) && Ticker::init(clock) && at_rate.back;
 }
 
 /// What the PLL does with its crystal stopped, the HSI the system clock
@@ -886,7 +923,156 @@ void th_start_and_fall() {
     bench.verdict("the same inside a clock round's switch, which answers failed", round.wrong == 0u);
     // 4 ms of the core's clock hold 4 +- 1 of its ticks: tick_span, above.
     bench.verdict("init() over a fall nobody has followed ends the same way, the tick at the core's rate",
-                  as_asked && ticks >= tick_span - 1u && ticks <= tick_span + 1u);
+                  as_asked && tick_right(ticks));
+    print(serial, "  a fall followed, init<8 MHz>(): ", followed.refused.answer ? "ANSWERED TRUE" : "refused", ", ",
+          followed.refused.on_hsi ? "on the HSI" : "NOT ON THE HSI", ", the record ", followed.refused.hz, ", ",
+          followed.refused_ticks, " ticks in ", tick_span, " ms of the core's clock; init(): ", followed.back ? "96 MHz" : "NOT 96 MHz",
+          ", ", followed.back_ticks, " ticks", crlf);
+    // 4 +- 1 ticks in both readings: tick_span, above.
+    bench.verdict("after a fall followed init<8 MHz>() is refused, nothing done: on the HSI, the crystal off, the record and "
+                  "the tick the core's; served again behind an init()",
+                  followed.staged && !followed.refused.answer && followed.refused.on_hsi && followed.refused.hz == Hsi::hz &&
+                      followed.refused.tree_hz == Hsi::hz && tick_right(followed.refused_ticks) && followed.served);
+    bench.verdict("and init() brings the crystal's 96 MHz back, the tick at its rate",
+                  followed.back && tick_right(followed.back_ticks));
+}
+
+// =============================================================================
+// i - a fall while the rate is told
+// =============================================================================
+//
+// A fall cannot be aimed at the few instructions between two users' commits by
+// a timer, so it is made there: ToldFall's commit() does it, once, and the tick
+// behind it is told the rate the clock loaded before it. What each round must
+// leave is read before anything follows the fall, and the console, whose
+// divisor is one of those told, speaks after the follow-up.
+//
+// THE WAY BACK is commit()'s second telling, of the tick alone: the rate asked
+// did not start and the one left did. Its pack is the letter's own, beside the
+// suite's: 96 MHz from the crystal to leave, and an external clock into OSC_IN
+// to ask for, which nothing drives - the oscillator's inverter is off in bypass
+// (RM 3.4.1's HSEBYP). The crystal rings on for a while after its stop, so it
+// is put at rest first, SYSCLK on the HSI, in the hold that opens the switch.
+
+struct RestedFall : ToldFall {
+    static void hold() {
+        if (armed()) {
+            (void)Rcc::sysclk_select(SysclkSource::hsi);
+            Rcc::pll_stop();
+            Rcc::hse_stop();
+            spin_us<Ruler>(rest_us);
+        }
+    }
+};
+using NoRoot = Clock<ClockSource::external, 4'000'000, board::xtal_hz>;
+using BackClock = DynamicClock<Rates<Top, NoRoot, Hsi>, RestedFall, Ticker>;
+using BackRound = RateRound<Managed<Base, BackClock>>;
+/// The root that never starts as the boot rate, for init() after a fall.
+using DeadClock = DynamicClock<Rates<NoRoot, Hsi>, Ticker>;
+constexpr uint8_t back_top = BackClock::index_of<Top>();
+constexpr uint8_t back_none = BackClock::index_of<NoRoot>();
+
+struct Told {
+    bool made = false;    ///< the fall made, and by the telling
+    Restored left{};      ///< the silicon and the record; `answer`: the round `failed`
+    bool failed = false;
+    uint32_t ticks = 0;
+    bool back = false;    ///< followed, and 96 MHz taken back
+};
+
+template <typename C>
+void fall_now() {
+    const bool staged = stage_fall();
+    fall_made = C::template failure_isr<StagedCss>() && staged;
+}
+
+/// Which clock's failure body the armed fall runs: the letter's own pack, or
+/// the suite's.
+volatile bool fall_of_back = false;
+void told_fall() {
+    if (fall_of_back) {
+        fall_now<BackClock>();
+    } else {
+        fall_now<SysClock>();
+    }
+}
+
+/// The fall armed, `round` made - true when it answered `failed` - and the
+/// clock C read as it was left, then followed.
+template <typename C, typename Round_>
+Told told_reading(Round_ round) {
+    Told t{};
+    console_drain();
+    fall_made = false;
+    fall_of_back = std::is_same_v<C, BackClock>;
+    ToldFall::arm();
+    const bool answer = round();
+    t.made = fall_made && !ToldFall::armed();
+    ToldFall::disarm();
+    t.left = standing(answer);
+    t.left.hz = C::hz();
+    t.failed = C::state() == ClockState::failed;
+    t.ticks = ticks_in_span();
+    t.back = C::follow_failure() == RateChange::done;
+    t.back = Round::set_index(top_index) == RateChange::done && t.back;
+    return t;
+}
+
+void print_told(const char* what, const Told& t) {
+    print(serial, "  ", what, ": ", t.left.answer ? "failed" : "NOT ANSWERED failed", ", state() ", t.failed ? "failed" : "NOT FAILED",
+          ", ", t.left.on_hsi ? "on the HSI" : "NOT ON THE HSI", ", the record ", t.left.hz, ", the HSI over HPRE ", t.left.tree_hz,
+          "; ", t.ticks, " ticks in ", tick_span, " ms of the core's clock", crlf);
+}
+
+bool told_end(const Told& t) { return t.left.answer && t.failed && t.left.on_hsi && t.left.hz == t.left.tree_hz; }
+
+void ti_fall_while_told() {
+    const bool parked = Round::set_index(hsi_index) == RateChange::done;
+    const Told there = told_reading<SysClock>([] { return Round::set_index(top_index) == RateChange::failed; });
+    print_told("a round from the HSI to 96 MHz", there);
+
+    // The root that never starts, asked alone first: one that starts would carry
+    // the core, and the round would not go back.
+    const bool at_hsi = Round::set_index(hsi_index) == RateChange::done;
+    Rcc::hse_stop();
+    spin_us<Ruler>(rest_us);
+    const bool started = Rcc::hse_start(true);
+    Rcc::hse_stop();
+    if (started) {
+        (void)Round::set_index(top_index);
+        bench.verdict("an external clock named over the board's crystal never starts: the way back can be staged", false);
+        return;
+    }
+    console_drain();
+    const bool at_back = BackRound::set_index(back_top) == RateChange::done;
+    const Told back = told_reading<BackClock>([] { return BackRound::set_index(back_none) == RateChange::failed; });
+    print_told("a round to a root that never starts, back to 96 MHz", back);
+
+    console_drain();
+    const bool dead_fell = stage_fall() && DeadClock::failure_isr<StagedCss>() && DeadClock::follow_failure() == RateChange::done;
+    spin_us<Ruler>(rest_us);
+    Restored dead = standing(DeadClock::init());
+    dead.hz = DeadClock::hz();
+    const uint32_t dead_ticks = ticks_in_span();
+    Rcc::hse_stop();
+    // SysClock's users are told its top rate again, the tick among them.
+    const bool alive = Round::set_index(top_index) == RateChange::done;
+    print(serial, "  init() after a fall followed, its root dead: ", dead.answer ? "TRUE" : "false", ", ",
+          dead.on_hsi ? "on the HSI" : "NOT ON THE HSI", ", the record ", dead.hz, ", the HSI over HPRE ", dead.tree_hz, "; ",
+          dead_ticks, " ticks in ", tick_span, " ms of it", crlf);
+    bench.verdict("each fall made while the rate was told, and followed, 96 MHz taken back",
+                  parked && at_hsi && at_back && there.made && there.back && back.made && back.back);
+    bench.verdict("a round to 96 MHz answers failed: on the HSI, the crystal off, the record the silicon's, state() failed",
+                  told_end(there));
+    // 4 ms of the core's clock hold 4 +- 1 of its ticks: tick_span, above.
+    bench.verdict("and the tick behind it runs at the rate the core runs", tick_right(there.ticks));
+    bench.verdict("a round gone back to 96 MHz ends the same way", told_end(back));
+    // 4 +- 1 again.
+    bench.verdict("and the tick behind that one runs at the rate the core runs", tick_right(back.ticks));
+    // 4 +- 1 once more.
+    bench.verdict("init() after a fall followed whose root stays dead answers false and keeps the HSI's 8 MHz, record and tick",
+                  dead_fell && alive && !dead.answer && dead.on_hsi && dead.hz == Hsi::hz && dead.tree_hz == Hsi::hz &&
+                      tick_right(dead_ticks));
 }
 
 void banner() {
@@ -965,6 +1151,7 @@ int main() {
     bench.letter('f', "a handler's delay_us() in two Stops' wake windows under one arm refused", tf_stop_refusal);
     bench.letter('g', "restore() after a crystal's fall, and with one landing inside it", tg_restore_and_fall);
     bench.letter('h', "init(), init(hz) and a clock round with a crystal's fall landing inside them", th_start_and_fall);
+    bench.letter('i', "a clock round with a crystal's fall landing while the rate is told", ti_fall_while_told);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL on the crystal" : "FAILED", " ", SysClock::hz(),

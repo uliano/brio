@@ -583,9 +583,9 @@ stopped, `hz()` is the rate the core runs at, the tick rides it,
 answers false. A round answers `failed`, for a failure that lands while the
 users are being told the rate as well: the question is asked again behind
 them, since the tick among them can have been told the crystal's rate after
-the failure told it the internal oscillator's (on the CH32V203 and the
-CH32V303 it is not asked there, and such a round may answer `done` with
-`state()` `failed`). `restore()` answers true,
+the failure told it the internal oscillator's. One that lands after the
+call's last question, a few instructions before the return, leaves the answer
+as it was: `state()` names it, as it names any later one. `restore()` answers true,
 because the program can go on: false is kept for a root that does not come
 back with no failure raised, which a sleep site turns into its clock fault.
 A start called over a failure nobody has followed answers false, and a

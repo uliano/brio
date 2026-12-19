@@ -1261,6 +1261,12 @@ struct DynamicClock<Rates<Rs...>, Users...> {
     /// leaves it true and state() failed, as any later one does), and so
     /// does one that nobody has followed when it is called: no root is then
     /// entered, the crystal's return being a clock round's.
+    ///
+    /// AFTER ONE THAT WAS FOLLOWED the users hold the HSI's rate. The root
+    /// back, the tick is told its rate here and a set() tells the rest; the
+    /// root still dead, the answer is false and the clock goes to the pack's
+    /// bare HSI rate, the tick told it: the rate the others hold where no
+    /// round has run since the failure was followed.
     static bool init() { return boot(0); }
 
     /// Start at `hz`, a rate of the set, instead of the boot rate: the
@@ -1268,13 +1274,14 @@ struct DynamicClock<Rates<Rs...>, Users...> {
     /// asked or told (call it before any user's init(), as init()). False
     /// when `hz` names no rate of the set (index_of(hz)), or as init()'s false, and false
     /// with nothing done once the kernel runs (the clock's `running`
-    /// state) or after a crystal's failure. The
+    /// state) or after a crystal's failure, followed or not, until an init()
+    /// has brought the root back. The
     /// template form refuses a rate the set has not got at compile time.
     /// After this, a rate changes only through the power manager's clock
     /// round (util/power.hpp's RateRequested): this clock has no other
     /// public switch.
     static bool init(uint32_t hz) {
-        if (state() != ClockState::boot) {
+        if (state() != ClockState::boot || fell_) {
             return false;   // not a boot any more: the rate changes through the manager's round
         }
         const uint8_t i = index_of(hz);
@@ -1342,8 +1349,12 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
     /// went back to the rate it left and told nobody but the tick,
     /// restarted there - or, if even that did not take, it landed on the
     /// pack's HSI rate (land_index()) and told every user that; or the
-    /// clock security system's body ran inside the switch, whose record
-    /// wins and whose users are follow_failure()'s); `refused` when nothing is
+    /// clock security system's body ran inside the call, the users' telling
+    /// included, up to the call's last question: SYSCLK is then the HSI, the
+    /// record and the tick at the rate the core runs, state() `failed`, and
+    /// the users follow_failure()'s to tell. One that lands behind that
+    /// question, a few instructions before the return, leaves `done`, and
+    /// state() names it as it names any later one); `refused` when nothing is
     /// prepared (no ready prepare() since the last commit or abandon).
     /// Call it right after the prepare() that answered ready, in the same
     /// handler: the users' readiness is a fact of that moment. Main
@@ -1374,7 +1385,7 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
         }
         if (ok) {
             users_commit<false, Users...>(hz_);
-            return RateChange::done;
+            return fell_while_told() ? RateChange::failed : RateChange::done;
         }
         const bool back = enter(from);
         if (failed_) {
@@ -1383,12 +1394,16 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
         }
         if (back) {
             users_commit_tick<Users...>(hz_);   // the held count restarted at the rate left
+            (void)fell_while_told();
             return RateChange::failed;
         }
         if constexpr (land_index() < rate_count) {
             land();   // else a pack on the HSI alone, whose entries wait for nothing that can fail
         }
         users_commit<false, Users...>(hz_);
+        // An HSI rate leaves a ready crystal running: one that fails ahead of
+        // the landing's HPRE has left the record at the divider before it.
+        (void)fell_while_told();
         return RateChange::failed;
     }
     /// Drop a prepared switch: nothing moves.
@@ -1570,6 +1585,7 @@ public:
         (void)enter(fallback_index());
         const bool all = users_fail_over<false, Users...>(hz_);
         failed_ = false;
+        fell_ = true;
         return all ? RateChange::done : RateChange::failed;
     }
 
@@ -1592,6 +1608,8 @@ private:
     static constexpr uint32_t rate_adc_hz_[rate_count] = {Rs::adc_hz...};
     static constexpr bool rate_adc_ok_[rate_count] = {Rs::adc_in_spec...};
     static constexpr SysclkSource rate_source_[rate_count] = {Rs::sysclk_source...};
+    /// Whether a crystal's failure can move this clock at all.
+    static constexpr bool crystal_in_pack = (Rs::uses_hse || ...);
 
 
     /// Whether a switch of this pack can fail at all: an entry waits for
@@ -1686,12 +1704,41 @@ private:
         users_commit_tick<Users...>(hz_);
     }
 
+    /// commit()'s question behind each telling of its users, true when the
+    /// failure body has run by then, the clock ended on the HSI. The rate the
+    /// users are told is loaded ahead of the first of them, so a failure that
+    /// lands among them has the body tell the tick the HSI's rate and the
+    /// clock tell it the root's after. A pack with no crystal has nothing to
+    /// lose and pays nothing.
+    static bool fell_while_told() {
+        if constexpr (crystal_in_pack) {
+            if (failed_) {
+                end_on_hsi();
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// The boot's entry, init()'s and init(hz)'s: no root entered over a
     /// failure nobody has followed, and the failure asked after the entry,
     /// whose record the body may have written before or after the entry's.
+    /// Behind a failure that was followed, the tick holds the HSI's rate: it
+    /// is told the rate entered, ahead of the question, and a root that did
+    /// not come back leaves the pack's bare HSI rate, prescalers included.
     static bool boot(uint8_t i) {
         const SwitchWindow window;   // unsettled to the return (rate_settled())
         const bool ok = !failed_ && enter(i);
+        if constexpr (crystal_in_pack && fallback_index() < rate_count) {
+            if (fell_ && !failed_) {
+                if (ok) {
+                    fell_ = false;
+                } else {
+                    (void)enter(fallback_index());
+                }
+                users_commit_tick<Users...>(hz_);
+            }
+        }
         if (failed_) {
             end_on_hsi();
             return false;
@@ -1775,6 +1822,11 @@ private:
     /// system itself (3.3.6), whose detector then has nothing to fail.
     static inline volatile bool running_ = false;
     static inline volatile bool failed_ = false;
+    /// A failure was followed and no init() has brought the root back since:
+    /// init()'s and init(hz)'s question. A clock round leaves it, at no
+    /// cost: a program that makes one is past init(hz), and an init() after
+    /// it tells the tick a rate it may hold already. Main context's alone.
+    static inline bool fell_ = false;
     /// A switch's window, SwitchWindow's below: read by any handler through
     /// rate_settled() and restore().
     static inline volatile bool switching_ = false;

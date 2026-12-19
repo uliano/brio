@@ -108,6 +108,30 @@ private:
     static inline Fall volatile fall_ = nullptr;
 };
 
+/// The same, the failure a function named when the program is compiled: the
+/// call is a direct one. For a suite whose clock tells its users from a
+/// vector too, on a core whose vectors are checked by walking what they reach
+/// (cli/vector_guard.py, the CH32V303): a call through a pointer ends the walk.
+template <void (*Fall)()>
+struct NamedFallWhileTold {
+    static constexpr bool clock_tick = true;
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    static void hold() {}
+    static void commit(uint32_t) {
+        if (armed_) {
+            armed_ = false;
+            Fall();
+        }
+    }
+    static void arm() { armed_ = true; }
+    static void disarm() { armed_ = false; }
+    static bool armed() { return armed_; }
+
+private:
+    static inline volatile bool armed_ = false;
+};
+
 /// `Stage` is the suite's:
 ///   Clock, Ruler                 the DynamicClock judged; the suite's CycleRuler
 ///   Timer::count()               a free-running 32-bit count of the core's clock

@@ -835,8 +835,8 @@ against the other running `twi_peer` (the peer's PLL on its 8 MHz crystal): I2C1
 to I2C1 on PB6/PB7, a 2.2 kOhm pull-up on each line to the CH32V203C8T6 board's
 3.3 V, a shared ground
 ([../boards/weact-ch32v203c8.md](../boards/weact-ch32v203c8.md)). Every
-letter on the CH32V203C8T6's four images (53, 31, 26 and 10 verdicts) against
-the CH32V303CBT6's twi_peer, and the other direction, the CH32V303CBT6's one
+letter on the CH32V203C8T6's six images (54, 39, 37, 12, 4 and 5 verdicts) against
+the CH32V303CBT6's twi_peer, and the other direction, the same 151 in the CH32V303CBT6's one
 image against the CH32V203C8T6's twi_peer, five runs of `z` on each with no
 failure; the CH32V303VCT6's one image (letter `g`'s write across 64 KB among
 its letters, a rule only the CH32V303 has) was not run with today's suite. TIM4's channel 1 is the second instrument: PB6 is I2C1's clock line
@@ -1278,26 +1278,33 @@ Letter w stages it: this board's request posted into a tenure of the far board's
 controller longer than the bound, the moment swept by 7 us behind the far START, 64
 rounds a kind with the request at 100 kHz and 32 more with it at 400 kHz - the block
 holding the fast timing from a completed 400 kHz probe, the far START seen on BUSY
-behind it in every round - ten runs on the CH32V203C8T6 and on the CH32V303CBT6. At
+behind it in every round - twenty runs on the CH32V203C8T6 and on the CH32V303CBT6. At
 100 and 400 kHz the far board writes 24 bytes of 0x55 that this board's own client half
-is armed to acknowledge, there being no third chip on the wire; at 20 kHz it probes an
+acknowledges to the last, there being no third chip on the wire; at 20 kHz it probes an
 address nobody answers, nine clocks of 50 us, this peripheral a bystander.
 
 | the far tenure | both lines high by arithmetic | the thread's reads | what the far tenure ended with |
 |---|---|---|---|
-| 24 bytes at 100 kHz | half of the bit x 4 of 9 bits, 22 % | 25 to 26 % | `i2c_nack_data` in every round |
-| 24 bytes at 400 kHz | a third of the bit x 4 of 9 bits, 15 % | 9 to 11 % | `i2c_nack_data` in every round |
-| probe at 20 kHz | half of the bit x 4 of 9 bits, 22 % | 24 % | `i2c_nack_addr` in every round |
+| 24 bytes at 100 kHz | half of the bit x 4 of 9 bits, 22 % | 25 to 26 % | `i2c_ok` in every round, its 24 bytes taken here |
+| 24 bytes at 400 kHz | a third of the bit x 4 of 9 bits, 15 % | 11 to 20 % | `i2c_ok` in every round, its 24 bytes taken here |
+| probe at 20 kHz | half of the bit x 4 of 9 bits, 22 % | 23 to 24 % | `i2c_nack_addr` in every round |
 
 **The request is answered `i2c_bus_busy` inside `start()`, at once, with nothing
 stored.** The bound ran out in every round of every kind, at 100 and at 400 kHz: no
 reset was taken, no request went unanswered, no START was set, and the far board
-reported in every round. At 20 kHz, the only rate where the far tenure can tell, that
-tenure is not ended in `i2c_bus_error`, which the letter judges. The client half took
-few of the far bytes - over the 64 rounds of a run, 56 to 58 at 100 kHz and 529 to
-538 at 400 kHz - and the far tenure ended `i2c_nack_data` in every round; the letter
-prints that and does not judge it, and why the client half refuses the rest is not
-established. Raw, the vectors dark, START stored at a swept moment inside the far
+reported in every round. The far tenure is whole in every round, the probe's
+`i2c_nack_addr` among them: the request leaves it alone.
+
+A client half that shares the block with a host is silenced by the host's own event
+body: with no tenure open, `isr()` puts the event and buffer enables down. A byte that
+arrives then is never read, SCL is stretched behind it, and the far controller is freed,
+its byte refused (`i2c_nack_data`), only when the block is brought up again. So a
+program that runs both on one instance gives an entry to the host's `isr()` only while
+the host's `busy()` is true, as this letter does. Measured on the CH32V203C8T6: entries
+handed over for 25 us behind each refused request cost 64 of 64 tenures at 400 kHz and
+17 of 64 at 100 kHz, where a byte is 22.5 and 90 us; with `busy()` asked, none.
+
+Raw, the vectors dark, START stored at a swept moment inside the far
 probe at 100, 50 and 20 kHz with this peripheral a bystander: SB rose behind every one
 of the 64 stores a rate, on both parts, BUSY never left standing over both lines high.
 
