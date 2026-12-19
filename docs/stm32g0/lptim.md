@@ -267,8 +267,8 @@ four LPTIM1 signals are on port B at AF5 and LPTIM2's three are PC0, PC3
 and PD6 at AF2, and each pad is walked by its own internal pull (read
 under its pull-up, then under its pull-down: a pull-walk) - which
 letter a proves for the first four and letter j for the last three
-before anything rests on them. On the desk PB5 is also the SPI MOSI wire
-to the paired board, free only while that board leaves its end
+before anything rests on them. On a board in a pair PB5 is also the SPI MOSI wire
+to the far board, free only while that board leaves its end
 high-impedance: the suite asks whether PB5 follows its pull, and where it
 does not, the legs that walk it (in letters a, d and f) skip by name.
 

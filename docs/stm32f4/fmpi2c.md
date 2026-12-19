@@ -157,9 +157,9 @@ both pads (IDR, the pads left in their function) before it writes the
 START. BUSY (23.7.7: it rises on a START and falls on a STOP or with PE)
 standing is watched for at least 100 us, twenty half bits of standard mode -
 a count of polls at the core rate, no timer read, so a tickless program
-watches the same (the faster of the rate of the last commit and the HSI's 16
-MHz a crystal's fall lands on, RM0390 6.2.7, so a fall under the watch never
-shortens it): falling in
+watches the same (under a `DynamicClock`, the faster of the rate of the last
+commit and the HSI's 16 MHz a crystal's fall lands on, RM0390 6.2.7, so a fall
+under the watch never shortens it): falling in
 it - this host's own STOP landing after a transfer error ended a tenure
 before STOPF, or another tenure's STOP - lets the START go; the lines moving
 or one held low in it - another controller's tenure, or a held SDA that fell
@@ -203,7 +203,7 @@ letter `f` runs it as a second host, and it stays silent in the others. The same
 suite ([i2c.md](i2c.md)) and `bench_stm32f4`'s letter `i`. A letter of a suite
 is one command key of the suite's console and the group of verdicts it runs;
 `z` is the key that runs them all but `v`, which runs by its own key, and `t` a
-second set, run against a partner board (below).
+second set, run against a second board, an STM32G0B1RE in the figures below.
 
 ## What the silicon does
 
@@ -499,7 +499,11 @@ The host's verbs:
 - `recover` is 23.4.6's PE cycle and stops the streams: it fixes the peripheral, and
   the arbiter calls it on a timeout. `unstick` is nine clock pulses and a STOP by
   hand on the pads: it fixes a wire a device holds. It answers the pulses it took, 0
-  on a free wire, 0xFF when the line stayed low.
+  on a free wire, or one of three codes (`util/i2c_bus.hpp`): `i2c_unstick_short` (0xFF)
+  when SDA stayed low, `i2c_unstick_clock_held` (0xFE) when SCL is held low and nothing
+  can be clocked, `i2c_unstick_untimed` (0xFD) when the half bit could not be timed and
+  nothing was done. The half bit is a wait on SysTick, so a program starts its ticker (or
+  a `SysTickCounter`) before it calls this verb.
 - `fast_plus_drive` is the 20 mA drive, `spurious_bus_errors` the count of ES0298
   2.12.3's flag, `claim_smba_pad` the alert pad for a program using SMBus through
   the resource.
@@ -1556,7 +1560,7 @@ Driver gaps, each with its reason:
   posting "the host reads" and leaving SCL held, a dispatch giving the
   byte) is the one place a held-off reader would stretch the clock; no
   util service serves a target that way (`FmpI2cClient` is served from
-  its vector), and the partner board, the STM32G0B1RE's `twi_peer`, has no
+  its vector), and the `twi_peer` the set ran against, the STM32G0B1RE's, has no
   `host_read` to read this board's target. Born with the first util
   target object.
 - `FmpI2cClient::service()` still builds its pending mask enable by enable
@@ -1564,13 +1568,10 @@ Driver gaps, each with its reason:
   cost letter yet. Born with the first measurement of them.
 
 Implemented, not bench-verified (each with what would measure it):
-- `unstick()`'s half bit refused, its letter written and not yet run: SysTick
-  stopped, the answer is `i2c_unstick_untimed` with both pads still the
-  peripheral's (`test_stm32f4_wait` letter d, on the STM32F446RE). That is
-  the refusal a program can meet. The path for a half bit refused once the
-  pulses began is kept, because a wait's answer is read wherever a wait is made,
-  and no correct program reaches it today: a switch begun under the pulses runs
-  to its end first, and the wait restarts, served. No letter stages it.
+- `unstick()` with SysTick stopped, `i2c_unstick_untimed` with both pads still the
+  peripheral's: `test_stm32f4_wait` letter d on the STM32F446RE would measure it. The
+  I2C block's own host has the same wait and the same answer, and ran
+  ([i2c.md](i2c.md), "Bench findings").
 - The clock round with the kernel on SYSCLK, `fail_over()`, and a byte waiting in
   TXDR under NOSTRETCH answered busy: no letter stages them. Letter u's stages over
   a target brought up on SYSCLK, a staged forced commit (a second clock type moving

@@ -112,9 +112,9 @@ skips, wireless - a letter is one command key of the suite's console and
 the group of verdicts it runs, `z` the key that runs them all; the two
 skips are smartcard block mode and the synchronous data path, which one
 board cannot settle; four more outside `z` through `brio stress`;
-thirteen under the second all-key `t`, 172 verdicts, against the desk's
-STM32F446RE running `usart_peer` - "Against a far board" below - or,
-on the STM32G0B1CB, the STM32H523CE's ("On the STM32G0B1CB"), and
+thirteen under the second all-key `t`, 172 verdicts, measured on the
+STM32G0B1RE against an STM32F446RE running `usart_peer` - "Against a far
+board" below - and on the STM32G0B1CB against its pair's STM32H523CE ("On the STM32G0B1CB"), and
 letter `W` beside them, outside both all-keys). The instrument for a far
 board's suite is this stratum's `usart_peer` ("The peer" below). Family
 fixture `test/family_stm32g0/usart.cpp` plus sixteen negatives under
@@ -1035,7 +1035,7 @@ the store that takes it down, the guard around it and the edge's load and test.
 
 ### Against a far board: the STM32F446RE's `usart_peer` (the second all-key `t`)
 
-The desk pairs this board's USART1 with the STM32F446RE's, CROSSED - PA9
+Measured with the STM32G0B1RE's USART1 wired to an STM32F446RE's, CROSSED - PA9
 to its PA10, PA10 from its PA9 - the far board running the stm32f4
 `usart_peer` (firmware 0x0401), driven IN BAND with the protocol every
 architecture on the link compiles (`avrxt/src/apps/usart_link.hpp`): an
@@ -1291,7 +1291,7 @@ letter `7`'s control through the bridge (below).
 - **RS-485** (`r`): the driver enable through the TASK - `Rs485` with
   DEAT 16 and DEDT 8 at OVER16, and a `UartTask` with the DE active low
   and DEAT 31, DEDT 31 at OVER8 - on PB3 (USART1_RTS_DE_CK, AF4), the
-  desk's SPI SCK wire, the far board's PB13 an input under it: five
+  SPI link's SCK wire, the far board's PB13 an input under it: five
   bursts of eight frames each, every frame received whole by the far
   chip (40 of 40, the sum right) while DE framed each burst once; DE
   timed on this end's own pads in SAMPLE times (USARTDIV / 16 kernel
@@ -1602,7 +1602,7 @@ of to `exti[15:0]`, and this suite's edge counter - a DMAMUX request
 generator triggered by an EXTI line, the instrument letters `j`, `m` and
 `o` use to count a clock with no CPU - is exactly what that breaks. The
 boot probe measures it on PB3 (once the pad has followed its own pull
-both ways: PB3 is the desk's SPI clock wire to the far board, and a pad
+both ways: PB3 is the pair's SPI clock wire to the far board, and a pad
 something drives is left alone, the probe's letters then skipping by
 name) and the numbers are the mechanism: four pad
 edges move **0** words with the EXTI event mask alone and **1 of 4** with
@@ -1697,7 +1697,7 @@ protocol's; the engine is this chapter's, item by item:
 | TXINV / RXINV | USED for IrDA alone, both at once: two ST SIR ENDECs face each other with opposite polarities (33.5.18), and both bits act on the SIR side of the ENDEC (measured, letter `r`); one alone leaves the encoder idling low into the far decoder, which its half-duplex ENDEC chews |
 | the 0.5 / 1.5 stop codes | served (33.5.5 recommends them for smartcard mode and forbids them nowhere) |
 | seven-, eight- and nine-bit words | 6+P, 7, 7+P, 8, 8+P and 9 served; 5 and 6 data bits without parity and 9 with REFUSED |
-| synchronous master and slave | REFUSED: USART1's CK pads carry another wire on this desk, and the far clock reaches PB3 only through a strap the desk has not got |
+| synchronous master and slave | REFUSED: USART1's CK pads carry another wire of the link, and the far clock reaches PB3 only through a strap that is not fitted |
 | IrDA SIR | IREN to 115200, PSC from the requested filter, the low-power pulse from the requested width |
 | auto-baud, the receiver time-out, LIN, mute, DE | the DUT's subjects: the peer feeds them (send, brk, autobaud_tx, send_mpcm) |
 

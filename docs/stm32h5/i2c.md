@@ -102,9 +102,10 @@ What decides correctness even there:
 - **A wire that is not free is answered at once.** `start()` reads BUSY
   and both pads before it writes the START. BUSY standing is watched for
   at least 100 us, twenty half bits of standard mode, as a count of polls at
-  the core rate with no timer read - the faster of the rate of the last
-  commit and the HSI's rate a crystal's fall lands on (RM0481 11.4.10), so a
-  fall under the watch never shortens it: falling in it - this host's own
+  the core rate with no timer read - under a `DynamicClock`, the faster of the
+  rate of the last commit and the HSI's, so a crystal's fall under the watch
+  never shortens it (RM0481 11.4.10: the fall lands on the HSI, or on the CSI,
+  which is slower, as STOPWUCK selects): falling in it - this host's own
   STOP landing after a transfer error ended a tenure before STOPF, or another
   tenure's STOP - lets the START go; the lines moving or one held low in it -
   another controller's tenure, or a held SDA that fell under a high SCL,
@@ -118,6 +119,9 @@ What decides correctness even there:
   `i2c_line_held` freeing the wire is the program's (`unstick()`, or the
   client's power) before the next request
   ([design/i2c-bus.md](../design/i2c-bus.md), "A wire that is not free").
+- **SysTick running, for `unstick()`**: the half bit of its pulses is a wait
+  on that counter, so the program starts its ticker (or a `SysTickCounter`)
+  first. Without it the answer is `i2c_unstick_untimed` and nothing is done.
 
 ## Documents of record
 
@@ -548,8 +552,10 @@ for (;;) {
 
 ## Bench findings
 
-The suite `test_stm32h5_i2c` on both STM32H562 boards of their pair, each
-in turn the host with the other running `twi_peer`: `z` the letters one
+The figures down to "`unstick()` without SysTick" were measured with
+`test_stm32h5_i2c` between two STM32H562 boards, each
+in turn the host with the other running `twi_peer`; the last section is the
+pair the two-board letters run on, an STM32H523CE and an STM32G0B1CB. The suite's keys: `z` the letters one
 board judges alone (21 verdicts), `y` the letters that need the peer (35
 with letter v), ten runs of each set with each board as the host, all
 green, and with letter v and the clock type that runs PLL3's R, `v` and
@@ -678,6 +684,12 @@ are those runs'. Figures cover both STM32H562 boards.
   `i2c_line_held` at once, the peer counting no SCL fall; the next tenure
   after each runs exact.
 
+### `unstick()` without SysTick, on the STM32H523CE
+
+`test_stm32h5_wait` letter c, I2C2, twenty runs, no failure: with SysTick
+stopped `unstick()` answers `i2c_unstick_untimed`, both pads still the
+peripheral's; with it running, 0 on the healthy wire.
+
 ### The STM32H523CE against an STM32G0B1CB
 
 The STM32H523CE board's partner is an STM32G0B1CB (peer kind 0x03, the
@@ -744,16 +756,11 @@ Driver gaps:
 
 Implemented, not bench-verified:
 
-- `unstick()`'s half bit refused, its letter written and not yet run: SysTick
-  stopped, the answer is `i2c_unstick_untimed` with both pads still the
-  peripheral's (`test_stm32h5_wait` letter c). That is
-  the refusal a program can meet. The path for a half bit refused once the
-  pulses began is kept, because a wait's answer is read wherever a wait is made,
-  and no correct program reaches it today: a switch begun under the pulses runs
-  to its end first, and the wait restarts, served. No letter stages it.
-- On the STM32H523, letters `u` and `e` with it the host: its partner is
-  an STM32G0, which has neither ADDRACLR nor STOPFACLR nor a CSI; they
-  wait for an STM32H5 partner of that board. The part has no I2C4, so
+- **Letters `u` (the automatic clears) and `e` (the CSI) on the
+  STM32H523**: they need a partner of this family, and the board's partner
+  is an STM32G0, which has neither ADDRACLR nor STOPFACLR nor a CSI; their
+  figures above are two STM32H562 boards'. A second STM32H5 running
+  `twi_peer` would measure them. The part has no I2C4, so
   every I2C4 leg of the suite is compiled out there with a printed line;
   its I2C3 takes PB4 for SDA, a pad with no Fm+ drive. The H523's
   `twi_peer` itself is judged from the STM32G0B1CB's suite ([the STM32G0

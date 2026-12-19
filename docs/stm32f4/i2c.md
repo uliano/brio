@@ -115,9 +115,12 @@ What decides correctness even there:
 - **`start()` waits in its caller, bounded.** 5 ms for the previous tenure's
   STOP to leave the wire, then 100 us for BUSY to fall, both on the DWT's cycle counter,
   which `init()` turns on, so no ticker is needed. The counter counts cycles, so each
-  bound is counted at the faster of the rate of the last commit and the HSI's 16 MHz a
-  crystal's fall lands on (RM0090 7.2.7, RM0390 6.2.7): a fall inside the wait never
-  shortens it, and under a rate below 16 MHz the bound lasts longer than asked. A STOP still standing
+  bound is counted, under a `DynamicClock`, at the faster of the rate of the last commit
+  and the HSI's 16 MHz a crystal's fall lands on (RM0090 6.2.7 and 7.2.7, RM0383 6.2.7,
+  RM0390 6.2.7): a fall inside the wait never
+  shortens it, and under a rate below 16 MHz the bound lasts longer than asked. Under a
+  static clock, whose crystal's failure is a panic, it is counted at the clock's one
+  rate. A STOP still standing
   after 5 ms is that `i2c_timeout`, with a per-bus timeout or without one. CR1 stays
   untouched and `recover()` is not needed: the STOP goes out when the client lets go,
   and the next request runs. Each request `start()` answers this way costs its 5 ms in the
@@ -196,7 +199,7 @@ pull-up on each line), the FMPI2C1 a register file the suite serves from
 its own vectors. A letter of a suite is one command key of the
 suite's console and the group of verdicts it runs; `z` is the key that
 runs them all, and `t` on the Nucleo-F446RE a second set, run against
-a partner board (below).
+a second board, an STM32G0B1RE in the figures below.
 
 ## What the silicon does
 
@@ -639,10 +642,16 @@ if (!Bus::start(r)) {
 The recovery ladder, which is two verbs and a decision:
 
 ```cpp
-Bus::recover();      // the PERIPHERAL: SWRST, the timing again, PE back
-Bus::unstick();      // the WIRE: nine clocks and a STOP by hand;
-                     // 0 = it was free, 0xFF = SDA is still low
+Bus::recover();                         // the PERIPHERAL: SWRST, the timing again, PE back
+const uint8_t pulses = Bus::unstick();  // the WIRE: nine clocks and a STOP by hand
 ```
+
+`unstick()` answers the pulses it took, 0 on a wire that was free, or one of three codes
+(`util/i2c_bus.hpp`): `i2c_unstick_short` (0xFF), SDA still low after nine pulses and the
+STOP; `i2c_unstick_clock_held` (0xFE), SCL held low, so nothing can be clocked;
+`i2c_unstick_untimed` (0xFD), the half bit could not be timed and nothing was done. The
+half bit is a wait on SysTick, so a program starts its ticker (or a `SysTickCounter`)
+before it calls this verb; after `i2c_unstick_untimed` it starts it and asks again.
 
 **The clock round, for a target.** Under a `DynamicClock` an `I2cClient` must be one
 of the clock's users - `init()` does not compile otherwise - and it then follows
@@ -845,6 +854,9 @@ test: letter `n`, 13 verdicts, green in every run of `t` (below).
   8-byte write to **16 ms** (eight holds inside the controller's window;
   0 ms on the tick unstretched), and the tenure completes `i2c_ok` - the
   host simply waits.
+- **`unstick()` with SysTick stopped** (`test_stm32f4_wait` letter c on the STM32F411CE,
+  I2C2 and I2C1, twenty runs, no failure): `i2c_unstick_untimed`, both pads still the
+  peripheral's; with SysTick running, 0 on the healthy wire.
 - **`unstick()` against a client that really holds SDA**: the partner
   holding SDA from its own GPIO until four SCL falling edges (latched by
   its EXTI) is freed at the **fourth pulse**, and `unstick()` answers 4;
@@ -1357,18 +1369,11 @@ Driver gaps, each with its reason:
   posting "the host reads" and leaving SCL held, a dispatch giving the
   byte) is the one place a held-off reader would stretch the clock; no
   util service serves a target that way (`I2cClient` is served from its
-  vector), and the partner board, the STM32G0B1RE's `twi_peer`, has no
+  vector), and the `twi_peer` the set ran against, the STM32G0B1RE's, has no
   `host_read` to read this board's target. Born with the first util
   target object.
 
 Implemented, not bench-verified (each with what would measure it):
-- `unstick()`'s half bit refused, its letter written and not yet run: SysTick
-  stopped, the answer is `i2c_unstick_untimed` with both pads still the
-  peripheral's (`test_stm32f4_wait` letter c). That is
-  the refusal a program can meet. The path for a half bit refused once the
-  pulses began is kept, because a wait's answer is read wherever a wait is made,
-  and no correct program reaches it today: a switch begun under the pulses runs
-  to its end first, and the wait restarts, served. No letter stages it.
 - `I2cClient::flush()` as the driver's verb: the same sequence - PE down
   across three reads of CR1, then up, at every closing NACK - ran by hand in
   the instrument that measured it (the target-half finding above), now with
@@ -1392,7 +1397,7 @@ Implemented, not bench-verified (each with what would measure it):
 - A byte moved in the switch's window, with FREQ stating the old rate: not staged. A
   controller whose tenure is timed across the round, with SDA captured against SCL,
   would measure it.
-- A wire that is not free answered by `start()`: letter q judges the far pad's held SDA answered `i2c_line_held` after `bus_free_us`, no START set; letter n a request into the partner's held SDA the same. Their runs on the Nucleo-F446RE would establish them; the STM32F411CE's board, alone on the desk, builds no I2C suite, and alone it could stage the held line only with a second pad of its own on the bus (letter q's way), not another controller's tenure.
+- A wire that is not free answered by `start()`: letter q judges the far pad's held SDA answered `i2c_line_held` after `bus_free_us`, no START set; letter n a request into the partner's held SDA the same. Their runs on the Nucleo-F446RE would establish them; the STM32F411CE's partner, an STM32G474CE, has no `twi_peer`, and alone the STM32F411CE could stage the held line only with a second pad of its own on the bus (letter q's way), not another controller's tenure.
 - `unstick()` reads the clock first and at every release: SCL low answers
   `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped and no STOP.
   No letter of this target holds the clock while `unstick()` runs; a partner's

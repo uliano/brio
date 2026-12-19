@@ -13,7 +13,9 @@
 //    receive, answer - stm32h5/spi.hpp) with the window's count in TSIZE:
 //    the answers fill the FIFO with the select still high, EOT ends the
 //    run. The command listener is the one window armed endless (TSIZE 0),
-//    read a frame at a time by poll().
+//    read a frame at a time by poll(), and armed again after an overrun,
+//    which would leave it deaf: the far suite's single-board letters clock
+//    the shared wire faster than a polled listener reads (main()).
 //  - THE DARK LISTENER: the command-mode client never drives MISO (the pad
 //    left in analog); the answer line wakes for one answer window after a
 //    frame that checked out; an unknown op is dropped in silence; a bad
@@ -134,16 +136,17 @@ using SckPin = Pin<'A', 5>;
 
 /// The far board runs the STM32G0 suite (the file header).
 constexpr bool g0_host = stm32h5pair::peer_kind == spilink::peer_stm32g0;
-/// The STM32H5 peer's revision 5: the three additions for an STM32G0 host.
+/// The STM32H5 peer's revision 7: revision 6 (spi_link_h5.hpp) with the three
+/// additions for an STM32G0 host.
 constexpr uint16_t firmware_version =
-    g0_host ? static_cast<uint16_t>((spilink::peer_stm32h5 << 8) | 0x05u) : h5link::firmware_version;
+    g0_host ? static_cast<uint16_t>((spilink::peer_stm32h5 << 8) | 0x07u) : h5link::firmware_version;
 using RdyPin = Pin<'A', 8>;
 using PortA = Port<'A'>;
 
 bool trace = false;
 spilink::Decoder decoder;
 spilink::Report last_report;
-uint32_t commands = 0, actions = 0, naks = 0, serves = 0;
+uint32_t commands = 0, actions = 0, naks = 0, serves = 0, overruns = 0;
 uint32_t last_byte_ms = 0;
 uint32_t engaged_until = 0;
 
@@ -894,7 +897,7 @@ void status() {
     print(console, "  client SPI1 AF5, NSS pad ", NssPin::read() ? "high" : "LOW", ", SR=",
           hex(Spi<1>::status()), crlf);
     print(console, "  commands=", commands, " actions=", actions, " naks=", naks, " served=", serves,
-          engaged() ? "  (ENGAGED)" : "  (dark, mute)", crlf);
+          " overruns=", overruns, engaged() ? "  (ENGAGED)" : "  (dark, mute)", crlf);
     print(console, "  last report: op=", hex(last_report.op), " count=", last_report.count,
           " mism=", last_report.mism, " sum=", hex(last_report.sum), " flags=", hex(last_report.flags),
           " idx=", last_report.idx, " got=", hex(last_report.got), " exp=", hex(last_report.exp), crlf);
@@ -966,6 +969,18 @@ int main() {
         }
         const auto v = C1::poll();
         if (!v) {
+            // THE LISTENER HEARS NOTHING ONCE IT HAS OVERRUN: "the newly
+            // received value is discarded and all data transmitted
+            // subsequently are lost" until OVRC or SPE low (RM0481 58.5.2,
+            // 58.11.6). The far suite's single-board letters clock this wire
+            // at rates no polled listener keeps up with, so the overrun is
+            // met here, once the frames received before it are read and
+            // decoded, and the window opened again: the next command finds a
+            // client that hears.
+            if (C1::overrun()) {
+                ++overruns;
+                go_dark();
+            }
             continue;
         }
         last_byte_ms = Ticker::millis();

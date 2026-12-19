@@ -113,12 +113,14 @@ inline constexpr uint8_t i2c_unstick_short = 0xFF;
 /// restore()) answers this rather than clock pulses of no length. Judged
 /// before anything moves, the pads are left as they were: the case a
 /// program meets (SysTick not yet started, or the call made inside a switch
-/// or a Stop's wake window). A half bit refused once the pulses began - a
-/// path the hosts keep for their wait's answer, which no correct program
-/// reaches today (a switch begun under the pulses runs to its end first,
-/// and the wait restarts) - would stop them, both pads released and handed
-/// back to the peripheral, no STOP made. The wire is as unknown as before
-/// the call, and the program asks again once the wait can be served.
+/// or a Stop's wake window). Once the pulses began no half bit is refused
+/// in a program whose SysTick keeps running: a switch that begins under
+/// them runs to its end before this context resumes, so the rate is
+/// settled again, and five microseconds lie inside one SysTick period at
+/// every rate of the three families. Were one refused, the pulses would
+/// stop, both pads released and handed back to the peripheral, no STOP
+/// made. The wire is as unknown as before the call, and the program asks
+/// again once the wait can be served.
 inline constexpr uint8_t i2c_unstick_untimed = 0xFD;
 
 /// The 7-bit addresses a Request may name: 0x08 to 0x77, the range the

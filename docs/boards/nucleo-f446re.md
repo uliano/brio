@@ -7,8 +7,9 @@ family's extras (QUADSPI, SAI2, SPDIFRX, FMPI2C, CEC) in the smaller
 package. The user manual is UM1724. What the board offers a brio
 program is the Nucleo arrangement, a LED, a button and an ST-LINK that
 is both probe and console, with the ST-LINK's clock feeding the part and
-a running LSE crystal; on the desk it is also the STM32F4 end of the
-bus links to the Nucleo-G0B1RE.
+a running LSE crystal. It is the one STM32F4 board the stratum's
+two-board sets and peer programs build for; the figures they gave were
+measured with its SPI, I2C and USART1 wired to a Nucleo-G0B1RE.
 
 ## The board
 

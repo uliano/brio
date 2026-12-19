@@ -361,6 +361,20 @@ unbound, and requires each build to fail; the bound image and the
 library named in `BRIO_UNJUDGED` must build (`test/vector_needs/`). The check
 needs `python3` on the machine that builds, standard library alone.
 
+What your build does not check is a handler's NAME: one that the part's
+vector table does not use (`USART2_IRQHandler` on an STM32G0B1, whose
+table has `USART2_LPUART2_IRQHandler`) links, the linker drops the
+function, and the interrupt enters the default handler. The guard `brio
+check` runs over brio's own images reads yours too, from brio's root,
+with the link map and the objects the build left. It refuses a function
+named in the handlers' form (`..._Handler`, `..._IRQHandler`, or the
+family's own) that no vector uses; one your program itself calls, as
+`Error_Handler()`, passes:
+
+```bash
+python3 cli/vector_names.py <your build directory>/my_app.elf
+```
+
 What the check does guard is the claim this page rests on: that the
 recipe outside the tree is the recipe inside. Its last step, the
 external guard, builds one application of each family - `blink`, or

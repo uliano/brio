@@ -414,6 +414,27 @@ void engined_smoke() {
     EnginedBus::release();
 }
 
+// The default class of the SCK pad, from the clock type alone: an APB2 of
+// 84 MHz asks high and one of 16 medium, a pack is read at its fastest APB
+// rate whatever its boot rate is, and APB1 never asks for more than medium.
+template <bool known = sysclk_ladder().known>
+consteval bool default_class_smoke() {
+    using Boot = Clock<ClockSource::hsi, 16'000'000>;
+    static_assert(spi_default_sck_speed_for<Boot>(true) == PinSpeed::medium);
+    static_assert(spi_default_sck_speed_for<DynamicClock<Rates<Boot>, Bus>>(true) == PinSpeed::medium);
+    if constexpr (known) {
+        using Fast = Clock<ClockSource::pll_hsi, known ? 84'000'000 : 16'000'000>;
+        static_assert(Fast::pclk2_hz == 84'000'000u && spi_default_sck_speed_for<Fast>(true) == PinSpeed::high);
+        static_assert(spi_default_sck_speed_for<Fast>(false) == PinSpeed::medium);
+        static_assert(spi_default_sck_speed_for<DynamicClock<Rates<Boot, Fast>, Bus>>(true) == PinSpeed::high);
+        static_assert(spi_default_sck_speed_for<DynamicClock<Rates<Fast, Boot>, Bus>>(false) == PinSpeed::medium);
+    }
+    return true;
+}
+static_assert(default_class_smoke());
+static_assert(!Bus::Config{}.sck_speed && Bus::Config{}.mosi_speed == PinSpeed::medium);
+static_assert(Peer::Config{}.miso_speed == PinSpeed::medium);
+
 void host_smoke() {
     static_assert(!Bus::has_engines);
     (void)Bus::init(sys_clock);

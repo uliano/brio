@@ -762,8 +762,8 @@ PAIRED DESK PA9 also carries the link wire to the far board's receive
 pad, and an open-drain loop's rise on the pull-up into that load gives
 out below 1 Mbaud ([usart.md](usart.md)); so the loop's single wire is
 DRIVEN (`single_wire_push_pull`: push-pull while a frame goes out, the
-pull-up holding it between frames) and every figure below is the paired
-desk's, the far board on a console that leaves its pad hi-Z - twelve
+pull-up holding it between frames) and every figure below is a paired
+board's, the far board on a console that leaves its pad hi-Z - twelve
 runs of the letter there, all green, the stream's wall within 30 us of
 its 40960 us of wire in each. The ring under a FOREIGN sender's clock is
 `test_stm32_serial`'s letter `6` ([usart.md](usart.md), "Against a far

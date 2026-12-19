@@ -1901,16 +1901,16 @@ private:
  * running (no Ticker and no SysTickCounter started yet), the rate not
  * settled (a switch in progress, a Stop's wake before restore()) - is
  * answered spi_rejected, nothing on the wire and neither the select nor
- * the D/C moved. That refusal is the one a program can meet. A WAIT
- * REFUSED AFTER THE SELECT FELL IS A PATH NO CORRECT PROGRAM REACHES
- * TODAY, kept because a wait's answer is read wherever a wait is made (a
- * few instructions, out of line): the wait refuses only at its entry, and
- * a switch that begins after the judgement runs to its end before this
- * context resumes (a handler, or a preempting dispatch, runs to
- * completion: docs/design/kernel.md section 1), so the wait finds the
- * rate settled and its count moved, and starts again - served. Were it
- * reached, it would release the select and the D/C and answer
- * spi_rejected the same way, nothing clocked.
+ * the D/C moved. THE WAIT JUDGES AGAIN WHEN IT BEGINS, and only a clock
+ * round in between can change the answer. In a cooperative program none
+ * lands there (a dispatch runs to its end), and under the preemptive kernel
+ * a bus object answers the round after its own dispatch. An active object
+ * that calls start() itself and is not among the power manager's voters has
+ * neither protection: the round may move SCK under its frames, and where it
+ * lands on 125 or 250 kHz (below) a setup judged servable is refused with
+ * the select low - start() releases the select and the D/C and answers
+ * spi_rejected, nothing clocked. Such an object is named a voter
+ * (docs/design/spi-bus.md, "Chip-select setup time is a device parameter").
  * The cap below one SysTick period is judged too: a setup is refused when
  * its cycles, at the rate's cycles per microsecond rounded up, reach the
  * period (a millisecond or longer: a Ticker's tps divides 1000). At

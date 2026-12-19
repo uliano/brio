@@ -59,12 +59,19 @@ ARMv6-M, ARMv7-M and ARMv8-M architectures.
   round of a preempting dispatch - starts again at the new rate when the
   rate moves, and one asked while that clock's rate is not settled (a
   switch in progress, a Stop's wake before the rate is back) is refused
-  (the next section). A driver's own wait is bound to its clock by its
-  `init(clock)`: `delay_bound<Clock>` (the wait, or with `serve` false
-  `delay_admits()`, the judge of the same refusals with no time spent),
-  stored as a `DelayBound`, one pointer; `delay_fall_per_us<Clock>()` is
-  the floor a driver counts a cycle-counted time-out at (the next
-  section). The form that takes a `DelayRate` a caller stored is not
+  (the next section). The SPI and I2C hosts of the STM32F4, the STM32G0
+  and the STM32H5 bind their own waits - the select's setup, `unstick()`'s
+  half bit - to the clock in `init(clock)`, through `delay_bound<Clock>`,
+  a pointer to one function (`DelayBound`). Called to wait, it waits as
+  above; called to judge (`delay_admits()`), it spends no time and answers
+  whether a wait of that length would be served now, which is how a host
+  refuses a request before it moves a pad. Those hosts' time-outs are
+  another thing, counts of core cycles: a count made for a slow rate runs
+  out early if the core speeds up under it, as it does when a crystal
+  slower than the internal oscillator fails. `delay_fall_per_us<Clock>()`
+  is the internal oscillator's cycles per microsecond, where the clock can
+  fall to it, and a time-out counted at the larger of that and the rate in
+  force lasts at least its time either way. The form that takes a `DelayRate` a caller stored is not
   watched (the same section, "What the stratum leaves alone").
 - **`cortexm/dwt.hpp`**, for the cores that have it: the DWT's cycle
   counter, `CycleCounter`. CYCCNT is the free-running count of processor

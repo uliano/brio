@@ -40,6 +40,14 @@ on.
   REV_ID 0x1000 = silicon markings A, 1 and 2 in ES0287's table 2); the
   flash size register reads 512 KB.
 
+## In a pair
+
+The board shares a breadboard with an STM32G474CE core board over nine
+wires ([weact-g474ce.md](weact-g474ce.md), "In a pair", lists them). No
+two-board letter runs on them yet: the STM32G4 stratum has no SPI and no
+I2C driver and no peer program, and this stratum's two-board sets build
+for the Nucleo-F446RE alone.
+
 ## Flashing
 
 `brio flash <board> <app>` writes the board through OpenOCD and the

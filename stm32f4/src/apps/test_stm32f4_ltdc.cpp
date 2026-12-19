@@ -1936,7 +1936,7 @@ int main() {
         (void)display_ready();
     }
 
-    (void)Host::init(clock);   // both pads at very_high, the Config's default
+    (void)Host::init(clock);   // SCK at high, MOSI at medium: the Config's defaults at 90 MHz of APB2
     boot.panel_bytes = panel_init();
     boot.panel_up = boot.panel_bytes != 0u;
 

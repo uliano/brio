@@ -392,7 +392,8 @@ and a peer is a second board on the other end of a link.
 The I2C suite's figures on this part were measured with the other board
 as its peer, roles exchanged, in one set (the peer letters have since
 moved to their own all-key, `w`); the SPI and I2C suites' G0B1RE figures
-are against the STM32F446RE it is paired with on the desk.
+were measured against an STM32F446RE. The pair these letters run on is
+the STM32G0B1CB's, with an STM32H523CE ("The WeAct STM32G0B1CB" below).
 
 What the part has not got, all of it read off the header by the
 reserve: TIM4, USART5, USART6, LPUART2, I2C3, SPI3 (and with it SPI2's

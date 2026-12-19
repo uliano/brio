@@ -804,6 +804,23 @@ guarded: their drivers state nothing and their recipes run no check, though
 their drivers enable lines too; each is born guarded when its recipe takes the
 post-link step and its drivers their records, as the five were.
 
+The opposite mistake needs no record: a program defines a handler under a name
+the part's vector table does not use (`USART2_IRQHandler` on an STM32G0B1, whose
+table has `USART2_LPUART2_IRQHandler`), the image links, the linker drops the
+function, and the interrupt enters the default handler. On every stratum `brio
+check` runs `cli/vector_names.py` over every image it links: it reads the object
+files the link map lists, and refuses a function with the family's handler
+naming form that no vector references, naming the symbol, the part and the
+nearest name the table has. Two such functions pass. The handler of a peripheral
+this part does not have, in a source written for several parts, is named in the
+summary: the peripherals are read from the names, so a name that shares one with
+the part's table, or a DMA channel of one (`DMA1_Ch4_7_DMAMUX1_OVR_IRQHandler`
+where the table has `DMA1_Ch4_5_DMAMUX1_OVR_IRQHandler`), is refused. And a
+function the program itself calls or takes the address of (`Error_Handler`) is
+the program's own, unless the family's startup code uses its name. Its
+refused forms are the fixture `test/vector_names/`, built on every release
+preset of every stratum. No recipe runs it after its link.
+
 A family whose linker script carries a `.fast_text` section may place
 a binding in SRAM; the SAM C21's page says what it buys
 ([the SAM C21 platform page](../samc21/platform.md), "A handler in

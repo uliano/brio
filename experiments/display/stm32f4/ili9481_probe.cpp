@@ -216,6 +216,10 @@ using Host = SpiHost<1, spi_pins>;
 using TxEngine = DmaTxEngine<2, 3, 3>;
 using RxEngine = DmaRxEngine<2, 0, 3>;
 using DmaHost = SpiHost<1, spi_pins, TxEngine, RxEngine>;
+/// Both driven pads at very_high, named: the class each letter starts from
+/// and prints, and not the one the driver picks for the clock.
+template <typename H>
+constexpr typename H::Config fast_pads{.sck_speed = PinSpeed::very_high, .mosi_speed = PinSpeed::very_high};
 bool dma_host_live = false;
 
 TestBench<Serial, 32> bench;
@@ -1273,9 +1277,9 @@ void frame_round(uint32_t salt, SpiClock rate, SpiClock read_at, uint32_t& bad, 
 void tk_engines() {
     ili::note_format();
     Host::release();
-    if (!DmaHost::init(clock)) {
+    if (!DmaHost::init(clock, fast_pads<DmaHost>)) {
         bench.verdict("the engined host came up", false);
-        (void)Host::init(clock);
+        (void)Host::init(clock, fast_pads<Host>);
         return;
     }
     dma_host_live = true;
@@ -1301,7 +1305,7 @@ void tk_engines() {
     }
     dma_host_live = false;
     DmaHost::release();
-    bench.verdict("the pump host is back", Host::init(clock));
+    bench.verdict("the pump host is back", Host::init(clock, fast_pads<Host>));
 }
 
 /// (by name) WHERE A WINDOW LANDS UNDER B5: the frame cleared, four
@@ -1751,9 +1755,9 @@ void tv_isr_pump() {
 
     // The engined host, interrupt-style, at 6 and at 12 MHz.
     Host::release();
-    if (!DmaHost::init(clock)) {
+    if (!DmaHost::init(clock, fast_pads<DmaHost>)) {
         print(serial, "  the engined host did not come up", crlf);
-        (void)Host::init(clock);
+        (void)Host::init(clock, fast_pads<Host>);
         return;
     }
     dma_host_live = true;
@@ -1801,7 +1805,7 @@ void tv_isr_pump() {
     }
     dma_host_live = false;
     DmaHost::release();
-    (void)Host::init(clock);
+    (void)Host::init(clock, fast_pads<Host>);
 }
 
 /// (by name) THE SAME SHORT TRANSACTION THREE WAYS, for a logic analyser
@@ -2541,7 +2545,7 @@ int main() {
     Dc::output(true, {.speed = PinSpeed::very_high});
     Tcs::output(true);
     Trigger::output(false);
-    const bool spi_ok = Host::init(clock);
+    const bool spi_ok = Host::init(clock, fast_pads<Host>);
     // The breadboard's rule (docs/stm32f4/spi.md): at PCLK2/8 the data
     // pad's edge is too fast for these wires, so MOSI goes out at medium
     // on both hosts and SCK keeps the slew the errata ask for.

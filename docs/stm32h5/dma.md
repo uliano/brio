@@ -853,7 +853,7 @@ STM32H562 boards unless a range is given.
   UART7, UART8, UART9, USART10, USART11, UART12, LPUART1); no pad is
   driven.
 - **The receive ring under a peer's stream** (`test_stm32h5_serial`
-  letters s and g, USART2 against the other board of the pair, ten runs
+  letters s and g, USART2 between two STM32H562 boards, ten runs
   in each orientation): 65536 numbered frames at 10 Mbaud, every one in
   its place, 128 channel entries, alone and under thirteen copies at the
   ring's level; with a consumer that stops and with the USART's vector

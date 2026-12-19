@@ -177,8 +177,7 @@ using NssPin = Pin<link_pins.nss.port, link_pins.nss.pin>;
 constexpr uint16_t firmware_version = 0x0402;   ///< see spi_link.hpp's Ident
 
 /// THE ANSWER LINE'S SLEW CLASS, AND IT IS A MEASUREMENT. The driver's
-/// default class is very-high, which is ES0298 2.14.5 speaking about the
-/// SCK pad of a HOST; on a bus of jumper wires that edge is
+/// default class is medium; on a bus of jumper wires a fast answer edge is
 /// an AGGRESSOR at the CLIENT's end, and the four classes were walked
 /// with the console's 's' against an STM32G0B1RE host's slip statistics
 /// (test_stm32_spi letter x: ten bursts of eight frames in each mode,
@@ -199,7 +198,8 @@ constexpr uint16_t firmware_version = 0x0402;   ///< see spi_link.hpp's Ident
 PinSpeed miso_speed = PinSpeed::low;
 
 /// THE TWO DRIVEN PADS' SLEW CLASSES WHEN THIS END HOSTS (Op::host_burst),
-/// AND SCK'S IS A MEASUREMENT. MOSI is at SpiHost's default, very-high.
+/// AND SCK'S IS A MEASUREMENT. MOSI is at very-high, the class the figures
+/// below were taken with.
 /// SCK is at MEDIUM because at very-high the far STM32G0B1RE's client
 /// sees its edge twice on these wires and its stream slips one bit, both
 /// ends wrong from that frame on (test_stm32_spi letter r wrong in 5 runs

@@ -53,7 +53,8 @@ inline constexpr uint8_t framed_tail_ones = spilink::framed_tail_ones;
 /// The ops this peer knows beyond is_command(): the instrument ops.
 constexpr bool is_command(spilink::Op op) { return spilink::is_instrument_command(op); }
 
-/// The peer's firmware: kind 0x0A, revision 4 (watch_nss_pull).
-inline constexpr uint16_t firmware_version = static_cast<uint16_t>((spilink::peer_stm32h5 << 8) | 0x04u);
+/// The peer's firmware: kind 0x0A, revision 6 (watch_nss_pull; the command
+/// listener armed again after an overrun).
+inline constexpr uint16_t firmware_version = static_cast<uint16_t>((spilink::peer_stm32h5 << 8) | 0x06u);
 
 }  // namespace h5link

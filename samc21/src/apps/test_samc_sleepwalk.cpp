@@ -2782,7 +2782,9 @@ extern "C" void TCC0_Handler() {
     wake_flag = true;
 }
 
-extern "C" void SUPC_Handler() {
+/// Line 0, the SUPC's among the five blocks that share it; no letter arms
+/// another of them.
+extern "C" void SYSTEM_Handler() {
     brio::Supc::clear_flags();
     supc_irqs = supc_irqs + 1u;
     wake_flag = true;

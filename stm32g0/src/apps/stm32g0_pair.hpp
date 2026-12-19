@@ -14,7 +14,7 @@
 //   breadboard beside it, running the STM32H5 peer, kind 0x0A.
 // - THE NUCLEO-64 AND NUCLEO-32 BOARDS of this project have no board file,
 //   and the build puts none on their include path: their partner is the
-//   STM32F446RE the desk pairs them with (docs/stm32g0/README.md), kind
+//   Nucleo-F446RE's STM32F446RE (docs/stm32g0/README.md), kind
 //   0x04 - the kind every two-board letter here was first written against,
 //   so on those boards nothing keyed on the partner moves.
 

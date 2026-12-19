@@ -74,16 +74,23 @@ the USB suites' among them, and the SPI, I2C and serial letters against
 its partner, an STM32G0B1CB ([spi.md](spi.md) and [i2c.md](i2c.md),
 "The STM32H523CE against an STM32G0B1CB", and [usart.md](usart.md)).
 
-The two boards are a pair for the suites that need a peer: PA4..PA8
-straight between them (the SPI letters), PB6/PB7 with 1.5 kOhm pull-ups
-(the I2C letters, which derive their rate bounds from that value),
-PA2/PA3 crossed (the serial letters) and the grounds joined.
+THE PAIR for the letters that need a peer (a second board running
+`spi_peer`, `twi_peer` or `usart_peer`) is the STM32H523CE board and the
+WeAct STM32G0B1CB
+([../boards/weact-h523ce.md](../boards/weact-h523ce.md), "In a pair"): on
+the H523, PA4..PA8 carry SPI1, PB6/PB7 I2C1 with 1.5 kOhm pull-ups (the
+I2C letters derive their rate bounds from that value), PA2/PA3 USART2
+crossed, and the grounds are joined. The figures these pages give for an
+STM32H562 against another were measured between the two STM32H562 boards,
+wired pad to pad on the same numbers. The letters that only a partner of
+this family can serve - SPI's `r` and `u`, I2C's `u` and `e` - have none
+in the pair, and are in the gap lists of [spi.md](spi.md) and
+[i2c.md](i2c.md).
 The DAC and
 ADC letters that read PA4 and PA5 ([dac.md](dac.md), [adc.md](adc.md))
 derive their bounds for those pads free; with the pair's wires in place
 the far board's pads sit on them, a load those bounds were not measured
-with. The 48-pin board takes the same pads for a pair, with the same
-pull-ups; a suite letter that needs an instance or a pad its
+with. A suite letter that needs an instance or a pad its
 part has not got is compiled out on its build with a printed line, and
 a peer asked for one (SPI6, I2C4) answers with a report that says the
 leg did not run (`report_cfg_failed` from `spi_peer`, no `report_ran`

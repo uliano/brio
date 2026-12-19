@@ -39,7 +39,9 @@ consteval bool is(std::string_view t) { return t == type; }
 #error "boards/h523ce: the board carries an STM32H523 - the build names another part"
 #endif
 static_assert(brio::package == brio::Package::lqfp48,
-              "boards/h523ce: the board carries the LQFP48 package - the build names another");
+              "boards/h523ce: the board carries the LQFP48 package - the build names another. Of the "
+              "pads a program may reach for, the LQFP48 bonds none of ports D, E, F and G, only PC13 to "
+              "PC15 of port C, and neither PB9 nor PB11 (DS14540 figure 5)");
 
 /// The HSE: an 8 MHz crystal on PH0/PH1, so those two pads are not GPIOs.
 inline constexpr uint32_t hse_hz = 8'000'000u;

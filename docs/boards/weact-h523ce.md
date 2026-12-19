@@ -101,7 +101,8 @@ trusted to be the same (an `mdw 0x40022070`, RM0481 7.11.23).
 
 ## In a pair
 
-The board joins a pair on the pads the STM32H562 boards use for theirs:
+The board's partner is a WeAct STM32G0B1CB ([weact-g0b1cb.md](weact-g0b1cb.md));
+the pair's pads on this side are
 PA2/PA3 for the serial link (USART2, AF7), PA4 to PA8 for the SPI link
 (SPI1 at AF5, PA8 its ready line or a GPIO), PB6/PB7 for the I2C link
 (I2C1 at AF4, with 1.5 kOhm pull-ups on the bus, from which the I2C

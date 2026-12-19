@@ -687,16 +687,17 @@ multi-host backoff remain on demand.
   releases SDA, [the AVR TWI page](../avrxt/twi.md); it reads SCL first
   and at every release, and a clock held low is no pulse's to move: every
   host answers it `i2c_unstick_clock_held`, the pulses stopped and no STOP
-  made, `util/i2c_bus.hpp`; on the STM32F4, the STM32G0 and the STM32H5 a
-  half bit the host's wait cannot time - SysTick stopped, a dynamic clock's
-  rate not settled - is answered `i2c_unstick_untimed`, the pads untouched,
-  judged before they move; the path for a refusal once the pulses began is
-  kept for the wait's answer and reached by no correct program today) and
-  the timeout
+  made, `util/i2c_bus.hpp`) and the timeout
   above notices the wedge and reports it; the policy connecting them,
   when to unstick, when to retry, when to take the bus out of service,
   is the application's, or a future policy type's, born with the
   device that needs it.
+- **An unstick that could not be timed.** On the STM32F4, the STM32G0 and
+  the STM32H5 the pulses' half bit is a wait on SysTick, and
+  `unstick()` answers `i2c_unstick_untimed` when that wait cannot be
+  served: SysTick not started yet, or a dynamic clock's rate not settled.
+  Nothing was done - the pads were not touched and the wire is as it was -
+  so the program starts SysTick and asks again.
 - **Multi-host policy.** The host reports `i2c_arb_lost`, and
   `i2c_bus_busy` for a bus another host holds when the request starts
   ("A wire that is not free"), and the arbiter passes both to the

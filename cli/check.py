@@ -10,12 +10,12 @@ them.
 EVERYTHING RUNS WITHIN ONE JOB LIMIT ($BRIO_JOBS, else the core count;
 cli/jobs.py): the scripts compile several fixtures at once and print them
 in the order of a serial run (cli/checks/par.sh), the link guard builds
-every preset at once, the external guard and the vector needs fixture
-every one of theirs, and `brio check all` runs the eleven strata side by
-side as eleven `brio check <stratum>`, each one's output held whole and
-printed in the order the strata are listed, the first one's as it comes -
-all of it sharing the same job pool, so no more than the limit compile at
-once. A stratum's
+every preset at once, the external guard and the fixtures of the vector
+needs and the vector names guards every one of theirs, and `brio check
+all` runs the eleven strata side by side as eleven `brio check
+<stratum>`, each one's output held whole and printed in the order the
+strata are listed, the first one's as it comes - all of it sharing the
+same job pool, so no more than the limit compile at once. A stratum's
 check that dies by a signal fails the run at once and the others are
 stopped; after Ctrl-C or TERM no queued build starts.
 
@@ -81,6 +81,17 @@ state nothing yet, NEEDS_SPI_ONLY) must each be refused by their own build,
 leaving no .bin, and the bound
 image and the named library's must build, or the check fails - the
 guard's negative cases.
+
+AND ON EVERY STRATUM, THE VECTOR NAMES GUARD over those images
+(cli/vector_names.py, whose help states its rules): a function that wears a
+handler's name of the family's form which the part's vector table does not
+reference compiles, links and is thrown away, its interrupt entering the
+startup code's default handler; the guard reads every object the link map
+names and fails the check on one, naming the symbol, the part and the
+nearest name its table has, and on one under a right name that C++ mangled
+or that is static. The guard's negative cases are the fixture
+test/vector_names/, built for every release preset: its two forms build,
+and the guard must refuse both images, or the check fails.
 
 THEN THE SHARED-WORD LINT, when no filter is given (cli/shared_lint.py,
 whose help states its heuristics): over the stratum's headers and the
@@ -189,6 +200,85 @@ NEEDS_FORMS_PASS = ("bound", "library_named")
 NEEDS_FORMS_REFUSED = ("unbound", "unbound_g1", "engine_default", "library", "library_renamed")
 
 
+def built_images(project):
+    """Every image the link guard built for the project: the images its
+    builds declare, never a glob that would read one left from an older
+    roster."""
+    from cli import fit
+    into = fit_dir()
+    return [os.path.join(into, preset, t + ".elf") for preset in fit.presets(project)
+            for t in fit.elf_targets(os.path.join(into, preset))]
+
+
+def preset_caches(project):
+    """{preset: its cacheVariables} of the project's configure presets."""
+    with open(os.path.join(ROOT, project, "CMakePresets.json"), encoding="ascii") as f:
+        return {c["name"]: c.get("cacheVariables", {}) for c in json.load(f)["configurePresets"]}
+
+
+def configure_fixture(project, cache, fixture, odir, pool):
+    """The fixture test/<fixture>/ configured afresh in `odir` for one
+    preset; None, or the reason it does not configure."""
+    os.makedirs(odir, exist_ok=True)
+    for stale in ("CMakeCache.txt", "CMakeFiles"):
+        path = os.path.join(odir, stale)
+        if os.path.isdir(path):
+            shutil.rmtree(path)
+        elif os.path.exists(path):
+            os.remove(path)
+    cfg = pool.run(["cmake", "-S", os.path.join(ROOT, "test", fixture), "-B", odir, "-G", "Ninja"]
+                   + external_definitions(project, cache))
+    return None if cfg.returncode == 0 else "the fixture does not configure: " + cfg.stderr.strip()[-300:]
+
+
+# The vector names fixture's forms (test/vector_names/CMakeLists.txt), each
+# with the words its refusal must hold.
+NAMES_FORMS = (("misnamed", "is referenced by no slot of the part's vector table"),
+               ("mangled", "is defined in C++ without extern"))
+
+
+def vector_names_guard(project):
+    """cli/vector_names.py over every image the link guard built for the
+    project, which must all pass, and then over the fixture
+    test/vector_names/ built for every release preset, each of whose forms it
+    must refuse for its own reason. 0 when all of it holds."""
+    from cli import fit, jobs, vector_names as names
+    into = fit_dir()
+    status = names.run(built_images(project), quiet=True)
+    caches = preset_caches(project)
+
+    def one(preset, pool):
+        """None when both forms are refused as due, else the reason."""
+        odir = os.path.join(into, "vector-names-" + preset)
+        with pool.slot():
+            why = configure_fixture(project, caches[preset], "vector_names", odir, pool)
+            if why:
+                return why
+            wrong = []
+            for form, words in NAMES_FORMS:
+                elf = os.path.join(odir, form + ".elf")
+                if os.path.exists(elf):
+                    os.remove(elf)
+                res = pool.run(["cmake", "--build", odir, "--target", form, "--"] + jobs.build_args())
+                if res.returncode != 0 or not os.path.exists(elf):
+                    wrong.append("%s did not build: %s" % (form, (res.stdout + res.stderr).strip()[-200:]))
+                    continue
+                failures = names.check(elf)[0]
+                if len(failures) != 1 or words not in failures[0]:
+                    wrong.append("%s was not refused for its reason: %s" % (form, failures or "it passed"))
+        return "; ".join(wrong) if wrong else None
+
+    presets = fit.presets(project)
+    with jobs.pool() as pool:
+        whys = jobs.run_each(pool, presets, lambda p: one(p, pool))
+    failed = [(p, w) for p, w in zip(presets, whys) if w]
+    for preset, why in failed:
+        print("brio check: vector names fixture FAILED %s: %s" % (preset, why))
+    print("brio check: vector names fixture (test/vector_names) - %s refused on %d of %d presets"
+          % ("/".join(f for f, _ in NAMES_FORMS), len(presets) - len(failed), len(presets)))
+    return status | (1 if failed or not presets else 0)
+
+
 def vector_needs_guard(project):
     """cli/vector_needs.py over every image the link guard built for the
     project - the images its build declares, never a glob that would read an
@@ -201,30 +291,18 @@ def vector_needs_guard(project):
     from cli import fit, jobs, vector_needs as vn
     into = fit_dir()
     guarded = project in NEEDS_GUARDED
-    elfs = []
-    for preset in fit.presets(project):
-        bdir = os.path.join(into, preset)
-        elfs += [os.path.join(bdir, t + ".elf") for t in fit.elf_targets(bdir)]
-    status = vn.run(elfs, units=guarded, quiet=True)
+    status = vn.run(built_images(project), units=guarded, quiet=True)
     if not guarded:
         return status
-    with open(os.path.join(ROOT, project, "CMakePresets.json"), encoding="ascii") as f:
-        caches = {c["name"]: c.get("cacheVariables", {}) for c in json.load(f)["configurePresets"]}
+    caches = preset_caches(project)
+
     def one(preset, pool):
         """None when the preset's forms all do as due, else the reason."""
         odir = os.path.join(into, "vector-needs-" + preset)
-        os.makedirs(odir, exist_ok=True)
-        for stale in ("CMakeCache.txt", "CMakeFiles"):
-            path = os.path.join(odir, stale)
-            if os.path.isdir(path):
-                shutil.rmtree(path)
-            elif os.path.exists(path):
-                os.remove(path)
         with pool.slot():
-            cfg = pool.run(["cmake", "-S", os.path.join(ROOT, "test", "vector_needs"), "-B", odir,
-                            "-G", "Ninja"] + external_definitions(project, caches[preset]))
-            if cfg.returncode != 0:
-                return "the fixture does not configure: " + cfg.stderr.strip()[-300:]
+            why = configure_fixture(project, caches[preset], "vector_needs", odir, pool)
+            if why:
+                return why
             wrong = []
             refused_forms = tuple(f for f in NEEDS_FORMS_REFUSED
                                   if not (project in NEEDS_SPI_ONLY and f == "engine_default"))
@@ -502,7 +580,7 @@ def noinit_paths(n):
 def check_stratum(n, filt, lint_strata):
     """One stratum's check: its family script, then (unfiltered) the link
     guard, the vector guard where it applies, the vector needs guard, the
-    shared-word lint and the clock lint over `lint_strata` and the
+    vector names guard, the shared-word lint and the clock lint over `lint_strata` and the
     external guard; (status, fixture lines)."""
     status, fixtures = run_script(n, filt)
     if not filt:
@@ -512,6 +590,7 @@ def check_stratum(n, filt, lint_strata):
         if n in GUARDED:
             status |= vector_guard(n)
         status |= vector_needs_guard(n)
+        status |= vector_names_guard(n)
         shared_lint.lint(lint_strata)   # a report: its counts fail nothing
         try:
             clock_lint.lint(lint_strata)    # a report too: even its own error fails nothing

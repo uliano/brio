@@ -267,8 +267,8 @@ command loop stalled; false = on the engines, `dma_isr()` posts
 `TransferDone`), `dma_isr()` (the channels'
 interrupt body), `error_isr()` (the instance's own vector's body, on which a
 block that lost a frame ends `spi_dma_fault`), `status()` (`spi_ok`; `spi_rejected`, a request while this
-host's own block is on the engines, or one naming the engines on a host with none
-or one they cannot carry; `spi_dma_fault`, both channels
+host's own block is on the engines, one naming the engines on a host with none
+or one they cannot carry, or one whose select setup the wait cannot serve (below); `spi_dma_fault`, both channels
 put away and the select and the D/C raised in the vector, which does no more, the
 peripheral's reset left to the next `start()`; or `spi_stalled` when a polled wait
 ran out of its budget, no frame back within it, the select and the D/C raised and
@@ -288,7 +288,7 @@ THE SELECT'S SETUP (`cs_setup_us`, 0..255 microseconds) is a wait on the
 clock `init()` bound, timed by SysTick, and `start()` asks before the
 select moves whether that wait can serve it. A setup it cannot serve is
 refused - `spi_rejected`, nothing on the wire, neither the select nor the
-D/C moved - in three cases: SysTick not running, a dynamic clock's rate
+D/C moved (an owed reset may have been paid) - in three cases: SysTick not running, a dynamic clock's rate
 not settled (a switch in progress, a Stop's wake before `restore()`), and
 a setup as long as one SysTick period or longer. The last is reached only
 at the slowest rates of the internal oscillator: the setup's cycles are
@@ -298,9 +298,21 @@ the most, so a period of a millisecond or longer). With a 1 ms tick, at
 125 kHz (one cycle a microsecond, a period of 125 cycles) a setup of
 125 us or more is refused; at 250 kHz, one of 250 us or more; at 500 kHz
 and above, none (255 cycles against a period of 500; from 1 MHz up the
-setup's cycles are at most a quarter of the period). A program that needs a long setup at those rates gives the bus a
-faster rate for the transaction, or asks a shorter setup and waits the
-rest itself before calling.
+setup's cycles are about a quarter of the period at most). A program that
+needs a long setup at those rates gives the bus a faster rate for the
+transaction, or frames the select itself: a null `cs`, the select lowered
+by the program, the time waited, then the request. Time waited before a
+call that lowers the select is not setup time.
+
+The wait asks the same question again when it begins, after the select
+has fallen. A request run by `SpiBus` cannot get another answer there,
+nor can any request of a cooperative program; an active object that calls
+`start()` itself under the preemptive kernel can, when a clock round
+preempts it and lands on 125 or 250 kHz. The select and the D/C are then
+released, nothing clocked, and the answer is `spi_rejected`. Such an
+object is named among the power manager's voters, which also keeps SCK
+from moving under its frames ([design/spi-bus.md](../design/spi-bus.md),
+"Chip-select setup time is a device parameter").
 
 `LEN IS A FRAME COUNT.` With the default 8-bit frames a frame is a byte
 and `len` is a byte count. With `bits` above eight a frame occupies TWO
@@ -417,11 +429,11 @@ queued and calls `HAL_GetTick()` on every pass. The runs are always
 inline and the program places their caller: here the flash, behind its
 two wait states and the prefetch.
 
-MEASURED by `test_stm32f4_spi` on the STM32F446RE it is paired with
+MEASURED by `test_stm32f4_spi` on an STM32F446RE against the STM32G0B1RE
 (letter p, the stm32g0 `spi_peer` asked for its polled run with
 `spare_polled_pump`): `exchange()` byte-exact both ways at every code up
 to the F446's PCLK1/2 = 22.5 MHz - the host's own ceiling, the wire's
-fastest on this desk, and inside this client's 32 MHz (DS13560 table 76,
+fastest between those two boards, and inside this client's 32 MHz (DS13560 table 76,
 2.7..3.6 V). As the client of the F446's `host_burst` (letter r below,
 twelve frames at 1.406 MHz) the exchange run is exact both ways. The
 same suite's extended letters judge the rest of the surface at every
@@ -493,8 +505,8 @@ the host's SCK at `very_high` double-clocks the far client in modes 1 and
 at `medium`, the default, it does not, and `test_stm32_spi` letter `o`
 runs both of those modes at the default against that client, twenty runs
 of twenty. A client's MISO at `very_high` broke 3 answer windows of 48 at
-4 MHz against the same board, and none of 144 at `medium`. On the desk's
-jumper wires to the STM32F446RE the suite's peer letters judge PCLK/4 =
+4 MHz against the same board, and none of 144 at `medium`. On the
+jumper wires from the STM32G0B1RE to an STM32F446RE the suite's peer letters judge PCLK/4 =
 16 MHz, above the medium class's reach, so they name SCK `very_high` and
 MOSI `high` ("The peer link"), and this board's `spi_peer` names its
 answer line's class per mode against the same far end; the self-link's
@@ -631,8 +643,9 @@ Measured by `test_stm32_spi`. The findings down to "The dynamic clock"
 are the SELF-LINK's (SPI1 host to SPI2 client, four wires): 90 verdicts,
 one more where FRE reproduces.
 The ones under "The peer link" are a SECOND CHIP's, on the same four
-SPI1 pads: 36 verdicts (letter `p`'s boundary a skip where the climb holds), measured against the STM32F446RE paired with
-this board - and this board's `spi_peer` measured from that one.
+SPI1 pads: 36 verdicts (letter `p`'s boundary a skip where the climb holds), measured on the
+STM32G0B1RE against an STM32F446RE - and the G0B1RE's `spi_peer` measured from that one.
+The pair the peer letters run on is in "On the STM32G0B1CB".
 
 **The block, and the reserve against the header.** SPI1 on line 25 and
 SPI2/SPI3 sharing line 26; the DMAMUX pairs 16/17, 18/19, 66/67; the
@@ -918,7 +931,9 @@ calls the body of each task it holds there (the host's `error_isr()`, the client
   "The ownership rule"). Letter `S` starts a block of 64 frames at PCLK/256 and,
   under it, one request naming the engines and one polled: both refused, their
   select never falling, D/C and CR1 untouched, and the block in flight ending as
-  it would have, one completion, `spi_ok`. The refusal is in `start()`'s
+  it would have, one completion, `spi_ok`. Then 256 requests on the engines,
+  each with refused calls up to its end: no refused call is answered `spi_ok`
+  (the STM32G0B1CB). The refusal is in `start()`'s
   returned value alone (util/spi_bus.hpp's `SpiStart`, its `status`):
   `status()` is the word the transfer in flight's interrupt writes, and a
   refusal stored there could be overwritten before the caller read it
@@ -1145,8 +1160,9 @@ verdict asks that the SPI's handler ran in all eight quiet rounds.
 The same four SPI1 pads reach a PEER BOARD running `spi_peer` when the
 jumpers go there instead of to SPI2, and the topologies EXCLUDE each
 other: the suite probes for the self-link at boot and letters b..l skip
-themselves when it is absent. The desk pairs this board with an
-STM32F446RE running the stm32f4 `spi_peer` on its SPI2 (PB13 SCK, PB14
+themselves when it is absent. This section's figures are the STM32G0B1RE's
+against an STM32F446RE (the STM32G0B1CB's, against an STM32H523CE, are in "On
+the STM32G0B1CB"), the F446 the stm32f4 `spi_peer` on its SPI2 (PB13 SCK, PB14
 MISO, PB15 MOSI, PB12 NSS at AF5, wired by function), and against it `z`
 scores **83 of 83** (letters `a`, `m` and `s` wireless, letters
 `n`..`r`, `u`..`w` and `y` on the wire). The same board measures this one's `spi_peer`
@@ -1591,6 +1607,12 @@ partner measures that the STM32F446RE could not:
   `host_burst` of letters `r` and `y` from its own SPI1, so this
   board's client runs are judged against a host of a third design.
 
+THE SELECT'S SETUP REFUSED WITH SYSTICK STOPPED (`test_stm32_wait` letter a,
+twenty runs, no failure): `start()` answered `spi_rejected` inside the call,
+the select never fell, SCK never rose and the receive buffer kept its bytes;
+the same request with SysTick running ended `spi_ok` on one fall and eight
+rises.
+
 THE G0 `spi_peer` AS AN INSTRUMENT (`test_stm32h5_spi`, key `y`, on the
 H523, twenty runs of twenty): for an STM32H5 host the peer serves two ops
 of the peer protocol beyond the exchange (`Op::watch` and `Op::framed` in
@@ -1743,22 +1765,15 @@ must reach the registers itself:
 **Implemented but not bench-verified** - the code is there and compiles
 on every header of the pack, but no silicon has run it:
 
-- The setup's wait refused, its letters written and not yet run: SysTick
-  stopped, `start()` answers `spi_rejected` with the select, the D/C and the
-  block untouched (`test_stm32_wait` letter a). That is
-  the refusal a program can meet. The path for a wait refused after the select
-  fell is kept, because a wait's answer is read wherever a wait is made, and no
-  correct program reaches it today: the wait refuses only at its entry, and a
-  switch begun after the judge runs to its end before the request's context
-  resumes, so the wait restarts and is served. No letter stages it.
-
-- The busy check's refusal answered in `start()`'s returned value, never in `status()`: `test_stm32_spi`'s busy-check letter judges it over 256 leads on the engines whose end lands beside a refused call; owed, no board of this family on the desk.
+- The select's setup refused after the select fell (the paragraph on the
+  select's setup says which program reaches it): no letter stages it.
 - **`error_isr()` ending a block that lost a frame `spi_dma_fault`**, the
   instance's line enabled at `init()` and ERRIE raised for each block on the
   engines: compiled on every part and judged by letter `O` of
   `test_stm32_spi` (the G0B1 alone, the G071RB's image too full for it; three copies on DMA1 channels 5 to 7
   beside letter i's host, every request ending within its bound and one that
-  lost a frame ending `spi_dma_fault`), which has not run on a board. The
+  lost a frame ending `spi_dma_fault`). On the STM32G0B1CB the letter passes
+  and no request of it loses a frame, so this ending has not been met. The
   starvation by the arbitration itself - two copies of the receive channel's
   level on lower channel numbers - needs the receive channel above two free
   channels, which this suite's image gives letter i's host on channel 2 and no
@@ -1791,7 +1806,7 @@ on every header of the pack, but no silicon has run it:
 - **the single line RECEIVING (BIDIMODE, BIDIOE clear), in either
   role.** A host receiving on its MOSI pad needs the far end to drive
   that pad, and a client receiving on MISO needs the far host to drive
-  its own input: the desk partner's MOSI is an input and its MISO the
+  its own input: the partner's MOSI is an input and its MISO the
   host's input on every `spi_link` op. A three-wire device on the bus
   (a sensor with one SDIO line) would measure it; the single line OUT is
   measured both ways (letter `y`).
@@ -1807,7 +1822,8 @@ on every header of the pack, but no silicon has run it:
 **Findings left open, with what would settle them:**
 
 - **letters `u`'s and `v`'s PCLK/4 rung**: ten runs of each letter
-  green on the desk as it stands, where an earlier fitting of the same
+  green on the last fitting of the STM32G0B1RE's wires to the STM32F446RE,
+  where an earlier fitting of the same
   four wires slipped a frame at 16 MHz in four runs of `z` of ten. What
   moved it is not separated: letter `x`'s walk of the MOSI pad's class
   against the F446's listening client at 16 MHz, run on both fittings,

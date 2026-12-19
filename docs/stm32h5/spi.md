@@ -94,6 +94,10 @@ What decides correctness even there:
 - **The select**, a GPIO the program configures as an output parked high
   before the first request; the block's hardware select is not used by the
   host, for a reason in "What the silicon does".
+- **SysTick running**, for a request with a `cs_setup_us`: the setup is a
+  wait on that counter, so the program starts its ticker (or a
+  `SysTickCounter`) first. Without it, or while a dynamic clock's rate is
+  not settled, `start()` refuses the request, `spi_rejected`.
 - **A bus timeout** on `SpiBus` (its `timeout_ticks`; the default is none)
   where a channel that never completes must not leave the bus busy for
   ever. On a host whose pins name a RDY pad and whose requests use the
@@ -298,7 +302,8 @@ reverse, and each refusal is a negative fixture of `brio check stm32h5`.
 SpiKernel::hsi>`:
 
 - `Request` - `cs`, `dc`, `cmd`, `tx`, `rx`, `reply`, `len`, `cmd_len`,
-  `cs_setup_us`, `clock` (`SpiClock::div2..div256` or `bypass`, `div16` by
+  `cs_setup_us` (microseconds from the select's fall to the first edge, on
+  SysTick's counter, which must run), `clock` (`SpiClock::div2..div256` or `bypass`, `div16` by
   default), `mode`, `bits` (`SpiDataSize::bits4..bits32`), `engine`; forty
   bytes. A command phase of `cmd_len` frames with D/C low, then a data
   phase of `len` frames with D/C high, in one select window; a null `cs`
@@ -344,9 +349,12 @@ polled request whose bound passes 32 bits (some 45 000 frames of 32 bits
 at /256 with a gap of 15); for the engines, a frame whose access is wider
 than their element, a buffer not aligned to the frame's access width, or
 a block past BNDT's 65535 bytes (32768 frames of 9..16 bits, 16384 of
-17..32). Letter b runs each but the RDY one, which is compiled. The refusal
-is in `start()`'s returned value alone (util/spi_bus.hpp's `SpiStart`, its
-`status`): `status()` is the word the transfer in flight's interrupt writes,
+17..32); a `cs_setup_us` the wait cannot time (`test_stm32h5_wait` letter b).
+Letter b of `test_stm32h5_spi` runs each of the others but the RDY one,
+which is compiled. An owed reset may have been paid before any of them but
+the first. Every refusal is in `start()`'s returned value (util/spi_bus.hpp's
+`SpiStart`, its `status`), and all but the first in `status()` too: the busy
+check's is in the returned value alone, because `status()` is then the word the transfer in flight's interrupt writes,
 and a refusal stored there could be overwritten before the caller read it
 ([design/spi-bus.md](../design/spi-bus.md), "One busy check, before anything
 moves").
@@ -594,8 +602,10 @@ select inactive.
 
 ## Bench findings
 
-The suite `test_stm32h5_spi` on both STM32H562 boards of their pair, each
-in turn the host with the other running `spi_peer`; `z` the letters one
+The figures down to "The select's setup on the STM32H523CE" were measured
+with `test_stm32h5_spi` between two STM32H562 boards, each
+in turn the host with the other running `spi_peer`; the last section is the
+pair the two-board letters run on, an STM32H523CE and an STM32G0B1CB. The suite's keys: `z` the letters one
 board judges alone, `y` the letters that need the peer; `z` ten times and
 `y` ten times on each board as host, every run green, and with letter w
 and its clock type (two PLL outputs beside the board's 250 MHz) `w` twenty
@@ -759,6 +769,18 @@ runs', on both STM32H562 boards.
   1933 ppm (the two crystals' 100 ppm, and one turn of the peer's 22-cycle
   loop over a frame's fifteen half periods).
 
+### The select's setup on the STM32H523CE
+
+`test_stm32h5_wait`, SPI1 on free pads, twenty runs, no failure. Under a
+crystal's fall staged inside a setup of 250 us, from 250 MHz and from the
+bare crystal's 8 MHz, both to the HSI's 32 MHz, the select stood low 10 to
+13 periods of the 32.768 kHz LSE before SCK's first rise (250 us are at
+least 7 whole ones), and after the fall the wait ran again in full: 8206 to
+8234 core cycles, where 250 us at 32 MHz are 8000 (a). With SysTick stopped
+`start()` answered `spi_rejected` inside the call, the select never fell,
+SCK never rose and the receive buffer kept its bytes; the same request with
+SysTick running ended `spi_ok` on one fall and eight rises (b).
+
 ### The STM32H523CE against an STM32G0B1CB
 
 The STM32H523CE board's partner is an STM32G0B1CB (peer kind 0x03, the
@@ -828,22 +850,16 @@ Driver gaps:
 
 Implemented, not bench-verified:
 
-- The setup's wait refused, and the setup under a crystal's fall (`test_stm32h5_wait` letter a), their letters written and not yet run: SysTick
-  stopped, `start()` answers `spi_rejected` with the select, the D/C and the
-  block untouched (`test_stm32h5_wait` letter b). That is
-  the refusal a program can meet. The path for a wait refused after the select
-  fell is kept, because a wait's answer is read wherever a wait is made, and no
-  correct program reaches it today: the wait refuses only at its entry, and a
-  switch begun after the judge runs to its end before the request's context
-  resumes, so the wait restarts and is served. No letter stages it.
-
+- The select's setup refused after the select fell: no letter stages it, and
+  on this family nothing reaches it (brio/stm32h5/spi.hpp's opening comment).
 - The STM32H523's 16-bit class: one instance, SPI4, whose pads on the
   LQFP48 are PA0 (the board's key), PB7 and PA8 (the pair's wires): the
   suite reads SPI4's registers and compiles every SPI6 leg out, so no
   transfer of that class is planned on that board.
-- Letters `r` (RDY) and `u` (the client's underrun) with the STM32H523
-  the host: its partner is an STM32G0, whose SPI has neither; they wait
-  for an STM32H5 partner of that board. The H523's `spi_peer` itself is
+- **Letters `r` (RDY) and `u` (the client's underrun) on the STM32H523**:
+  they need a partner of this family, and the board's partner is an
+  STM32G0, whose SPI has neither; their figures above are two STM32H562
+  boards'. A second STM32H5 running `spi_peer` would measure them. The H523's `spi_peer` itself is
   judged from the STM32G0B1CB's suite ([the STM32G0 SPI
   page](../stm32g0/spi.md), "On the STM32G0B1CB").
 - SPI2 and SPI4 beyond letter c's polled runs on the host's own pads (no

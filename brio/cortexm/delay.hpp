@@ -133,9 +133,9 @@
  * answer, no time spent), so a driver can refuse the work before it
  * moves what the wait is the setup of; an answer of false is a refusal
  * the driver reports, never a wait taken as served. A time-out a driver
- * counts in core cycles - polls, or the DWT's count - is counted at
- * delay_fall_per_us()'s floor too, so a crystal's fall under it never
- * shortens it.
+ * counts in core cycles - polls, or the DWT's count - is counted at a
+ * stored rate and, where the clock has a crystal's fall, at
+ * delay_fall_per_us()'s floor too, so the fall never shortens it.
  *
  * WHAT THIS FILE DOES NOT SERVE, stated: a program with SysTick not
  * running (neither a BasicTicker nor a SysTickCounter started it) gets
@@ -170,9 +170,12 @@ namespace brio {
 /// pack (delay_rates below); a caller that stores one keeps it for a rate
 /// that cannot move under it (the SAM C21's and the PL022's select setup,
 /// the RP2040's I2C spin, each on a clock fixed at compile time) and never
-/// divides at wait time. A driver a DynamicClock commits stores none: a
-/// stored rate goes stale between a crystal's fall and the forced commit,
-/// so it binds its wait to the clock instead (delay_bound(), below).
+/// divides at wait time. A driver a DynamicClock commits stores none FOR A
+/// WAIT: a stored rate goes stale between a crystal's fall and the forced
+/// commit, so it binds its wait to the clock instead (delay_bound(),
+/// below). The I2C hosts of the STM32F4, STM32G0 and STM32H5 store one for
+/// their time-outs, counts of cycles (delay_fall_per_us(), below, is what
+/// keeps those long enough through a fall; the STM32G0 has none).
 struct DelayRate {
     uint32_t cycles_per_us = 0;
 };
@@ -433,9 +436,12 @@ template <typename Clock>
 /// moves the core under it; either way the core runs at most the faster of
 /// that rate and the rate the security system falls to. This is that
 /// fallback's cycles per microsecond - the rate the clock's
-/// fallback_index() names - for a dynamic clock with a failure body, and 0
-/// for every other clock (a static clock's failure is a panic, and a
-/// dynamic clock with no crystal has no fall). A bound counted at the
+/// fallback_index() names - for every dynamic clock that names one, whether
+/// or not its pack holds a crystal's rate (on the STM32F4 and the STM32H5
+/// every one does; with no crystal in the pack the floor only lengthens a
+/// bound), and 0 for every other clock:
+/// a static clock's failure is a panic, and the STM32G0's dynamic clock
+/// drives no crystal. A bound counted at the
 /// larger of the two lasts at least its time through the fall; init()
 /// stores it, a constant of the clock type.
 template <typename Clock>

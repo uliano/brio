@@ -252,13 +252,13 @@ give the 94 verdicts the tables of [README.md](README.md) count, and
 letter `t`, the Type-C dead-battery pull-downs the pin verbs release,
 is measured in [port.md](port.md), "Bench findings". Letter `t` drives
 PA9 (and PD1 and PD3 where UCPD2 exists) high, the arming pads of the
-four CC pads, so on the desk it runs with the paired board's PA3 an
+four CC pads, so on the pair it runs with the far board's PA3 an
 input or analog.
 Pads PA0/PB0 (line
 0), PB3 (line 3), PD4 (line 4), PB7 (line 7), PA8 (line 8), PC13 (the
 user button, read only); the console (PA2/PA3), LD4 (PA5), SWD (PA13/PA14), the LSE
-pads (PC14/PC15) and the HSE pads (PF0/PF1) are all avoided. On the desk
-PB3 is also the SPI SCK wire to the paired board, so letter b asks
+pads (PC14/PC15) and the HSE pads (PF0/PF1) are all avoided. On a board in a pair
+PB3 is also the SPI SCK wire to the far board, so letter b asks
 whether it follows its own pull before moving it, and skips its PB3 legs
 when something outside holds it.
 

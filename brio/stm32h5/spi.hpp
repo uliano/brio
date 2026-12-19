@@ -918,15 +918,15 @@ inline constexpr uint8_t spi_dma_fault = bus_engine_status;
  * (delay_admits()) before anything moves, and a setup it would not serve -
  * SysTick not running (no Ticker and no SysTickCounter started yet), the
  * rate not settled (a switch in progress, a Stop's wake before restore())
- * - is answered spi_rejected, neither the select nor the D/C moved: the
- * refusal a program can meet. A WAIT REFUSED AFTER THE SELECT FELL IS A
- * PATH NO CORRECT PROGRAM REACHES TODAY, kept because a wait's answer is read wherever a wait is made (a
- * few instructions, out of line): the wait refuses only at its entry, and
- * a switch that begins after the judgement runs to its end before this
- * context resumes (a handler, or a preempting dispatch, runs to
- * completion: docs/design/kernel.md section 1), so the wait finds the
- * rate settled and its count moved, and starts again - served. Were it
- * reached, it would release the select and the D/C, reset the block (the
+ * - is answered spi_rejected, neither the select nor the D/C moved. THE
+ * WAIT JUDGES AGAIN WHEN IT BEGINS, and no refusal is met there: the rate
+ * can move in between only by a crystal's failure, or by a clock round that
+ * preempted an active object which calls start() itself and is not among
+ * the power manager's voters (a bus object answers the round after its
+ * dispatch; docs/design/spi-bus.md, "Chip-select setup time is a device
+ * parameter") - and either has ended before this context resumes, so the
+ * rate is settled and the setup is served at it. Were the wait refused,
+ * start() would release the select and the D/C, reset the block (the
  * frames already in its FIFO, the channels already armed, put away) and
  * answer spi_rejected the same way, no edge clocked.
  * The cap below one SysTick period is judged too and is not reachable: a
@@ -939,10 +939,10 @@ inline constexpr uint8_t spi_dma_fault = bus_engine_status;
  * last commit recorded and the rate a crystal's failure drops the core to
  * (cortexm/delay.hpp's delay_fall_per_us(): the pack's HSI rate, 11.4.10's
  * fall, under a dynamic clock; none under a static one, whose failure is a
- * panic). On a kernel the fall does not stop (the HSI, the CSI) SCK keeps
- * its rate while the core runs faster than a rate under the HSI's recorded,
- * so a bound counted at the recorded rate alone would run out before the
- * wire and answer a sound transfer spi_stalled; at the larger of the two it
+ * panic). On a kernel the fall does not stop (the HSI, the CSI), where the
+ * recorded rate is below the HSI's, the core speeds up at the fall and SCK
+ * does not, so a bound counted at the recorded rate alone would run out
+ * before the wire and answer a sound transfer spi_stalled; at the larger of the two it
  * cannot. The price is a longer bound at a rate under the HSI's.
  *
  * THE ENGINES (SpiEngine::dma): the receive channel on RXDR at `high`,

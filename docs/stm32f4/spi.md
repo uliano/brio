@@ -78,8 +78,8 @@ counter running. `init()`
 binds the setup's wait to the clock (`delay_bound()`, `cortexm/delay.hpp`) and
 `start()` judges it before the select moves: a setup the counter cannot time -
 SysTick stopped, or a dynamic clock's rate not settled - is refused, `start()`
-answering `spi_rejected` with the select, the D/C and the block untouched
-(`test_stm32f4_wait` letter b). Under a crystal's fall the wait starts again in
+answering `spi_rejected` with neither the select nor the D/C moved and nothing
+on the wire (an owed reset may have been paid; `test_stm32f4_wait` letter b). Under a crystal's fall the wait starts again in
 full at the rate the fall left (letter a). And "it is done" is not "it succeeded": `start()`
 returns true on a polled request that stalled too (a flag the loop waited for
 never rose within its budget), with the select and the D/C released, the peripheral reset
@@ -88,9 +88,10 @@ must trust `who` reads `status()`, as the block does, and calls nothing else:
 the next request starts on a clean block.
 
 Two more decide correctness before the first frame. **On a bus of wires the
-slew class of every driven pad is a correctness parameter**: the default,
-`very_high`, puts a far client one bit out of place ("The pads"), so name the
-classes in the `Config` `init()` takes. And at a 180 MHz core PCLK2 is 90 MHz,
+slew class of every driven pad is a correctness parameter**: `init()` puts the
+pads at `medium`, and SCK at `high` on an APB clock above 75 MHz, where an
+erratum asks for it and a bus of wires may not bear it ("The pads"); the
+`Config` `init()` takes names another class. And at a 180 MHz core PCLK2 is 90 MHz,
 above ES0206 2.12.4's ceiling of 84 MHz at every pad class, so on an APB2
 instance the erratum no longer promises the last received bit: a core at 168
 MHz, or an APB1 instance at 45 MHz, stays inside it, and
@@ -181,8 +182,8 @@ does not exist, a client run of 32-bit words, and a slew class named
 for a pad the host or client does not drive. Bench:
 `test_stm32f4_spi` on the STM32F429I-DISC1, against the gyroscope and
 the display controller the board carries on SPI5, and on the
-Nucleo-F446RE's SPI2 against the STM32G0B1RE it is paired with on the
-desk (that board's `spi_peer`); the stm32f4 `spi_peer` on the same SPI2
+Nucleo-F446RE's SPI2 against an STM32G0B1RE (that board's
+`spi_peer`); the stm32f4 `spi_peer` on the same SPI2
 is the G0B1RE suite's client; on the Nucleo-F446RE's SPI1 with MISO
 floating, the engined request's cost (letter d of `bench_stm32f4`) and
 the host's own loops against the wire and against the vendor's (letter
@@ -260,9 +261,10 @@ three of them are answered as code:
   two APB periods, and the errata's table gives the ceiling per pad
   class at a 30 pF load: 84 MHz of APB at `high` or `very_high`, 75 at
   `medium`, 25 at `low` - halved for I2S. It is a pad fact and not a
-  rate fact: the SPI's own bit rate does not enter it. Every pad this
-  driver hands over goes out at `very_high` unless the host's or client's
-  `Config` names another class ("The pads").
+  rate fact: the SPI's own bit rate does not enter it. The host's SCK
+  pad goes out at the lowest class brio puts on a bus of wires that the
+  table allows at the instance's APB clock, unless its `Config` names one
+  ("The pads").
 
 **The audio face is one bit of I2SCFGR**, and which instances have it
 is the manual's memory map and not the header - every SPI_TypeDef of
@@ -334,7 +336,9 @@ nothing when even PCLK/256 is too fast), `spi_frame_is_halfword`,
 `spi_data_bits`, `spi_frame_mask`, `spi_mode_cpol`, `spi_mode_cpha`,
 `spi_cr1_of`, `spi_cr2_of`, `spi_master_receive_only`, and
 `spi_errata_apb_ceiling_hz(pad_speed, for_i2s)` - the errata's own
-table as a function.
+table as a function - with `spi_default_sck_speed(pclk)`, the class the
+host's SCK takes by default at an APB rate, and
+`spi_default_sck_speed_for<Clock>(on_apb2)`, the same for a clock type.
 
 `I2s<n>` and `I2sExt<n>` - the same block in its audio face, the second
 being the full-duplex extension where the part has one. `configure`
@@ -380,7 +384,9 @@ bound: a request naming them needs them, `static_assert(Bus::has_dma)`).
 ([design/spi-bus.md, "What follows each code"](../design/spi-bus.md#what-follows-each-code-and-who-acts)):
 `spi_ok`; `spi_rejected`, a request naming the engines on a host with none or one
 they cannot carry (the list under "The engines" below), nothing on the wire and
-nothing to do but change the program - or any request while this host's own block
+nothing to do but change the program - or one whose `cs_setup_us` the wait cannot
+time, SysTick not started or a dynamic clock's rate not settled, the same request
+served once it is - or any request while this host's own block
 is on the streams, the busy check, the block in flight going on untouched;
 `spi_stalled`, the select and the D/C released and then the
 peripheral reset and reconfigured, inside `start()` - or, on the engines, the vector's
@@ -750,7 +756,7 @@ or declined:
   - and with a run of its own over the resource in the runs' shape,
   CRCNEXT written "as soon as the last data is written" (26.7.1), so the
   bit lands while the frame before the last is still shifting.
-- **TI frames** - not in the runs: no peer on the desk speaks them.
+- **TI frames** - not in the runs: no peer program speaks them.
 
 COST, counted in the release listing (the stm32f4 `spi_peer`'s, SPI2):
 `answer()`'s turn is the TXE poll that hits - a load, a shift, a branch -
@@ -796,16 +802,15 @@ MHz at 40 pF, 100 MHz at 30 pF. Each item used or declined:
   re-applies its class wherever it hands the answer line back; no
   transaction touches OSPEEDR. The host's `sck_speed()` and
   `mosi_speed()` move a class between transactions for a program that
-  weighs it, and the next `init()` writes the `Config`'s again. The
-  default is `very_high` on all three: ES0298 2.14.5 (table 5, and its
-  ES0206 / ES0287 twins) asks a host's SCK for high or very-high above
-  75 MHz of APB, and table 63 characterizes the SPI's timing at no
-  slower than high (OSPEEDR = 10, 30 pF).
+  weighs it, and the next `init()` writes the `Config`'s again.
+- **The default class** - `medium` on all three pads, and on SCK the class the
+  clock asks for ("The default class" below): a bus of wires needs the slower
+  edge, and only SCK's pad has an erratum asking for a faster one.
 - **An input's class** - none to give: OSPEEDR acts on the output stage,
   so a host's MISO and a client's SCK, MOSI and NSS have no field, and a
   class named for one does not compile (two negative TUs).
 - **The select as a hardware output** - `claim_nss_pad()` hands it at
-  `very_high` and has no field; SSOE is the resource's (`nss_output()`,
+  `medium` and has no field; SSOE is the resource's (`nss_output()`,
   `SpiNss::hardware_output`), measured framing the STM32G0B1RE's client
   (letter `f`, below), and never the engine's select, which is a GPIO the
   Request carries so one host serves many devices.
@@ -816,7 +821,47 @@ MHz at 40 pF, 100 MHz at 30 pF. Each item used or declined:
 - **The I/O compensation cell** (RM0390 8.1, `Syscfg::compensation_cell`)
   - DECLINED in the driver: a chip-wide measure for the supply's
   switching noise, the application's to own (stm32f4/syscfg.hpp), and on
-  this desk's wires it changes nothing measured (Bench findings).
+  the bench wires it changes nothing measured (Bench findings).
+
+**The default class.** A `Config` that names no `sck_speed` leaves the choice to
+the clock type `init()` is given. The last received bit is captured by an edge that
+comes back from the SCK pad, and the errata sheets of the family state the highest APB
+rate at which it comes back in time for each class of that pad, at a 30 pF load: 84 MHz
+at `high` and `very_high`, 75 at `medium`, 25 at `low` - the same table 5 in every one
+of them (ES0182 2.12.4, ES0206 2.12.4, ES0287 2.11.4, ES0298 2.14.5, ES0299 2.11.4,
+ES0321 2.14.5, ES0372 2.14.4). So SCK goes out at `medium` where the instance's APB
+clock is at most 75 MHz and at `high`, the next class of the table, above it. Under a
+`DynamicClock` the rate read is the fastest APB rate of the pack, so the class holds at
+every rate the pack can reach and a clock round never moves it. The choice is made when
+the program is compiled, from the clock type.
+
+| the clock | SPI2, SPI3 (APB1) | SPI1, SPI4, SPI5, SPI6 (APB2) |
+|---|---|---|
+| STM32F411CE at 100 MHz (APB1 50, APB2 100) | `medium` | `high`, above the table |
+| STM32F446RE, STM32F429ZI, STM32F469NI at 180 MHz (45, 90) | `medium` | `high`, above the table |
+| an STM32F405 or STM32F42x at 168 MHz (42, 84) | `medium` | `high` |
+| any part with an APB2 of 75 MHz or less | `medium` | `medium` |
+
+Above 84 MHz no class is inside the table: `high` is as good as `very_high` there, and
+`within_errata_ceiling()` answers false.
+
+To name a class, write it in the `Config` ("How to use it" below shows both pads). A
+named class is taken as it is, slower than the erratum's included. Two reasons to name
+one:
+
+- **A bus of wires on an APB2 instance above 75 MHz.** `high` is the erratum's word and
+  not the wires': the far client then may see an SCK edge twice. Naming `medium`
+  trades the erratum's promise of the last received bit for a clean edge; an APB1
+  instance, or a core clock that leaves APB2 at 75 MHz or less, needs no trade.
+- **A short bus above some 20 MHz.** `medium` reaches 25 MHz at a 50 pF load (DS10693
+  table 58), and the data sheet characterizes the SPI's own timing at `high` and above
+  (table 63, 30 pF). Nothing checks a request's rate against the pad's class, so a
+  program that clocks faster names `high` for the pads it drives.
+
+The I2S has a row of its own in the same table (42 MHz of APB at `high` and
+`very_high`, 35 at `medium`, 16 at `low`, what `spi_errata_apb_ceiling_hz(speed,
+true)` answers) and no default here: the program hands an `I2s` its pads itself, with
+the class it picks.
 
 COST, read in the release listings: `init()` stores each class in the
 driver's state (one byte store) and hands it to the pad's
@@ -828,9 +873,9 @@ ON A BUS OF WIRES THE CLASS IS A CORRECTNESS PARAMETER OF EVERY PAD, and
 which class is the BUS's: a fast edge on SCK is seen twice at a far
 client, a fast edge on MOSI or MISO couples into the clock beside it, and
 either puts the far client's stream one bit out of place from that frame
-on. On the desk's jumper wires to the STM32G0B1RE this host runs SCK
-and MOSI at `medium` and this board's client answers at `low` (Bench
-findings); a printed board's short traces keep the default.
+on. On jumper wires to an STM32G0B1RE the STM32F446RE's host ran SCK
+and MOSI at `medium` and its client answered at `low` (Bench findings):
+`medium` is the class of the first two by default, `low` is named.
 
 ## How to use it
 
@@ -862,9 +907,9 @@ r.engine  = brio::SpiEngine::polled;
 const bool good = Bus::status() == brio::spi_ok;   // only then is `who` the device's
 ```
 
-The same bus on jumper wires, its two driven pads a class or two down -
-the wire's property, written once at `init()`. False means the ceiling cannot be
-made at this clock, and the bus is not up:
+The same bus with the classes of its two driven pads named - the wire's
+property, written once at `init()` - and a ceiling. False means the ceiling
+cannot be made at this clock, and the bus is not up:
 
 ```cpp
 const bool up = Bus::init(clock, {.max_sck_hz = 10'000'000,
@@ -903,7 +948,7 @@ runs.
   line enabled at the NVIC - so a released host, or one whose instance a sibling host
   type has since taken, does not veto (the one case it cannot tell is in "Not covered
   yet").
-- `commit()` derives the four figures for the new rate - statics, no register, so a
+- `commit()` derives the three figures for the new rate - statics, no register, so a
   host brought up once keeps them true even released. Two callers reach it with no
   `prepare()` - the forced commit after a crystal's failure, through `fail_over()`,
   and the landing on the HSI after a switch that failed - so it can meet a rate at
@@ -1132,10 +1177,12 @@ On the Nucleo-F446RE's SPI1 at 180 MHz with MISO floating, the host's costs:
   of it; a short request costs brio under half the HAL's. The HAL's tail waits
   for BSY alone (`SPI_EndRxTxTransaction`), so in modes 0 and 2 its request ends
   half a bit before the wire does.
-- **The listing.** `start()` is 662 bytes over the engined host and
-  648 over the engineless one, both shapes inlined. The engineless host's has three
-  calls, every one cold: the rate's change, the select's setup wait and the stall.
-  The engined host's has those three and two more, the owed reset and the engines'
+- **The listing.** `start()` is 724 bytes over the engined host on SPI1, 732 over the
+  one on SPI2, and over the engineless host 676 on SPI1 and 684 on SPI2, both shapes inlined. The engineless
+  host's has five calls, none in a loop and none met by a request that repeats the last
+  one's rate, asks no setup and does not stall: the setup's judgement, the rate's change, the setup's
+  wait, the release of a refused wait and the stall.
+  The engined host's has those five and two more, the owed reset and the engines'
   path. With `SpiEngine::polled` it reaches the loop past one byte test of `engine`;
   no call in either loop or in the tails' wait for the SCK pad (an IDR load, a compare,
   a counter), every field of the Request in a register. The width and the null out
@@ -1207,7 +1254,7 @@ On the Nucleo-F446RE's SPI1 at 180 MHz with MISO floating, the host's costs:
   probe passes.
 
 **`test_stm32f4_spi` on the Nucleo-F446RE**, SPI2 at PCLK1 = 45 MHz
-against the STM32G0B1RE it is paired with on the desk (the stm32g0
+against an STM32G0B1RE (the stm32g0
 `spi_peer`, firmware 0x0302, on its SPI1), runs **120 verdicts** over its keys `z` and `y`, all
 green in three runs. What they judge and what they print at the top rate: every
 read of 16-bit frames and of the CRC is judged to PCLK1/4 = 11.25 MHz and printed
@@ -1541,7 +1588,7 @@ slip statistics: 12 of 40 slip at `very_high`, 7 at `high` and 12 at
 `medium` (the falling-edge modes), 0 at `low`, the class the app keeps -
 and the ladder is exact to 16 MHz at low ("The client run"). AS THE BUS
 HOST (`host_burst`, twelve frames at PCLK1/32 = 1.406 MHz to the G0's
-client) the peer drives MOSI at `SpiHost`'s default very-high and SCK
+client) the peer drives MOSI at very-high and SCK
 at MEDIUM: at very-high the G0's client sees an SCK edge twice and its
 stream slips one bit, both ends wrong from that frame on (letter r wrong
 in 5 runs of 5, letter y in 3 of 3), at high in 1 run of 3, and at
@@ -1597,6 +1644,16 @@ letter:
   then requires every request that lost a frame to end `spi_dma_fault` within its
   bound.
 
+**The select's setup is a wait on the clock itself** (`test_stm32f4_wait` on the
+STM32F411CE, SPI1 at 100 MHz, twenty runs, no failure). Under a crystal's fall
+staged inside a setup of 250 us, from 100 MHz through the PLL and from the crystal's
+25 MHz undivided, both to the HSI's 16 MHz, the select stood low 340 to 348 us before
+SCK's first rise, and after the fall the wait ran again in full: 4168 to 4216 core
+cycles, where 250 us at 16 MHz are 4000 (letter a). With SysTick stopped `start()`
+answered `spi_rejected` inside the call, the select never fell, SCK never rose and the
+receive buffer kept its bytes; the same request with SysTick running ended `spi_ok`
+on one fall and eight rises (letter b).
+
 ## Not covered yet
 
 Driver gaps:
@@ -1643,14 +1700,16 @@ Driver gaps:
   close it; none exists on this block.
 
 Implemented, not bench-verified (each with what would measure it):
-- The setup's wait refused, and the setup under a crystal's fall (`test_stm32f4_wait` letter a), their letters written and not yet run: SysTick
-  stopped, `start()` answers `spi_rejected` with the select, the D/C and the
-  block untouched (`test_stm32f4_wait` letter b). That is
-  the refusal a program can meet. The path for a wait refused after the select
-  fell is kept, because a wait's answer is read wherever a wait is made, and no
-  correct program reaches it today: the wait refuses only at its entry, and a
-  switch begun after the judge runs to its end before the request's context
-  resumes, so the wait restarts and is served. No letter stages it.
+- The default classes of the pads at a far client's end: letter `p` of
+  `test_stm32f4_spi` on the STM32F411CE reads them back from OSPEEDR, on SPI1 at
+  100 MHz of APB2 and on SPI2 at 50 MHz of APB1, with a class the program names and
+  with a clock pack's; its runs are owed. Whether a client on jumper wires hears
+  SPI1 at `high` needs a partner board with an SPI peer.
+- The select's setup refused after the select fell: no letter stages it, and on this
+  family nothing reaches it ("Bench findings", the setup's wait, has what ran).
+- The setup under a crystal's fall to a FASTER clock: a board whose crystal, undivided,
+  is below the HSI's 16 MHz would measure it (the STM32F446RE's 8 MHz, letter a of
+  `test_stm32f4_wait`); both falls of the STM32F411CE are to a slower one.
 - The busy check's refusal answered in `start()`'s returned value, never in `status()`:
   `test_stm32f4_spi` judges it over 256 leads on the streams whose end lands beside a
   refused call, letter `s` against the peer on the STM32F446RE and letter `i` on SPI1

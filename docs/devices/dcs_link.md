@@ -60,6 +60,15 @@ What decides correctness even there:
   component with its own event queue, served one event at a time by the
   kernel) holds every other active object for that long. No `SpiBus`
   arbiter queue is involved: this is the synchronous, direct shape.
+- **The select's setup time needs a running timer.** `cs_setup_us = 1`
+  is a wait on the family's microsecond counter (SysTick on the STM32
+  families), so the program starts its ticker before the first verb. On
+  the STM32F4, the STM32G0 and the STM32H5 the host refuses the request
+  otherwise: the verb answers false, `status()` is `spi_rejected` and
+  nothing reached the panel. The other 32-bit hosts skip the setup in
+  silence; the AVR's is a counted loop and needs no timer
+  ([../design/spi-bus.md](../design/spi-bus.md), "Chip-select setup time
+  is a device parameter").
 - **A buffer handed to a verb is the caller's again when the verb
   returns.** The link lends the caller's span to the engine for that
   one transaction (a loan under `Lease::reply`, kernel/borrowed.hpp)

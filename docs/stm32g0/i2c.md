@@ -84,7 +84,9 @@ What decides correctness even there:
   says no completion came inside the timeout: the arbiter has already called `recover()`,
   a PE cycle that releases both lines and keeps the configuration. That does not free a device
   holding the wire: if the next request fails the same way, `unstick()` (nine clock pulses
-  and a STOP by hand) is the program's step, from main context and with no tenure in
+  and a STOP by hand) is the program's step, from main context, with SysTick running (its
+  half bit is a wait on that counter: without it the answer is `i2c_unstick_untimed` and
+  nothing is done) and with no tenure in
   flight, which is the program's to know, no verb saying whether the arbiter's queue is
   empty. `i2c_dma_fault`, under `dma` alone, says a channel reported a transfer error or a
   read's byte is missing: the channel is stopped ahead of the reply, the cells it reached
@@ -95,8 +97,9 @@ What decides correctness even there:
   STOPF" below says what was not staged).
 
 The chapter is built whole and measured on the STM32G0B1RE: on the Nucleo's own
-self-link and, on the same bus, against a partner board, an STM32F446RE, the host
-under the preemptive kernel too. The two smaller parts have run the suite's peer
+self-link and, on the same bus, against an STM32F446RE, the host
+under the preemptive kernel too; the pair the peer letters run on, an STM32G0B1CB and an
+STM32H523CE, has its own section ("On the STM32G0B1CB"). The two smaller parts have run the suite's peer
 letters against a second STM32G0, not today's suite (the sections on those parts);
 what is not covered is listed at the end, with the reason in each case.
 
@@ -436,7 +439,7 @@ letters `a`..`m`, `u`, `v`, `B`, `C` and `D`, **198 verdicts** and five checks s
 name (a glitch source, the target's PEC check, the SMBus ALERT, the Stop on the self-link and
 ES0548 2.10.1's wrong sampling: no pad or wire here gives them), the cost sections
 `bench_stm32`'s on the same link. The ones under "The peer bus" are a
-second chip's, the STM32F446RE running `twi_peer` on the same two nodes:
+second chip's, an STM32F446RE running `twi_peer` on the STM32G0B1RE's same two nodes:
 the second all-key `w`, letters `n`..`t` and `E`, **38 verdicts**.
 
 **The driver refuses the four PE-gated fields with PE set; what the silicon
@@ -671,8 +674,13 @@ unmoved. A filter deep enough to eat the low period is refused by
 32.4.3's own condition, not by an arbitrary bound.
 
 **unstick() reads the wire before it clocks it**: 0 on a healthy bus,
-`0xFF` when nine clocks and a STOP leave SDA still low (a short, not a
-client), and 0 again once the pad is given back.
+`i2c_unstick_short` (0xFF) when nine clocks and a STOP leave SDA still low (a
+short, not a client), and 0 again once the pad is given back. Its two other
+codes (`util/i2c_bus.hpp`) are `i2c_unstick_clock_held` (0xFE), SCL held low,
+and `i2c_unstick_untimed` (0xFD), the half bit not timed and nothing done: the
+latter is what SysTick stopped gives, judged on the STM32G0B1CB
+(`test_stm32_wait` letter b, twenty runs, no failure: both pads still the
+peripheral's, and 0 with SysTick running).
 
 **`util/i2c_bus.hpp` over this host**: four tenures queued through
 `I2cBus` come back in order with the NACK delivered in its place as a
@@ -1603,14 +1611,6 @@ Driver gaps:
   arise.
 
 Implemented but not bench-verified:
-
-- `unstick()`'s half bit refused, its letter written and not yet run: SysTick
-  stopped, the answer is `i2c_unstick_untimed` with both pads still the
-  peripheral's (`test_stm32_wait` letter b). That is
-  the refusal a program can meet. The path for a half bit refused once the
-  pulses began is kept, because a wait's answer is read wherever a wait is made,
-  and no correct program reaches it today: a switch begun under the pulses runs
-  to its end first, and the wait restarts, served. No letter stages it.
 
 - **The host's clock round over a client of its own instance**: letter F of
   `test_stm32_i2c` releases both I2C1 hosts, brings an `I2cClient` up on I2C1 and

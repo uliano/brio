@@ -2450,10 +2450,11 @@ public:
     static constexpr uint32_t watch_poll_min_cycles = 8;
     /// The watch as a count of polls at the core rate in force: at least
     /// watch_us whatever a poll costs above its minimum. 100 x 250 cycles a
-    /// microsecond over 8 is 3125 polls at the STM32H5's 250 MHz; the product
+    /// microsecond over 8 is 3125 polls at 250 MHz, the fastest core of the
+    /// families this watch is written for and four times this one's; the product
     /// stays under 32 bits for any rate.
     static uint32_t watch_polls(DelayRate rate) {
-        // Before init() names a rate the fastest core of the family is assumed:
+        // Before init() names a rate that fastest core is assumed:
         // the watch then lasts longer, never shorter.
         const uint32_t cpu = rate.cycles_per_us != 0u ? rate.cycles_per_us : 250u;
         return watch_us * cpu / watch_poll_min_cycles;
@@ -2704,12 +2705,12 @@ public:
     /// (half_bit()), and a half bit the wait refuses - SysTick not running,
     /// the rate not settled - is answered, not spent as a pulse of no
     /// length: judged before the pads move, the answer is
-    /// i2c_unstick_untimed with nothing touched, the refusal a program can
-    /// meet. Refused once the pulses began is a path no correct program
-    /// reaches today (a switch that begins under the pulses runs to its end
-    /// before this context resumes, and the wait restarts, served), kept
-    /// because a wait's answer is read wherever a wait is made; were it
-    /// reached, the low phase SCL was in would end with the refused call,
+    /// i2c_unstick_untimed with nothing touched. Refused once the pulses began
+    /// does not happen while SysTick runs: a switch that begins under them runs
+    /// to its end before this context resumes, so the rate is settled again,
+    /// and five microseconds lie inside one SysTick period at every rate of
+    /// this family. The answer is read all the same, and were it a refusal,
+    /// the low phase SCL was in would end with the refused call,
     /// some tens of instructions (a few microseconds at 16 MHz): a pulse
     /// cut short that a client counts as a clock - then the pulses stop,
     /// both pads are released and handed back, no STOP, and the answer is
@@ -3106,10 +3107,12 @@ private:
     static inline bool on_hsi16_ = false;
     /// The core's rate at the last commit: judge_wire()'s watch counts polls at
     /// it. This stratum drives no crystal, so no fall moves the core under the
-    /// watch. A clock round under it is reached by no correct program: the
-    /// bus object holds its tenure through the round, so no round lands in a
-    /// start(); a program that drives the host outside its bus object is
-    /// outside the contract, as for the SPI host's late refusal.
+    /// watch. No clock round lands under it either: in a cooperative program a
+    /// dispatch runs to its end, and under the preemptive kernel the bus
+    /// object answers the round when its own dispatch has ended. An active
+    /// object that calls start() itself gives the same by being one of the
+    /// power manager's voters (stm32g0/spi.hpp's select setup says what the
+    /// omission costs there; here, a watch counted at the rate the round left).
     static inline DelayRate core_rate_{};
     /// unstick()'s half-bit wait, bound by init() to its clock (cortexm/delay.hpp's
     /// DelayBound); every wait refused until then.

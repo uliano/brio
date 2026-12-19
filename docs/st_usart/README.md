@@ -844,7 +844,7 @@ Implemented, not bench-verified:
   images and the host suite, and the STM32H5 has run USART1's task,
   USART3's on its half-duplex wire (on the bus clock with the GPDMA, and
   at 1 Mbaud on PLL2's and PLL3's Q outputs), and USART2's task and
-  receive engine across the pair of boards, on the bus clock from 9600
+  receive engine against a second board, on the bus clock from 9600
   baud to 10 Mbaud and on the HSI, CSI and LSE kernel clocks, the
   prescaler at /4 and /8 ([the STM32H5 USART
   page](../stm32h5/usart.md)), and nothing else; the rows of table 625

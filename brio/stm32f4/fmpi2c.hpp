@@ -2652,12 +2652,12 @@ public:
      * preempting round moves the rate under it; a half bit the wait refuses
      * - SysTick not running, the rate not settled - is answered, not spent
      * as a pulse of no length: judged before the pads move, the answer is
-     * i2c_unstick_untimed with nothing touched, the refusal a program can
-     * meet. Refused once the pulses began is a path no correct program
-     * reaches today (a switch that begins under the pulses runs to its end
-     * before this context resumes, and the wait restarts, served), kept
-     * because a wait's answer is read wherever a wait is made; were it
-     * reached, the low phase SCL was in would end with the refused call,
+     * i2c_unstick_untimed with nothing touched. Refused once the pulses began
+     * does not happen while SysTick runs: a switch that begins under them runs
+     * to its end before this context resumes, so the rate is settled again,
+     * and five microseconds lie inside one SysTick period at every rate of
+     * this family. The answer is read all the same, and were it a refusal,
+     * the low phase SCL was in would end with the refused call,
      * some tens of instructions (a few microseconds at 16 MHz): a pulse
      * cut short that a client counts as a clock - then the pulses stop,
      * both pads are released and handed back, no STOP, and the answer is

@@ -331,8 +331,10 @@ nothing can outlive `start()` there.
   peripheral and, for a nonzero `cs_setup_us` on a 32-bit host, the timer
   `delay_us()` spins on, which must be running (its counter, never its
   interrupt): on the STM32F4, the STM32G0 and the STM32H5 a setup it
-  cannot time is refused, `start()` answering `spi_rejected` with nothing
-  moved; on the other 32-bit hosts the delay returns at once, the setup
+  cannot time - the timer stopped, the clock's rate not settled, or a
+  setup as long as one SysTick period - is refused, `start()` answering
+  `spi_rejected` with nothing moved; on the other 32-bit hosts the delay
+  returns at once, the setup
   time skipped in silence ("Chip-select setup time is a device
   parameter" below). The AVR's setup time is a counted loop and needs no
   timer.
@@ -435,9 +437,12 @@ nothing can outlive `start()` there.
      in `status()`, before it touches the block, the select or the D/C, so
      nothing reaches the wire; the arbiter answers the requester
      `spi_rejected`, the code a full pending FIFO answers too (in both the
-     request never reached the wire). The code does not say which: a full
-     FIFO clears, a host with no engines never does, so a client that
-     retries on `spi_rejected` retries for ever there. The host type
+     request never reached the wire), and the code of a select's setup time
+     the host's timer cannot serve ("Chip-select setup time is a device
+     parameter" below). The code does not say which: a full FIFO clears, a
+     host with no engines never does, nor does a refused setup while
+     SysTick is stopped, so a client that retries on `spi_rejected` retries
+     for ever there. The host type
      publishes `has_dma`, a `constexpr`, for the program that posts an
      asynchronous request to assert: `static_assert(Bus::has_dma)`.
   2. **Nothing to move: done.** A request of zero total length answers
@@ -585,7 +590,7 @@ has run. So:
 
 | code | what the host has done | who acts |
 |---|---|---|
-| `spi_rejected` | nothing on the wire and neither pin moved ("One busy check, before anything moves"); an owed reset may have been paid ("Two ways to run a request") | the client: a full FIFO clears, so it may post again; on a host with no engines it never clears |
+| `spi_rejected` | nothing on the wire and neither pin moved ("One busy check, before anything moves"); an owed reset may have been paid ("Two ways to run a request") | the client: a full FIFO clears, so it may post again; on a host with no engines it never clears; a `cs_setup_us` refused because SysTick is stopped clears once the program starts it, and one refused as longer than the timer's period (the STM32G0's slowest rates) only at a faster rate |
 | `spi_stalled` | select and D/C released first, then the block reset and reconfigured, inside `start()`; when the wait for the wire's end ran out in the DMA interrupt (the STM32F4, the PL022), select and D/C released and a reset marked as owed, as for `spi_dma_fault` | nobody: the next request starts on a clean block |
 | `spi_dma_fault` | in the DMA interrupt, or for a lost frame in the instance's own (`error_isr()`, the hosts named above): select and D/C released, both channels put away, a reset marked as owed, which a later `start()` or `prime()` pays (below) | nobody: each family with engines provokes a real transfer error in its suite and reads the next request back exact |
 | `spi_overrun` | in the DMA interrupt, at the receive block's end: the receive FIFO overran during the request, so frames were lost while the transmit side kept the clock running; select and D/C released, both channels put away, a reset marked as owed, as for `spi_dma_fault`. Answered by the hosts whose engines read the overrun (the STM32H5's) | the client: the bytes received are not the wire's; it may repeat the request |
@@ -765,16 +770,31 @@ host's `start()` serves both:
   `init(clock)` binds it (`delay_bound()`, `cortexm/delay.hpp`), so a
   rate that moves under it - a crystal's fall - starts it again at the
   rate the move left, and `start()` judges it (`delay_admits()`) before
-  the select moves: a setup the timer cannot time, SysTick stopped or a
-  dynamic clock's rate not settled, is answered `spi_rejected` with the
-  select, the D/C and the block untouched - the refusal a program can
-  meet. A wait refused after the select fell would release the select
-  and answer the same; the path is kept because a wait's answer is read
-  wherever a wait is made, and no correct program reaches it today (the
-  wait refuses only at its entry, and a switch begun after the judgement
-  runs to its end before the request's context resumes, so the wait
-  restarts). On the STM32G0 the cap reaches a setup at the internal
-  root's slowest rates ([the STM32G0 SPI page](../stm32g0/spi.md)). The other 32-bit hosts ignore the wait's answer, so
+  the select moves: a setup the timer cannot time - SysTick stopped, a
+  dynamic clock's rate not settled, or a setup as long as one SysTick
+  period - is answered `spi_rejected` with neither the select nor the D/C
+  moved and nothing on the wire (a reset the last request left owed may
+  have been paid). The period is reached on the STM32G0 alone, at the
+  internal root's slowest rates ([the STM32G0 SPI
+  page](../stm32g0/spi.md)).
+
+  The wait asks the same question again when it begins, and what keeps
+  the answer from changing in between is where a clock round can land. In
+  a cooperative program, nowhere: a dispatch runs to its end. Under the
+  preemptive kernel a round waits for every voter, and a bus object
+  answers when its tenure has ended, so no round moves the rate inside a
+  request it runs; a crystal's fall may, and then the setup is served at
+  the rate the fall left. The exception is an active object that calls
+  `start()` itself under the preemptive kernel and is not among the power
+  manager's voters: a round may then change the rate, and with it SCK
+  where SCK divides the bus clock, in the middle of its request, and on
+  the STM32G0 at 125 or 250 kHz a setup judged servable may then be
+  refused with the select already low - the select and the D/C are
+  released and the answer is `spi_rejected`. Such an object belongs in
+  the manager's `Voters` ([power.md](power.md)): its vote waits for its
+  own dispatch to end. Nothing checks it.
+
+  The other 32-bit hosts ignore the wait's answer, so
   with the timer stopped the setup time is skipped in silence. The AVR's
   is a counted loop of the core's cycles (`delay_us_runtime()`,
   `avrxt/delay.hpp`): no timer, never skipped.
@@ -793,7 +813,10 @@ framing, the noted engine extension would batch N words into one
 tenure. And a device that owns a bus alone can skip the arbiter
 entirely: with `SpiEngine::polled`, `SpiHost<n>::start()` is a complete
 synchronous transfer function usable directly by the owning active
-object. The arbitration price is only paid where there is something to
+object. In a program whose clock changes rate under the preemptive
+kernel, that object must be one of the power manager's voters, since no
+bus object votes for it ("Chip-select setup time is a device parameter"
+above). The arbitration price is only paid where there is something to
 arbitrate.
 
 ## The per-bus timeout

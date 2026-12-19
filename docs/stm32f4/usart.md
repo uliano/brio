@@ -157,7 +157,7 @@ and the platform suite on the four boards, the engined console in
 `test_stm32f4_serial` (the Nucleo-F446RE; a letter of a suite is one
 command key of its console and the group of verdicts it runs, `z` the
 key that runs them all) - and, under its second all-key `t`, USART1
-against the desk's STM32G0B1RE running `usart_peer`
+against an STM32G0B1RE running `usart_peer`
 ("Against a far board" below) - its cost in `bench_stm32f4` letter u.
 The instrument for a far board's suite is this stratum's `usart_peer`
 ("The peer" below).
@@ -768,7 +768,7 @@ engine and calling `clear_by_read()` or `read_data()` with DMAR standing: that i
 
 ### Against a far board: the STM32G0B1RE's `usart_peer` (the second all-key `t`)
 
-The desk pairs the Nucleo-F446RE's USART1 with the STM32G0B1RE's,
+Measured with the Nucleo-F446RE's USART1 wired to an STM32G0B1RE's,
 CROSSED - PA9 (AF7) to its PA10, PA10 from its PA9 - the far board
 running the stm32g0 `usart_peer` (firmware 0x0301), driven IN BAND with
 the protocol every architecture on the link compiles
@@ -1093,7 +1093,7 @@ chapter's:
 | HDSEL | USED for the shared wire: the single wire on PA9 (the far G0 swaps its own onto the same wire), open drain on its pull-up |
 | the four stop codes | served on this FULL instance (25.4.3 recommends the halves for smartcard mode and forbids them nowhere else) |
 | eight- and nine-bit words | 7+P, 8, 8+P and 9 served; 5, 6 and 7 data bits without parity, 6+P and 9+P REFUSED |
-| synchronous master | REFUSED: no slave on this USART (25.4.9) and the CK pad, PA8, reaches the far board only through a strap the desk has not got |
+| synchronous master | REFUSED: no slave on this USART (25.4.9) and the CK pad, PA8, reaches the far board only through a strap that is not fitted |
 | IrDA SIR | IREN to 115200; normal mode at PSC = 1, the one value 25.6.7 allows there, so a receive filter is REFUSED in it; the low-power pulse from the requested width; no line inversion on this USART - the far G0 supplies both |
 | LIN, mute, smartcard | the DUT's subjects |
 
@@ -1148,7 +1148,7 @@ smartcard (no card on the
 desk), the synchronous clock (a timer capture on CK - the timer
 chapter's ruler), CTS/RTS flow control and the CTS interrupt enable (a
 peer that asserts CTS, and the link carries no CTS wire: USART1's CTS
-pad, PA11, reaches nothing on this desk), the instances beyond USART1,
+pad, PA11, reaches no wire of the link), the instances beyond USART1,
 USART2 and USART6 driven on the F446 and the consoles' USART1 and USART3
 (UART4/5/7/8 compiled on every header that has them, none driven), the
 OVER8 and frame-format legs on the other three boards (the loop's pad is
@@ -1156,7 +1156,8 @@ surveyed on the Nucleo-F446RE alone), `tx_room()`, `tx_drained()`
 and `in_handler()` (letter h, run on the Nucleo-F446RE alone), and the
 word's parity check against the residual race of the full-duplex parity
 item on the F429, F411 and F469 - the race is measured on the
-STM32F446RE alone; letter `p` on that part's pair would measure it. The
+STM32F446RE alone; letter `p` on each of those parts, against a far board's
+`usart_peer`, would measure it. The
 receive engine's count of a held vector's two marks is in
 [dma.md](dma.md)'s list, with the letter that would measure it.
 
@@ -1170,7 +1171,7 @@ meets a seven-bit frame. Two-board letter `5`'s last leg sends 32 7E1
 frames whose parity bit is a one, first into the resource polled with no
 mask, judging the raw word 0xDB (the parity bit as bit 7, the fact the
 mask stands on), then into the task, judging every byte as sent; its
-runs on the STM32F446RE against its peer would measure it.
+runs on the STM32F446RE against an STM32G0's `usart_peer` would measure it.
 
 Implemented, not bench-verified, in the peer: the half stop codes as a
 SENDER, which no letter judges (its `send_mpcm`, `stage`, `autobaud_tx`,

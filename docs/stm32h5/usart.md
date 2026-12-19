@@ -91,9 +91,9 @@ with the STM32G0's chapters that the factoring rests on is
 `usart_bus_clock`, `usart_clock_select` and their `lpuart_` twins
 (`stm32h5/device_tables.hpp`). The reference suite is
 `test_stm32h5_platform`, whose console is this task and whose letter s
-measures it; `test_stm32h5_serial`, with `usart_peer` on the other board
-of the pair, judges USART2 across the wire (PA2 and PA3 crossed between
-the two boards).
+measures it; `test_stm32h5_serial`, with `usart_peer` on a second board,
+judges USART2 across the wire (PA2 and PA3 crossed to the partner's link
+pads: the STM32G0B1CB's PA9 and PA10 in the STM32H523CE's pair).
 
 ## What the silicon does
 
@@ -314,7 +314,7 @@ program over the excerpt above, on the STM32H562RGT6:
   itself ([i2c.md](i2c.md)); a USART does not. `init()` reads the
   source's ready flag and answers false (letter k of `test_stm32h5_pll`).
 
-**USART2 across the pair** (`test_stm32h5_serial` against `usart_peer`,
+**USART2 between two STM32H562 boards** (`test_stm32h5_serial` against `usart_peer`,
 each board in turn the one judged: `y` ten times in each orientation,
 111 verdicts each run, and `z`, the link's pads and the instance, once
 each, every run green). Each end times the other's frames on its own

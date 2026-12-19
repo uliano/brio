@@ -295,7 +295,10 @@ follow a rate no divisor makes its baud at (its `serves()` stays true:
 the baud is a run-time value, so the check is `prepare()`'s and, after a
 failure, `fail_over()`'s); a bus host (SPI, I2C) is
 busy while a transfer is in flight on its engine, a polled host being
-always ready between two of its own calls, and an SPI host cannot follow
+always ready - its `prepare()` does not see a request running in the
+loop, which is why an active object that calls a polled host itself must be
+named a voter of the round under the preemptive kernel
+([spi-bus.md](spi-bus.md), "Transaction economics") - and an SPI host cannot follow
 a rate at which no division of its bus honours the ceiling it was given;
 an I2C target is ready whenever its timing takes a write with the block
 enabled, and busy while its bus is or an event it raised is unread where
@@ -579,10 +582,10 @@ fixed and dynamic clocks both take the CSS's fall over an HSE boot.
 - **The caller picks the moment.** A driver's `prepare()` answers busy
   for the work its own engine holds, but a request waiting in a bus
   object's queue is that object's: a switch between two tenures
-  changes the rate the next one runs at. The designed shape is a power
-  manager that asks the bus objects to finish and hold through request
-  and reply before it switches, with the key above; it is not built
-  yet, and today the callers are setup code and console commands with
+  changes the rate the next one runs at. While the kernel runs, the
+  switch is the power manager's clock round: it asks every bus object to
+  finish its tenure and hold, switches, and releases them
+  ([power.md](power.md)). Before `run()` the caller is setup code, with
   nothing on the wire.
 - **`delay_us` follows the clock.** The short-wait role ("at least N
   microseconds", for hardware setup times inside drivers, never for

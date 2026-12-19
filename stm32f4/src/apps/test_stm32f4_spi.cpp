@@ -170,6 +170,9 @@
 //      judged by what it stored and by the SCK edges on the pad
 //   B  A ZERO BUDGET ENDS AT ONCE: SPI2 a client with nothing on its pads,
 //      answer() given a budget of zero ends stalled within 10 000 cycles
+//   p  THE PADS' SLEW CLASSES, read back from OSPEEDR: the default SCK takes
+//      from the clock on both APB buses and from a clock pack, MOSI's and a
+//      client's MISO's, and the classes a program names
 // and `z` runs them all.
 //
 // THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs the letters
@@ -448,10 +451,10 @@ BootState boot;
 // The host's pads, and the host every letter starts from
 // =============================================================================
 
-/// THE LINK'S PADS ONE OR TWO CLASSES DOWN, AND THEY ARE MEASUREMENTS.
-/// SpiHost's default class for SCK and MOSI is very-high (ES0298 2.14.5's
-/// table at its widest), and on these jumper wires both edges are
-/// aggressors at the far client:
+/// THE LINK'S PADS AT MEDIUM, AND THE CLASS IS A MEASUREMENT. It is also
+/// what SpiHost picks for this instance when the program names none; the
+/// suite names it because letters l and x walk it. On these jumper wires
+/// both edges are aggressors at the far client:
 ///  - SCK: at high letter x slips 15 bursts of 40 in every mode and
 ///    letter p breaks from 351 kHz, the G0B1RE client's stream one bit
 ///    out of place from a random frame; at medium every one of those runs
@@ -6495,6 +6498,72 @@ void tB_zero_budget() {
                       ms <= 1u);
 }
 
+// =============================================================================
+// p - THE PADS' SLEW CLASSES
+// =============================================================================
+//
+// What init() leaves in OSPEEDR, two bits a pad (RM0383 8.4.3), read from the
+// register and not from the driver's own copy. A default SCK takes the class
+// from the clock type (stm32f4/spi.hpp, spi_default_sck_speed_for()): medium
+// where the instance's APB rate is at most 75 MHz and high above (ES0287
+// 2.11.4). This board's clock gives both cases at once: SPI1 on an APB2 of
+// 100 MHz, SPI2 on an APB1 of 50. A clock pack is read at its fastest rate:
+// the pack of 100 and 16 MHz gives SPI1 high and a pack of 16 MHz alone
+// medium; only init()'s choice is asked of them, no rate is changed, and the
+// board's own clock is named again at the end. The register holds the class
+// exactly or it does not: there is no bound here.
+
+using Slow = DynamicClock<Rates<Core16>, Host1>;
+
+/// The class bits of one pad of port B.
+PinSpeed class_of(uint8_t pin) { return static_cast<PinSpeed>((GPIOB->OSPEEDR >> (2u * pin)) & 3u); }
+
+void tp_pad_classes() {
+    const bool up1 = Host1::init(clock);
+    const PinSpeed sck1 = class_of(3);
+    const PinSpeed mosi1 = class_of(5);
+    const bool up2 = Host2::init(clock);
+    const PinSpeed sck2 = class_of(13);
+    const PinSpeed mosi2 = class_of(15);
+    const bool up_named = Host1::init(clock, {.sck_speed = PinSpeed::low, .mosi_speed = PinSpeed::very_high}) &&
+                          Host2::init(clock, {.sck_speed = PinSpeed::very_high, .mosi_speed = PinSpeed::low});
+    const PinSpeed named[4] = {class_of(3), class_of(5), class_of(13), class_of(15)};
+    const bool up_pack = Host1::init(cores);
+    const PinSpeed pack = class_of(3);
+    const bool up_slow = Host1::init(Slow{});
+    const PinSpeed slow = class_of(3);
+    Host2::release();
+    const bool up_client = Client2::init(clock, Client2::Config{.drive_output = true});
+    const PinSpeed miso = class_of(14);
+    const bool up_client_named =
+        Client2::init(clock, Client2::Config{.drive_output = true, .miso_speed = PinSpeed::very_high});
+    const PinSpeed miso_named = class_of(14);
+    Client2::release();
+    const bool again = Host1::init(clock);
+
+    const auto n = [](PinSpeed s) { return static_cast<uint32_t>(s); };
+    print(serial, "  OSPEEDR (0 low, 1 medium, 2 high, 3 very high): SPI1 at ", SysClock::pclk2_hz / 1'000'000u,
+          " MHz of APB2 SCK ", n(sck1), " MOSI ", n(mosi1), "; SPI2 at ", SysClock::pclk1_hz / 1'000'000u,
+          " MHz of APB1 SCK ", n(sck2), " MOSI ", n(mosi2), crlf);
+    print(serial, "  named low, very high, very high, low: ", n(named[0]), " ", n(named[1]), " ", n(named[2]), " ",
+          n(named[3]), "; a pack of 100 and 16 MHz: ", n(pack), ", of 16 alone: ", n(slow), "; a client's MISO ",
+          n(miso), ", named very high ", n(miso_named), crlf);
+    bench.verdict("with no class named SCK goes out at high on SPI1, whose APB2 runs above the 75 MHz the erratum "
+                  "allows medium, and at medium on SPI2; MOSI at medium on both",
+                  up1 && up2 && sck1 == PinSpeed::high && sck2 == PinSpeed::medium && mosi1 == PinSpeed::medium &&
+                      mosi2 == PinSpeed::medium);
+    bench.verdict("a class the program names is taken as it is, on both pads of both hosts, below the erratum's "
+                  "included",
+                  up_named && named[0] == PinSpeed::low && named[1] == PinSpeed::very_high &&
+                      named[2] == PinSpeed::very_high && named[3] == PinSpeed::low);
+    bench.verdict("under a clock pack SCK's class is its fastest APB rate's: high with 100 MHz in the pack, medium "
+                  "with 16 MHz alone",
+                  up_pack && up_slow && pack == PinSpeed::high && slow == PinSpeed::medium);
+    bench.verdict("a client's MISO goes out at medium with no class named, and at the class named",
+                  up_client && up_client_named && again && miso == PinSpeed::medium &&
+                      miso_named == PinSpeed::very_high);
+}
+
 void banner() {
     print(serial, crlf, "test_stm32f4_spi - the STM32F411CE: SPI1 on its DMA engines beside copies, no wire",
           crlf);
@@ -6580,6 +6649,7 @@ int main() {
     bench.letter('t', "A TRANSPORT'S OWN VERBS: release() mid-block, init(), the next block at both ends",
                  tt_release_mid_block);
     bench.letter('B', "A ZERO BUDGET ENDS AT ONCE: a client run with spins 0 and no host", tB_zero_budget);
+    bench.letter('p', "THE PADS' SLEW CLASSES: the defaults chosen from the clock, and the classes named", tp_pad_classes);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL 100 MHz" : "FAILED", " tick=",
@@ -7571,6 +7641,8 @@ void tl_pad_speed() {
     constexpr PinSpeed classes[4] = {PinSpeed::very_high, PinSpeed::high, PinSpeed::medium,
                                      PinSpeed::low};
     const char* names[4] = {"very high", "high", "medium", "low"};
+    const PinSpeed given = Host::sck_speed();   // what init() chose from the clock: high above 75 MHz
+    bool given_exact = false;
     uint8_t exact = 0;
     for (uint8_t i = 0; i < 4u; ++i) {
         Host::sck_speed(classes[i]);
@@ -7584,17 +7656,18 @@ void tl_pad_speed() {
         }
         if (all) {
             ++exact;
+            given_exact = given_exact || classes[i] == given;
         }
-        print(serial, "  SCK pad ", names[i], " (ceiling ",
+        print(serial, "  SCK pad ", names[i], classes[i] == given ? ", the driver's own" : "", " (ceiling ",
               spi_errata_apb_ceiling_hz(classes[i]) / 1000u, " kHz): ", hex(seen[0]), " ",
               hex(seen[1]), " ", hex(seen[2]), " ", hex(seen[3]), all ? "  exact" : "  WRONG",
               crlf);
     }
     print(serial, "  ", exact, " of the four pad classes read the device exactly at SCK ",
           Host::sck_hz(gyro_rate) / 1000u, " kHz", crlf);
-    bench.verdict("at the pad class the driver hands over - very high - the last received bit is "
-                  "captured and the identity is exact",
-                  exact >= 1u);
+    bench.verdict("at the pad class the driver hands over - high, the clock's choice at 90 MHz of APB2 - "
+                  "the last received bit is captured and the identity is exact",
+                  given == PinSpeed::high && given_exact);
     (void)host_ready();   // the pads back at the default class
 }
 

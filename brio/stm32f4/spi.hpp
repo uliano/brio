@@ -88,16 +88,17 @@
  * and a setup it would not serve - SysTick not running (no Ticker and no
  * SysTickCounter started yet), the rate not settled (a switch in progress,
  * a Stop's wake before restore()) - is answered `spi_rejected`, neither the
- * select nor the D/C moved - the refusal a program can meet. A wait
- * refused after the select fell is a path no correct program reaches
- * today, kept because a wait's answer is read wherever a wait is made (a
- * few instructions, out of line): the wait refuses only at its entry, and
- * a switch that begins after the judgement runs to its end before this
- * context resumes (a handler, or a preempting dispatch, runs to
- * completion: docs/design/kernel.md section 1), so the wait finds the
- * rate settled and its count moved, and starts again - served. Were it
- * reached, it would release the select and the D/C and answer
- * `spi_rejected` the same way, nothing clocked. The cap below one SysTick
+ * select nor the D/C moved. The wait judges again when it begins, and no
+ * refusal is met there: the rate can move in between only by a crystal's
+ * failure, or by a clock round that preempted an active object which calls
+ * start() itself and is not among the power manager's voters (a bus object
+ * answers the round after its dispatch; docs/design/spi-bus.md, "Chip-select
+ * setup time is a device parameter") - and either has ended before this
+ * context resumes, so the rate is settled and the setup is served at it.
+ * That round still moves SCK under the request's frames, which is why such
+ * an object is named a voter. Were the wait refused, start() would release
+ * the select and the D/C and answer `spi_rejected` the same way, nothing
+ * clocked. The cap below one SysTick
  * period is judged too and is not reachable: a uint8_t of microseconds
  * against a period of a millisecond at this family's rates (HCLK
  * undivided, a megahertz or more: 255 x 2 cycles against 1000). On a
@@ -176,9 +177,10 @@
  *    periods, and the errata's table gives the ceiling per pad speed
  *    at a 30 pF load: 84 MHz of APB at `high` or `very_high`, 75 at
  *    `medium`, 25 at `low`. It is a pad fact and not a rate fact - the
- *    SPI's own bit rate does not enter it - so every pad this driver
- *    hands over goes out at `very_high` unless the task's Config names
- *    another class, `sck_speed()` is the verb that moves it and
+ *    SPI's own bit rate does not enter it - so a host's SCK pad goes out
+ *    at the class the table allows at the instance's APB rate, `medium`
+ *    where it allows it and `high` above 75 MHz, unless the task's Config
+ *    names one; `sck_speed()` is the verb that moves it and
  *    `spi_errata_apb_ceiling_hz()` the table. A part run
  *    at 90 MHz of PCLK2 is above the ceiling at every pad speed, and
  *    what that costs is a bench measurement and not a promise.
@@ -322,6 +324,33 @@ constexpr uint32_t spi_errata_apb_ceiling_hz(PinSpeed sck_speed, bool for_i2s = 
         case PinSpeed::low:    return for_i2s ? 16'000'000u : 25'000'000u;
     }
     return 0u;
+}
+
+/// The slew class a host's SCK pad takes when the program names none:
+/// `medium`, the class a bus of wires carries, at every APB rate at which
+/// the table above allows it; `high` above that rate (75 MHz), the table's
+/// next row. Above 84 MHz no row covers the rate and `high` stays: the
+/// table gives `very_high` the same figure.
+constexpr PinSpeed spi_default_sck_speed(uint32_t apb_hz) {
+    return apb_hz <= spi_errata_apb_ceiling_hz(PinSpeed::medium) ? PinSpeed::medium : PinSpeed::high;
+}
+
+/// The same for a clock: at the instance's APB rate, and for a dynamic
+/// clock at the fastest APB rate among the rates of its pack - which need
+/// not be the fastest core's, the APB prescaler following the rate. A
+/// constant of the Clock type: init() loads it, nothing is computed there.
+template <typename Clock>
+consteval PinSpeed spi_default_sck_speed_for(bool on_apb2) {
+    if constexpr (Clock::is_static) {
+        return spi_default_sck_speed(apb_hz(Clock{}, on_apb2));
+    } else {
+        uint32_t fastest = 0;
+        for (uint8_t i = 0; i < Clock::rate_count; ++i) {
+            const uint32_t hz = on_apb2 ? Clock::rate_pclk2_hz(i) : Clock::rate_pclk1_hz(i);
+            fastest = hz > fastest ? hz : fastest;
+        }
+        return spi_default_sck_speed(fastest);
+    }
 }
 
 struct SpiConfig {
@@ -1404,16 +1433,17 @@ inline constexpr uint8_t spi_dma_fault = bus_engine_status;
  * FRAMES IN A BYTE BUFFER: one byte per 8-bit frame, two bytes low-first
  * per 16-bit frame, as frame() and store() below read and write it.
  *
- * THE PADS GO OUT AT THE CLASSES THE Config NAMES, `very_high` by
- * default, and the default is ES0206 2.12.4 speaking, not a taste: the
- * SCK pad's own feedback delay is what decides whether the last received
- * bit is captured, and the errata's table gives the APB ceiling per speed
- * class. The MOSI pad no erratum names, and a bus of wires does: on
- * jumper wires both edges are aggressors at the far client, an SCK edge
- * seen twice and a MOSI edge coupled into the clock beside it, and the
- * cure is the class one or two notches down (docs/stm32f4/spi.md, "The
- * pads"). init() writes both, once; `sck_speed()` and `mosi_speed()`
- * move them between transactions for a program that weighs the effect.
+ * THE PADS GO OUT AT `medium` where the Config names no class, and SCK
+ * at `high` where the instance's APB clock is above 75 MHz. Two facts
+ * decide. A fast edge on a bus of wires is an aggressor at the far client:
+ * an SCK edge seen twice, a MOSI edge coupled into the clock beside it.
+ * And SCK's pad has a floor of its own: its feedback delay decides whether
+ * the last received bit is captured, and ES0206 2.12.4's table gives the
+ * highest APB rate each class allows. The choice is made when the program
+ * compiles, from the Clock type (spi_default_sck_speed_for()); a class the
+ * Config names is taken as it is (docs/stm32f4/spi.md, "The pads"). init()
+ * writes both pads, once; `sck_speed()` and `mosi_speed()` move them
+ * between transactions for a program that weighs the effect.
  */
 template <uint8_t n, SpiPins pins, typename TxEngine = NoDmaEngine, typename RxEngine = NoDmaEngine>
 class SpiHost {
@@ -1511,16 +1541,18 @@ public:
     /// the slew classes of the two pads this end drives (MISO and the
     /// select are inputs here, and an input has no output speed). The
     /// classes are a property of the WIRE - written once by init(), never
-    /// per transaction - and the default is `very_high` on both: ES0298
-    /// 2.14.5 (and its ES0206 / ES0287 twins) asks SCK for high or
-    /// very-high above 75 MHz of APB, and DS10693 table 63 characterizes
-    /// the SPI's timing at no slower than high. A bus of long wires asks
-    /// one class or two DOWN, and on such a bus the class is a correctness
-    /// parameter of every pad (docs/stm32f4/spi.md, "The pads").
+    /// per transaction. SCK's, left empty, is chosen from the clock
+    /// (spi_default_sck_speed_for()): `medium` up to 75 MHz of APB, `high`
+    /// above, where ES0298 2.14.5 and the same item of each part's errata
+    /// sheet stop allowing medium. MOSI's is `medium`: no erratum names the
+    /// data pad. Medium reaches 25 MHz at 50 pF (DS10693 table 58) and
+    /// nothing checks a rate against a class: a bus faster than that, or one
+    /// that needs the figures of DS10693 table 63, characterized at high and
+    /// above, names its classes here (docs/stm32f4/spi.md, "The pads").
     struct Config {
         uint32_t max_sck_hz = 0;   ///< the ceiling; 0 = none
-        PinSpeed sck_speed = PinSpeed::very_high;
-        PinSpeed mosi_speed = PinSpeed::very_high;
+        std::optional<PinSpeed> sck_speed{};   ///< empty: chosen from the clock
+        PinSpeed mosi_speed = PinSpeed::medium;
     };
 
     /**
@@ -1531,8 +1563,10 @@ public:
      * Clock tag and the rate the BR field divides is THE INSTANCE'S OWN APB
      * CLOCK, never SYSCLK. `cfg.max_sck_hz` is an optional CEILING for the
      * whole bus, re-resolved on commit(); the two pads go out at the
-     * classes `cfg` names, whatever a verb set before. A class below the
-     * erratum's for this APB clock is accepted, as sck_speed() accepts it:
+     * classes `cfg` names, or the defaults its comment gives, whatever a verb
+     * set before, and stay there when a dynamic clock changes its rate. A
+     * class named below the erratum's for this APB clock is accepted, as
+     * sck_speed() accepts it:
      * within_errata_ceiling() answers. A host with engines enables the
      * instance's NVIC line for error_isr() (each instance has a line of its
      * own on this family) and raises the block's error interrupt for each
@@ -1549,7 +1583,7 @@ public:
         wait_ = &delay_bound<Clock>;   // the select's setup, on this clock's own record
         State& s = st_;
         s.ceiling_hz = cfg.max_sck_hz;
-        s.sck_speed = cfg.sck_speed;
+        s.sck_speed = cfg.sck_speed.value_or(spi_default_sck_speed_for<Clock>(S::on_apb2));
         s.mosi_speed = cfg.mosi_speed;
         solve_pclk(apb_hz(clock, S::on_apb2), clock_hz(clock));
         if (cfg.max_sck_hz != 0u && !s.ceiling) {
@@ -1593,7 +1627,8 @@ public:
         S::flush_rx();
         return true;
     }
-    /// The shared SpiHost surface: a ceiling alone, both pads `very_high`.
+    /// The shared SpiHost surface: a ceiling alone, both pads at their
+    /// default classes (Config).
     template <typename Clock>
     static bool init(Clock clock, uint32_t max_sck_hz = 0) {
         return init(clock, Config{.max_sck_hz = max_sck_hz});
@@ -1730,11 +1765,10 @@ public:
     }
     static bool lsb_first() { return st_.applied.lsb_first; }
 
-    /// The SCK pad's slew class, Config::sck_speed from init() (`very_high`
-    /// by default, what ES0206 2.12.4's table asks for at any APB above
-    /// 75 MHz); the verb moves it between transactions, so a program can
-    /// weigh the errata rather than take them on trust. The bus must be
-    /// idle. The next init() writes the Config's class again.
+    /// The SCK pad's slew class, as init() set it (Config::sck_speed, or the
+    /// class chosen from the clock); the verb moves it between transactions,
+    /// so a program can weigh ES0206 2.12.4's table rather than take it on
+    /// trust. The bus must be idle. The next init() sets it again.
     static void sck_speed(PinSpeed sp) {
         st_.sck_speed = sp;
         apply_sck_pad();
@@ -1996,11 +2030,12 @@ public:
 
     /// Hand the NSS pad to the peripheral - only for a program that has
     /// moved the resource to a hardware arrangement. The task's own
-    /// transactions never use it.
+    /// transactions never use it. The pad goes out at `medium`, the default
+    /// of the data pads: no erratum names it.
     static void claim_nss_pad(bool on) {
         if constexpr (pins.nss.valid()) {
             if (on) {
-                NssPin::function(pins.nss.function, {.speed = PinSpeed::very_high});
+                NssPin::function(pins.nss.function, {.speed = PinSpeed::medium});
             } else {
                 NssPin::release();
             }
@@ -2054,8 +2089,8 @@ private:
         uint32_t pclk_hz = 0;
         uint32_t ceiling_hz = 0;
         std::optional<SpiClock> ceiling{};
-        PinSpeed sck_speed = PinSpeed::very_high;
-        PinSpeed mosi_speed = PinSpeed::very_high;
+        PinSpeed sck_speed = PinSpeed::medium;
+        PinSpeed mosi_speed = PinSpeed::medium;
         uint8_t rx_sink = 0;
         uint16_t rx_sink16 = 0;
     };
@@ -2637,11 +2672,13 @@ public:
         /// The answer line's slew class, written wherever drive_output()
         /// hands the pad over - the one pad a client drives (SCK, MOSI
         /// and NSS are its inputs, and an input has no output speed).
-        /// `very_high` by default, the class DS10693 table 63's tv(SO)
-        /// is characterized at or above; on a bus of wires the answer
-        /// edge is an aggressor on the clock beside it, and the class
-        /// that cures it is the bus's (docs/stm32f4/spi.md, "The pads").
-        PinSpeed miso_speed = PinSpeed::very_high;
+        /// `medium` by default, at every clock: on a bus of wires the
+        /// answer edge is an aggressor on the clock beside it, and the
+        /// erratum that asks a host's SCK for a faster class names no
+        /// client's pad. DS10693 table 63's tv(SO) is characterized at high
+        /// and above: a bus that needs that figure names the class
+        /// (docs/stm32f4/spi.md, "The pads").
+        PinSpeed miso_speed = PinSpeed::medium;
     };
 
     /// How many answers must be queued ahead of the frame the host is
@@ -3051,7 +3088,7 @@ private:
     }
 
     static inline SpiDataSize bits_ = SpiDataSize::bits8;
-    static inline PinSpeed miso_speed_ = PinSpeed::very_high;
+    static inline PinSpeed miso_speed_ = PinSpeed::medium;
 };
 
 // =============================================================================
@@ -3107,6 +3144,11 @@ static_assert(!spi_master_receive_only(SpiConfig{.role = SpiRole::client,
 static_assert(spi_errata_apb_ceiling_hz(PinSpeed::very_high) == 84'000'000UL);
 static_assert(spi_errata_apb_ceiling_hz(PinSpeed::low) == 25'000'000UL);
 static_assert(spi_errata_apb_ceiling_hz(PinSpeed::very_high, true) == 42'000'000UL);
+// The default read off it: medium up to its own ceiling, high above, at every
+// APB rate this family reaches (100 MHz at most, the STM32F411's APB2).
+static_assert(spi_default_sck_speed(75'000'000UL) == PinSpeed::medium);
+static_assert(spi_default_sck_speed(75'000'001UL) == PinSpeed::high);
+static_assert(spi_default_sck_speed(100'000'000UL) == PinSpeed::high);
 
 // 28.4.4's clock generator, against the chapter's own table 127. With the
 // master clock out the divisor is 256 x (2 x I2SDIV + ODD) whatever the
