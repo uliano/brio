@@ -260,7 +260,10 @@ park is what a switch costs, and it is measured.
   nothing moved, `refused`, `failed` with the rate it left back, or, if
   the way back fails too, landed on the HSI at 16 MHz - the rate the pack
   must name, `Clock<ClockSource::hsi, 16'000'000>`, wherever the switch is
-  compiled, `commit()`'s static_assert); `fallback_index()`,
+  compiled, `commit()`'s static_assert); with a crystal's failure inside a
+  switch, a start or a `restore()` the clock ends on the HSI, as
+  "When the crystal fails inside a start, a switch or a restore" says;
+  `fallback_index()`,
   `failure_isr()` (the NMI's body: the fall to the HSI recorded, the tick
   reloaded) and `follow_failure()` (the forced commit, main context);
   `rate_changes()`, the count of the rate record's writes - a switch's or
@@ -339,6 +342,56 @@ brio::post<Pm>(brio::RateRequested{SysClock::rate_hz(1), brio::reply_to<Me, brio
 `restore()` is what a sleep site calls after a Stop
 ([pwr.md](pwr.md)): the CURRENT rate again, with no switch, because
 the users already hold the divisors for it.
+
+### When the crystal fails inside a start, a switch or a restore
+
+The clock security system (`Rcc::css(true)`, RM0090 6.2.7 and 7.2.7,
+RM0383 and RM0390 6.2.7) watches the HSE from the moment it is ready. On a
+failure it stops the HSE and raises the NMI, whose handler calls the
+clock's `failure_isr()`. It moves SYSCLK to the HSI, and stops the PLL, only
+where the HSE was already feeding the system clock, directly or through
+the PLL. A failure under a rate that is running therefore needs nothing
+more. One that lands while a sequence is still bringing the rate up leaves
+two things undone, because the sequence goes on after the NMI returns:
+
+- ahead of the store of HSEON, that store starts the crystal again, and
+  the sequence would go on to a rate the record has already given up;
+- while the PLL locks, SYSCLK is still the HSI, so PLLON stays set over a
+  PLL without an input, and the sequence would go on to select it.
+
+So the sequence asks whether the failure has landed right before it writes SW.
+It asks too at every turn of the waits that a dead crystal could keep waiting
+for their whole bound, a million polls, more than half a second at 16 MHz with
+no watchdog served: HSERDY, over-drive's two flags, the PLL's lock, SWS after
+SW. The wait ends within a few instructions of the NMI's return. The waits on
+the HSI, on a PLL's ready flag falling and on a register read back need no
+crystal and end by themselves. Every entry
+ends with the same act when the failure landed inside it: SYSCLK on the
+HSI, the PLL stopped (PLLI2S and PLLSAI too where their shared source is
+the HSE, 7.3.2), the HSE stopped, the rate on record read again from the
+registers, the kernel tick told. The flash latency, the regulator scale and
+the bus prescalers stay as the sequence had them: all of them serve the HSI's
+16 MHz, and `follow_failure()` enters the HSI's rate whole. What the program
+reads:
+
+| entry | answer | after it |
+|---|---|---|
+| `init()`, `init(hz)` | false | the HSI, `hz()` the rate the core runs at, `state()` `failed`, `follow_failure()` owed |
+| the clock round's switch | `failed` | the same |
+| `restore()` | true | the same: the program goes on at the HSI's rate until `follow_failure()` |
+
+`init()` called over a failure nobody has followed ends there too;
+`init(hz)` answers false with nothing done in that state, as it does once
+the kernel runs. `restore()` called over one enters no root, and writes the
+record again where a Stop has changed what the core runs on since. It
+answers false only for a root that does not come back with no failure
+raised, a crystal that never reports ready: the sleep site then calls its
+`OnClockFault`. A failure after a start's last test, a few instructions
+before its return, leaves the answer true, and `state()` names it as it
+names any later one. A clock round takes the crystal's rate back after
+`follow_failure()`; a second `init()` does not. A pack with no rate on the
+HSE compiles none of this, and its `failure_isr()` does not compile. A fixed `Clock` has no record to repair: its
+`failure_isr<P>()` is a clock fault wherever the failure lands.
 
 ## Bench findings
 
@@ -445,6 +498,19 @@ site armed is refused, served once that handler's `restore()` has put
 the rate back, refused again in the wake of a second Stop under the same
 arm, and served once `disarm()` has (letter l).
 
+**A crystal's failure inside `init()`, `init(hz)`, a clock round and
+`restore()`** (`test_stm32f4_wait` letter e, on the STM32F411CE, twenty runs
+of twenty; the walk of `init(hz)` is made once, as the program starts, and
+every run judges it): the fall made by hand as above, at 60 instants along
+each call and past it. In every run 54 landed inside `init()`, 55 inside
+`init(hz)`, 52 to 54 inside a round's switch and 47 or 48 inside `restore()`,
+14 of each start's and 7 to 9 of each of the others' in the PLL's lock, and
+every one ended as the table above says and was followed (`follow_failure()`
+`done`, the top rate taken back). Against the clock without the repair the
+same letter fails at all four entries. The PLL itself: with its crystal
+stopped after the lock PLLRDY stands as long as PLLON does, and falls at once
+when PLLON is cleared; started without a crystal it never locks.
+
 **THE ART ACCELERATOR'S SWITCHES, EACH TIMED** (`test_stm32f4_flash`
 letter `m`, 180 MHz, 5 WS, interrupts masked): a flash-resident loop of
 2048 rotate-and-xor rounds over a 32-word table in the flash costs 21656
@@ -479,8 +545,9 @@ Driver gaps:
   chapter's controller enumerates on it at 168 MHz, which is its
   measurement ([usb.md](usb.md)).
 
-Implemented, not bench-verified: a crystal's real failure (letter j
-stages its effect by hand, "Bench findings"); the fall to a FASTER clock,
+Implemented, not bench-verified: a crystal's real failure (letter j of
+`test_stm32f4_power` and letter e of `test_stm32f4_wait` stage its effect by
+hand, "Bench findings"); the fall to a FASTER clock,
 from the 8 MHz HSE undivided (a crystal, or the ST-LINK's clock in bypass
 on the Nucleo-F446RE) that the STM32F429's, STM32F446's and STM32F469's
 packs name for letter j - no run on those boards (letter `f` walks the

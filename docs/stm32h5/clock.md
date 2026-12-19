@@ -450,7 +450,9 @@ nor of 2.2.9 or 2.2.18.
     `RateChange`: `done`, `busy` with nothing moved, `refused`, `failed`
     with the rate it left back, or, if the way back fails too, landed on
     the pack's HSI rate - which the pack must name wherever the switch is
-    compiled, `commit()`'s static_assert), `switching()`.
+    compiled, `commit()`'s static_assert), `switching()`. A crystal's
+    failure inside a start, a switch or a `restore()` ends on the HSI
+    ("After a crystal's failure", below).
   - The failure: `fallback_index()` (the pack's first `hsi` rate),
     `failure_isr()` (the NMI's body: the fall recorded, the tick reloaded)
     and `follow_failure()` (the forced commit, main context);
@@ -928,6 +930,47 @@ no kernel clock. `follow_failure()` answers `failed` when a kernel PLL of
 the pack is left stopped (the crystal fed it) or a user cannot follow,
 `done` otherwise.
 
+A failure can also land inside a sequence that is bringing a rate up:
+`init()`, `init(hz)`, a round's switch, `restore()`. The sequence goes on
+after the NMI returns, and what the silicon did is then not the last word.
+Ahead of the store of HSEON, that store starts the crystal again and the
+sequence would enter the rate the record has given up. While PLL1 locks, the
+silicon has stopped the PLL (11.4.10: every PLL the HSE feeds), so its ready
+flag never rises, and the sequence leaves the core on the HSI, with
+the record and the tick still to be settled. The sequence's waits for HSERDY,
+for the PLLs' ready flags and for SWS ask at every turn whether the failure has
+landed, and end within a few instructions of the NMI's return instead of
+running their million polls out, a quarter of a second and more at 32 MHz with
+no watchdog served in the last two. Its other waits - on the HSI and the CSI,
+on a stopped PLL's flag falling, on the voltage scale - need no crystal. Every one of the four ends
+such a call with the same act: the HSI started and awaited, SYSCLK on it,
+PLL1 stopped, PLL2 and PLL3 stopped only where the pack feeds them from
+the HSE, the HSE stopped, the rate on record read again from the
+registers, the kernel tick told. A kernel PLL on the HSI or the CSI runs
+on. The voltage scale and the flash latency stay as the sequence had them,
+both enough for the HSI, until `follow_failure()` enters the HSI's rate
+whole. What the program reads:
+
+| entry | answer | after it |
+|---|---|---|
+| `init()`, `init(hz)` | false | the HSI, `hz()` the rate the core runs at, `state()` `failed`, `follow_failure()` owed |
+| the clock round's switch | `failed` | the same |
+| `restore()` | true | the same: the program goes on at the HSI's rate until `follow_failure()` |
+
+`init()` called over a failure nobody has followed ends there too;
+`init(hz)` answers false with nothing done in that state, as it does once
+the kernel runs. `restore()` called over one puts back the HSI's rate and
+not the record's: where STOPWUCK wakes the chip on the CSI the failure
+leaves the core at 4 MHz, and the smallest rate of the pack at or above it
+may be the dead crystal's. `restore()` answers false only for a wait that
+ran out with no failure raised, a crystal that never reports ready: the
+sleep site then calls its `OnClockFault`. A failure after a start's last
+test, a few instructions before its return, leaves the answer true, and
+`state()` names it as it names any later one. A clock round takes the
+crystal's rate back after `follow_failure()`; a second `init()` does not.
+A pack that never runs the HSE compiles none of this, and a fixed `Clock`,
+whose `failure_isr<P>()` is a clock fault, has no record to repair.
+
 **What a switch costs.** The round: the users' `prepare()` folds, the
 switch, the users' `commit()`s. Three parts weigh: a PLL1 lock, 43 to 45 us
 from the HSE (letter h of the PLL suite); the change of voltage scale where
@@ -966,6 +1009,19 @@ crystal.
 - **A Stop at each rate** (letter e) ends with the rate in force and both
   PLLs back, and a `disarm()` with nothing stopped writes no clock register
   (letter h).
+- **A crystal's failure inside `init()`, `init(hz)`, a clock round and
+  `restore()`** (`test_stm32h5_wait` letter d, on the STM32H523CE, twenty
+  runs of twenty; the walk of `init(hz)` is made once, as the program starts,
+  and every run judges it): the fall made by hand - SYSCLK to the HSI, the
+  HSE and PLL1 off, the failure body run through its flag's seam - at 60
+  instants along each call and past it. In every run 54 or 55 landed inside
+  `init()`, 54 inside `init(hz)`, 57 or 58 inside a round's switch and 50
+  inside `restore()`, 12 of each start's, 7 or 8 of the round's and 6 of
+  `restore()`'s in PLL1's lock, and every one ended as the table above says
+  and was followed (`follow_failure()` `done`, the 250 MHz rate taken back),
+  PLL3 on the HSI still locked after those inside a round. Against the clock
+  without the repair the same letter fails at all four entries. PLL1's lock
+  itself: 41 to 42 us, 24 calls each of a round and of `restore()`.
 - **What a switch takes** (letter f), from the last user's `prepare()` to
   its `commit()`, the users' work included. The cycle counter runs at the
   old rate, the HSI's and the new one in turn, so a span is a bracket: its
@@ -1228,6 +1284,10 @@ Implemented but not bench-verified:
   as below. What the security system does to a wait in progress is
   staged by hand and measured ("Bench findings", letter i); a real
   crystal stopped under the program is what remains unrun.
+- **A crystal's failure inside a start, a switch or a `restore()` on a pack
+  whose kernel PLLs run on the HSE**, which the act that ends such a call
+  stops too: compiled (`test/family_stm32h5/clock_dynamic.cpp`), and in no
+  letter's pack. Letter d of `test_stm32h5_wait` has PLL3 on the HSI.
 
 - **The clock security system's fault** (`Rcc::css_arm()`,
   `Clock::failure_isr<P>()`): compiled on every header; firing it wants

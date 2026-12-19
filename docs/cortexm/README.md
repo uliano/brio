@@ -230,7 +230,9 @@ record:
 
 So each of the four clocks also answers `rate_settled()`: false from a
 switch's first store to its return (the whole of `commit()`, and the
-entries of `restore()` and `follow_failure()`). On the STM32F4, STM32G0
+entries of `restore()` and `follow_failure()`; on the STM32F4, STM32G4 and
+STM32H5 the whole of `init()` too, where the pack names a crystal's
+rate). On the STM32F4, STM32G0
 and STM32H5 it is false too, from the moment a sleep site's `arm()`
 arms a Stop (it calls the clock's `stop_armed()`, which sets the clock's
 STOP MARK) to the site's `disarm()` (which drops it), whenever SWS - the

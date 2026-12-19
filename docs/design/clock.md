@@ -564,6 +564,30 @@ The STM32G0's stratum drives no HSE, so its clock has no `failed`
 situation, and the CH32X035 has no crystal oscillator; the CH32V00x's
 fixed and dynamic clocks both take the CSS's fall over an HSE boot.
 
+**A failure inside a sequence that brings a rate up** - `init()`,
+`init(hz)`, a round's switch, `restore()` - is ended by the sequence,
+because it goes on after the interrupt returns. On the STM32F4, the
+STM32G4, the STM32H5, the CH32V203, the CH32V303 and the CH32V00x the silicon
+stops the crystal, but a sequence that has not started it yet starts it
+again, and a PLL that was locking is not left in the state the sequence
+expects. Left alone, the core could end on the crystal's rate, or on a PLL
+with no input, under a record that says it runs on the internal
+oscillator: every delay and every divisor computed from `hz()` wrong, and
+the tick with them. The contract is one for the four entries. The clock
+ends on its internal oscillator with the crystal and the PLL it fed
+stopped, `hz()` is the rate the core runs at, the tick rides it,
+`state()` is `failed` and `follow_failure()` is owed. A start
+answers false. A round answers `failed`; on the CH32 families one that
+lands while the users are being told may leave the answer `done` with
+`state()` `failed`, as it would a moment later. `restore()` answers true,
+because the program can go on: false is kept for a root that does not come
+back with no failure raised, which a sleep site turns into its clock fault.
+A start called over a failure nobody has followed answers false, and a
+`restore()` true; neither enters the dead root. The security system fires
+only once the crystal has been ready, so one that never starts is a bounded
+wait that runs out, not a failure. Each family's clock page says
+what its silicon does at each instant and how its sequence ends.
+
 ## What does not move, and what the caller owes
 
 - **The kernel timebase does not move, where the target keeps it off

@@ -57,15 +57,25 @@
 //      user listed after the tick) calls delay_us(20) inside commit() and
 //      from main context with no switch (util/test_rate.hpp's
 //      switch_refusal_letter)
+//   j  A START, A ROUND AND A RESTORE() UNDER A CRYSTAL'S FAILURE: the
+//      failure staged at 60 delays along each of init(), init(hz), a round
+//      from the HSI16 to 170 MHz, and restore() after a Stop's state
+//      (util/test_fall_walk.hpp): false, false, failed, true, and each time
+//      the HSI16, the crystal and the PLL off, the record and the tick at
+//      16 MHz. Then init(), and restore() after a Stop, over a failure
+//      nobody has followed. init(hz) is served only before the first round,
+//      so its 60 are staged once, as the program starts, and every run of
+//      the letter judges those. The boot line waits for them: each lies
+//      behind a crystal's start, a PLL's lock and 2 ms at rest
 //   u  a baud change never waits: the console under its own line, then idle
 //      (util/test_rate.hpp's console_baud_letter)
 //   v  a round under the console's line waits for it (util/test_rate.hpp's
 //      busy_switch_letter)
 //
 // NOT BENCH-VERIFIABLE HERE: the crystal's own failure - no letter stops
-// the crystal, so letter h stages what the clock security system does
-// (RM0440 7.2.9) and raises no CSSF; a real Stop - this stratum has no
-// Stop site, so letter e stages the state a Stop leaves instead.
+// the crystal, so letters h and j stage what the clock security system
+// does (RM0440 7.2.9) and raise no CSSF; a real Stop - this stratum has no
+// Stop site, so letters e and j stage the state a Stop leaves instead.
 //
 // build: boards = g474ce
 // build: monitor_speed = 115200
@@ -85,6 +95,7 @@
 #include "stm32g4/usart.hpp"
 #include "util/power.hpp"
 #include "util/print.hpp"
+#include "util/test_fall_walk.hpp"
 #include "util/test_rate.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
@@ -131,6 +142,36 @@ struct PendTim7 {
 /// commit() once the tick has restarted at the new rate.
 using WaitCheck = WaitProbe<PendTim7>;
 
+/// Letter j's timer: TIM2, 32 bits, undivided, on HCLK at every rate of
+/// this stratum (APB1 at 1). Its registers are written here: the stratum has
+/// no timer driver.
+struct FallTimer {
+    static void init() {
+        Rcc::apb1r1_clock(RCC_APB1ENR1_TIM2EN, true);
+        Rcc::apb1r1_reset(RCC_APB1RSTR1_TIM2RST);
+        TIM2->ARR = 0xFFFF'FFFFu;
+        TIM2->CR1 = TIM_CR1_CEN;
+        Nvic::enable(TIM2_IRQn);
+    }
+    static uint32_t count() { return TIM2->CNT; }
+    /// Counts from the timer's read to the compare in force, from this
+    /// function's release listing, PCLK1 being HCLK: the read's last cycle,
+    /// the add, the store, its two cycles on the bus and the bridge's one or
+    /// two: 7. 16, the first lead 10 above it.
+    static constexpr uint32_t arming = 16u;
+    static void arm_after(uint32_t counts) {
+        InterruptGuard g;
+        TIM2->SR = ~TIM_SR_CC1IF;
+        TIM2->CCR1 = TIM2->CNT + counts;
+        TIM2->DIER = TIM_DIER_CC1IE;
+    }
+    static void disarm() {
+        TIM2->DIER = 0u;
+        TIM2->SR = ~TIM_SR_CC1IF;
+    }
+};
+using Stamp = PrepareStamp<FallTimer>;
+
 // ---- the clock ------------------------------------------------------------------------
 
 constexpr uint32_t hse = board::hse_hz;
@@ -140,7 +181,7 @@ using Boost64 = Clock<ClockSource::pll_hse, 64'000'000, PowerRegime::range1_boos
 using Low = Clock<ClockSource::pll_hse, 26'000'000, PowerRegime::range2, hse>;
 using Bare = Clock<ClockSource::hse, hse, PowerRegime::range2, hse>;
 using Hsi = Clock<ClockSource::hsi, 16'000'000>;
-using SysClock = DynamicClock<Rates<Top, Mid, Boost64, Low, Bare, Hsi>, Ticker, Serial, Gate, WaitCheck>;
+using SysClock = DynamicClock<Rates<Top, Mid, Boost64, Low, Bare, Hsi>, Ticker, Serial, Gate, WaitCheck, Stamp>;
 constexpr SysClock clock;
 constexpr uint8_t top_index = SysClock::index_of<Top>();
 constexpr uint8_t hsi_index = SysClock::index_of<Hsi>();
@@ -880,6 +921,186 @@ void ti_switch_refusal() {
 }
 
 // =============================================================================
+// j - a start, a round and a restore() under a crystal's failure
+// =============================================================================
+//
+// THE FAILURE is what RM0440 7.2.9 says it is, step by step: the HSE off
+// always; SYSCLK to the HSI16 and the PLL off only where the HSE, bare or
+// through the PLL, was the system clock. So one that lands while the PLL
+// locks leaves PLLON set and the PLL without its input. Where the PLL was
+// the system clock the hand goes through AHB /2 (7.2.7), as the silicon's
+// own switch does not, and puts HPRE back as it found it. The walk, its
+// leads and how many must land inside: util/test_fall_walk.hpp.
+//
+// THE CRYSTAL AS EACH CALL BEGINS: running for init() and init(hz), called
+// from the top rate; stopped for a round and for restore(), which start it.
+// There eight leads are counted from RCC_CIFR's HSERDYF, "Set by hardware when
+// the HSE clock becomes stable and HSERDYIE is set" (7.4.6), and its
+// interrupt, so that some land in the PLL's lock whatever the start took.
+//
+// HOW MANY AHEAD OF THE CRYSTAL'S START (ahead_least). From the sequence's
+// first store (switching_ raised, in enter()) to the store that sets HSEON the
+// release listing runs more than 120 instructions (the HSI16 asked for and
+// awaited, HPRE written and read back, SW, the PLL's stop, the range read),
+// each a cycle of HCLK, which the timer counts, at the least. The first lead
+// lands 26 counts after the timer is read (FallTimer::arming and 10) and the
+// sequence opens 15 instructions after that read at the least, so it lands at
+// most 11 into the stretch and the eleventh at most 111. One of them the
+// kernel tick's handler may hold past the store: 10.
+//
+//
+// restore() is walked from the state a Stop leaves, letter e's.
+//
+// A FAILURE NOBODY HAS FOLLOWED, under restore(), is staged at 170 MHz, so
+// the record is the HSI16's before the Stop as after it. The other case, a
+// failure over a PLL on the HSI16 that 7.2.9 leaves running and a Stop then
+// takes away, needs such a rate, and this pack has none.
+
+struct Stage {
+    using Clock = SysClock;
+    using Ruler = ::Ruler;
+    using Timer = FallTimer;
+    static bool on_crystal() {
+        const SysclkSource s = Rcc::sysclk_status();
+        return s == SysclkSource::hse || (s == SysclkSource::pll && Rcc::pll_source() == 3u);
+    }
+    static bool fall() {
+        bool ok = true;
+        if (on_crystal()) {
+            const uint32_t hpre = RCC->CFGR & RCC_CFGR_HPRE;
+            ok = stage_stop_exit();
+            RCC->CFGR = (RCC->CFGR & ~RCC_CFGR_HPRE) | hpre;
+        }
+        Rcc::hse_enable(false, false);
+        return ok;
+    }
+    static bool parked() {
+        return Rcc::sysclk_status() == SysclkSource::hsi && (RCC->CFGR & RCC_CFGR_HPRE) == 0u &&
+               (RCC->CR & (RCC_CR_HSEON | RCC_CR_PLLON)) == 0u;
+    }
+    static uint32_t tick_hz() { return (SysTick->LOAD + 1u) * 1000u; }
+    static bool crystal_on() { return (RCC->CR & RCC_CR_HSEON) != 0u; }
+    static bool pll_on() { return (RCC->CR & RCC_CR_PLLON) != 0u; }
+    static bool locking() {
+        return (RCC->CR & (RCC_CR_HSERDY | RCC_CR_PLLON | RCC_CR_PLLRDY)) == (RCC_CR_HSERDY | RCC_CR_PLLON);
+    }
+    /// From the ready interrupt to PLLON the release listing has the stopped
+    /// PLL's flag read and the ratio's write, under 160 counts with the
+    /// interrupt's own tail, and the lock then lasts 240 counts (DS12288
+    /// table 46, 15 us typical, at 16 MHz): of 8 leads out to 336, 40 apart,
+    /// at least four land in it.
+    static constexpr uint32_t ready_step = 40u;
+    static void ready_line(bool on) {
+        Nvic::disable(RCC_IRQn);
+        RCC->CIER = on ? RCC->CIER | RCC_CIER_HSERDYIE : RCC->CIER & ~RCC_CIER_HSERDYIE;
+        RCC->CICR = RCC_CICR_HSERDYC;
+        if (on) {
+            (void)RCC->CIFR;   // the clear has reached the RCC before the line's pending bit is dropped
+            Nvic::clear_pending(RCC_IRQn);
+            Nvic::enable(RCC_IRQn);
+        }
+    }
+};
+using Falls = FallWalk<Stage>;
+constexpr uint8_t ahead_least = 10u;
+
+/// The failures inside init(hz), in main() before the first clock round:
+/// from run_begins() on init(hz) is refused, and a round begins the run.
+FallWalk<Stage>::Walk at_rate{};
+
+void walk_init_at_rate() {
+    at_rate = Falls::along(false, false, false, [] { return SysClock::init(); },
+                           [] { return SysClock::init<Top::hz>(); });
+    // init() tells no user the rate: the console and the tick, left where
+    // the last failure's follow_failure() put them, are bound again.
+    at_rate.sound = SysClock::init() && Serial::init(clock, 115200) && Ticker::init(clock) && at_rate.sound;
+}
+
+// THE PLL'S FLAG AFTER ITS CRYSTAL DIED. A PLL locked on the crystal keeps
+// PLLRDY for milliseconds once the crystal is gone and PLLON is cleared
+// (Rcc::pll_dead_stop_us), and the walks' own failures land there only now
+// and then. Staged by hand here at the HSI16's rate, twice: a round to the
+// top rate over it, which starts the crystal again, and the wait a PLL rate
+// on the HSI16 would make, timed. 300 us: past the 124 us that to_hsi()'s
+// own wait lasts at most, so a flag up at their end outlives that wait. It
+// falls sooner now and then (0.2 ms the shortest of 1,500, about one in a
+// hundred under 0.3), so the stage is made again, four times at the most.
+bool dead_pll_once() {
+    Rcc::hse_enable(true, false);
+    bool ok = Rcc::hse_wait_ready();
+    Rcc::pll_configure(Top::pll, true);
+    Rcc::pll_enable(true);
+    ok = Rcc::pll_wait(true) && ok;
+    Rcc::hse_enable(false, false);
+    ok = brio::delay_us(clock, 100u) && ok;   // the crystal's ring-down
+    Rcc::pll_enable(false);
+    return brio::delay_us(clock, 300u) && ok && Rcc::pll_ready();
+}
+bool stage_dead_pll() { return dead_pll_once() || dead_pll_once() || dead_pll_once() || dead_pll_once(); }
+
+void tj_failure_inside() {
+    console_drain();
+    const auto to_top = [] { return Round::set_index(top_index) == RateChange::done; };
+    const auto to_hsi = [] { return Round::set_index(hsi_index) == RateChange::done; };
+    // Where every round begins: the HSI, the crystal stopped as restore()
+    // and a boot find it.
+    const auto to_rest = [&] {
+        const bool there = to_hsi();
+        Rcc::hse_enable(false, false);
+        return there;
+    };
+    const Falls::Walk whole = Falls::along(false, false, false, to_top, [] { return SysClock::init(); });
+    const Falls::Walk round = Falls::along(false, true, true, to_rest, to_top);
+    const Falls::Walk restored = Falls::along(true, true, false, [&] { return to_top() && stage_stop_exit(); },
+                                              [] { return SysClock::restore(); });
+    bool sound = to_top() && Falls::fall_now();
+    const Falls::End again = Falls::standing(SysClock::init());
+    sound = SysClock::follow_failure() == RateChange::done && to_top() && sound;
+    sound = Falls::fall_now() && stage_stop_exit() && sound;
+    const Falls::End owed = Falls::standing(SysClock::restore());
+    sound = SysClock::follow_failure() == RateChange::done && to_top() && sound;
+
+    const bool stood_round = to_rest() && stage_dead_pll();
+    const bool round_over = to_top() && registers_of(top_index);
+    const bool stood_wait = to_rest() && stage_dead_pll();
+    const uint32_t from = CycleCounter::now();
+    const bool stopped = Rcc::pll_wait_stopped(false);
+    const uint32_t stop_us = (CycleCounter::now() - from) / 16u + 300u;
+    sound = to_top() && sound;
+
+    Falls::print_walk<Serial>("init()", whole);
+    console_drain();
+    Falls::print_walk<Serial>("init(hz)", at_rate);
+    console_drain();
+    Falls::print_walk<Serial>("a round's switch", round);
+    console_drain();
+    Falls::print_walk<Serial>("restore()", restored);
+    console_drain();
+    print(serial, "  a failure nobody followed, then init(): ");
+    Falls::print_end<Serial>(again);
+    print(serial, crlf, "  one at 170 MHz, a Stop, then restore(): ");
+    Falls::print_end<Serial>(owed);
+    print(serial, crlf, "  a PLL whose crystal died: its ready flag ", stood_round && stood_wait ? "stood" : "DID NOT STAND",
+          " past 300 us, and fell ", stop_us, " us after PLLON was cleared", crlf);
+    bench.verdict("the failures staged along the whole of each sequence, ahead of the store that starts the crystal and "
+                  "behind it, each followed and the top rate taken back",
+                  Falls::spanned(whole, ahead_least) && Falls::spanned(at_rate, ahead_least) &&
+                      Falls::spanned(round, ahead_least) && Falls::spanned(restored, ahead_least) && sound);
+    bench.verdict("a failure inside init(): false, on the HSI16, the crystal off, the record and the tick at its rate, "
+                  "the state failed",
+                  Falls::as_stated(whole));
+    bench.verdict("the same inside init(hz)", Falls::as_stated(at_rate));
+    bench.verdict("the same inside a round's switch, which answers failed", Falls::as_stated(round));
+    bench.verdict("the same inside restore(), which answers true", Falls::as_stated(restored));
+    bench.verdict("init() over a failure nobody has followed: false, and the same end", !again.answer && Falls::on_record(again));
+    bench.verdict("restore() after a Stop, over a failure nobody has followed: true, and the same end",
+                  owed.answer && Falls::on_record(owed));
+    bench.verdict("a PLL whose crystal died, its ready flag standing: a round to the top rate done, its registers "
+                  "reached; the stop awaited over the HSI16",
+                  stood_round && round_over && stood_wait && stopped);
+}
+
+// =============================================================================
 // u, v - the shared letters
 // =============================================================================
 void tu_baud_change() { console_baud_letter<Ruler, Serial>(bench, SysClock::hz(), 115'200u); }
@@ -894,6 +1115,10 @@ void banner() {
 
 extern "C" void USART2_IRQHandler() { (void)Serial::isr(); }
 extern "C" void SysTick_Handler() { on_tick(); }
+/// TIM2's compare: letter j's failures.
+extern "C" void TIM2_IRQHandler() { Falls::isr(); }
+/// The crystal's ready flag: the leads counted from it.
+extern "C" void RCC_IRQHandler() { Falls::ready_isr(); }
 extern "C" void TIM7_DAC_IRQHandler() {
     WaitCheck::answer<SysClock>(WaitCheck::in_commit, [] { return brio::delay_us(clock, WaitCheck::wait_us); });
 }
@@ -905,7 +1130,9 @@ int main() {
     const bool serial_ok = Serial::init(clock, 115200);
     const bool tick_ok = brio::Ticker::init(clock);
     brio::Nvic::enable(TIM7_DAC_IRQn);
+    FallTimer::init();
     brio::enable_interrupts();
+    walk_init_at_rate();
 
     bench.letter('a', "the ladder: each rate's registers and its rate against the LSE", ta_ladder);
     bench.letter('b', "every move between two rates, both ways: each round done, the registers reached",
@@ -918,6 +1145,8 @@ int main() {
     bench.letter('h', "a crystal's fall staged inside a delay_us(): from 170 and from 8 MHz, timed on the LSE",
                  th_fall_in_delay);
     bench.letter('i', "a handler's delay_us() inside a switch refused, outside one served", ti_switch_refusal);
+    bench.letter('j', "init(), init(hz), a round and restore() with a crystal's failure landing inside them",
+                 tj_failure_inside);
     bench.letter('u', "a baud change never waits: the console under a line, then idle", tu_baud_change);
     bench.letter('v', "a round waits for the console's line", tv_busy_switch);
 

@@ -190,6 +190,15 @@ constexpr bool pwr_mode_stops_clocks(PwrMode m) { return m != PwrMode::sleep; }
 /// hold; the datasheet's table of wake-up times prices both.
 enum class StopRegulator : uint8_t { main = 0, low_power = 1 };
 
+/// What a bounded wait of a rate's sequence asks at every turn, beside the
+/// flag it waits for: whether the crystal has failed since the sequence
+/// began (DynamicClock's FailureWatch). A wait that asks ends with false as
+/// soon as it has. This is the answer of a wait nobody asks for, which is
+/// every wait of a fixed clock: never, and no code.
+struct Unwatched {
+    static constexpr bool fell() { return false; }
+};
+
 /**
  * What a Stop costs, as the four bits that price it (table 17).
  *
@@ -317,16 +326,23 @@ struct Pwr {
     /// activation, no peripheral clocks should be enabled"). Bounded
     /// waits: false when either flag does not rise. Always false, and
     /// nothing written, on a part without the mode.
-    static bool over_drive_enter() {
+    ///
+    /// `Watch::fell()` true ends either wait, with false: 5.1.4 enters the
+    /// mode with the PLL started and does not say what ODRDY and ODSWRDY do
+    /// where that PLL has lost its input, so a DynamicClock's sequence stops
+    /// asking for them once the crystal's failure is on record.
+    template <typename Watch = Unwatched>
+    static bool over_drive_enter(Watch watch = {}) {
 #if defined(PWR_CR_ODEN)
         bus_clock(true);
         PWR->CR |= PWR_CR_ODEN;
-        if (!wait_csr(PWR_CSR_ODRDY)) {
+        if (!wait_csr(PWR_CSR_ODRDY, watch)) {
             return false;
         }
         PWR->CR |= PWR_CR_ODSWEN;
-        return wait_csr(PWR_CSR_ODSWRDY);
+        return wait_csr(PWR_CSR_ODSWRDY, watch);
 #else
+        (void)watch;
         return false;
 #endif
     }
@@ -949,10 +965,14 @@ private:
             default: return VoltageScale::scale3;
         }
     }
-    static bool wait_csr(uint32_t mask) {
+    template <typename Watch = Unwatched>
+    static bool wait_csr(uint32_t mask, Watch watch = {}) {
         for (uint32_t spins = 0; spins < ready_spins; ++spins) {
             if ((PWR->CSR & mask) != 0u) {
                 return true;
+            }
+            if (watch.fell()) {
+                return false;
             }
         }
         return false;

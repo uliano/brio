@@ -230,7 +230,11 @@ struct Rcc {
      *  - hse_start_us, 20 ms: tSU(HSE), 2 ms typical, no maximum given
      *    (table 41), ten times over;
      *  - pll_lock_us, 80 us: tLOCK, 40 us at most (table 46), doubled - and
-     *    the PLL's stop, which no table times;
+     *    the PLL's stop over a root that runs, which no table times;
+     *  - pll_dead_stop_us, 13 ms: the stop of a PLL whose crystal died
+     *    under it. RM0440 does not time it. On the STM32G474, PLLON cleared
+     *    100 us after the crystal, PLLRDY stood for 0.2 to 6.3 ms in 1,500
+     *    stagings, whatever the ratio: the longest, doubled;
      *  - hsi_start_us, 10 us: tsu(HSI16), 1.2 us at most (table 43), eight
      *    times over;
      *  - switch_us, 10 us: SWS following SW, which RM0440 does not time
@@ -247,6 +251,7 @@ struct Rcc {
      */
     static constexpr uint32_t hse_start_us = 20'000u;
     static constexpr uint32_t pll_lock_us = 80u;
+    static constexpr uint32_t pll_dead_stop_us = 13'000u;
     static constexpr uint32_t hsi_start_us = 10u;
     static constexpr uint32_t switch_us = 10u;
     static constexpr uint32_t readback_polls = 16u;
@@ -329,6 +334,17 @@ struct Rcc {
         return wait(RCC->CR, RCC_CR_PLLRDY, locked, ready_polls(pll_lock_us, hclk, poll_cycles));
     }
     static bool pll_ready() { return (RCC->CR & RCC_CR_PLLRDY) != 0u; }
+    /// PLLRDY awaited low ahead of pll_configure(), PLLON clear already: a
+    /// PLL that lost its crystal while locked keeps the flag for
+    /// milliseconds, and PLLCFGR does not take a write while it stands
+    /// (7.2.4: the flag clear is "the PLL is now fully stopped"). With the
+    /// crystal running again (`from_hse`, after HSERDY) the flag falls
+    /// within the lock's bound; over the HSI16 it is waited out.
+    static bool pll_wait_stopped(bool from_hse) {
+        return wait(RCC->CR, RCC_CR_PLLRDY, false,
+                    from_hse ? ready_polls(pll_lock_us, hsi_hz, poll_cycles)
+                             : ready_polls(pll_dead_stop_us, hsi_hz, poll_cycles));
+    }
     /// PLLSRC as the register holds it (7.4.4): 2 the HSI16, 3 the HSE, 0
     /// no root.
     static uint8_t pll_source() {
@@ -568,6 +584,29 @@ private:
         if (!to_hsi()) {
             return false;
         }
+        return sequence(false);
+    }
+
+    /// The same for a DynamicClock with a crystal in its pack: the PLL it
+    /// finds may have lost that crystal while locked, and then stops late
+    /// (Rcc::pll_wait_stopped()). What needs that PLL stopped is the next
+    /// pll_configure() alone, so it is waited for there; a rate without the
+    /// PLL - the HSI16's, entered after the failure - goes on without it.
+    static bool apply_after_fall() {
+        if (!to_hsi() && !on_hsi_pll_stopping()) {
+            return false;
+        }
+        return sequence(true);
+    }
+
+    /// to_hsi()'s work done but for the PLL's ready flag, still standing.
+    static bool on_hsi_pll_stopping() {
+        return Rcc::sysclk_status() == SysclkSource::hsi && (RCC->CFGR & RCC_CFGR_HPRE) == 0u &&
+               (RCC->CR & RCC_CR_PLLON) == 0u;
+    }
+
+    /// From the HSI16 on: what apply() and apply_after_fall() share.
+    [[gnu::always_inline]] static bool sequence(bool may_fall) {
         // 0. a crystal this rate does not use off BEFORE the range moves:
         // range 2 takes an HSE of 26 MHz at most (RM0440 table 50, DS12288
         // table 39), and a pack's crystal may be faster (the pack's range-2
@@ -604,6 +643,9 @@ private:
             }
         }
         if constexpr (uses_pll) {
+            if (may_fall && !Rcc::pll_wait_stopped(uses_hse)) {
+                return false;
+            }
             Rcc::pll_configure(pll, uses_hse);
             Rcc::pll_enable(true);
             if (!Rcc::pll_wait(true)) {
@@ -899,8 +941,8 @@ public:
     /// context; one load.
     [[gnu::always_inline]] static uint32_t rate_changes() { return changes_; }
     /// Whether the rate record names the rate the silicon runs: false from
-    /// a switch's first store to its return (commit(), and the entries of
-    /// restore() and follow_failure()), and from a Stop a sleep site arms
+    /// a switch's first store to its return (init(), commit(), and the
+    /// entries of restore() and follow_failure()), and from a Stop a sleep site arms
     /// (stop_armed(); no sleep site in this stratum yet) to the next
     /// restore() - a Stop leaves SYSCLK on the HSI16 with the record
     /// unchanged. This is the simpler mark: no read of SWS, and dropped by
@@ -973,16 +1015,21 @@ public:
 
     /// The boot rate (the pack's first), by its own Clock init() - the
     /// whole tree from any state, then the fetch aids on - telling nobody:
-    /// nothing is set up yet. The answer is Clock::init()'s. Main context,
-    /// first thing in main().
+    /// nothing is set up yet. The answer is Clock::init()'s, and false too
+    /// when the crystal fails inside the call with the security system
+    /// armed, or when a failure before it has not been followed: SYSCLK is
+    /// then the HSI16, the HSE and the PLL stopped, the record and the
+    /// tick at that rate, state() `failed` and follow_failure() owed. Main
+    /// context, first thing in main().
     static bool init() { return boot(0); }
 
     /// Start at `hz`, a rate of the set, instead of the boot rate: the
     /// boot's own act - starting at a rate is not a change, so nobody is
     /// asked or told (call it before any user's init(), as init()). False
     /// when `hz` names no rate of the set (index_of(hz)), or as init()'s
-    /// false, and false with nothing done once the kernel runs (the clock's
-    /// `running` state) or after a crystal's failure. The template form
+    /// false - a crystal's failure inside the call among them - and false
+    /// with nothing done once the kernel runs (the clock's `running`
+    /// state) or after a failure that landed before it. The template form
     /// refuses a rate the set has not got at compile time. After this, a
     /// rate changes only through the power manager's clock round
     /// (util/power.hpp's RateRequested): this clock has no other public
@@ -1050,9 +1097,10 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
     /// reached, in list order. `done`; `failed` (a bounded wait ran out:
     /// the clock went back to the rate it left and told nobody but the
     /// tick, restarted there - or, if even that did not take, it landed on
-    /// the pack's HSI16 rate, and told every user that; or the
-    /// clock security system's body ran inside the switch, whose record
-    /// wins and whose users are follow_failure()'s); `refused` when nothing
+    /// the pack's HSI16 rate, and told every user that; or the crystal
+    /// failed inside the switch with the security system armed: the clock
+    /// is then on the HSI16 (end_on_hsi()), the tick and the record at that
+    /// rate, and the other users are follow_failure()'s); `refused` when nothing
     /// is prepared. Call it right after the prepare() that answered ready,
     /// in the same handler: the users' readiness is a fact of that moment.
     /// Main context.
@@ -1067,25 +1115,37 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
         users_hold_tick<Users...>();
         const bool ok = enter(i);
         if (failed_) {
-            // The failure landed inside the switch: the record, read from the
-            // silicon as the switch left it, wins, and the tick the switch
-            // held runs again at it.
-            record_fall();
-            users_commit_tick<Users...>(hz_);
+            // The failure landed inside the switch, before or after the
+            // root it was bringing up: the HSI16, the record read from it,
+            // and the tick the switch held running again at it.
+            end_fallen_switch();
             return RateChange::failed;
         }
         if (ok) {
             users_commit<false, Users...>(hz_);
+            if constexpr (crystal_in_pack) {
+                if (failed_) {
+                    // It landed while the users were told: the tick may have
+                    // been told the root's rate after the body told it the
+                    // fall's.
+                    end_on_hsi();
+                    return RateChange::failed;
+                }
+            }
             return RateChange::done;
         }
         const bool back = enter(from);
         if (failed_) {
-            record_fall();
-            users_commit_tick<Users...>(hz_);
+            end_fallen_switch();
             return RateChange::failed;
         }
         if (back) {
             users_commit_tick<Users...>(hz_);   // the held count restarted at the rate left
+            if constexpr (crystal_in_pack) {
+                if (failed_) {
+                    end_on_hsi();   // it landed while the tick was told, as above
+                }
+            }
             return RateChange::failed;
         }
         land();
@@ -1126,12 +1186,38 @@ public:
     /// it uses. Otherwise the rate's own sequence. True at once, nothing
     /// done, while a switch is in progress in thread mode (this verb is
     /// legal from the wake's own interrupt handler, and a switch parks
-    /// SYSCLK on the HSI16 for a moment on its way), and after a crystal's
-    /// failure that follow_failure() has not followed yet: the fall's rate
-    /// is the HSI16, which a Stop leaves in force, and a crystal that died
-    /// is waited for by nobody. False when a bounded wait ran out.
+    /// SYSCLK on the HSI16 for a moment on its way).
+    ///
+    /// A CRYSTAL'S FAILURE ENDS IT WHERE THE SILICON IS, AND TRUE: the
+    /// program goes on at the rate on record until follow_failure().
+    ///  - A failure not followed yet (state() failed): no root is entered,
+    ///    a crystal that died waited for by nobody. The record is read
+    ///    against the silicon once more (SWS, the PLL's figures, HPRE) and
+    ///    written again where they differ: a SYSCLK the failure had left
+    ///    running, on the PLL over the HSI16, is on the HSI16 after a Stop.
+    ///  - One that lands inside: the entry ends on the HSI16 (end_on_hsi()).
+    /// False is left to a bounded wait that ran out with no failure raised:
+    /// the security system watches from HSERDY on (7.2.9).
     static bool restore() {
         if (switching_) {
+            return true;
+        }
+        if constexpr (crystal_in_pack) {
+            if (failed_) {
+                if (tree_hclk() != hz_) {
+                    record_fall();
+                    users_commit_tick<Users...>(hz_);
+                }
+            } else if (Rcc::sysclk_status() != rate_source_[idx_]) {
+                const SwitchWindow window;   // unsettled to the return (rate_settled())
+                const bool ok = enter(idx_);
+                if (failed_) {
+                    end_on_hsi();
+                } else if (!ok) {
+                    return false;
+                }
+            }
+            stopped_ = false;   // the record names the silicon's rate again
             return true;
         }
         if (failed_ || Rcc::sysclk_status() == rate_source_[idx_] || enter(idx_)) {
@@ -1141,8 +1227,8 @@ public:
         return false;
     }
     /// A switch is in progress: commit() from its first store to its
-    /// return, or an entry's sequence (restore(), follow_failure(), the
-    /// park).
+    /// return, or an entry's sequence (init(), restore(),
+    /// follow_failure(), the park).
     static bool switching() { return switching_; }
 
     // ---- the failure of the crystal -------------------------------------------------------
@@ -1234,6 +1320,10 @@ private:
     static constexpr uint8_t no_rate = 0xFFu;
     static constexpr uint32_t rate_hz_[rate_count] = {Rs::hz...};
     static constexpr bool rate_crystal_[rate_count] = {Rs::uses_hse...};
+    /// Whether a rate of the pack runs on the HSE. Without one no entry
+    /// starts it, so no failure can land inside an entry, and the code that
+    /// answers one is not compiled.
+    static constexpr bool crystal_in_pack = (Rs::uses_hse || ...);
     static constexpr SysclkSource rate_source_[rate_count] = {Rs::sysclk_source...};
     static constexpr PowerRegime rate_regime_[rate_count] = {Rs::regime...};
     static constexpr uint8_t rate_ws_[rate_count] = {Rs::wait_states...};
@@ -1284,14 +1374,12 @@ private:
         return best < rate_count ? best : fastest;
     }
 
-    /// The fall's record, read from the silicon: SWS decoded (7.4.3) - the
-    /// HSI16's 16 MHz, the HSE at the pack's rate, the PLL's R from PLLSRC's
-    /// root over M, times N, over R (7.4.4) - then HPRE: HCLK as the tree
-    /// holds it, whether the security system's switch, or a switch it
-    /// interrupted at its AHB /2 step, left it there. The index is
-    /// index_at_or_above()'s. Legal in the NMI: reads and two stores of the
-    /// clock's own.
-    static void record_fall() {
+    /// HCLK as the tree holds it: SWS decoded (7.4.3) - the HSI16's
+    /// 16 MHz, the HSE at the pack's rate, the PLL's R from PLLSRC's root
+    /// over M, times N, over R (7.4.4) - then HPRE, whether the security
+    /// system's switch, or a switch it interrupted at its AHB /2 step, left
+    /// it there. Reads alone.
+    [[gnu::always_inline]] static uint32_t tree_hclk() {
         uint32_t sysclk = hsi_hz;
         switch (Rcc::sysclk_status()) {
             case SysclkSource::hse: sysclk = hse_hz != 0u ? hse_hz : hsi_hz; break;
@@ -1308,10 +1396,56 @@ private:
         }
         static constexpr uint16_t hpre_div[8] = {2u, 4u, 8u, 16u, 64u, 128u, 256u, 512u};
         const uint32_t hpre = (RCC->CFGR & RCC_CFGR_HPRE) >> RCC_CFGR_HPRE_Pos;
-        const uint32_t hclk = (hpre & 0x8u) != 0u ? sysclk / hpre_div[hpre & 0x7u] : sysclk;
+        return (hpre & 0x8u) != 0u ? sysclk / hpre_div[hpre & 0x7u] : sysclk;
+    }
+    /// The fall's record: that HCLK, and index_at_or_above()'s index for
+    /// it. Legal in the NMI: reads and three stores of the clock's own.
+    static void record_fall() {
+        const uint32_t hclk = tree_hclk();
         hz_ = hclk;
         idx_ = index_at_or_above(hclk);
         changes_ = changes_ + 1u;
+    }
+
+    /// The last act of init(), init(hz), commit() and restore() when the
+    /// failure body ran inside them: the HSI16 as SYSCLK undivided with the
+    /// PLL off (Clock's own first step, whose AHB /2 holds a switch off a
+    /// fast PLL, 7.2.7), the crystal stopped, then the record read again
+    /// from the silicon, and the tick told. Needed because a sequence goes
+    /// on after the failure, and the security system moves SYSCLK and stops
+    /// the PLL only where the HSE already fed the system clock (7.2.9). One
+    /// that lands ahead of the sequence's HSEON is answered by a crystal
+    /// started again and its root entered behind the failure; one that lands
+    /// between the sequence's last look at HSERDY and its SW store leaves SW
+    /// naming a PLL with no input.
+    ///
+    /// The HSE is stopped last, once nothing uses it (7.4.1: HSEON "cannot
+    /// be reset if the HSE oscillator is used directly or indirectly as the
+    /// system clock"); with it stopped the detector has nothing left to
+    /// fail, so the record read after it stands. The range, the boost bit
+    /// and the flash latency stay as the sequence had them until
+    /// follow_failure() enters the HSI16's rate: every rate keeps the
+    /// HSI16's floor in its own range (Clock::wait_states), and none is
+    /// computed from the record, which the body may have written in between.
+    /// Main context, or the handler that called restore(), with failed_ set;
+    /// the waits are bounded.
+    static void end_on_hsi() {
+        (void)R0::to_hsi();
+        Rcc::hse_enable(false, false);
+        record_fall();
+        users_commit_tick<Users...>(hz_);
+    }
+    /// commit()'s end over a failure: end_on_hsi(). A pack no rate of which
+    /// runs the HSE never comes here - failure_isr(), which alone records
+    /// one, refuses to compile - and its branch keeps end_on_hsi() out of
+    /// its image.
+    [[gnu::always_inline]] static void end_fallen_switch() {
+        if constexpr (crystal_in_pack) {
+            end_on_hsi();
+        } else {
+            record_fall();
+            users_commit_tick<Users...>(hz_);
+        }
     }
 
     static ClockReady prepare_rate(uint8_t i) {
@@ -1333,11 +1467,51 @@ private:
         return r == ClockReady::busy ? RateChange::busy : RateChange::refused;
     }
 
-    /// The boot at rate i: the mirror first, then the rate's own init().
+    /// The boot's entry, init()'s and init(hz)'s: no root entered over a
+    /// failure nobody has followed, and the failure asked after the entry,
+    /// whose record the body may have written before or after the entry's.
     static bool boot(uint8_t i) {
+        if constexpr (crystal_in_pack) {
+            const SwitchWindow window;   // unsettled to the return (rate_settled())
+            const bool ok = !failed_ && boot_rate(i);
+            if (failed_) {
+                end_on_hsi();
+                return false;
+            }
+            return ok;
+        } else {
+            return boot_rate(i);
+        }
+    }
+
+    /// The rate's own sequence, and its init(): those of a clock whose
+    /// crystal may have failed where the pack has one (apply_after_fall()).
+    template <typename R>
+    [[gnu::always_inline]] static bool sequence_of() {
+        if constexpr (crystal_in_pack) {
+            return R::apply_after_fall();
+        } else {
+            return R::apply();
+        }
+    }
+    template <typename R>
+    [[gnu::always_inline]] static bool boot_sequence() {
+        if constexpr (crystal_in_pack) {
+            if (!R::apply_after_fall()) {
+                return false;
+            }
+            FlashAccel::fetch(FlashFetch{});
+            return true;
+        } else {
+            return R::init();
+        }
+    }
+
+    /// The boot at rate i: the mirror first, then the rate's own init().
+    static bool boot_rate(uint8_t i) {
         bool ok = false;
         uint8_t k = 0;
-        ((k == i ? (hz_ = Rs::hz, idx_ = k, changes_ = changes_ + 1u, ok = Rs::init(), true) : (++k, false)) ||
+        ((k == i ? (hz_ = Rs::hz, idx_ = k, changes_ = changes_ + 1u, ok = boot_sequence<Rs>(), true) : (++k, false)) ||
          ...);
         return ok;
     }
@@ -1363,7 +1537,7 @@ private:
         hz_ = R::hz;
         idx_ = i;
         changes_ = changes_ + 1u;
-        const bool ok = R::apply();
+        const bool ok = sequence_of<R>();
         switching_ = outer;
         return ok;
     }
@@ -1392,8 +1566,9 @@ private:
     /// handler, which no critical section keeps out, so neither side
     /// read-modify-writes a byte the other writes. running_ is main
     /// context's alone; failed_ is set by the body and cleared by
-    /// follow_failure(), with the HSE stopped by the security system itself
-    /// (7.2.9), whose detector then has nothing to fail.
+    /// follow_failure(), with the HSE stopped by then - by the security
+    /// system (7.2.9), or by end_on_hsi() where an entry had started it
+    /// again - so the detector has nothing to fail.
     static inline volatile bool running_ = false;
     static inline volatile bool failed_ = false;
     /// Main context's and restore()'s, which the switch's own flag keeps
@@ -1404,7 +1579,7 @@ private:
     /// handler) once SYSCLK runs the recorded rate again - plain stores on
     /// both sides, no read-modify-write.
     static inline volatile bool stopped_ = false;
-    /// A commit()'s window: switching_ from its first store to whichever
+    /// A commit()'s, a boot's or a restore()'s window: switching_ from its first store to whichever
     /// return it takes, so the record is never read as settled between a
     /// failed entry and the way back, or before the landing.
     struct SwitchWindow {

@@ -391,7 +391,8 @@ step's reason in the chapter:
    ready"); where SWS read another source, through AHB /2 held at least
    1 us whatever the rate left (7.2.7's rule, for a rate above 80 MHz, and
    the sequence does not know the rate) and SWS read back; the PLL off and
-   its ready flag low - PLLON "cannot be reset if the PLL clock is used as
+   its ready flag low, or left standing where the PLL has lost its crystal
+   (below) - PLLON "cannot be reset if the PLL clock is used as
    the system clock" (7.4.1), and M, N and R change only with the PLL off
    (7.2.4);
 2. the HSE turned off where the new rate does not use it, BEFORE the
@@ -426,6 +427,7 @@ and the bus's wait states (20, 22 and 10):
 |---|---|---|---|---|
 | HSERDY, the crystal's start | 20 ms: tSU(HSE), 2 ms typical and no maximum (DS12288 table 41), ten times over | 16 MHz | 24,616 | 30.8 ms |
 | PLLRDY, the lock and the stop | 80 us: tLOCK, 40 us at most (table 46), doubled | 16 MHz | 99 | 124 us |
+| PLLRDY low before a PLL on the HSI16 is configured, in a pack with a crystal | 13 ms: the stop of a PLL whose crystal died, 6.3 ms the longest measured (below), doubled | 16 MHz | 16,001 | 20.0 ms |
 | VOSF | 80 us: tVOST, 40 us at most (table 37), doubled | 16 MHz | 183 | 114 us |
 | SWS at the rate, after the switch | 10 us (RM0440 does not time it) | 8 MHz (AHB /2) | 13 | 36 us |
 | HSIRDY, SWS at the HSI16, in the return | 1.2 us at most (table 43), and 10 us | the rate left, counted at 170 MHz | 131 | 327 and 720 us leaving the 8 MHz rate (4 MHz under /2) |
@@ -444,7 +446,9 @@ two and 17 for the switch's.
 it, is a round whose crystal does not start: its sequence waits out the
 crystal's bound (30.8 ms at most), fails, and enters the rate it left;
 where that rate runs the crystal too, its sequence waits it out again,
-and where that fails the clock parks on the HSI16. Every other wait of
+and where that fails the clock parks on the HSI16. The 20 ms of a PLL that
+lost its crystal are waited out only ahead of a rate whose PLL runs from
+the HSI16, which waits for no crystal. Every other wait of
 those three sequences runs out in under 1.5 ms each, at the slowest rate
 a sequence can leave (8 MHz). So: at most 35 ms for a round from a rate
 without the crystal (the HSI16's, after a failure; 21.5 ms measured by
@@ -522,17 +526,64 @@ then parks on the HSI16) or a user cannot follow, `done` otherwise. A
 later round to a crystal's rate tries the crystal again, for its bound:
 20 to 31 ms of the dispatch and the tick, then `failed`.
 
-A failure inside a switch is the one 7.2.9 does not cover: with SYSCLK
-still on the HSI16, it turns the HSE off and switches nothing, and a PLL
-the crystal feeds, not yet the system clock, keeps running without a
-reference. The sequence reads HSERDY again right before it writes SW, so
-a crystal stopped during the PLL's lock or the latency's writes fails
-the round. What remains is the window from that read to the store of SW,
-ten instructions in the release listing (about 2.5 us at the 8 MHz the
-AHB's /2 leaves), and HSERDY's own lag, 6 HSE cycles after the HSE stops
-(7.4.1): 0.75 us at 8 MHz. A failure inside it lets the switch go to the
-PLL with no reference; the NMI's body records the fall and the manager's
-next dispatch enters the HSI16's rate.
+A failure inside a sequence that is bringing a rate up - `init()`,
+`init(hz)`, a round's switch, `restore()` - is the one 7.2.9 does not
+settle. SYSCLK is still on the HSI16, so the silicon turns the HSE off and
+switches nothing, and the sequence goes on after the NMI returns. Ahead of
+the store of HSEON, that store starts the crystal again and the sequence
+would enter the rate the record has given up. While the PLL locks, the PLL
+keeps running without a reference; the sequence reads HSERDY again right
+before it writes SW, so a crystal stopped during the lock or the latency's
+writes fails it. What that read leaves open is the window from it to the
+store of SW, ten instructions in the release listing (about 2.5 us at the
+8 MHz the AHB's /2 leaves), and HSERDY's own lag, 6 HSE cycles after the
+HSE stops (7.4.1): 0.75 us at 8 MHz. A failure inside it lets the sequence
+name a PLL with no reference. None of the sequence's waits asks whether the
+failure has landed, because each has a bound of its own in microseconds ("THE
+BOUNDS OF THE WAITS", `brio/stm32g4/clock.hpp`): a PLL that will not lock holds
+the call for 80 to 124 us, and a crystal that dies with its ready wait still to
+come for 20 to 31 ms.
+
+A PLL THAT LOST ITS CRYSTAL STOPS LATE. Clear PLLON within a tenth of a
+millisecond of the crystal's end, as the silicon does when the PLL was
+SYSCLK, and PLLRDY stands on: 0.2 to 6.3 ms on the STM32G474, in 1,500
+stagings over four ratios, where over a running root it falls in 3.6 us.
+Cleared a millisecond or more after the crystal, the flag falls at once
+(499 of 500). RM0440 does not say so; it asks for the flag low before
+PLLCFGR is written (7.2.4), and while the flag stands a write to PLLCFGR
+changes nothing (read back, unchanged). So in a pack with a crystal the
+return to the HSI16 clears PLLON and goes on over a standing flag: the
+HSI16's rate, the one `follow_failure()` enters, needs no PLL. A PLL rate
+waits for the flag where it needs it, right before it configures the PLL
+(`Rcc::pll_wait_stopped()`): after HSERDY where the PLL runs from the
+crystal, since the flag falls within 11 us of a crystal ready again, and
+for the 13 ms of the table where it runs from the HSI16.
+
+Each of the four entries asks, last of all, whether the failure's body
+ran inside it, and ends with the same act if it did: SYSCLK on the HSI16
+undivided with the PLL stopped, the HSE stopped, the rate on record read
+again from the registers, the kernel tick told. The range, the boost bit
+and the flash latency stay as the sequence had them, all enough for the
+HSI16, until `follow_failure()` enters the HSI16's rate whole. What the
+program reads:
+
+| entry | answer | after it |
+|---|---|---|
+| `init()`, `init(hz)` | false | the HSI16, `hz()` the rate the core runs at, `state()` `failed`, `follow_failure()` owed |
+| the clock round's switch | `failed` | the same |
+| `restore()` | true | the same: the program goes on at the HSI16 until `follow_failure()` |
+
+`init()` called over a failure nobody has followed ends there too;
+`init(hz)` answers false with nothing done in that state, as it does once
+the kernel runs. `restore()` called over one enters no root, and writes the
+record again where a Stop has changed what the core runs on since; it
+answers false only for a wait that ran out with no failure raised, a
+crystal that never reports ready. A failure after a start's last test, a
+few instructions before its return, leaves the answer true, and `state()`
+names it as it names any later one. A clock round takes the crystal's rate
+back after `follow_failure()`; a second `init()` does not. A pack with no
+rate on the HSE compiles none of this, and a fixed `Clock`, whose
+`failure_isr<P>()` is a clock fault, has no record to repair.
 
 **What a switch costs.** The round: the users' `prepare()` folds, the
 switch, the users' `commit()`s. The prepare fold of the program's
@@ -698,6 +749,18 @@ crystals between 15 and 35 degrees C, VDD 3.3 V.
 - The registers after `init()` (letter e): SWS the PLL, M 2, N 85, R 2,
   the HSE a crystal, VOS 1 with R1MODE 0, 4 wait states, PRFTEN, ICEN and
   DCEN set, HCLK and both APBs undivided.
+- **A crystal's failure inside `init()`, `init(hz)`, a clock round and
+  `restore()`** (letter j, twenty runs of twenty; the walk of `init(hz)` is
+  made once, as the program starts, and every run judges it): the fall made
+  by stopping the HSE and running the body through its flag's seam, at 60
+  instants along each call and past it. In every run 54 landed inside
+  `init()`, 54 inside `init(hz)`, 56 or 57 inside a round's switch and 47 or 48
+  inside `restore()`, 3 to 7 of each in the PLL's lock, and every one ended
+  as the table above says and was followed (`follow_failure()` `done`, the
+  170 MHz rate taken back). Against the clock without the repair the same
+  letter fails at all four entries. A PLL that lost its crystal kept PLLRDY
+  for 1.7 to 6.3 ms, and a round to 170 MHz over the standing flag was
+  `done`.
 - **The dynamic clock** (`test_stm32g4_clock`, nothing to wire, no
   letter drives PC13, ES0430 2.2.8): the ladder down and up, every move
   between two of its six rates both ways, each with the registers of the
@@ -816,9 +879,10 @@ Implemented but not bench-verified:
 - **`restore()` after a Stop**: written from 6.3.6 and 6.3.7; the
   stratum has no Stop, and letter e of `test_stm32g4_clock` stages the
   state a Stop leaves by hand - a real Stop's wake is not run.
-- **The crystal's failure** (`failure_isr()`, `follow_failure()`, the
-  fixed clock's panic, the HSERDY read before the switch): no letter
-  stops the crystal; a board whose crystal can be shorted or removed
+- **A crystal's real failure** (`failure_isr()` from the NMI,
+  `follow_failure()` in a manager's dispatch, the
+  fixed clock's panic): no letter makes the security system fire - letters h
+  and j stop the HSE themselves and run the body through its flag's seam; a board whose crystal can be shorted or removed
   under a running program would run it. What letter g runs is the
   crystal's wait running out, its bound timed.
 - **The AHB /2 step and its 1 us hold inside a rate's sequence**, on
@@ -829,6 +893,9 @@ Implemented but not bench-verified:
 - **The fetch figures in the single-bank layout**: the bench chip's
   DBANK is set and option bytes are not written on the bench; a chip
   with DBANK clear would measure them with letter i as it stands.
+- **A rate whose PLL runs from the HSI16, entered over a PLL that lost
+  its crystal**: the suite's pack has none; letter j runs the wait that rate
+  makes first (`Rcc::pll_wait_stopped(false)`) by itself.
 - **An HSE in bypass, an HSE other than 8 MHz, the PLL from the HSI16
   in range 2**: compiled and folded, not run; a board with such a clock
   would run letter f with the rung added.
