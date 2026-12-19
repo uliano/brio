@@ -2597,9 +2597,9 @@ constexpr bool vrefbuf_present() { return vrefbuf_base() != 0u; }
 /// the instance disabled lets go of the Type-C DEAD-BATTERY pull-down on
 /// that instance's two CC pads (7.3.16; 8.1.1, bits 9 and 10). The bit is
 /// write-only ("w" in 8.1.1's map). 8.1.1 connects the pull-down "upon
-/// power on", DS13560 table 12's note 4 "upon reset"; after a system
-/// reset the pads read high on the STM32G0B1CB, a reading with no
-/// control yet (docs/stm32g0/port.md, "Bench findings").
+/// power on", DS13560 table 12's note 4 "upon reset"; measured on the
+/// STM32G0B1CB, a power-on connects it and a system reset does not
+/// (docs/stm32g0/port.md, "Bench findings").
 ///
 /// Two probes, both needed: the strobe bit, and UCPDn_BASE for the
 /// instance itself. The stm32g070xx.h and stm32g0b0xx.h headers declare

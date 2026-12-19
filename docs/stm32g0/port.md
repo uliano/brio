@@ -141,9 +141,13 @@ strobe bits (8.1.1): "upon power on, internal pull-down resistors on
 UCPD1 CC1 and CC2 pins are enabled (connected)". On this family that is
 PA8 and PB15 for UCPD1 and PD0 and PD2 for UCPD2 - a USB Type-C
 dead-battery Rd of a few kilohms against the tens of kilohms of the
-port's own pull-up - present while the pad's ARMING PAD is high: PA9,
-PA10, PD1 and PD3 respectively, the data sheet's UCPD1_DBCC1,
-UCPD1_DBCC2, UCPD2_DBCC1 and UCPD2_DBCC2 (DS13560 table 12, note 4).
+port's own pull-up. Each has an ARMING PAD: PA9, PA10, PD1 and PD3
+respectively, the data sheet's UCPD1_DBCC1, UCPD1_DBCC2, UCPD2_DBCC1 and
+UCPD2_DBCC2. DS13560 table 12's note 4 gives the pull-down while the
+arming pad is high, and 7.3.16 says the arming pad is tied to ground to
+disable it; measured on PA8 and PB15, the pull-down stands with the
+arming pad high and with it left unconnected, and is gone only while the
+arming pad is driven low ("Bench findings").
 The two CC pads of one instance form a BLOCK: UCPD1's PA8 and PB15,
 UCPD2's PD0 and PD2. UCPD - the
 Type-C and Power Delivery controller, chapter 38 - exists, two
@@ -194,18 +198,18 @@ the pull-down gone from a pad it leaves alone says so with
 `ucpd_dead_battery()`. And the strobe only ever RELEASES: the bit is
 write-only and reads back nothing (8.1.1's map). What connects the
 pull-down again the documents state two ways: 8.1.1's bit description
-"upon power on", DS13560 table 12's note 4 "upon reset". After a system
-reset the bench read both pads high, which agrees with the first; that
-reading has no control yet ("Bench findings").
+"upon power on", DS13560 table 12's note 4 "upon reset". Measured on the
+STM32G0B1CB, it is the power-on: a system reset leaves a released
+pull-down released ("Bench findings").
 
 ### A board powered from its Type-C port resets in a loop
 
 The dead-battery pull-down is the Rd of a USB Type-C sink: the resistor
-on a CC line that tells a source to turn VBUS on. The chip shows it on a
-CC pad while that pad's arming pad is high, so a board designer who
-wants the chip to be its own sink before any program runs ties each CC
-line to its CC pad AND to its arming pad (DS13560 table 12, note 4;
-RM0444 7.3.16). On such a board:
+on a CC line that tells a source to turn VBUS on. A chip with no supply
+shows it on a CC pad while that pad's arming pad is high, so a board
+designer who wants the chip to be its own sink before any program runs
+ties each CC line to its CC pad AND to its arming pad (DS13560 table 12,
+note 4; RM0444 7.3.16). On such a board:
 
 - A pad nobody configures keeps the pull-down, so a board powered from
   that port keeps its supply while its program leaves the block's pads
@@ -226,10 +230,9 @@ resets in a loop when it is powered from its Type-C port, and runs
 normally when it is powered from the probe or a bench supply.
 
 What a program can do on this family: nothing in software puts the
-pull-down back. The strobe only releases; a power-on connects the
-pull-down again, and whether a system reset does is the open question
-above. None of the four pads carries an analog function either (DS13560
-and DS12232 table 12: no ADC channel and no comparator input; PB15's
+pull-down back. The strobe only releases, and a power-on connects the
+pull-down again where a system reset does not. None of the four pads
+carries an analog function either (DS13560 and DS12232 table 12: no ADC channel and no comparator input; PB15's
 other one is RTC_REFIN), so nothing in brio reads a CC line, and a
 program has no reason to configure the pad its board wires to one: a
 board with both CC lines on a block leaves both pads unconfigured. On
@@ -310,21 +313,28 @@ and port F only on 0 and 1.
   connected the pad does NOT follow its own internal pull-up, and does
   once the strobe has released it; a push-pull driver wins either way.
   On a Nucleo-G0B1RE with PA9 and PA10 left floating the pull-up read
-  low about one run in three; DS13560 table 12's note 4, the Rd standing
-  while the arming pad is high, would explain it, and that cause was not
-  measured.
-- **After a system reset, with the strobe spent, PA8 and PB15 read
-  high.** On the STM32G0B1CB, the other board of its bench pair (an
-  STM32H523CE, wired to it for the serial and bus suites) holding PA9
-  and PA10 through the pair's serial wires: the strobe spent, then a
-  system reset (SYSRESETREQ; RCC_CSR SFTRSTF and PINRSTF), then PA8 and
-  PB15 read under pull-ups set by raw register stores before any verb
-  ran - HIGH in 10 runs of 10 with the arming pads held high through the
-  reset, and in 10 of 10 with them held low through it and raised after
-  the boot. 8.1.1 connects the pull-down "upon power on", DS13560 table
-  12's note 4 "upon reset": the runs agree with the first, and no run on
-  the same apparatus has yet shown a standing Rd read low - letter `t`'s
-  part 1, run after a power-on, would be that control.
+  low about one run in three; the level a floating arming pad drifts to
+  would explain it, and that cause was not measured.
+- **What the arming pad does, before any strobe.** On the STM32G0B1CB,
+  the other board of its bench pair (an STM32H523CE, wired to it for the
+  serial and bus suites) setting PA9 and PA10 through the pair's serial
+  wires, PA8 and PB15 read under pull-ups set by raw register stores
+  after one power-on. Both pads agreed in all nine readings: LOW, the Rd
+  standing, with the arming pads high (3 readings) and with the far pads
+  in analog mode, nothing driving the wires (4); HIGH, the Rd gone, with
+  the arming pads driven low (2). The Rd came back each time the low was
+  taken away, so an arming pad held low hides the pull-down and does not
+  release it.
+- **A power-on connects the pull-down, a system reset does not connect it
+  again.** In that same power cycle the strobe turned both pads from LOW
+  to HIGH with the arming pads high, and after a system reset (SYSRESETREQ;
+  RCC_CSR SFTRSTF and PINRSTF), the arming pads still high, both read
+  HIGH at boot, before any verb ran. Without the control of a standing Rd
+  beside them, the same reading after a reset is HIGH in 10 runs of 10
+  with the arming pads held high through the reset, and in 10 of 10 with
+  them held low through it and raised after the boot. 8.1.1's "upon power
+  on" is what this silicon does, not the "upon reset" of DS13560 table
+  12's note 4.
 - **The release the pin verbs make**, `test_stm32_exti`'s letter `t`:
   every configuring verb on a CC pad, and none on PA9 or PA10, opens
   SYSCFG's clock gate - the one trace the release leaves in a register,
@@ -332,8 +342,14 @@ and port F only on 0 and 1.
   verb that does not release leaves the gate shut, and the letter counts
   it. Part 1 STAGES the pads - reads each low under its own pull-up, the
   Rd standing as a power-on leaves it - and judges the verb releasing
-  them; it is a SKIP on every run that does not follow a power-on, and
-  has not run after one.
+  them. Run after a power-on, once: PA8 and PD0 low, then high once the
+  verb had configured them; PB15 and PD2, read after them, high already,
+  the strobe acting on the block. With pin verbs that do not release, also
+  after a power-on, all four read low before and after the verb, and the
+  verdict fails. Part 1 is a SKIP once both blocks' strobes are spent in
+  the power cycle. In a power cycle that had spent UCPD1's alone, after
+  several resets, it found PD0 low and PA8 and PB15 high: the block not
+  released keeps its Rd through a reset, the released one stays released.
 
 **A PAD THAT IS NOT IN ALTERNATE-FUNCTION MODE READS LOW AT ITS
 PERIPHERAL'S INPUT, whatever the pad's own level is.** The GPIO input

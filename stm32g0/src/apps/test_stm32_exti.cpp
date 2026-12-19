@@ -1260,8 +1260,8 @@ void tu_button() {
 // =============================================================================
 // stm32g0/pin.hpp's fact 4: on a part with a UCPD, PA8 and PB15 (UCPD1)
 // and PD0 and PD2 (UCPD2) come out of a power-on with a dead-battery
-// pull-down on them while their arming pad is high - PA9, PA10, PD1 and
-// PD3 respectively (DS13560 table 12, note 4) - until SYSCFG_CFGR1's strobe
+// pull-down on them unless their arming pad is held low - PA9, PA10, PD1
+// and PD3 respectively (DS13560 table 12, note 4) - until SYSCFG_CFGR1's strobe
 // of the instance lets go of it, and every verb that configures one of the
 // four sets that strobe first. Two questions, the pads first because the
 // second spends the strobe:
@@ -1280,12 +1280,13 @@ void tu_button() {
 //    least at VDD - (2 uA + 2 uA) x 55 kOhm = 3.3 - 0.22 = 3.08 V, against
 //    VIH = 0.7 x 3.3 = 2.31 V (an FT_c pad's leakage 2000 nA, the far
 //    pad's as much again). A pull-down stands after a POWER-ON until a
-//    strobe is spent; RM0444 8.1.1 says "upon power on", DS13560 table
-//    12's note 4 "upon reset", and after a system reset the bench read the
-//    pads high, a reading with no control yet (docs/stm32g0/port.md,
-//    "Bench findings"). So the pads stage on the first run after a
-//    power-on, and only then is this verdict judged; on every other run
-//    it is a SKIP, the levels printed.
+//    strobe is spent, and a system reset does not connect it again
+//    (docs/stm32g0/port.md, "Bench findings"). So the pads stage on the
+//    first run after a power-on, and only then is this verdict judged; once
+//    both blocks are released it is a SKIP, the levels printed. The strobe acts on
+//    the block, so PA8's verb releases PB15 and PD0's releases PD2 before
+//    the second of each is read: two pads stage, and all four do under
+//    verbs that do not release.
 // 2. WHICH VERBS RELEASE. The strobe bits are write-only (RM0444 8.1.1's
 //    map), so CFGR1 reads back nothing of them; the one trace a release
 //    leaves in a register is SYSCFG's clock gate, RCC_APBENR2.SYSCFGEN,
@@ -1398,8 +1399,8 @@ void tt_dead_battery() {
             static_cast<uint8_t>((a8.staged && a8.high_after ? 1u : 0u) + (b15.staged && b15.high_after ? 1u : 0u) +
                                  (d0.staged && d0.high_after ? 1u : 0u) + (d2.staged && d2.high_after ? 1u : 0u));
         if (staged == 0u) {
-            bench.skip("no CC pad staged: no pull-down stands (a power-on connects it, and this letter run first "
-                       "after one stages it; whether a system reset does is not established)");
+            bench.skip("no CC pad staged: no pull-down stands (only a power-on connects it, and this letter run "
+                       "first after one stages it)");
         } else {
             bench.equals("staged CC pads (LOW under the raw pull-up: Rd under 10.7 kOhm) that read HIGH once the "
                          "verb configured them (3.08 V against VIH 2.31 V)",

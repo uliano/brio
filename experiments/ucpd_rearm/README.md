@@ -5,7 +5,8 @@ for the pair's suites; no wire is moved. The question: once
 SYSCFG_CFGR1.UCPD1_STROBE has released the Type-C dead-battery pull-down
 on PA8 and PB15, does any system reset connect it again while the arming
 pad (PA9 for PA8, PA10 for PB15; DS13560 table 12, note 4) is high, or
-only a power-on (RM0444 7.3.16)?
+only a power-on (RM0444 8.1.1)? And what does the arming pad do before
+the strobe?
 
 ## The two halves
 
@@ -35,11 +36,24 @@ itself, then reads at boot. Twenty runs, ten each way:
 - arming pads LOW through the reset, raised by the H523 after the boot,
   then read: HIGH, 10 of 10.
 
-So a system reset does not connect a released pull-down again. The runs
-had no pull-down standing beside them, since only a power-on puts one
-there: they do not show that the raw reading would see one.
+These runs had no pull-down standing beside them, since only a power-on
+puts one there. The run below, one power cycle, is the control: the same
+raw reading, with the H523 setting the arming pads.
 
-## After a power-on (the run that shows the apparatus can see the Rd)
+| step | arming pads | PA8, PB15 |
+|---|---|---|
+| boot after the power-on, and `m` | analog on the H523, read low | 0, 0 (both readings) |
+| before the strobe | driven low | 1, 1 (2 of 2) |
+| before the strobe | driven high | 0, 0 (3 of 3) |
+| before the strobe | analog again, after high | 0, 0 (2 of 2) |
+| `s`, the strobe | driven high | 1, 1 |
+| `r`, a system reset: the boot reading, and `m` | driven high | 1, 1 (both readings) |
+
+So a power-on connects the pull-down, the strobe releases it, and a
+system reset does not connect it again. Before the strobe the pull-down
+stands unless the arming pad is held low: an unconnected one is enough.
+
+## After a power-on (the sequence of that run)
 
 With the two images flashed, the G0B1CB unpowered by its USB-C and the
 H523 left at `z`:
@@ -48,8 +62,10 @@ H523 left at `z`:
 2. On the H523: `z` (its PA2/PA3 analog, so nothing feeds the unpowered
    G0's pads).
 3. Power the G0B1CB on (its USB-C cable back in).
-4. On the H523: `h` (the arming pads high).
-5. On the G0: `m`. Expected PA8 0 and PB15 0: the pull-down stands.
+4. On the H523: `l`, `h` and `z` in turn, an `m` on the G0 after each:
+   PA8 and PB15 read 1 under `l`, 0 under `h` and `z`.
+5. On the H523: `h`; on the G0: `m`. Expected PA8 0 and PB15 0: the
+   pull-down stands.
 6. On the G0: `s`. Expected PA8 1 and PB15 1: the strobe released it.
 7. On the G0: `r`, then read the boot line: expected PA8 1 and PB15 1.
 8. On the H523: `z`; then `brio flash <board> console` on each board

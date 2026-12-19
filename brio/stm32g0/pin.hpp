@@ -94,9 +94,10 @@
  *    UCPD1's CC1 and CC2 and PD0 and PD2 are UCPD2's, and a "dead
  *    battery" pull-down resistor Rd is connected to them "upon power on"
  *    (8.1.1) - a few kilohms against the tens of kilohms of the port's own
- *    pull - while the pad's arming pad (PA9, PA10, PD1, PD3: DS13560 table
- *    12, note 4) is high, until SYSCFG_CFGR1's strobe bit of the instance
- *    lets go of it (8.1.1). The
+ *    pull - until SYSCFG_CFGR1's strobe bit of the instance lets go of it
+ *    (8.1.1). It stands unless the pad's arming pad (PA9, PA10, PD1, PD3:
+ *    DS13560 table 12, note 4) is held low (docs/stm32g0/port.md, "Bench
+ *    findings"). The
  *    chapter's advice for a program without a UCPD driver is to release
  *    it at startup, and this stratum has no UCPD driver: so every verb
  *    here that CONFIGURES one of those pads - output, input, analog,
@@ -107,10 +108,9 @@
  *    strobe acts on the instance, so configuring PA8 releases PB15 too
  *    (and PD0 releases PD2). The value verbs never touch it. A pad no
  *    verb configures keeps the reset state, pull-down included. A
- *    power-on connects a released pull-down again; DS13560 table 12's
- *    note 4 says "upon reset", and after a system reset the pads read
- *    high on the STM32G0B1CB (read so with no control yet,
- *    docs/stm32g0/port.md, "Bench findings"). The cost, read in the
+ *    power-on connects a released pull-down again, and a system reset
+ *    does not, whatever DS13560 table 12's note 4 says with "upon reset":
+ *    measured on the STM32G0B1CB (the same section). The cost, read in the
  *    release listing: a call to a shared body of 13 instructions, three
  *    loads and two stores of peripheral registers, at every configuring
  *    verb on one of the pads - the strobe is write-only, so nothing can be
