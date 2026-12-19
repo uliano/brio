@@ -4182,7 +4182,7 @@ void tD_busy_switch() {
 
 /// E: the forced commit after a clock failure. The clock failure detector
 /// watches the main clock and its test bit forces the failure (12.3.7.1:
-/// CLKSEL to OSCHF at its reset frequency, the prescaler kept); the
+/// CLKSEL to OSCHF at its reset frequency; the prescaler stays 1); the
 /// letter runs DynClock::failure_isr() itself, polled with the
 /// detector's interrupt off (a vector bound in every image this suite
 /// splits into would move them all), and the body records the state and

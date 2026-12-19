@@ -163,12 +163,26 @@ requests it (so a later request sees no start-up time) and in standby
 sleep; off, it runs only when requested. The main clock itself always
 runs in active and idle, and in standby only if requested.
 
-**Clock failure detection** (the DB; the DA has none). The CFD watches one source - the main
+**Clock failure detection** (the DB and the EA; the DA has none). The CFD watches one source - the main
 clock, XOSCHF or XOSC32K - for edges; after 8 reference-clock cycles
 of silence it sets a flag, raises an interrupt (regular `CLKCTRL_CFD`
 or the NMI) and, if the main clock is the one watched, forces CLKSEL
-back to the start-up source (OSCHF at its reset rate, 4 MHz) and
-disables CLKOUT. A test bit forces the condition. The interrupt
+back to the start-up source at its reset rate and disables CLKOUT. The
+start-up source is OSCHF: 4 MHz on the DB, the fuse's rate on the EA. On
+the DB the OSCCFG fuse may name OSC32K instead (8.8.2.3); `DynamicClock`
+selects OSCHF at 4 MHz itself, in the failure's interrupt, whatever it
+finds there: the failure overwrites CLKSEL at one instant, and a store of
+an older value behind it, a start's selection or `clkout()`, would select
+the crystal again. Over a crystal that gives no more edges such a store
+leaves a switch that waits: no other selection is taken (12.3.2, and so
+measured), and the core stays on OSCHF at its reset rate. The chapter
+(12.3.7.1) names nothing else that changes: the driver takes XOSCHF to
+stay enabled. Of the main prescaler it does not speak, and it
+returns to its reset value, no division on the DB and /6 on the EA, which
+from a low rate would RAISE the rate (a DB at 24 MHz over 64 finds itself
+at 4 MHz): the interrupt writes the prescaler on record back. A standing
+flag asks for its interrupt only while the detector is enabled.
+A test bit forces the condition. The interrupt
 re-triggers every ten OSC32K cycles while the condition holds. Once
 enabled with the NMI type, the CFD registers are read-only until a
 reset - a lock-in for safety-critical use.
@@ -271,7 +285,9 @@ MainClock::clkout(true);
 crystal, take an interrupt, let the hardware fall back to OSCHF, and
 answer through the clock type. A fixed `Clock`'s `failure_isr<P>()`
 answers with a clock fault (`CrystalFaultPanic<P>`, a panic by
-default); a `DynamicClock`'s `failure_isr()` records the fall - the
+default); a `DynamicClock`'s `failure_isr()` selects OSCHF, where a store
+has covered the fall's own selection, writes the prescaler back,
+which the fall has reset, and records the fall - the
 state `failed`, the rate OSCHF's reset rate over the prescaler in force
 (4 MHz over it on the DB, the fuse's rate on the EA) - and
 `follow_failure()` tells every user, in main context
@@ -289,6 +305,53 @@ ISR(CLKCTRL_CFD_vect) {
 // the kernel tick (RTC) is unaffected; until the forced commit every
 // delay_us() runs on the failed rate's index, longer, never shorter
 ```
+
+A failure can also land while `DynamicClock` is still bringing a rate up.
+Its sequences go on after the interrupt has returned, so each one asks,
+as its last act, whether the crystal was lost on the way, and ends on
+OSCHF at its reset rate with `hz()` that rate over the prescaler read
+back:
+
+- **`init()` and `init(hz)`** answer false, `state()` is `failed`, and
+  `follow_failure()` is owed before another start. The question reads the
+  detector's flag as well as the interrupt's record, so a start before
+  `sei()`, whose vector is still waiting, answers false too. It does not
+  read CLKSEL, which the start itself has written. A failure that comes
+  behind the question finds the start made and its answer true; it is the
+  program's failure vector that tells, as at any later moment.
+- **A clock round** answers `failed`, whether the failure landed while
+  the prescaler moved or while the users were being told. In the second
+  case some of them hold the divisors of a rate that is gone:
+  `follow_failure()` gives every user the fallback's.
+- **A start over a failure nobody has followed** answers false and does
+  nothing: call `follow_failure()` first, then `init()` to bring the
+  crystal back. The users then hold the fallback's divisors over a core
+  at the crystal's rate, a console at the wrong baud among them, until
+  they are told: the next clock round does it, or, before the kernel
+  runs, each driver's own `init(clock)` or `commit(SysClock::hz())`.
+- **An interrupt that comes late**, the failure having fallen while
+  interrupts were masked: its flag is taken down by `follow_failure()` and
+  by the beginning of a start, the two places where the failure it tells of
+  is dealt with. So a flag the interrupt finds is always a failure to
+  record, whatever CLKSEL reads. The price is the detector's own run-time
+  test over another source (12.3.7.3.1), which raises the same flag and
+  leaves the main clock where it is: make it with the interrupt off and
+  poll the flag, or the clock takes it for the main clock's failure and
+  goes to OSCHF.
+- **`MainClock::clkout()`** reads, changes and stores the register that
+  holds CLKSEL too, inside the one protected window in which no interrupt is
+  taken, the NMI included (7.4.6). What is left is the silicon's own move
+  in the cycles between that read and that store: the interrupt, right
+  behind, records the failure and selects OSCHF again. Over a crystal that
+  is really dead the switch to it stays waiting until a start brings it up;
+  a crystal that came back by itself before that would take the core with
+  it, unrecorded.
+
+A start whose crystal never comes up is not a failure of this kind: no
+detector has anything to report, `init()` answers false from OSCHF at the
+crystal's nominal rate, and `hz()` is true. After a failure the same
+false leaves the clock where `init()` told the users it is, and
+`init(hz)` does not move the prescaler to `hz`.
 
 **The PLL** - the TCD is its only consumer on this silicon, and the
 only way to clock a timer above CLK_MAIN's 24 MHz ceiling. Set OSCHF
@@ -336,6 +399,49 @@ TcdPwm<TcdRoute::def>::init(clock, {.clock = TcdClock::pll, .source_hz = 48'000'
   interrupt fires every 305 us (= 10 OSC32K cycles: 1638 hits in 500
   ms) while the condition holds; clearing the test bit, the flag, and
   re-initialising the clock recovers fully.
+- **A failure inside a start or a round** (`test_avr_clock` letter c,
+  60 runs of 60 on the AVR128DB64, a 24 MHz crystal). Forced with
+  the test bit at growing leads, 1723 of 5760 failures landed inside `init()`
+  and 2294 of 5760 inside `init(hz)`. Each left the core on OSCHF, `hz()` and
+  the index the silicon's own, and the answer false, but for those behind
+  the start's last question: 40 in all, at most three a walk. Forced
+  in a round's user, asked or told, 960 of 960 answered `failed`. Placed
+  every 2 to 5 cycles from the crystal's EXTS to the end of each sequence,
+  the same; the window behind a start's last question, where it answers
+  true, is 25 cycles of `init()` and of `init(hz)` in the release listing.
+- **The test bit strikes over OSCHF as well**, ahead of the crystal's
+  selection, where no crystal's failure can fall: 2175 of the 4017 inside a
+  start found the crystal not ready. The start answers false on the
+  fallback all the same, and so it does where its own selection of the
+  crystal covers the failure: that came seven times by itself in the 120
+  walks, and 480 of 480 staged.
+- **The time the test bit takes**, the main clock watched: 12 OSC32K cycles
+  over OSCHF, 62 over the crystal, counted on the RTC, 24 strikes each, one
+  cycle fewer in three of the 48.
+- **A CLKSEL stored over a failure**, interrupts masked between the two:
+  recorded by the interrupt, 480 of 480, the crystal live, and CLK_PER
+  counted over two ticks is `hz()`. The same with PA0 made a clock's input
+  with no clock on it: the interrupt's own selection of OSCHF is not taken,
+  MCLKSTATUS keeps the switch waiting, the core runs OSCHF at 4 MHz over
+  its rung, and the next start brings the crystal back, 480 of 480.
+- **XOSCHF disabled while it is the main clock is no failure to the
+  detector**: enabled and watching a millisecond before, it did not move
+  the main clock, and the core stood until the watchdog's reset. A crystal
+  stopped by its own register cannot stand in for one that fails.
+- **The fall resets the main prescaler on the DB as well**: from a core at
+  half the crystal's rate the failure's interrupt finds MCLKCTRLB 0x00,
+  3466 times of 3466, and leaves the rate's own 0x01. A `delay_us()` of 20
+  ms at 1.5 MHz, the crystal failing as it starts, lasts 192 ticks of 1024
+  a second: 4 MHz over 16 makes 123 of it, and the tick's own handler,
+  about 95 of the 244 cycles between two ticks at that rate, the rest. Left
+  at 4 MHz it would end in 9, where 20 ms are 20.
+- **A standing flag enters only while the detector is enabled**: raised
+  with the vector off or masked, it waits; with the detector stopped no
+  interrupt comes once it is let in, and it comes when the detector is
+  enabled again. Followed while it stood, and the crystal brought back,
+  nothing was recorded, 960 times of 960. The test bit over XOSCHF by its
+  own name raised the flag and left the main clock on the crystal, 96 times
+  of 96.
 - **The detector watching XOSC32K raised nothing** on the AVR128DB64
   board (REVID 0x15, rev A5; `test_avr_clock` letter 6, its crystal
   running and reported stable): CFDSRC 0x2 (XOSC32K), the test bit set in
@@ -618,6 +724,13 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
+- A crystal's failure inside `DynamicClock`'s starts and rounds, measured
+  on the AVR DB (above): the NMI form (its type locks the detector until a
+  reset) and the whole on the AVR EA, the prescaler written back and
+  MCLKTIMEBASE with it, are in no letter. Nor is the OSCCFG fuse on OSC32K
+  on the DB, where the failure's interrupt alone selects OSCHF: it takes a
+  fuse write to stage. Those are read in the listing. Nor is a crystal that
+  dies by itself under the core: the test bit makes every failure here.
 - Letter 8's timing of `Clock::init()`'s wait for the crystal, a
   `SourceWait` of 0xFFFF polls with a mask nothing sets, on the AVR64EA48
   (the board the letter's start-ups were measured on): its verdict, that

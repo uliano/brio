@@ -117,6 +117,7 @@ void clock_xoschf() {
 // 20 MHz fuse claim as the fourth argument.
 #if defined(CLKCTRL_CFDEN_bm) && defined(CLKCTRL_XOSCHFCTRLA)
 #include "avrxt/platform.hpp"
+#include "util/power.hpp"
 #if defined(CLKCTRL_FRQSEL_gm)
 using CfdBoot = Clock<ClockSource::crystal, 16'000'000>;
 #else
@@ -125,5 +126,10 @@ using CfdBoot = Clock<ClockSource::crystal, 16'000'000, ClockDiv::div1, 16'000'0
 using CfdClock = DynamicClock<CfdBoot>;
 bool cfd_body() { return CfdClock::failure_isr(); }
 bool cfd_follow() { return CfdClock::follow_failure() == RateChange::done; }
+// The three sequences a failure may land in, each ending on the fallback.
+bool cfd_start() { return CfdClock::init(); }
+bool cfd_start_at() { return CfdClock::init(4'000'000); }
+using CfdPm = PowerManager<Managed<AvrPlatform, CfdClock>, NoSleepSite>;
+void cfd_round() { CfdPm::dispatch(RateRequested{4'000'000, {}}); }
 bool cfd_fixed() { return CfdBoot::failure_isr<AvrPlatform>(); }
 #endif

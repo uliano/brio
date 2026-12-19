@@ -102,8 +102,10 @@
  *    with work in flight answers busy and nothing moves.
  *    DynamicClock::failure_isr() and Clock::failure_isr() are interrupt
  *    bodies, the clock failure detector's.
- *  - hz, hz(), rate_index() and matches_fuse() read a constant, a
- *    variable or a fuse: any context.
+ *  - hz, rate_index() and matches_fuse() read a constant, a byte or a
+ *    fuse: any context. DynamicClock::hz() reads a four-byte word that
+ *    main context writes: main context, or a handler with no start, round
+ *    or follow_failure() under it (its comment).
  *  - The resources' verbs are setup verbs with no guard of their own;
  *    several read, modify and write a register (Oschf::run_standby(),
  *    autotune(), Xosc32k::force_on(), MainClock::select(), clkout(),
@@ -168,6 +170,8 @@
 
 #include <stdint.h>
 #include <avr/io.h>
+
+#include <atomic>
 
 #include "avrxt/device_tables.hpp"
 #include "util/clock.hpp"
@@ -502,6 +506,16 @@ struct Oschf {
         _PROTECTED_WRITE(CLKCTRL.OSCHFCTRLA, static_cast<uint8_t>(sel | keep));
         return true;
     }
+    /// The same for a rate fixed at compile time: a load, a mask and the
+    /// protected store, for the clock failure's interrupt body.
+    template <uint32_t hz>
+    [[gnu::always_inline]] static void set_hz() {
+        constexpr uint8_t sel = oschf_frqsel(hz);
+        static_assert(sel != 0xFF, "brio Oschf: not a rate OSCHF produces");
+        const uint8_t keep = static_cast<uint8_t>(CLKCTRL.OSCHFCTRLA &
+                                                  (CLKCTRL_RUNSTDBY_bm | CLKCTRL_AUTOTUNE_bm));
+        _PROTECTED_WRITE(CLKCTRL.OSCHFCTRLA, static_cast<uint8_t>(sel | keep));
+    }
 #endif
     static void run_standby(bool on) { flag(CLKCTRL_RUNSTDBY_bm, on); }
 
@@ -768,7 +782,9 @@ struct Xoschf {
             CLKCTRL_ENABLE_bm | CLKCTRL_SELHF_bm | range_for(hz) |
             (run_standby ? CLKCTRL_RUNSTDBY_bm : 0)));
     }
-    /// Off; PA0/PA1 return to the PORT.
+    /// Off; PA0/PA1 return to the PORT. Not while it is the main clock: the
+    /// core stops with it until a reset, and the failure detector, enabled
+    /// and watching, does not move it (measured on the DB).
     static void stop() { _PROTECTED_WRITE(CLKCTRL.XOSCHFCTRLA, 0); }
     static bool enabled() { return (CLKCTRL.XOSCHFCTRLA & CLKCTRL_ENABLE_bm) != 0; }
     /// Crystal stable / external clock running (EXTS). DB errata 2.5.1
@@ -965,6 +981,12 @@ struct MainClock {
         }
         return false;
     }
+    /// Select the source and wait for nothing, CLKOUT off: for the clock
+    /// failure's body, where the silicon has put CLKOUT off already and a
+    /// poll of SOSC would hold the handler. switching() tells the rest.
+    static void request(MainSource s) {
+        _PROTECTED_WRITE(CLKCTRL.MCLKCTRLA, static_cast<uint8_t>(s));
+    }
     static MainSource source() {
         return static_cast<MainSource>(CLKCTRL.MCLKCTRLA & CLKCTRL_CLKSEL_gm);
     }
@@ -974,11 +996,37 @@ struct MainClock {
     /// CLK_PER on the CLKOUT pin (PA7): the test instrument of this
     /// peripheral (an oscilloscope reads every rate directly). Cleared
     /// by hardware when a clock failure switches the main clock.
+    ///
+    /// The register holds CLKSEL too, which a clock failure overwrites: a
+    /// store of a value read before the failure would select the dead source
+    /// again. So the read, the change and the store are the three
+    /// instructions behind the CCP key, within its four (7.4.6.1), where no
+    /// interrupt is taken, the NMI included: the failure's body cannot run
+    /// between the read and the store. The silicon's own move still can,
+    /// in the cycles between the two; its flag then stands, and the body,
+    /// right behind, selects OSCHF again and records the failure (over a
+    /// crystal that gives no more edges the selection is not taken, the core
+    /// on OSCHF all the same: DynamicClock::failure_isr()).
     static void clkout(bool on) {
-        const uint8_t sel = static_cast<uint8_t>(CLKCTRL.MCLKCTRLA & CLKCTRL_CLKSEL_gm);
-        _PROTECTED_WRITE(CLKCTRL.MCLKCTRLA, static_cast<uint8_t>(sel | (on ? CLKCTRL_CLKOUT_bm : 0)));
+        uint8_t v;
         if (on) {
+            asm volatile("out %[ccp], %[key]" "\n\t"
+                         "lds %[v], %[reg]" "\n\t"
+                         "ori %[v], %[bit]" "\n\t"
+                         "sts %[reg], %[v]"
+                         : [v] "=&d"(v)
+                         : [ccp] "I"(_SFR_IO_ADDR(CCP)), [key] "r"(static_cast<uint8_t>(CCP_IOREG_gc)),
+                           [reg] "n"(_SFR_MEM_ADDR(CLKCTRL.MCLKCTRLA)), [bit] "M"(CLKCTRL_CLKOUT_bm));
             PORTA.DIRSET = PIN7_bm;
+        } else {
+            asm volatile("out %[ccp], %[key]" "\n\t"
+                         "lds %[v], %[reg]" "\n\t"
+                         "andi %[v], %[keep]" "\n\t"
+                         "sts %[reg], %[v]"
+                         : [v] "=&d"(v)
+                         : [ccp] "I"(_SFR_IO_ADDR(CCP)), [key] "r"(static_cast<uint8_t>(CCP_IOREG_gc)),
+                           [reg] "n"(_SFR_MEM_ADDR(CLKCTRL.MCLKCTRLA)),
+                           [keep] "M"(static_cast<uint8_t>(~CLKCTRL_CLKOUT_bm)));
         }
     }
 };
@@ -1054,7 +1102,9 @@ struct ClockFailure {
     static void stop() { _PROTECTED_WRITE(CLKCTRL.MCLKCTRLC, 0); }
     /// Interrupt on failure: regular (CLKCTRL_CFD_vect) or non-maskable
     /// (NMI_vect). NMI + enabled + watching locks the CFD configuration
-    /// until reset.
+    /// until reset. A standing flag asks for the interrupt only while the
+    /// detector is enabled (measured on the DB): stop() holds it back, and
+    /// the next watch() lets it in.
     static void interrupt(bool on, bool nmi = false) {
         _PROTECTED_WRITE(CLKCTRL.MCLKINTCTRL, static_cast<uint8_t>(
             (on ? CLKCTRL_CFD_bm : 0) |
@@ -1123,7 +1173,12 @@ struct Clock {
     /// the main clock and the external source fails (12.3.7.1): OSCHF "at
     /// its reset frequency", which is 4 MHz where OSCHF's rate is a
     /// register field (the DB) and the fuse's rate where the fuse chooses
-    /// it (the EA). The main prescaler is not touched by the fall.
+    /// it (the EA). The start-up source is the fuse's choice on the DB
+    /// (FUSE.OSCCFG's CLKSEL: OSCHF from the factory, or OSC32K): where it
+    /// is OSC32K, DynamicClock's failure body brings OSCHF to this rate and
+    /// selects it, as it does whatever it finds.
+    /// The chapter says nothing of the main prescaler, which returns to its
+    /// reset value: no division on the DB, /6 on the EA (both measured).
 #if defined(CLKCTRL_FRQSEL_gm)
     static constexpr uint32_t cfd_source_hz = 4'000'000;
 #else
@@ -1244,6 +1299,9 @@ struct Clock {
                     Xoschf::stop();                         // release PA0/PA1, stay on OSCHF
                     return false;
                 }
+                // Out of time only where the source died between its status
+                // and here: OSCHF is written back, but the switch waits for
+                // an edge and only a reset withdraws it (12.3.2).
                 if (!MainClock::select(MainSource::extclk)) {
                     (void)MainClock::select(MainSource::oschf);
                     return false;
@@ -1415,7 +1473,8 @@ private:
  * transmitter, a transaction, a conversion - and nothing moved: ask again
  * later), refused (not a rate of the set, a user cannot follow it, or
  * the clock is running and the switch is not the caller's), or failed
- * (never, on this family: the prescaler always takes). Main context
+ * (the crystal's failure landed inside the switch; the prescaler itself
+ * always takes). Main context
  * only: main(), or an active object's handler.
  *
  * The three situations (util/clock.hpp's ClockState): `boot`, the reset value, where
@@ -1448,6 +1507,14 @@ struct DynamicClock {
     static constexpr ClockSource source = Boot::source;
     static constexpr uint32_t source_hz = Boot::source_hz;
     static constexpr bool is_static = false;
+    /// Whether a failure can be told of this clock's root: a detector in
+    /// the part and a source from outside, the two failure_isr() asks for.
+    /// Where it is false the questions below do not exist in the code.
+#if defined(CLKCTRL_CFDEN_bm)
+    static constexpr bool can_fall = source == ClockSource::crystal || source == ClockSource::external;
+#else
+    static constexpr bool can_fall = false;
+#endif
     static_assert(Boot::divisor == 1, "DynamicClock: give Boot the source rate with div1; "
                                       "the prescaler is what set() changes");
 #if defined(F_CPU)
@@ -1455,11 +1522,14 @@ struct DynamicClock {
                          "runtime clock - the rate has one truth, Clock::hz");
 #endif
 
-    /// The rate in force. Any context: after a failure, until
-    /// follow_failure(), the fallback's rate at the index the failure body
-    /// recorded - two byte loads, so a reading the failure body lands
-    /// beside is never half of one rate and half of another (hz_ is a
-    /// 32-bit word main context alone writes; the body writes bytes).
+    /// The rate in force. Main context, whatever the failure body does
+    /// meanwhile: after a failure, until follow_failure(), it is the
+    /// fallback's rate at the index the body recorded - two byte loads, so
+    /// a reading the body lands beside is never half of one rate and half
+    /// of another (hz_ is a 32-bit word main context alone writes; the body
+    /// writes bytes). A handler that calls it while main context stores
+    /// that word - inside a start, a round or follow_failure() - may read a
+    /// mix: take rate_index(), one byte, there.
     static uint32_t hz() {
 #if defined(CLKCTRL_CFDEN_bm)
         if (failed_) {
@@ -1488,37 +1558,70 @@ struct DynamicClock {
     static constexpr bool lists = (std::same_as<U, Users> || ...);
 
     /// Boot configuration, then Boot::hz, telling nobody; after a failure
-    /// it brings the crystal back and lifts fallen() - only when the root
-    /// truly came back - and a set() then tells the users the rate they
-    /// are at. A false answer after a failure keeps fallen(), so no set()
-    /// can follow: Boot::init() has moved OSCHF and the prescaler to its
-    /// fallback under the users, and the rate the silicon then runs, read
-    /// back, is recorded and told to every user here, by the forced
-    /// commit's verbs. See Clock::init for the return.
+    /// that follow_failure() has followed it brings the crystal back and
+    /// lifts fallen() - only when the root truly came back. The users then
+    /// still hold the fallback's divisors: the next clock round tells them
+    /// the rate, or the program gives each driver its own init(clock) or
+    /// commit(hz()) again. A false answer there
+    /// keeps fallen(), so no set() can follow: Boot::init() has moved OSCHF
+    /// and the prescaler to its fallback under the users, and the rate the
+    /// silicon then runs, read back, is recorded and told to every user
+    /// here, by the forced commit's verbs. See Clock::init for the return.
+    ///
+    /// A CRYSTAL'S FAILURE AND THIS CALL. Over a failure nobody has
+    /// followed the answer is false and nothing is done: the users are
+    /// owed the fallback's rate first. A flag that stands with no body run
+    /// (interrupts masked, or the program polls) is taken down here: the
+    /// root it tells of is asked anew. A failure that lands inside the call
+    /// ends it on the fallback: false, the core on OSCHF at its reset rate,
+    /// hz() and rate_index() that rate's, state() `failed`,
+    /// follow_failure() owed. The sequence goes on after the body has
+    /// returned, so the question is the call's last act but one store: a
+    /// failure behind it finds the start made, and is one that came a
+    /// moment after. The question is the detector's flag, not the main
+    /// clock's selection, which this call itself writes.
     static bool init() {
         const bool was_fallen = fell_;
-        // Cleared BEFORE the root comes back, never after: from Boot::init()'s
-        // selection on, the detector watches the crystal again, and a failure
-        // the body records then must stand (the state's comment below).
-        failed_ = false;
+        if constexpr (can_fall) {
+            if (failed_) {
+                return false;
+            }
+#if defined(CLKCTRL_CFDEN_bm)
+            ClockFailure::clear();
+#endif
+        } else {
+            failed_ = false;   // nothing sets it: no failure body serves this source
+        }
         const bool ok = Boot::init();
 #if defined(CLKCTRL_CFDEN_bm)
-        if (was_fallen && !ok) {
+        bool dead = was_fallen && !ok;
+        if constexpr (can_fall) {
+            dead = dead && !fell_inside();   // a failure inside the call ends it below
+        }
+        if (dead) {
             record_running();
             (void)users_fail_over<false, Users...>(hz_);   // init()'s false already says the root is dead
             return ok;
         }
-        if (failed_) {
-            // Back and fallen again: the body's record stands - hz() answers
-            // the fallback, follow_failure() follows it - and the answer is
-            // the root's death, as above.
-            return false;
+        if constexpr (!can_fall) {
+            if (failed_) {
+                return false;   // never: the store above stands
+            }
         }
 #else
         (void)was_fallen;   // no detector on this part: nothing ever falls
 #endif
         hz_ = Boot::hz;
-        idx_ = 0;   // the prescaler Boot::init() wrote: a body landing here records the same index
+        idx_ = 0;   // the prescaler Boot::init() wrote
+        if constexpr (can_fall) {
+            // After the two stores above, never before: idx_ is the body's
+            // too, and the silicon moves the prescaler with the fall.
+            record_stored();
+            if (fell_inside()) {
+                end_on_fallback();
+                return false;
+            }
+        }
         fell_ = false;
         return ok;
     }
@@ -1528,7 +1631,12 @@ struct DynamicClock {
     /// asked or told (call it before any user's init(), as init()). False
     /// when `hz` is not a rate of the set, or as init()'s false, and false
     /// with nothing done once the kernel runs (the clock's `running`
-    /// state) or after a crystal's failure. The
+    /// state) or over a crystal's failure nobody has followed. A crystal
+    /// that never started leaves `hz` in force all the same, from OSCHF at
+    /// the source's rate; one that failed inside the call ends it on the
+    /// fallback, and one still dead after a failure leaves it at the rate
+    /// init() has just told the users: in both the prescaler is not moved
+    /// to `hz`. The
     /// template form refuses a rate the set has not got at compile time.
     /// After this, a rate changes only through the power manager's clock
     /// round (util/power.hpp's RateRequested): this clock has no other
@@ -1542,7 +1650,19 @@ struct DynamicClock {
             return false;
         }
         const bool ok = init();
+        if constexpr (can_fall) {
+            if (failed_ || fell_) {
+                return false;
+            }
+        }
         apply(clock_div_index(d.div));
+        if constexpr (can_fall) {
+            record_stored();
+            if (fell_inside()) {
+                end_on_fallback();
+                return false;
+            }
+        }
         return ok;
     }
     template <uint32_t hz>
@@ -1604,7 +1724,9 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
     /// prepared (no ready prepare() since the last commit or abandon);
     /// `failed` when the clock failure detector's body ran while the
     /// prescaler moved - its record (OSCHF over the prescaler in force,
-    /// read back) wins, and the users are follow_failure()'s to tell. Call
+    /// read back) wins, and no user is told - or while the users were being
+    /// told: those hold the dividers of a rate that is gone. Either way the
+    /// users are follow_failure()'s to tell. Call
     /// it right after the prepare() that answered ready, in the same
     /// handler: the users' readiness is a fact of that moment. Main
     /// context; never waits.
@@ -1616,13 +1738,26 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
         pending_ = no_rate;
         users_hold_tick<Users...>();
         apply(i);
+        record_stored();
 #if defined(CLKCTRL_CFDEN_bm)
-        if (failed_) {
+        if constexpr (can_fall) {
+            if (failed_) {
+                settle_fall();
+                return RateChange::failed;
+            }
+        } else if (failed_) {   // never: no failure body serves this source
             record_fall();
             return RateChange::failed;
         }
 #endif
         users_commit<false, Users...>(hz_);
+        if constexpr (can_fall) {
+            // Nothing above has written the record since the last question:
+            // the body's stands.
+            if (failed_) {
+                return RateChange::failed;
+            }
+        }
         return RateChange::done;
     }
     /// Drop a prepared switch: nothing moves.
@@ -1670,20 +1805,54 @@ public:
      * false otherwise, the caller's to handle.
      *
      * By the time it runs the silicon has already moved CLK_MAIN to OSCHF
-     * at its reset frequency (Boot::cfd_source_hz) with the main prescaler
-     * kept (12.3.7.1). The body records that: the state `failed` and the
-     * rate in force, cfd_source_hz over the prescaler READ BACK, so a body
-     * that lands inside a switch records what the silicon holds, and the
-     * switch, seeing the state, keeps the record. Nothing of
-     * this family's kernel tick rides CLK_PER (the RTC's PIT is the
-     * timebase), so there is no tick to reload here, and the rest - every
-     * user told the new rate - is follow_failure()'s, in main context.
-     * Until then delay_us() keeps the rate index of the rate that failed,
-     * whose rate is never below the fallback's (checked here), so every
-     * delay stays "at least".
+     * at its reset frequency (Boot::cfd_source_hz, 12.3.7.1). The chapter
+     * says nothing of the main prescaler. The body makes two things of
+     * the silicon agree with that rate and records the rest: the state
+     * `failed` and the rate in force, cfd_source_hz over the prescaler READ
+     * BACK.
+     *  - The main clock to OSCHF, OSCHF to its reset rate where that is a
+     *    register field: both already so after most falls. Not where a fuse
+     *    made OSC32K the start-up source (the DB's FUSE.OSCCFG), nor where
+     *    main context stored an older CLKSEL behind the silicon's move (a
+     *    start's selection, MainClock::clkout()). The body does not wait
+     *    for the switch. From OSC32K it takes some of its cycles, the core
+     *    slower than the record until then, so a delay is longer. An older
+     *    CLKSEL stored over a crystal that is really dead leaves a switch
+     *    that waits for its edge and takes no other selection (12.3.2, and
+     *    so measured): the core stays on OSCHF at its reset rate, which is
+     *    what the record says, and the next start that brings the crystal
+     *    up completes it. A crystal that came back by itself before that
+     *    would take the core with it, unrecorded. MainClock::clkout() leaves
+     *    that only the silicon's move inside its three instructions.
+     *  - The fall returns the prescaler to its reset value - no division on
+     *    the DB, /6 on the EA, both measured - which from a lower rung
+     *    RAISES the rate: a core at 24 MHz over 64 finds itself at 4 MHz.
+     *    The body writes the rung on record back, so that a delay_us() in
+     *    progress is short by no more than what ran between the fall and
+     *    this body (a few instructions; the whole of a masked section the
+     *    vector had to wait for), and MCLKTIMEBASE, where the clock owns
+     *    it, covers its microsecond again.
+     * A start or a switch it lands inside goes on after it returns, sees the
+     * state, and reads the record again as its last act. Nothing of this
+     * family's kernel tick rides CLK_PER (the RTC's PIT is the timebase), so
+     * there is no tick to reload here, and the rest - every user told the
+     * new rate - is follow_failure()'s, in main context. Until then
+     * delay_us() keeps the rate index of the rate that failed, whose rate is
+     * never below the fallback's (checked here), so every delay stays "at
+     * least".
+     *
+     * EVERY FLAG IS A FAILURE HERE, whatever CLKSEL reads: a store of main
+     * context's can have covered the silicon's, so a crystal selected is no
+     * proof that the flag is old. A flag is old only under the regular
+     * vector, when it waits, interrupts masked, while the failure is dealt
+     * with without it; it is taken down there, by follow_failure() and by
+     * the beginning of a start. A failure right behind the clear raises it
+     * again, and the vector with it. The detector is the main clock's: its
+     * run-time test of another source (12.3.7.3.1) is polled, with this
+     * vector off, or it is taken for the main clock's failure.
      */
     [[gnu::always_inline]] static bool failure_isr() {
-        static_assert(source == ClockSource::crystal || source == ClockSource::external,
+        static_assert(can_fall,
                       "brio DynamicClock: the failure body is for a clock whose source is "
                       "external - an internal one has nothing to fail");
         static_assert(Boot::cfd_source_hz <= source_hz,
@@ -1693,6 +1862,8 @@ public:
             return false;
         }
         ClockFailure::clear();
+        select_fallback();
+        MainClock::prescale(clock_divs[idx_]);
         record_fall();
         failed_ = true;
         return true;
@@ -1715,6 +1886,12 @@ public:
         if (!failed_) {
             return RateChange::refused;
         }
+        // Said again in main context: a read-modify-write of CLKSEL's or
+        // OSCHF's register that the body landed inside (Oschf::run_standby(),
+        // autotune()) has stored what it read before the failure, and has
+        // ended by now. Until here nothing ran short for it: every delay and
+        // divisor was still the lost rate's.
+        select_fallback();
         hz_ = fallback_hz_[idx_];   // the failure body's record, main context's word from here
 #if defined(CLKCTRL_TIMEBASE_gm)
         ClockTimebase::write(clock_timebase_for(hz_));
@@ -1722,6 +1899,7 @@ public:
         pending_ = no_rate;
         const bool all = users_fail_over<false, Users...>(hz_);
         fell_ = true;
+        ClockFailure::clear();   // a flag still waiting for its vector is of the failure just followed
         failed_ = false;
         return all ? RateChange::done : RateChange::failed;
     }
@@ -1730,7 +1908,6 @@ public:
 private:
     static constexpr uint8_t no_rate = 0xFFu;
 
-#if defined(CLKCTRL_CFDEN_bm)
     /// The fall's record: the index of the prescaler the silicon holds
     /// (the delay's dispatch: a rate of the crystal's never below the
     /// fallback's, checked where failure_isr() is bound), whose rate over
@@ -1741,6 +1918,66 @@ private:
         idx_ = clock_div_index(MainClock::prescaler());
     }
 
+    /// OSCHF at its reset rate and the main clock on it, waiting for nothing.
+    [[gnu::always_inline]] static void select_fallback() {
+#if defined(CLKCTRL_FRQSEL_gm)
+        Oschf::set_hz<Boot::cfd_source_hz>();
+#endif
+        MainClock::request(MainSource::oschf);
+    }
+
+    /// Whether the root was lost inside a start about to answer: the
+    /// detector's flag stands, because interrupts are masked (a start comes
+    /// before sei()) or the program polls it, or the body has taken it and
+    /// left its mark. The flag first: the body, landing between the two
+    /// reads, moves the one into the other.
+    [[gnu::always_inline]] static bool fell_inside() {
+#if defined(CLKCTRL_CFDEN_bm)
+        const bool waiting = ClockFailure::failed();
+        return waiting || failed_;
+#else
+        return false;
+#endif
+    }
+
+    /// The record read again behind a fall, main context's, at the end of a
+    /// start or a switch it landed inside; MCLKTIMEBASE, where the clock owns
+    /// it, with it: the step the failure landed beside may have written it
+    /// for a rate below the record's.
+    static void settle_fall() {
+        record_fall();
+#if defined(CLKCTRL_TIMEBASE_gm)
+        ClockTimebase::write(clock_timebase_for(fallback_hz_[idx_]));
+#endif
+    }
+
+    /// Between a start's or a switch's stores of the record and the
+    /// question whether the body has run: the compiler is held to that
+    /// order. idx_ is no volatile, and a store of it moved past the question
+    /// would cover what the body wrote in between. No instruction.
+    [[gnu::always_inline]] static void record_stored() {
+        if constexpr (can_fall) {
+            std::atomic_signal_fence(std::memory_order_seq_cst);
+        }
+    }
+
+    /// The last act of a start a failure landed inside, whatever step it
+    /// landed in: one ahead of the crystal's selection has been undone by
+    /// the steps after it, which set OSCHF to the source's rate and
+    /// selected the crystal. The main clock to OSCHF, OSCHF to its reset
+    /// rate where that is a register field, the record read back, the
+    /// state. XOSCHF stays enabled, the section naming what a failure
+    /// changes and that not among it (12.3.7.1): the next init() starts it
+    /// again. A body still waiting for its vector finds the same silicon and
+    /// records the same; follow_failure() takes its flag down.
+    static void end_on_fallback() {
+        select_fallback();
+        (void)MainClock::select(MainSource::oschf);   // waited for, within its bound
+        settle_fall();
+        failed_ = true;
+    }
+
+#if defined(CLKCTRL_CFDEN_bm)
     /// The record of what the silicon runs, every term read back: the
     /// main clock's selection (OSCHF at the rate Oschf::running_hz()
     /// reads, the high-frequency source at source_hz, either 32 kHz
@@ -1842,15 +2079,13 @@ private:
     /// context stores over a byte the body writes only where a store the
     /// body makes meanwhile is no news. running_ and fell_ are main
     /// context's alone. failed_ is set by the body; main context clears it
-    /// in follow_failure(), after the fall has been followed - the main
-    /// clock already OSCHF, a second entry of the body there records the
-    /// same fallback the users were just told - and in init() BEFORE
-    /// Boot::init() brings the crystal back, never after. idx_ is the body's record_fall() and
-    /// main context's apply(), init() and record_running(): commit()
-    /// re-reads the record after apply() when the body has run, init()
-    /// stores the index of the prescaler Boot::init() wrote, which is the
-    /// one the body would record, and record_running() runs on a root
-    /// that is dead.
+    /// in follow_failure() alone, after the fall has been followed: a
+    /// second entry of the body there records the same fallback the users
+    /// were just told. idx_ is the body's
+    /// record_fall() and main context's apply(), init() and
+    /// record_running(): init(), init(hz) and commit() ask for the body
+    /// AFTER their store of it and read the record again when it has run,
+    /// and record_running() runs on a root that is dead.
     static inline uint8_t idx_ = 0;
     static inline uint8_t pending_ = no_rate;
     static inline volatile bool running_ = false;

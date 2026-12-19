@@ -1152,7 +1152,8 @@ void tv_failure() {
         Ticker::pause();
         // The two rates hz() may answer: the crystal's (the boot prescaler
         // is div1) and, after the failure, OSCHF's reset rate over it
-        // (12.3.7.1: the main clock moved to OSCHF, the prescaler kept).
+        // (12.3.7.1: the main clock moved to OSCHF; /1 is the prescaler's
+        // reset value on this part too).
         constexpr uint32_t before_hz = DynClock::source_hz;
         constexpr uint32_t after_hz = SysClock::cfd_source_hz;
         // THE STAGING. A race between the body and the program is visible
@@ -1283,11 +1284,16 @@ void tv_failure() {
                 if (DynClock::hz() != after_hz) {
                     ++other_rate;
                 }
-                (void)DynClock::init();   // the crystal back, the failure forgotten
+                // A start over a failure nobody has followed is refused:
+                // the users are told the fallback first, then the crystal
+                // comes back.
+                (void)DynClock::follow_failure();
+                (void)DynClock::init();
             }
         }
-        // The console's BAUD was written for the crystal and init() brings
-        // the crystal back: it talks again from here.
+        // The console's BAUD for the crystal again, whatever the forced
+        // commits left in it: it talks from here.
+        Serial::commit(DynClock::hz());
         print(serial, "  ", ran, " of ", sweep, " forced failures entered the body (", armed_trials,
               " raised the flag); the turn ", turn_cycles, " cycles, the entry placed over ", sweep,
               ", at the earliest in turn ", fewest_turns, "; ", reads, " reads: ", torn,
@@ -1311,7 +1317,7 @@ void tv_failure() {
                 ran != 0u && fewest_turns >= 3u);
         verdict("the failure's mark is never lost under run_begins()'s write of the state", lost == 0u);
         verdict("hz() reads the crystal's rate or the fallback's, never a mix of their bytes", torn == 0u);
-        verdict("after the body, hz() answers OSCHF's reset rate over the kept prescaler",
+        verdict("after the body, hz() answers OSCHF's reset rate over the prescaler in force",
                 other_rate == 0u);
         verdict("the crystal is back after the last trial", MainClock::source() != MainSource::oschf);
         quiesce();

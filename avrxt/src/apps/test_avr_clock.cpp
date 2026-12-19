@@ -37,7 +37,8 @@
 // Wiring: scope on PA7 (CLKOUT). Nothing else.
 // Commands: ? | 1 OSCHF sweep | 2 prescalers | 3 tune | 4 crystal vs
 // OSCHF | 5 32 kHz main clock | 6 clock failure | 7 PLL + status
-// | 8 auto-tune | 9 the 32 kHz crystal as the main clock | a all
+// | 8 auto-tune | 9 the 32 kHz crystal as the main clock
+// | c a failure inside a start or a round | a all
 // | s step mode (each hold waits for a key: read the scope at leisure)
 //
 // Tests:
@@ -89,6 +90,10 @@
 //      its wait to half the open period, timed, refusing the crystal), and
 //      the high-frequency path's wait under 8, 16, 32 ms and a window - the
 //      part reset in none.
+//   c  a crystal's failure landing inside DynamicClock::init(), init(hz) and
+//      a clock round, at every step (the DB: the DA has no detector): the
+//      detector's own where it reaches the step, placed by TCB0 elsewhere;
+//      each call must end on OSCHF at 4 MHz with the record saying so.
 // Not testable here: an external clock on the DB's PA0 (its crystal sits
 // there), the NMI form of the CFD interrupt (locks the configuration
 // until reset: run once, on purpose, not in a suite). The PLL running is
@@ -1123,11 +1128,1021 @@ void t9_xosc32k_main() {
     t9_watchdog();
 }
 
+// ---- c: a crystal's failure inside a start or a round --------------------------------
+// DynamicClock::init(), init(hz) and a clock round go on after the failure
+// body has returned, so each is called many times with the failure landing a
+// little later each time, and what it leaves is judged: the answer (a start
+// false, a round `failed`), and the record against the silicon's own
+// registers - the main clock OSCHF at 4 MHz, hz() that rate over the
+// prescaler MCLKCTRLB holds, rate_index() that prescaler's, the state
+// `failed`. No wire.
+//
+// EVERY FAILURE IS THE DETECTOR'S OWN: CFDTST forced over the main clock
+// (12.3.7.3.2), which moves it to OSCHF, returns the prescaler to its reset
+// value and raises the flag. Four stagings.
+//  - REAL: forced from main context at a lead in microseconds. The strike
+//    comes 12 OSC32K cycles after the bit is set where the main clock is
+//    OSCHF by then, 62 where it is the crystal (both counted on the RTC): too
+//    coarse for a step of a few instructions, good for the crystal's start,
+//    4096 of its cycles long (171 us). A round's two long steps, its users
+//    asked and its users told, are reached every time: the user's own
+//    prepare() or commit() forces the failure and waits for the body.
+//  - PLACED: TCB0's handler, at a chosen count, forces it and waits for the
+//    flag: the sequence stands still meanwhile, so the failure lands between
+//    two of its instructions, and the body enters from its own vector right
+//    behind. On every other lead the handler then puts the prescaler at /6,
+//    the AVR EA's reset value, and not this part's. A start is walked from
+//    the crystal's EXTS to its return: TCB0's handler, entered every 256
+//    cycles, holds it while the crystal comes up and counts the lead from
+//    there, so the crystal's own time is in no lead. A round is walked from
+//    its prepare() to the end of its commit(), MainClock::clkout() whole.
+//  - SILENT: placed, the vector left off: what a start before sei() meets.
+//  - COVERED: main context stores CLKSEL behind the silicon's move, before
+//    the vector enters: the crystal is selected again over a failure that
+//    stands. A start's own selection does it to a failure raised while it
+//    still waited for the crystal; a store of an older value does it to one
+//    of the running crystal, live or really stopped.
+//
+// OVER OSCHF. Until a start selects the crystal the main clock is OSCHF, and
+// the test bit strikes there too, which no crystal's failure can: the
+// detector watches the main clock. Such a strike moves OSCHF to its reset
+// rate and raises the flag, so it is a failure to the clock type, and the
+// start owes it the same: false, on the fallback. Those that find the crystal
+// not ready, so certainly not selected, are counted apart; of the others
+// inside a start nothing the vector can read tells which clock they struck.
+// Beside them, a delay_us() the failure lands in, and the flag left standing
+// while the failure is followed without its vector (late_flags(), below).
+// None of them is the NMI, whose lock stands until a reset (12.5.3): the
+// body and the sequences are the same code, and the only steps it could
+// enter that a regular interrupt cannot are those of a masked section,
+// which no sequence here has (the CCP window holds the NMI too, 7.4.6).
+#if defined(CLKCTRL_CFDEN_bm)
+using FallAlarm = Tcb<0>;
+
+/// The user of the clock whose starts are walked: the rate it was told last.
+struct Told {
+    static inline uint32_t hz = 0;
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    static void commit(uint32_t rate) { hz = rate; }
+};
+
+namespace fall {
+enum class Step : uint8_t {
+    off,
+    crystal,   ///< TCB0 looks for XOSCHF's start
+    settled,   ///< the start polls EXTS by now: TCB0 holds it until it is set
+    placed,    ///< TCB0's next compare forces the failure
+    held,      ///< TCB0 looks for the crystal selected, then forces it
+    covered,   ///< forced already: TCB0 looks for the crystal selected, then turns the vector on
+};
+enum class Force : uint8_t { none, asked, told };   ///< where a round's user forces a real one
+
+volatile bool on = false;            ///< the detector's vector is this letter's
+volatile bool in_round = false;      ///< the round's clock is the one that fails, not the starts'
+volatile Step step = Step::off;
+volatile uint16_t lead = 0;          ///< cycles from the origin, 0: only time the call
+volatile bool silent = false;
+volatile bool placed = false;        ///< TCB0 forces the failure, and says where
+volatile bool div6 = false;          ///< a placed fall leaves the AVR EA's /6, not this part's reset value
+volatile uint8_t found = 0xFF;       ///< MCLKCTRLB as the vector found it, ahead of the body
+volatile bool kill_crystal = false;  ///< TCB0 stops the crystal as it starts: it never comes up
+volatile bool hold = false;          ///< behind EXTS a held failure, not a placed one
+volatile bool cover = false;         ///< forced at EXTS, its vector kept off until the crystal is selected
+volatile bool stores = false;        ///< main context stores CLKSEL in what is staged
+volatile uint16_t moved = 0;         ///< failures of a main clock on the crystal: the vector found it moved
+volatile uint16_t unmoved = 0;       ///< the same, the vector found it still there
+volatile bool over = false;          ///< struck over OSCHF for certain: the crystal not ready, or selected behind the strike
+volatile bool covered = false;       ///< the vector found the crystal selected over the failure
+volatile bool open = false;          ///< inside the stretch walked
+volatile bool made = false;          ///< the failure was made
+volatile bool inside = false;        ///< while `open`
+volatile uint8_t bodies = 0;         ///< failure_isr() answered true
+Force force = Force::none;
+uint16_t round_lead = 0;
+
+void arm(Step s, uint16_t count) {
+    FallAlarm::disable();
+    FallAlarm::count(0);
+    FallAlarm::compare(static_cast<uint16_t>(count - 1u));
+    FallAlarm::clear_capt();
+    step = s;
+    FallAlarm::enable_capt_interrupt(s != Step::off);
+    FallAlarm::enable();
+}
+
+void stand_down() {
+    FallAlarm::enable_capt_interrupt(false);
+    FallAlarm::disable();
+    step = Step::off;
+    ClockFailure::interrupt(false);
+    ClockFailure::stop();
+    ClockFailure::clear();
+}
+
+/// A real failure from where it is called, and its body awaited: at most
+/// 62 OSC32K cycles, 2.1 ms where it is 10 % slow, in 20 ms.
+bool forced_here() {
+    ClockFailure::clear();
+    ClockFailure::interrupt(true, /*nmi=*/false);
+    ClockFailure::watch(CfdSource::main);
+    ClockFailure::test(true);
+    return wait_ticks<P>([] { return bodies != 0u; }, ticks_from_ms<P>(20));
+}
+}   // namespace fall
+
+/// The round's one user: asked, it starts the walk's count or forces the
+/// real failure; told, it forces it or ends the walk.
+struct FallingUser {
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) {
+        if (fall::force == fall::Force::asked) {
+            fall::open = true;
+            (void)fall::forced_here();
+        } else if (fall::force == fall::Force::none) {
+            fall::open = true;
+            fall::arm(fall::round_lead == 0u ? fall::Step::off : fall::Step::placed, fall::round_lead);
+        }
+        return ClockReady::ready;
+    }
+    static void commit(uint32_t) {
+        if (fall::force == fall::Force::told) {
+            fall::open = true;
+            (void)fall::forced_here();
+        }
+        if (fall::round_lead == 0u) {
+            timed = FallAlarm::count();
+        }
+        fall::open = false;
+    }
+    /// The forced commit after a failure is no part of a round: nothing.
+    static bool fail_over(uint32_t) { return true; }
+    static inline uint16_t timed = 0;
+};
+
+using StartClock = DynamicClock<SysClock, Told>;
+using RoundClock = DynamicClock<SysClock, FallingUser>;
+using FallRounds = RateRound<Managed<AvrPlatform, RoundClock>>;
+
+/// The flag raised by the detector forced over the main clock and left
+/// standing, the detector on as a program's is (a flag asks for its interrupt
+/// only while it is), waiting in polls alone: for a handler, or with
+/// interrupts masked. 0xFFFF polls of 8 cycles at the least are 21 ms
+/// at 24 MHz, ten times the detector's 2.1 ms.
+bool flag_forced() {
+    ClockFailure::clear();
+    ClockFailure::watch(CfdSource::main);
+    ClockFailure::test(true);
+    for (uint16_t n = 0xFFFFu; n != 0u && !ClockFailure::failed(); --n) {
+    }
+    ClockFailure::test(false);
+    return ClockFailure::failed();
+}
+
+/// The detector's vector: one failure, and the body of the clock it struck.
+void fall_body() {
+    ClockFailure::test(false);
+    const bool selected = MainClock::source() == MainSource::extclk;
+    if (fall::stores || (fall::open && !fall::in_round)) {
+        // A start or a store under it: the main clock was on either.
+        if (!fall::made) {
+            fall::covered = selected;
+            fall::over = selected || !Xoschf::stable();
+        }
+    } else if (!fall::made) {
+        if (selected) {
+            fall::unmoved = fall::unmoved + 1u;
+        } else {
+            fall::moved = fall::moved + 1u;
+        }
+    }
+    fall::found = CLKCTRL.MCLKCTRLB;
+    if (!fall::made) {
+        // Placed: where TCB0 forced it, an instruction ahead of here.
+        if (!fall::placed) {
+            fall::inside = fall::open;
+        }
+        fall::made = true;
+    }
+    if (fall::in_round ? RoundClock::failure_isr() : StartClock::failure_isr()) {
+        fall::bodies = static_cast<uint8_t>(fall::bodies + 1u);
+    }
+}
+
+/// TCB0's vector.
+void fall_alarm() {
+    FallAlarm::clear_capt();
+    if (fall::step == fall::Step::crystal) {
+        if (!Xoschf::enabled()) {
+            return;                        // not started yet: looked at again in 256 cycles
+        }
+        if (fall::kill_crystal) {
+            Xoschf::stop();
+            fall::arm(fall::Step::off, 1u);
+            return;
+        }
+        // 1024 cycles on, the start is in its poll of EXTS: from the enable
+        // it builds the wait and enters it in some 170 cycles of the release
+        // listing. The crystal's start has 3000 cycles more to go.
+        fall::arm(fall::Step::settled, 1024u);
+        return;
+    }
+    if (fall::step == fall::Step::settled) {
+        // 0xFFFF polls of 8 cycles at the least, 21 ms: the crystal's 4096
+        // cycles many times over. One that does not come leaves the start
+        // to its own bounded wait.
+        for (uint16_t n = 0xFFFFu; n != 0u && !Xoschf::stable(); --n) {
+        }
+        if (fall::cover) {
+            (void)flag_forced();           // over OSCHF, the vector off
+            fall::inside = fall::open;
+            fall::arm(fall::Step::covered, 32u);
+        } else if (fall::hold) {
+            // 32 cycles are fewer than this handler takes: the start advances
+            // by an instruction between two looks, and stands at the first one
+            // behind the switch when it is found made.
+            fall::arm(fall::Step::held, 32u);
+        } else {
+            fall::arm(fall::lead == 0u ? fall::Step::off : fall::Step::placed, fall::lead);
+        }
+        return;
+    }
+    if (fall::step == fall::Step::held) {
+        if (MainClock::source() != MainSource::extclk || MainClock::switching()) {
+            return;
+        }
+        fall::step = fall::Step::off;
+        FallAlarm::disable();
+        (void)flag_forced();
+        fall::inside = fall::open;
+        fall::made = true;
+        return;
+    }
+    if (fall::step == fall::Step::covered) {
+        if (MainClock::source() == MainSource::extclk) {
+            fall::step = fall::Step::off;
+            FallAlarm::disable();
+            ClockFailure::interrupt(true, /*nmi=*/false);   // the flag stands: the body right behind
+        }
+        return;
+    }
+    if (fall::step != fall::Step::placed) {
+        return;
+    }
+    fall::step = fall::Step::off;
+    FallAlarm::disable();
+    fall::inside = fall::open;
+    (void)flag_forced();
+    if (fall::div6) {
+        MainClock::prescale(ClockDiv::div6);
+    }
+    if (fall::silent) {
+        fall::made = true;                 // else the vector says so, right behind
+    }
+}
+
+/// What a call leaves, the silicon's registers beside the clock's record.
+struct FallEnd {
+    bool answer = false;
+    MainSource source = MainSource::extclk;
+    uint32_t oschf_hz = 0;
+    ClockDiv div = ClockDiv::div1;
+    uint32_t hz = 0;
+    uint8_t index = 0;
+    bool owed = false;      ///< state() failed, or (a round) followed by its manager already
+};
+template <typename C>
+FallEnd fall_end(bool answer) {
+    FallEnd e;
+    e.answer = answer;
+    e.source = MainClock::source();
+    e.oschf_hz = Oschf::running_hz();
+    e.div = MainClock::prescaler();
+    e.hz = C::hz();
+    e.index = C::rate_index();
+    e.owed = C::state() == ClockState::failed || (fall::in_round && C::fallen());
+    return e;
+}
+bool on_fallback(const FallEnd& e) {
+    return e.source == MainSource::oschf && e.oschf_hz == SysClock::cfd_source_hz &&
+           e.hz == SysClock::cfd_source_hz / clock_divisor(e.div) && e.index == clock_div_index(e.div) && e.owed;
+}
+void print_end(const FallEnd& e) {
+    print(serial, "    the last wrong one: answered ", e.answer ? "true/done" : "false/failed", ", main source ",
+          hex(static_cast<uint8_t>(e.source)), ", OSCHF at ", e.oschf_hz, ", MCLKCTRLB ",
+          hex(static_cast<uint8_t>(e.div)), "; on record ", e.hz, " Hz, index ", e.index,
+          e.owed ? "" : ", NO FAILURE OWED", crlf);
+}
+
+struct FallWalk {
+    uint16_t length = 0;     ///< cycles from the origin to the end of the stretch, no failure in it
+    uint16_t step = 0;       ///< cycles between two leads
+    uint16_t inside = 0;     ///< failures that landed in the stretch
+    uint16_t late = 0;       ///< the record right and the answer already given
+    uint16_t wrong = 0;
+    uint8_t broke = 0;       ///< steps of the letter's own that were not done
+    bool bracketed = false;  ///< the last lead landed outside
+    FallEnd last{};
+};
+
+// THE LEADS OF A PLACED WALK. 256 of them, so that the last lies at 1.25
+// times the length or past it (which is checked: it lands outside, so the
+// walk spans the stretch): the step is 1.25 L / 256 rounded up, a cycle or
+// two for a start of a few hundred. Every lead under L lands inside but for
+// the cycles the timed call counted that a failing one does not, counted in
+// the release listing: 18 from `open`'s clear to the count's read; one turn
+// of the poll of EXTS the start is held in, 10; one turn of select()'s poll
+// of the switch, 16, whose end falls anywhere in it; the instruction under
+// way when TCB0 strikes, 4. That is 48, and 64 allows 16 more. Nothing ahead
+// of the hold is in a length: the count starts behind EXTS. The length is
+// the least of three, since a kernel tick's handler in the timed call would
+// lengthen it.
+constexpr uint16_t fall_tries = 256;
+uint16_t fall_step(uint16_t length) {
+    return static_cast<uint16_t>((static_cast<uint32_t>(length) * 5u / 4u) / fall_tries + 1u);
+}
+bool spanned(const FallWalk& w) {
+    return w.broke == 0u && w.bracketed && w.length > 64u && w.inside >= (w.length - 64u) / w.step;
+}
+// THE LATE ONES. A failure between the start's last question and the store
+// that ends the stretch finds the answer true already: 25 cycles of the
+// release listing for init() and for init(hz) alike. From behind the test of the
+// detector's flag, since the body enters an instruction after TCB0's handler
+// returns: the read of the record's mark and its branch, the pops, the
+// return, the store. 40 allows for another register saved or two, and the place the
+// main context has at a given lead moves by one poll of EXTS, 10 cycles. A
+// question asked too early leaves hundreds: the store of a rate, a division.
+constexpr uint16_t late_cycles = 40;
+bool as_stated(const FallWalk& w) { return w.inside != 0u && w.wrong == 0u && w.late <= (late_cycles + 10u) / w.step + 1u; }
+
+void bump(uint8_t& n) { if (n != 0xFFu) ++n; }
+
+/// The failure, if any, followed; every walk leaves the clock this way.
+template <typename C>
+bool fall_followed() {
+    return C::state() != ClockState::failed || C::follow_failure() == RateChange::done;
+}
+
+/// The crystal off and its status down, whatever clock type left the core on
+/// it: the main clock goes to OSCHF first, or the core would stop with it. An
+/// EXTS still up would have the next start select a crystal being stopped.
+bool crystal_off() {
+    const bool away = MainClock::select(MainSource::oschf);
+    if (away) Xoschf::stop();
+    (void)wait_ticks<P>([] { return false; }, 2u);      // EXTS falls within a millisecond
+    return away && !Xoschf::stable();
+}
+
+/// One start, `call`, from the crystal off: the StartClock in `boot`, or,
+/// where `fallen`, after a failure already followed. The detector on, as a
+/// program's is, its vector on but where `silent`.
+template <typename Call>
+bool start_once(uint16_t lead, bool fallen, Call call, bool& sound) {
+    sound = (fallen || StartClock::init()) && StartClock::fallen() == fallen;
+    sound = crystal_off() && sound;
+    fall::lead = lead;
+    fall::placed = true;
+    fall::made = false;
+    fall::inside = false;
+    fall::bodies = 0;
+    ClockFailure::clear();
+    ClockFailure::interrupt(!fall::silent && !fall::cover, /*nmi=*/false);
+    ClockFailure::watch(CfdSource::main);
+    fall::arm(fall::Step::crystal, 256u);
+    fall::open = true;
+    const bool answer = call();
+    fall::open = false;
+    return answer;
+}
+
+template <typename Call>
+FallWalk walk_start(bool silent, Call call) {
+    FallWalk w;
+    fall::in_round = false;
+    fall::silent = silent;
+    w.length = 0xFFFFu;
+    for (uint8_t i = 0; i < 3u; ++i) {
+        bool sound;
+        const bool ok = start_once(0u, false, call, sound);
+        const uint16_t t = FallAlarm::count();
+        fall::stand_down();
+        if (!ok || !sound) bump(w.broke);
+        if (t < w.length) w.length = t;
+    }
+    w.step = fall_step(w.length);
+    for (uint16_t i = 1; i <= fall_tries; ++i) {
+        // Silent, a late one leaves a clock that knows of no failure: there
+        // every call starts from `boot`.
+        const bool fallen = !silent && (i & 1u) == 0u && StartClock::fallen();
+        fall::div6 = (i & 2u) != 0u;
+        bool sound;
+        const bool answer = start_once(static_cast<uint16_t>(i * w.step), fallen, call, sound);
+        const FallEnd e = fall_end<StartClock>(answer);
+        const bool made = wait_ticks<P>([] { return fall::made; }, ticks_from_ms<P>(20));
+        const bool entered = silent || wait_ticks<P>([] { return fall::bodies != 0u; }, 2u);
+        fall::stand_down();
+        w.bracketed = !fall::inside;
+        if (fall::inside) {
+            ++w.inside;
+            if (!answer && on_fallback(e)) {
+                // as stated
+            } else if (answer && (silent ? e.source == MainSource::oschf : on_fallback(e))) {
+                ++w.late;
+                w.last = e;
+            } else {
+                ++w.wrong;
+                w.last = e;
+            }
+        }
+        if (!sound || !made || !entered || !fall_followed<StartClock>()) bump(w.broke);
+    }
+    fall::div6 = false;
+    fall::silent = false;
+    fall::placed = false;
+    return w;
+}
+
+/// One round to half the rate, from the crystal's.
+bool round_once(uint16_t lead, bool& sound) {
+    sound = fall_followed<RoundClock>() && RoundClock::init();
+    fall::round_lead = lead;
+    fall::placed = fall::force == fall::Force::none;
+    fall::made = false;
+    fall::inside = false;
+    fall::open = false;
+    fall::bodies = 0;
+    ClockFailure::clear();
+    ClockFailure::interrupt(true, /*nmi=*/false);
+    ClockFailure::watch(CfdSource::main);
+    return FallRounds::set(SysClock::hz / 2u) == RateChange::done;
+}
+
+FallWalk walk_round() {
+    FallWalk w;
+    fall::in_round = true;
+    fall::force = fall::Force::none;
+    w.length = 0xFFFFu;
+    for (uint8_t i = 0; i < 3u; ++i) {
+        bool sound;
+        const bool ok = round_once(0u, sound);
+        fall::stand_down();
+        if (!ok || !sound) bump(w.broke);
+        if (FallingUser::timed < w.length) w.length = FallingUser::timed;
+    }
+    w.step = fall_step(w.length);
+    for (uint16_t i = 1; i <= fall_tries; ++i) {
+        fall::div6 = (i & 1u) != 0u;
+        bool sound;
+        const bool done = round_once(static_cast<uint16_t>(i * w.step), sound);
+        const FallEnd e = fall_end<RoundClock>(done);
+        const bool made = wait_ticks<P>([] { return fall::made; }, ticks_from_ms<P>(20)) &&
+                          wait_ticks<P>([] { return fall::bodies != 0u; }, 2u);
+        fall::stand_down();
+        w.bracketed = !fall::inside;
+        if (fall::inside) {
+            ++w.inside;
+            // No late ones: the stretch ends with the last user told, ahead
+            // of the round's last question.
+            if (done || !on_fallback(e)) {
+                ++w.wrong;
+                w.last = e;
+            }
+        }
+        if (!sound || !made || !fall_followed<RoundClock>()) bump(w.broke);
+    }
+    fall::div6 = false;
+    fall::placed = false;
+    return w;
+}
+
+void print_walk(const char* name, const FallWalk& w) {
+    print(serial, "  ", name, ": ", w.length, " cycles, a failure every ", w.step, ": ", w.inside, " of ", fall_tries,
+          " inside, ", w.wrong, " ended wrong, ", w.late, " behind the answer");
+    if (w.broke != 0u) print(serial, ", ", w.broke, " STEPS OF THE LETTER FAILED");
+    print(serial, w.bracketed ? "" : ", NOT BRACKETED", crlf);
+    if (w.wrong != 0u) print_end(w.last);
+}
+
+// THE REAL ONES INSIDE A START: forced 4 us further ahead of the call each
+// time, 96 times, 0 to 380 us. The call moves the main clock to OSCHF at
+// once and lasts 171 us at the least (the crystal's 4096 cycles), and a
+// strike over OSCHF comes 12 OSC32K cycles after the bit: 366 us, 333 to 407
+// within its 10 %. None was seen in a call's first 65 us. So the leads that
+// strike inside are from the delay less 171 us to the delay less 65 or the
+// 380 us of the last: 26 of them at 366 us, 26 at either end. Six is the
+// floor, for a walk shortened by whatever lengthens a lead. The crystal is
+// not ready for the first 171 us of the call less what is left of the last
+// poll, so a strike over OSCHF comes to every walk. Those behind the last
+// question (above) strike a window of 25 cycles, about 1 us at a 4 us step,
+// each by chance: 0.22 a walk of init() and 0.45 of init(hz) over sixty
+// walks, three the most in one, as a Poisson count of those means gives. At
+// 0.45 five or more come once in ten thousand letters: four is the most
+// allowed.
+constexpr uint8_t real_tries = 96;
+constexpr uint8_t real_least = 6;
+constexpr uint8_t real_late_most = 4;
+struct RealFalls {
+    uint8_t ahead = 0, inside = 0, behind = 0, wrong = 0, late = 0, broke = 0;
+    uint8_t over = 0, covered = 0, over_wrong = 0;   ///< of those inside: over OSCHF, and under the selection
+    uint8_t found = 0, left = 0;   ///< MCLKCTRLB behind a start at half rate: as the vector found it, and after the body
+    uint8_t rungs = 0;             ///< failures that found the reset value and left the rung
+    FallEnd last{};
+};
+template <typename Call>
+void real_starts(RealFalls& r, Call call, bool half) {
+    fall::in_round = false;
+    for (uint8_t i = 0; i < real_tries; ++i) {
+        bool sound = StartClock::init() && !StartClock::fallen();
+        fall::made = false;
+        fall::inside = false;
+        fall::over = false;
+        fall::covered = false;
+        fall::bodies = 0;
+        ClockFailure::clear();
+        ClockFailure::interrupt(true, /*nmi=*/false);
+        // The main clock watched: the test bit over XOSCHF by its own name
+        // raises the flag and moves nothing (12.3.7.3.1).
+        ClockFailure::watch(CfdSource::main);
+        ClockFailure::test(true);
+        delay_us(clock, static_cast<uint32_t>(i) * 4u);
+        fall::open = true;
+        const bool early = fall::made;
+        const bool answer = call();
+        fall::open = false;
+        const FallEnd e = fall_end<StartClock>(answer);
+        sound = wait_ticks<P>([] { return fall::bodies != 0u; }, ticks_from_ms<P>(20)) && sound;
+        if (early || fall::inside) {
+            if (early) ++r.ahead; else ++r.inside;
+            if (!early && fall::covered) ++r.covered;
+            if (!early && fall::over) {
+                ++r.over;
+                if (answer || !on_fallback(e)) {
+                    ++r.over_wrong;
+                    r.last = e;
+                }
+            } else if (!on_fallback(e) || (early && answer)) {
+                ++r.wrong;
+                r.last = e;
+            } else if (answer) {
+                ++r.late;
+            }
+        } else {
+            ++r.behind;
+            if (half) {
+                r.found = fall::found;
+                r.left = CLKCTRL.MCLKCTRLB;
+                if (r.found == static_cast<uint8_t>(ClockDiv::div1) && r.left == static_cast<uint8_t>(ClockDiv::div2)) {
+                    ++r.rungs;
+                }
+            }
+        }
+        fall::stand_down();
+        if (!sound || !fall_followed<StartClock>()) bump(r.broke);
+    }
+}
+void print_real(const char* name, const RealFalls& r) {
+    print(serial, "  ", name, ", ", real_tries, " forced failures: ", r.ahead, " ahead of the call, ", r.inside,
+          " inside, ", r.behind, " behind it; ", r.wrong, " ended wrong, ", r.late, " behind the answer; over OSCHF ", r.over,
+          ", ", r.covered, " of them under the crystal's selection, ", r.over_wrong, " ended wrong");
+    if (r.broke != 0u) print(serial, ", ", r.broke, " STEPS OF THE LETTER FAILED");
+    print(serial, crlf);
+    if (r.wrong != 0u || r.over_wrong != 0u) print_end(r.last);
+}
+
+// THE FLAG OLDER THAN THE ROOT. Interrupts masked, the failure real, inside a
+// start (held) or ahead of it; followed, the crystal brought back, the
+// program's drivers given its rate; then sei(), over a core that runs its
+// source. Whether the vector then enters is the clock type's business: what
+// is judged is that nothing is recorded. Eight of each.
+struct LateFlag {
+    uint8_t refused = 0;     ///< held: the start the failure struck answered false
+    uint8_t staged = 0;      ///< the flag stood, no body run, and the crystal came back
+    uint8_t recorded = 0;    ///< a failure recorded all the same
+    uint8_t agree = 0;       ///< hz(), the index and the users' rate are the core's
+    uint32_t hz = 0, told = 0, runs = 0;   ///< of the last
+};
+constexpr uint8_t late_tries = 8;
+void late_flags(LateFlag& l, bool held) {
+    fall::in_round = false;
+    for (uint8_t i = 0; i < late_tries; ++i) {
+        bool sound = StartClock::init() && !StartClock::fallen();
+        fall::made = false;
+        fall::inside = false;
+        fall::bodies = 0;
+        fall::stores = true;
+        if (held) {
+            sound = crystal_off() && sound;
+            fall::hold = true;
+            fall::arm(fall::Step::crystal, 256u);
+            fall::open = true;
+            const bool answer = StartClock::init();
+            fall::open = false;
+            fall::hold = false;
+            if (!answer && fall::inside) ++l.refused;
+            cli();
+            ClockFailure::interrupt(true, /*nmi=*/false);
+        } else {
+            cli();
+            ClockFailure::interrupt(true, /*nmi=*/false);
+            sound = flag_forced() && sound;
+        }
+        const bool standing = ClockFailure::failed() && fall::bodies == 0u;
+        (void)StartClock::follow_failure();
+        const bool back = StartClock::init();
+        Told::commit(StartClock::hz());
+        sei();
+        (void)wait_ticks<P>([] { return fall::bodies != 0u; }, 2u);
+        if (sound && back && standing) ++l.staged;
+        if (StartClock::state() == ClockState::failed) {
+            ++l.recorded;
+            (void)StartClock::follow_failure();          // as a program's handler of it does
+        }
+        l.hz = StartClock::hz();
+        l.told = Told::hz;
+        l.runs = (MainClock::source() == MainSource::extclk ? SysClock::hz : Oschf::running_hz()) /
+                 clock_divisor(MainClock::prescaler());
+        if (l.hz == l.runs && l.told == l.runs && StartClock::rate_index() == clock_div_index(MainClock::prescaler())) {
+            ++l.agree;
+        }
+        fall::stand_down();
+        fall::stores = false;
+    }
+}
+void print_late(const char* name, const LateFlag& l) {
+    print(serial, "  ", name, ": ", l.staged, " of ", late_tries, " had the flag standing as it was followed, the crystal brought back, ",
+          l.recorded, " recorded a failure; the last: the core at ", l.runs, " Hz, on record ", l.hz, ", the users at ",
+          l.told, crlf);
+}
+
+// THE COVERED FALL. The silicon has moved the main clock, the flag stands, and
+// a store of main context's selects the crystal again before the vector
+// enters. By a start: the failure forced while it polls EXTS, the vector on
+// once it has selected the crystal. By a store of an older CLKSEL, which is
+// what MainClock::clkout() makes where the silicon moves between its read and
+// its store: main context does both by hand, interrupts masked, the crystal
+// live (the core is back on it, the prescaler at its reset value) or stopped:
+// PA0 made a clock's input with no clock on it, enabled and without an edge.
+// (Stopped under the core it would be no failure: the detector does not
+// cover an XOSCHF disabled while it is the main clock, the core stands until
+// a reset.) Owed by all three: the failure recorded and hz() the rate CLK_PER
+// counts. By the first two, OSCHF selected. Over the stopped one the switch
+// waits for an edge and takes no other selection (12.3.2): the core stays on
+// OSCHF with the crystal's CLKSEL, until a start brings the crystal up.
+struct Covered {
+    uint8_t staged = 0;      ///< the vector entered over the crystal selected
+    uint8_t right = 0;       ///< OSCHF selected (stopped: the switch waiting), on record and owed; a start: false
+    uint8_t counted = 0;     ///< CLK_PER over two ticks is hz()
+    uint8_t pending = 0;     ///< the switch to the crystal still waited as the vector was let in
+    uint8_t restated = 0;    ///< OSCHF's rate stored over behind the body: follow_failure() put it back
+    uint8_t back = 0;        ///< followed, the next start brought the crystal back
+    uint16_t two_ticks = 0;
+    FallEnd last{};
+};
+constexpr uint8_t covered_tries = 8;
+uint16_t cycles_in_two_ticks();
+bool two_ticks_are(uint16_t counted, uint32_t hz);
+
+/// The crystal selected and no edge of it yet: the core on OSCHF.
+bool switch_waits() { return MainClock::source() == MainSource::extclk && MainClock::switching(); }
+
+void covered_end(Covered& c, bool sound, bool answer, bool stopped) {
+    c.last = fall_end<StartClock>(answer);
+    c.two_ticks = cycles_in_two_ticks();
+    if (sound && fall::covered && fall::bodies != 0u) ++c.staged;
+    if (stopped) {
+        // All of on_fallback() but the selection, which the switch holds.
+        FallEnd e = c.last;
+        if (switch_waits() && e.source == MainSource::extclk) e.source = MainSource::oschf;
+        if (!answer && on_fallback(e)) ++c.right;
+    } else if (!answer && on_fallback(c.last)) {
+        ++c.right;
+    }
+    if (two_ticks_are(c.two_ticks, c.last.hz)) ++c.counted;
+    fall::stand_down();
+    fall::cover = false;
+    fall::stores = false;
+    // What Oschf::run_standby() leaves where the failure lands between its
+    // read and its store: FRQSEL as it was.
+    (void)Oschf::set_hz(SysClock::hz);
+    const bool followed = fall_followed<StartClock>();
+    if (followed && Oschf::running_hz() == SysClock::cfd_source_hz &&
+        (stopped ? switch_waits() : MainClock::source() == MainSource::oschf)) {
+        ++c.restated;
+    }
+    if (followed && StartClock::init() && MainClock::source() == MainSource::extclk &&
+        !MainClock::switching()) {
+        ++c.back;
+    }
+}
+void covered_by_start(Covered& c) {
+    fall::in_round = false;
+    for (uint8_t i = 0; i < covered_tries; ++i) {
+        fall::cover = true;
+        fall::covered = false;
+        fall::stores = true;
+        bool sound;
+        const bool answer = start_once(0u, false, [] { return StartClock::init(SysClock::hz / 2u); }, sound);
+        fall::placed = false;
+        covered_end(c, sound, answer, false);
+    }
+}
+void covered_by_store(Covered& c, bool stopped) {
+    fall::in_round = false;
+    for (uint8_t i = 0; i < covered_tries; ++i) {
+        bool sound = StartClock::init(SysClock::hz / 2u);
+        fall::made = false;
+        fall::covered = false;
+        fall::bodies = 0;
+        fall::stores = true;
+        cli();
+        ClockFailure::interrupt(true, /*nmi=*/false);
+        sound = flag_forced() && sound;
+        if (stopped) {
+            // The crystal off, and PA0 taken for a clock's input: enabled,
+            // and no edge on it.
+            Xoschf::start_external(SysClock::hz);
+        }
+        sound = MainClock::source() == MainSource::oschf && sound;
+        (void)MainClock::select(MainSource::extclk, 64u);   // the store, and 64 polls of the switch
+        if (switch_waits()) ++c.pending;
+        sei();
+        (void)wait_ticks<P>([] { return fall::bodies != 0u; }, 2u);
+        covered_end(c, sound, false, stopped);
+    }
+}
+void print_covered(const char* name, const Covered& c) {
+    print(serial, "  ", name, ": ", c.staged, " of ", covered_tries, " entered over the crystal selected, ", c.pending,
+          " with the switch waiting; ", c.right, " on the fallback, recorded; ", c.two_ticks, " cycles over two ticks, hz() ",
+          c.last.hz, "; OSCHF's rate, stored over, said again by follow_failure() ", c.restated, "; ", c.back, " brought back by the next start", crlf);
+    if (c.right != covered_tries) print_end(c.last);
+}
+bool covered_held(const Covered& c) {
+    return c.staged == covered_tries && c.right == covered_tries && c.counted == covered_tries &&
+           c.restated == covered_tries && c.back == covered_tries;
+}
+
+/// MainClock::clkout(true) walked: the failure forced at every cycle from the
+/// arm to behind its return. Owed by each: the fallback, on record. The
+/// register written by it is the one the silicon overwrites.
+constexpr uint8_t clkout_leads = 80;
+struct ClkoutWalk { uint8_t inside = 0, wrong = 0, broke = 0; bool bracketed = false; FallEnd last{}; };
+ClkoutWalk walk_clkout() {
+    ClkoutWalk w;
+    fall::in_round = false;
+    // From 2: a compare of 0, a lead of 1, never strikes.
+    for (uint8_t i = 2; i < clkout_leads + 2u; ++i) {
+        const bool sound = StartClock::init();
+        fall::placed = true;
+        fall::stores = true;
+        fall::made = false;
+        fall::inside = false;
+        fall::bodies = 0;
+        ClockFailure::clear();
+        ClockFailure::interrupt(true, /*nmi=*/false);
+        ClockFailure::watch(CfdSource::main);
+        fall::open = true;
+        fall::arm(fall::Step::placed, i);
+        MainClock::clkout(true);
+        fall::open = false;
+        const bool entered = wait_ticks<P>([] { return fall::bodies != 0u; }, 2u);
+        const FallEnd e = fall_end<StartClock>(false);
+        if (!on_fallback(e)) {
+            ++w.wrong;
+            w.last = e;
+        }
+        if (fall::inside) ++w.inside;
+        w.bracketed = !fall::inside;
+        fall::stand_down();
+        fall::placed = false;
+        fall::stores = false;
+        if (!sound || !entered || !fall_followed<StartClock>()) ++w.broke;
+    }
+    return w;
+}
+
+/// A delay_us() of 20 ms at the crystal over 16, 1.5 MHz, the failure forced
+/// as it starts: how many ticks it took, 0 where the failure did not come.
+constexpr uint32_t fall_delay_us = 20'000;
+uint32_t delay_through_a_fall() {
+    fall::in_round = false;
+    const bool set = StartClock::init(SysClock::hz / 16u);
+    fall::bodies = 0;
+    ClockFailure::clear();
+    ClockFailure::interrupt(true, /*nmi=*/false);
+    (void)wait_ticks<P>([] { return false; }, 1u);      // to an edge of the tick
+    const uint32_t t0 = P::now();
+    ClockFailure::watch(CfdSource::main);
+    ClockFailure::test(true);
+    delay_us(StartClock{}, fall_delay_us);
+    const uint32_t took = P::now() - t0;
+    const bool fell = fall::bodies != 0u;
+    fall::stand_down();
+    return set && fell && fall_followed<StartClock>() ? took : 0u;
+}
+
+/// CLK_PER counted by TCB0 over two ticks of the kernel's PIT.
+uint16_t cycles_in_two_ticks() {
+    FallAlarm::disable();
+    FallAlarm::count(0);
+    FallAlarm::compare(0xFFFFu);
+    FallAlarm::enable();
+    (void)wait_ticks<P>([] { return false; }, 1u);      // to an edge of the tick
+    const uint16_t c0 = FallAlarm::count();
+    (void)wait_ticks<P>([] { return false; }, 1u);      // two periods on
+    const uint16_t c1 = FallAlarm::count();
+    FallAlarm::disable();
+    return static_cast<uint16_t>(c1 - c0);
+}
+
+// The bound. Two periods of the PIT are 64 cycles of CLK_RTC at 32768 Hz,
+// so 2 hz / 1024 counts; OSCHF within 5 % (4 MHz, 39.10), CLK_RTC OSC32K
+// within 10 % or a crystal inside that. Low 95 / 110 of it, high 105 / 90;
+// and at either end one turn of the wait and the tick's handler, under 400
+// cycles together. 4 MHz: 6347 to 9514 of 7812; the crystal would count
+// 46875, OSCHF at the crystal's rate as many. 2 MHz: 2973 to 4957 of 3906,
+// and the crystal at its rate or at half 46875 or 23437.
+bool two_ticks_are(uint16_t counted, uint32_t hz) {
+    const uint32_t nominal = hz / (P::ticks_per_second / 2u);
+    return counted >= nominal * 95u / 110u - 400u && counted <= nominal * 105u / 90u + 400u;
+}
+
+void tc_fall_inside() {
+    print(serial, "c a crystal's failure inside init(), init(hz) and a clock round - silent for a few seconds", crlf);
+    if (!drained_for_window()) return;
+    (void)FallAlarm::init({.mode = TcbMode::periodic, .clock = TcbClock::div1, .compare = 0xFFFF});
+    FallAlarm::disable();
+    fall::on = true;
+    fall::moved = 0;
+    fall::unmoved = 0;
+    const auto start = [] { return StartClock::init(); };
+    const auto start_half = [] { return StartClock::init(SysClock::hz / 2u); };
+
+    RealFalls real_init, real_half;
+    real_starts(real_init, start, false);
+    real_starts(real_half, start_half, true);
+    const FallWalk init_walk = walk_start(false, start);
+    const FallWalk silent_walk = walk_start(true, start);
+    const FallWalk half_walk = walk_start(false, start_half);
+
+    // A start over a failure nobody has followed: nothing done. Then the
+    // rate the silicon really runs under that record, against the PIT.
+    const bool base_ok = StartClock::init();
+    fall::bodies = 0;
+    const bool fell = fall::forced_here();
+    fall::stand_down();
+    const bool over = StartClock::init();
+    const bool over_half = StartClock::init(SysClock::hz / 2u);
+    const FallEnd unfollowed = fall_end<StartClock>(over || over_half);
+    const uint32_t unfollowed_hz = StartClock::hz();
+    const uint16_t two_ticks = cycles_in_two_ticks();
+    const bool over_followed = fall_followed<StartClock>();
+
+    // A start at half the rate after a failure, the crystal dead: TCB0 stops
+    // it as it starts, the start's own wait runs out.
+    Told::hz = 0;
+    const bool dead_down = crystal_off();
+    fall::kill_crystal = true;
+    fall::arm(fall::Step::crystal, 256u);
+    const bool dead = StartClock::init(SysClock::hz / 2u);
+    fall::kill_crystal = false;
+    fall::stand_down();
+    const uint32_t dead_runs = Oschf::running_hz() / clock_divisor(MainClock::prescaler());
+    const MainSource dead_source = MainClock::source();
+    const uint32_t dead_hz = StartClock::hz();
+    const uint32_t dead_told = Told::hz;
+    const bool dead_fallen = StartClock::fallen();
+
+    const uint32_t delay_ticks = delay_through_a_fall();
+
+    LateFlag late_held, late_ahead;
+    late_flags(late_held, true);
+    late_flags(late_ahead, false);
+
+    Covered by_start, by_live, by_dead;
+    covered_by_start(by_start);
+    covered_by_store(by_live, false);
+    ClkoutWalk clkout_walk;
+    if constexpr (board::clkout) clkout_walk = walk_clkout();
+
+    // The round: the failure made by its own user, asked and told, eight
+    // times each; then walked.
+    uint8_t asked_right = 0, told_right = 0;
+    FallEnd round_last{};
+    fall::in_round = true;
+    for (uint8_t i = 0; i < 16u; ++i) {
+        fall::force = i < 8u ? fall::Force::asked : fall::Force::told;
+        bool sound;
+        const bool done = round_once(0u, sound);
+        const FallEnd e = fall_end<RoundClock>(done);
+        const bool entered = fall::inside && fall::bodies != 0u;
+        fall::stand_down();
+        if (sound && entered && !done && on_fallback(e)) {
+            if (i < 8u) ++asked_right; else ++told_right;
+        } else {
+            round_last = e;
+        }
+        (void)fall_followed<RoundClock>();
+    }
+    const FallWalk round_walk = walk_round();
+    covered_by_store(by_dead, true);      // last: were the crystal not to come back, nothing follows
+
+    fall::stand_down();
+    fall::on = false;
+    back_to_boot();
+
+    print_real("init()", real_init);
+    print_real("init(hz)", real_half);
+    print(serial, "  a fall at half the rate: the vector found MCLKCTRLB ", hex(real_half.found), ", the body left ",
+          hex(real_half.left), " (0x0 = its reset value, ", hex(static_cast<uint8_t>(ClockDiv::div2)),
+          " = the rung); so ", real_half.rungs, " of ", real_half.behind, crlf);
+    verdict("the silicon's fall resets the main prescaler, and the body writes the rung on record back, every time",
+            real_half.behind != 0u && real_half.rungs == real_half.behind);
+    // The bound. 20 ms are 20.48 ticks of 1024 a second, counted from an
+    // edge, so 20 at the least; the tick's clock is OSC32K within 10 % or a
+    // crystal inside that: 18. A core left at 4 MHz spins the 1.5 MHz wait
+    // in 7.5 ms, and 0.34 at the most ahead of the fall: 9 ticks.
+    constexpr uint32_t delay_least = fall_delay_us * P::ticks_per_second / 1'000'000u * 90u / 100u;
+    print(serial, "  a delay_us() of 20 ms at 1.5 MHz, the crystal failing as it starts: ", delay_ticks, " ticks, ",
+          delay_least, " at the least", crlf);
+    verdict("a delay a failure lands in is never shorter than asked, from a rung below the fallback's rate",
+            delay_ticks >= delay_least);
+    // Those behind a start and inside a round: the main clock was on the
+    // crystal for certain. Inside a start it may have been OSCHF.
+    print(serial, "  of a main clock on the crystal, the vector found it moved ", fall::moved, " times, still there ",
+          fall::unmoved, crlf);
+    verdict("where the main clock was on the crystal the silicon has moved it by the time the vector enters",
+            fall::moved != 0u && fall::unmoved == 0u);
+    verdict("a strike over OSCHF, ahead of the crystal's selection or under it: false, on the fallback, on record",
+            real_init.over != 0u && real_half.over != 0u && real_init.over_wrong == 0u && real_half.over_wrong == 0u);
+    // Six of 96 at the least, four behind the question at the most: the
+    // arithmetic beside real_tries.
+    verdict("the detector's own failures inside init() and init(hz), six of each or more, every step done",
+            real_init.inside >= real_least && real_half.inside >= real_least && real_init.broke == 0u &&
+                real_half.broke == 0u);
+    verdict("one inside init(), or ahead of it and not followed: false, OSCHF at 4 MHz, the record its own",
+            real_init.wrong == 0u && real_init.late <= real_late_most);
+    verdict("the same of init(hz)", real_half.wrong == 0u && real_half.late <= real_late_most);
+    print_walk("init() from the crystal's EXTS", init_walk);
+    print_walk("the same with the vector masked", silent_walk);
+    print_walk("init(hz) from the crystal's EXTS", half_walk);
+    print_walk("a round, its users asked to its users told", round_walk);
+    verdict("the placed failures span the end of both starts and the round",
+            spanned(init_walk) && spanned(silent_walk) && spanned(half_walk) && spanned(round_walk));
+    verdict("a failure placed inside init(): false, on the fallback, the record its own", as_stated(init_walk));
+    verdict("the same with the vector masked: the start reads the detector's flag", as_stated(silent_walk));
+    verdict("a failure placed inside init(hz): false, on the fallback, the record its own", as_stated(half_walk));
+    if (asked_right != 8u || told_right != 8u) print_end(round_last);
+    print(serial, "  a round whose user was asked as the crystal failed: ", asked_right, " of 8 as stated; told: ",
+          told_right, " of 8", crlf);
+    verdict("a real failure while a round's users are asked: failed, the record the fallback's", asked_right == 8u);
+    verdict("a real failure while a round's users are told: failed, the record the fallback's", told_right == 8u);
+    verdict("a failure placed anywhere in a round's switch: failed, the record the fallback's", as_stated(round_walk));
+    verdict("a start over a failure nobody followed: false, nothing moved, the failure still owed",
+            base_ok && fell && !over && !over_half && on_fallback(unfollowed) && over_followed);
+    const uint32_t nominal = unfollowed_hz / (P::ticks_per_second / 2u);
+    print(serial, "  CLK_PER over two ticks after a failure: ", two_ticks, " cycles, ", nominal, " for hz()", crlf);
+    verdict("hz() is the rate the core runs at, counted on the kernel tick",
+            two_ticks_are(two_ticks, unfollowed_hz));
+    print(serial, "  init(hz) over a crystal still dead: ", dead ? "true" : "false", ", OSCHF runs ", dead_runs,
+          " Hz, on record ", dead_hz, ", the users told ", dead_told, crlf);
+    verdict("init(hz) over a crystal still dead: false, and the rate the core runs is hz() and what the users were told",
+            dead_down && !dead && dead_fallen && dead_source == MainSource::oschf && dead_hz == dead_runs && dead_told == dead_runs);
+    print_late("a start masked, the crystal failing inside it", late_held);
+    print_late("a failure masked, ahead of the start", late_ahead);
+    verdict("the masked start the crystal fails inside answers false, eight of eight", late_held.refused == late_tries);
+    verdict("the flag stood, no body run, as the failure was followed and the crystal brought back, eight of eight each",
+            late_held.staged == late_tries && late_ahead.staged == late_tries);
+    verdict("and records nothing: hz(), the index and the users' rate are the core's",
+            late_held.recorded == 0u && late_ahead.recorded == 0u && late_held.agree == late_tries &&
+                late_ahead.agree == late_tries);
+    print_covered("a failure over OSCHF, the start's selection over it", by_start);
+    print_covered("the crystal's, a store of an older CLKSEL over it", by_live);
+    print_covered("the same, the crystal stopped", by_dead);
+    verdict("a failure the start's own selection covers: false, on the fallback, hz() what CLK_PER counts", covered_held(by_start));
+    verdict("a failure a store of an older CLKSEL covers is recorded, and the core put on the fallback", covered_held(by_live));
+    verdict("the same with the crystal stopped: recorded, the switch to it waiting, the core on OSCHF, the next start good", covered_held(by_dead) && by_dead.pending == covered_tries);
+    if constexpr (board::clkout) {
+        print(serial, "  MainClock::clkout(), a failure every cycle: ", clkout_walk.inside, " of ", clkout_leads, " ahead of its return, ",
+              clkout_walk.wrong, " left the crystal selected or the record wrong, ", clkout_walk.broke, " steps of the letter failed",
+              crlf);
+        if (clkout_walk.wrong != 0u) print_end(clkout_walk.last);
+        verdict("a failure anywhere beside MainClock::clkout() leaves the fallback selected, on record and owed",
+                clkout_walk.bracketed && clkout_walk.inside != 0u && clkout_walk.wrong == 0u && clkout_walk.broke == 0u);
+    }
+    verdict("back on the crystal", MainClock::source() == MainSource::extclk);
+}
+#else
+void tc_fall_inside() {
+    print(serial, "c a crystal's failure inside a start or a round", crlf);
+    skip("this part has no clock failure detector");
+}
+#endif
+
 using TestFn = void (*)();
 struct Test { char key; TestFn fn; };
 constexpr Test tests[] = {
     {'1', t1_oschf}, {'2', t2_prescalers}, {'3', t3_tune}, {'4', t4_crystal_vs_oschf},
-    {'5', t5_32k}, {'6', t6_cfd}, {'7', t7_pll_status},
+    {'5', t5_32k}, {'6', t6_cfd}, {'7', t7_pll_status}, {'c', tc_fall_inside},
 };
 
 void run(TestFn fn) {
@@ -1142,10 +2157,11 @@ void help() {
     if constexpr (board::xosc32k) {
         print(serial, "test_avr_clock: 1 OSCHF sweep | 2 prescalers | 3 tune | 4 external clock vs "
                       "OSCHF | 5 32 kHz main | 6 clock failure | 7 PLL+status | 8 auto-tune | "
-                      "9 XOSC32K main | a all | s step mode", crlf);
+                      "9 XOSC32K main | c failure inside a start or a round | a all | s step mode", crlf);
     } else {
         print(serial, "test_avr_clock: 1 OSCHF sweep | 2 prescalers | 3 tune | 4 crystal vs OSCHF | "
-                      "5 32 kHz main | 6 clock failure | 7 PLL+status | a all | s step mode   (scope on PA7)", crlf);
+                      "5 32 kHz main | 6 clock failure | 7 PLL+status | c failure inside a start or "
+                      "a round | a all | s step mode   (scope on PA7)", crlf);
     }
 }
 
@@ -1156,9 +2172,14 @@ ISR(USART2_DRE_vect) { Serial::dre(); }
 ISR(RTC_PIT_vect)    { Ticker::pit(); }
 #if defined(CLKCTRL_CFDEN_bm)
 ISR(CLKCTRL_CFD_vect) {
+    if (fall::on) {
+        fall_body();
+        return;
+    }
     cfd_source_seen = static_cast<uint8_t>(ClockFailure::cfd());   // clears the flag
     if (cfd_hits != 0xFFFF) cfd_hits = cfd_hits + 1;
 }
+ISR(TCB0_INT_vect) { fall_alarm(); }
 #endif
 
 int main() {

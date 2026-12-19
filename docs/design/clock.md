@@ -92,7 +92,7 @@ the two every part has.
 
 | stratum | realization | beyond the contract |
 |---|---|---|
-| avrxt | `Clock<src, hz, div, oschf_hz>` and `DynamicClock<Boot, Users...>` (`avrxt/clock.hpp`) | the dynamic set is the boot rate over the twelve main prescalers; its one switch, the power manager's clock round, asks the users, switches, then tells them; the clock failure detector's fall (OSCHF at its reset rate, the prescaler kept) is the `failed` situation on the DB and the EA, the fixed clock's answer a clock fault; `ClockSource` adds `external`, `osc32k`, `xosc32k`; on the AVR EA OSCHF runs at the rate its OSCCFG fuse chose, so that rate is a claim in the type (`oschf_hz`, the fallback's rate under a crystal), checked against the fuse at boot, and the clock owns MCLKTIMEBASE; the EA has no PLL and its dynamic set boots at the source's rate; `delay_us` returns nothing, having no cap |
+| avrxt | `Clock<src, hz, div, oschf_hz>` and `DynamicClock<Boot, Users...>` (`avrxt/clock.hpp`) | the dynamic set is the boot rate over the twelve main prescalers; its one switch, the power manager's clock round, asks the users, switches, then tells them; the clock failure detector's fall (OSCHF at its reset rate, the prescaler read back) is the `failed` situation on the DB and the EA, the fixed clock's answer a clock fault; `ClockSource` adds `external`, `osc32k`, `xosc32k`; on the AVR EA OSCHF runs at the rate its OSCCFG fuse chose, so that rate is a claim in the type (`oschf_hz`, the fallback's rate under a crystal), checked against the fuse at boot, and the clock owns MCLKTIMEBASE; the EA has no PLL and its dynamic set boots at the source's rate; `delay_us` returns nothing, having no cap |
 | samc21 | `Clock<src, hz>` alone (`samc21/clock.hpp`) | no dynamic clock, by position: every peripheral has a generic clock channel of its own, so "one rate for everything" is not this family's shape (below); `Clock` builds `internal` alone today, the crystal and the DPLL being resources the program runs the CPU from by hand; `ClockSource` adds `dpll` |
 | stm32g0 | `Clock<src, hz, regime>` and `DynamicClock<Rates<R0, R1, ...>, Users...>` (`stm32g0/clock.hpp`) | a rate is a tuple (root, VCORE range, regulator) and the dynamic set an explicit pack of such tuples, R0 the boot rate; `PowerRegime` sequences table 13's latency and the range around a switch; `restore()` after a Stop; `ClockSource` adds `pll`, `lsi`, `lse` (the 32 kHz roots under ST's names) |
 | stm32f4 | `Clock<src, hz, hse_hz, hse_mode>` and `DynamicClock<Rates<R0, R1, ...>, Users...>` (`stm32f4/clock.hpp`) | the STM32G0's model with the APB prescalers unpinned: `pclk1_hz`/`pclk2_hz` beside `hz` (45 and 90 MHz at 180) and `apb_hz(clock, bus)` for a peripheral's own rate, `clock_hz` still HCLK; the sources spell the root (`hsi`, `hse`, `pll_hsi`, `pll_hse` with the HSE's rate and mode); a rate is a tuple of five (root, regulator scale, over-drive, flash latency, both APB prescalers) and the frequency ladders are keyed on the part class in the device tables, a rate refused where no manual was read; the dynamic switch is not direction-aware because it cannot be: neither the PLL nor the scale nor the over-drive bits may be written while the PLL is SYSCLK, so every switch parks on the HSI and everything after the park is a rise; `restore()` after a Stop re-runs the rate in force telling no user; the HSE's clock security system's fall to the HSI is the `failed` situation, the pack naming the HSI rate |
@@ -566,7 +566,10 @@ fixed and dynamic clocks both take the CSS's fall over an HSE boot.
 
 **A failure inside a sequence that brings a rate up** - `init()`,
 `init(hz)`, a round's switch, `restore()` - is ended by the sequence,
-because it goes on after the interrupt returns. On the STM32F4, the
+because it goes on after the interrupt returns. On the AVR DB and EA the
+silicon selects the internal oscillator and leaves the crystal enabled, so
+a start that has not selected it yet selects it again, and the crystal is
+left enabled at the end too. On the STM32F4, the
 STM32G4, the STM32H5, the CH32V203, the CH32V303 and the CH32V00x the silicon
 stops the crystal, but a sequence that has not started it yet starts it
 again, and a PLL that was locking is not left in the state the sequence
@@ -586,7 +589,9 @@ CH32V303 it is not asked there, and such a round may answer `done` with
 because the program can go on: false is kept for a root that does not come
 back with no failure raised, which a sleep site turns into its clock fault.
 A start called over a failure nobody has followed answers false, and a
-`restore()` true; neither enters the dead root. The security system fires
+`restore()` true; neither enters the dead root. On the CH32V00x `init()`
+tries the root again there, and answers true when it came back; the AVR's
+clock has no `restore()`. The security system fires
 only once the crystal has been ready, so one that never starts is a bounded
 wait that runs out, not a failure. Each family's clock page says
 what its silicon does at each instant and how its sequence ends.
