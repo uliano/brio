@@ -176,9 +176,9 @@ What the host waits for, and where - five places, each bounded:
   in `status()`, no START and no event vector, with or without a per-bus timeout ("The
   answer to a STOP held past its bound", below); when the second runs out the host
   resets a BUSY left standing over an idle wire (no read in the bound finding a line
-  low, "BUSY is the wire" below) and sets the START either way. A START so set into
-  another controller's tenure mostly stays held past its end, and only the per-bus
-  timeout answers it, nothing with no such timeout (read from the code).
+  low, "BUSY is the wire" below) and sets the START. A read that found a line low
+  ends in an answer and no START ("A wire that is not free is answered at once",
+  below).
 - **`release()`, in main context**, for the last tenure's STOP to leave CTLR1, the
   same 5 ms bound as `start()`'s first ("A tenure completes before its STOP is on
   the wire", below). When it runs out the block is disabled anyway and that STOP never
@@ -217,7 +217,10 @@ recovering: on `i2c_bus_busy` the request may be posted again, and on
 `i2c_line_held` freeing the wire is the program's (`unstick()`, or the
 client's power) before the next request ([design/i2c-bus.md](../design/i2c-bus.md), "A wire that is not free"). On a free bus the check is
 the BUSY load and one pad load; `lines_high()` offers the pad read to a
-program.
+program. A wire shared with another host is named `OnSharedWire<Host>` and its
+arbiter needs a timeout (`shared_wire_needs_timeout`), for a foreign START that
+lands between that read and this host's own; the design page has what the START
+does there.
 
 ## Documents of record
 
@@ -440,7 +443,7 @@ is. The host's `init()` and `recover()` reset the block without that wait.
 A program that turns an instance from a host into a target, or
 initializes its host again, calls the host's `release()` first.
 
-### A START on a busy bus waits for a tick, a START on a free bus leaves at once, a START under a clock mostly stays
+### A START on a busy bus waits for a tick, a START on a free bus leaves at once, a START under a clock waits for the STOP
 
 A START set while BUSY stands does not wait for the STOP alone. With SCL
 standing high and SDA held low - a line held down, no clock on the wire
@@ -464,11 +467,9 @@ it has lost, inside the same hold, stays pending, and only the arbiter's per-bus
 timeout answers it (measured under the preemptive kernel, below).
 
 A START set while another controller's clock is running is the third case: **it
-mostly does not leave at that tenure's STOP**, and BUSY stands over both lines high
-until the per-bus timeout's `recover()` (measured: stored raw at 100 and 50 kHz it
-never left, at 20 kHz it left in one of eight, "A request into another controller's
-tenure" below). What separates this STOP from the hand-made one above is not
-established.
+leaves after that tenure's STOP** (measured raw at 100, 50 and 20 kHz, "A request
+into another controller's tenure" below). A tenure that ends with no STOP is the
+design page's case ([../design/i2c-bus.md](../design/i2c-bus.md), "A wire that is not free").
 
 ### What the host takes from the chapter, and what it declines
 

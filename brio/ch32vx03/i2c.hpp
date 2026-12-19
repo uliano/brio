@@ -1038,8 +1038,8 @@ public:
     /// BUSY stands waits in this block for the bus to be free
     /// (docs/design/i2c-bus.md, "A wire that is not free"), so a foreign
     /// START taken between start()'s read of BUSY and CTLR1.START leaves
-    /// the request behind a tenure that, if it never ends, only the
-    /// arbiter's timeout answers.
+    /// the request behind a tenure: it goes out after that tenure's STOP,
+    /// and where none comes only the arbiter's timeout answers it.
     static constexpr bool shared_wire_needs_timeout = true;
     static constexpr I2cPins pin_pads = pins;
     static constexpr bool has_engines = TxEngine::present;

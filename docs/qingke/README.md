@@ -182,7 +182,7 @@ refuses to begin while it is false. Each family has its own windows:
 
 | family | while a switch runs | after a wake | after a crystal's fall |
 |---|---|---|---|
-| CH32V203, CH32V303 | the record is written first, then the core runs the old rate, then the 8 MHz HSI the switch parks on: unsettled from the first store to the return, `restore()` included; in `follow_failure()` to the end of the rate's own sequence, before the users are told | a Stop leaves SYSCLK on the HSI over the prescalers as they were, slower than any PLL rate's record, faster than that of a crystal below 8 MHz: unsettled while a Stop the sleep site armed stands and SWS does not report the record's source | settled: the failure body records what the silicon runs, and the factor is that of the pack's slowest rate at or above it |
+| CH32V203, CH32V303 | the record is written first, then the core runs the old rate, then the 8 MHz HSI the switch parks on: unsettled from the first store to the return, `init()` and `restore()` included; in `follow_failure()` to the end of the rate's own sequence, before the users are told | a Stop leaves SYSCLK on the HSI over the prescalers as they were, slower than any PLL rate's record, faster than that of a crystal below 8 MHz: unsettled while a Stop the sleep site armed stands and SWS does not report the record's source | settled: the failure body records what the silicon runs, and the factor is that of the pack's slowest rate at or above it |
 | CH32V006, CH32V003 | the divider moves before the record, and `init()` and `restore()` pass through the undivided root: unsettled from the first store to the return | a Standby leaves SYSCLK on the 24 MHz HSI, half the 48 MHz of a PLL root's record and three times the 8 MHz of one over a 4 MHz crystal, up to six times a crystal root's own: unsettled in the same way; nothing to mark for a root that is the HSI | settled, the factor the failed root's: up to twice the time asked (below) |
 | CH32X035 | as the CH32V00x: the divider before the record | none: the one root is the HSI, and Stop and Standby keep HPRE | no crystal |
 
@@ -207,7 +207,8 @@ CH32V003 adds its multiply routine, at most 100 more. A restart is ten instructi
 the CH32V003. A static clock's wait is the plain form and pays none of it.
 
 **What the stratum leaves alone.** A static clock does not watch: its
-crystal's failure is a panic. A wait on a `DelayRate` a caller stored is
+crystal's failure is a panic, unless the program binds the failure body with
+an `OnFault` of its own that returns. A wait on a `DelayRate` a caller stored is
 not watched; it is for a rate that cannot move, which is the CH32V203's
 and the CH32V303's two USB drivers', whose `init()` takes a static clock
 alone. A deep sleep entered other than through a sleep site's `arm()` is

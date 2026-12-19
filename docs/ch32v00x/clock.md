@@ -140,8 +140,8 @@ discrete-rate surface (`rate_count` 16, `rate_hz(i)`, `rate_index()`).
 
 `restore()` puts the rate back after a Standby: the root up, then the
 divider and the wait states of the rate in force. After a crystal's fall,
-or with one landing inside it, it ends on no root: it answers true, the
-system clock the HSI, the record the HSI over the divider in force, and
+or with one landing inside it, it does not bring the failed root back: it
+answers true, the system clock the HSI, the record the HSI over the divider in force, and
 the root's return is `init()`'s. It answers false only for a root that does
 not come back with no failure raised. `init()` with a fall landing inside it
 ends in the same state and answers false, `follow_failure()` owed (a fall
@@ -265,7 +265,8 @@ its first proof. On the CH32V006K8 it is two images: the second, letters
   walked from before the clock's first store to past the return. 36 and 91
   a run landed inside and past the store that clears the failed state: each
   left SYSCLK on the HSI, the record the HSI over the divider, `state()`
-  `failed`. The few ahead of that store are undone by the call, the root
+  `failed`. `init()` answered false, but for 5 of the 36, which fell past its
+  last test and were answered true. The few ahead of that store are undone by the call, the root
   back. `init()` after a fall nobody followed brings the tick back to its
   rate: 10 ticks in 10 ms.
 

@@ -404,8 +404,10 @@ long read that wants the wire's rate; the host runs it there at any length,
 and the call spins only through `cs_setup_us` and a command phase in front of
 the data. A setup the wait cannot time is answered `spi_rejected` before the
 D/C or the select moves: the STK stopped, a dynamic clock's rate not settled,
-or, at 187.5 kHz, the bottom rung, a setup of 187 us or more, a whole tick
-there.
+or, at 187.5 kHz, the bottom rung, a setup of 187 us or more: counted at one
+cycle a microsecond it is the whole 187-cycle tick
+([../design/spi-bus.md](../design/spi-bus.md), "Chip-select setup time is a
+device parameter").
 
 The wait asks the same question again when it begins, the select already
 low. A request run by `SpiBus` meets no clock round there, nor does any
@@ -463,7 +465,7 @@ the handler of `Display`:
 
 | `status` | what happened | what it leaves | who acts |
 |---|---|---|---|
-| `spi_rejected` | the arbiter's FIFO was full; a transfer of the host's own was still on the engines (a program driving `SpiHost` directly); a host with no engines refused a request naming them; the engines could not carry it (16-bit frames off a half-word boundary or over engines of `uint8_t`); or the wait cannot time its `cs_setup_us` (above) | nothing on the wire, the select and D/C untouched, a reset still owed left owed | the program: a full FIFO, or a transfer in flight, may be tried again once it has ended - one a lost request left there until `recover()` (below); a setup refused because the STK is stopped clears once the ticker runs; any other refusal is never cured by posting the request again (`static_assert(Bus::has_dma)`, the buffers aligned, the engines of `uint16_t`) |
+| `spi_rejected` | the arbiter's FIFO was full; a transfer of the host's own was still on the engines (a program driving `SpiHost` directly); a host with no engines refused a request naming them; the engines could not carry it (16-bit frames off a half-word boundary or over engines of `uint8_t`); or the wait cannot time its `cs_setup_us` (above) | nothing on the wire, the select and D/C untouched, a reset still owed left owed | the program: a full FIFO, or a transfer in flight, may be tried again once it has ended - one a lost request left there until `recover()` (below); the rest by the cause ([../design/spi-bus.md](../design/spi-bus.md), "What follows each code, and who acts"). What keeps the two refusals that never clear out of a program: `static_assert(Bus::has_dma)`, the buffers aligned, the engines of `uint16_t` |
 | `spi_stalled` | a polled flag never came within the transaction's count of polls | D/C and select released, then the block reset and reconfigured inside `start()`: frames standing or shifting are gone | nobody, for the host: the next request starts on a clean block. The program judges the device |
 | `spi_dma_fault` | a channel reported a transfer error | requests down, both channels put away, D/C and select released, a reset owed, which the next request that moves something, or `prime()`, pays before anything else | nobody, for the host: the arbiter answers and goes on, and the next request starts on a clean block. The program judges the device and its buffer |
 | `spi_timeout` | a timed arbiter's limit passed with no completion | the arbiter has already called `recover()` | the program judges the device |

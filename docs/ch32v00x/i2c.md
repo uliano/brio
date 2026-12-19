@@ -110,9 +110,10 @@ past its name, later if a handler holds the core; with the counter stopped each
 is a count of polls, some 26 ms and 800 us at 48 MHz ("The two bounds of
 `start()`", below). `start()` itself answers a client holding the clock past the first bound, and
 keeps the program one thing, the per-bus timeout, for a clock held through a
-tenure, a dead channel and a START under a slow foreign clock; and `start()` resets by itself a BUSY left up over an idle wire ("A BUSY left
-standing", below). On a bus with a second controller a START's fate depends on
-that controller's clock ("What the silicon does"). The
+tenure and a dead channel - and, on a wire shared with a second controller,
+for the case the paragraph "A wire that is not free is answered at once" ends
+on; and `start()` resets by itself a BUSY left up over an idle wire ("A BUSY left
+standing", below). The
 event vector moves a request's data one byte an entry when the request
 names no DMA (the byte pump, or the pump, below), the entry that clears ADDR
 loading a write's first two, and it waits once: in a
@@ -148,7 +149,7 @@ program. A foreign START taken between that read and CTLR1.START holds
 this host's START until the bus is free (15.10.1: START generated "when
 the bus is idle"), so a wire shared with another host is named
 `OnSharedWire<Host>` and its arbiter needs a timeout
-(`shared_wire_needs_timeout`).
+(`shared_wire_needs_timeout`; the design page has what the START does there).
 
 ## Documents of record
 
@@ -212,23 +213,19 @@ no `x` and runs its letter by name).
   arbitration lost at once, and the requester gets `i2c_arb_lost`. `start()`
   sets no such START: it answers the held line `i2c_line_held` (the
   paragraph before "Documents of record").
-- **A START into a tenure another controller is clocking at 100 kHz is held**
-  (measured, raw, this peripheral at 100 kHz too): stored 30 us behind the STOP
+- **A START into a tenure another controller is clocking waits for that
+  tenure's STOP** (measured, raw, this peripheral a bystander at 100 kHz):
+  stored 30 us behind the STOP
   that lets the peer's probe of an address nobody answers go, it raised no ARLO
-  and no BERR, and SB rose 103 or 114 us after the store, behind the peer's STOP
-  (SDA's last rise under a high SCL, 82 us after the store in 16 of 18 runs),
-  the peer's tenure undisturbed (its probe ended `i2c_nack_addr`). Swept 20 to 51
-  us behind that STOP, SB rose in 1152 of 1152, wherever the store fell against the
+  and no BERR, and SB rose 111 us after the store, behind the peer's STOP
+  (SDA's last rise under a high SCL, 80 us after the store; eleven runs),
+  the peer's tenure undisturbed (its probe ended `i2c_nack_addr`). With the store
+  swept over a part of the peer's probe at 100, 50 and 20 kHz (20 to 51 us
+  behind that STOP, 30 to 123, 30 to 247), SB rose in all of 256 stores at each
+  rate, four runs, wherever the store fell against the
   lines. So the two busy buses get two answers: a line held with no clock is
-  answered ARLO, a live tenure at this rate is waited out.
-- **Under a clock of 50 or 20 kHz that START mostly does not leave** (measured,
-  raw, this peripheral a bystander at 100 kHz): swept into the peer's probe at 50
-  kHz, 30 to 123 us by 3, it raised SB in 17 of 1152, and at 20 kHz, 30 to 247 us
-  by 7, in 163 of 1152. In the others BUSY stood over both lines high with no SB at
-  the end of the 3 ms the letter watches. The probe, 180 or 450 us long, was over
-  by then, so its STOP did not take BUSY down. This row reads no report from the
-  peer; through `start()` at 20 kHz the peer's tenure ended `i2c_nack_addr` in 576
-  of 576. Why the rate decides is not established.
+  answered ARLO, a live tenure is waited out. A tenure that ends with no STOP
+  is the design page's case ([../design/i2c-bus.md](../design/i2c-bus.md), "A wire that is not free").
 - **A client holding SCL is answered by nothing** (measured): the F1
   lineage's I2C has no clock-low timeout, and a 45 ms stretch stands
   with no flag raised - the per-bus timeout is the only answer.
@@ -281,11 +278,10 @@ no `x` and runs its letter by name).
   240 tenures), and the second store takes it down, STAR1 0x00, the byte
   waiting in the data register. Two stores with no read between them, and with
   one read whose answer is ignored, were byte-exact at the far end too.
-- **BUSY is the wire's, and a STOP takes it down, but for one case** (15.10.7:
+- **BUSY is the wire's, and a STOP takes it down** (15.10.7:
   "low level exists in SDA or SCL"; measured): SCL low alone raises it, and it
   stands over both lines high until a STOP is seen ("A BUSY left standing",
-  below). The case: this peripheral's own START pending under a foreign clock of 50
-  or 20 kHz, the bullet "Under a clock of 50 or 20 kHz" above. With PE clear BUSY
+  below). With PE clear BUSY
   reads 0, against 15.10.7's "still updated when the interface is disabled", and a
   START made with PE up, PE then cleared or the gate then shut over it, leaves
   nothing once the peripheral is back.
@@ -762,14 +758,12 @@ kHz of the forty the bound spans.
 Judged in letter j, a request posted into a tenure of the peer's controller longer
 than the bound, the moment swept by 7 us, this request at 100 kHz. At 100 and 400 kHz
 the peer writes 24 bytes that this board's own client half acknowledges, there being
-no third chip on the wire. Host and client share CTLR1's ACK bit, and `start()`'s
-store clears it for the address phase, so the client half refuses the next byte. At
+no third chip on the wire. At
 20 kHz the peer probes an address nobody answers, this peripheral a bystander. The bound ran out in every round and **no reset was taken in
-1728 of 1728 rounds** (18 runs, 32 rounds at each of the three rates). At 20 kHz the
-peer's tenure ended `i2c_nack_addr` in all 576. At 100 and 400 kHz the letter counts it
-clean when the peer reports `i2c_nack_data` or `i2c_ok`, 576 of 576 at each, and
-by the arithmetic it cannot be `i2c_ok`: the store falls at most 335 us into a tenure
-of 562 at its shortest.
+960 of 960 rounds** (ten runs, 32 rounds at each of the three rates). At 20 kHz the
+peer's tenure ended `i2c_nack_addr` in all 320. At 100 and 400 kHz the letter counts it
+clean, 320 of 320 at each, when the peer reports `i2c_ok` or `i2c_nack_data`, and
+does not print which.
 
 **What a request meets, both ways out**, at either speed:
 
@@ -787,18 +781,14 @@ of 562 at its shortest.
   bound there is the raw one and the kernel's turn twice, the turn read in the same
   round on a request `start()` refuses with nothing on the wire.
 - **A line seen low in the bound: no reset, and the request answered from the wire.**
-  Behind a peer's tenure of 24 bytes at 100 or 400 kHz, or its 20 kHz probe of
-  nobody, the lines move inside the bound, and `start()` answers `i2c_bus_busy` with
-  nothing on the wire: 32 rounds of each in ten runs of letter j on the CH32V006F8U6,
-  no reset, the peer's tenure whole in every round. In the 24-byte rounds this
+  Behind each of the three tenures above
+  the lines move inside the bound, and `start()` answers `i2c_bus_busy` with
+  nothing on the wire, in all 960 rounds. In the 24-byte rounds this
   chip's own client half takes the peer's bytes from its event vector while the
   watch runs, and the host's body must not run there with no tenure of its own:
   its idle phase drops the event enables, the client half's next byte goes
   unread and its clock is held, and the watch then reads a still, low line,
-  `i2c_line_held`, in every round posted after the address. A START set into
-  those tenures instead - "What the silicon does" -
-  ended on the wire at 100 and 400 kHz and mostly stood past the STOP at 20 kHz,
-  which is why none is set.
+  `i2c_line_held`, in every round posted after the address.
 
 **With no per-bus timeout** (`timeout_ticks` 0), staged:
 
@@ -809,10 +799,12 @@ of 562 at its shortest.
 - A request posted right behind that reply, the client still holding SCL under the
   host's STOP, is answered `i2c_timeout` by `start()` ("The answer to a STOP held past
   its bound", below).
-- A request into a foreign tenure needs no timeout either: `start()` answers it
-  `i2c_bus_busy` (above).
+- A request into a foreign tenure that stands when it is made needs no timeout
+  either: `start()` answers it `i2c_bus_busy` (above). A shared wire needs one
+  all the same, for the foreign START that lands between `start()`'s read of the
+  pads and its own.
 
-**What takes it down**, this peripheral's own START not pending: a START and a STOP
+**What takes it down**: a START and a STOP
 made by hand on the pads and SWRST, 224 of 224 each. Fifty milliseconds alone never
 do. A PE cycle reads it down, 224 of 224, and `start()` does not use it: with the
 reset taken out of `start()`, a request whose speed change cycled PE over a BUSY left
@@ -1205,10 +1197,10 @@ Implemented but not bench-verified, each with what would measure it:
   phase at 48 MHz, so no suite makes one; a controller under 5 kHz would measure it. A
   clock past this peripheral's own 400 kHz, whose low phases reads can fall between, is
   unmeasured too.
-- Why a START under a foreign clock of 50 or 20 kHz mostly stays held ("What the
-  silicon does"): measured at those rates with this peripheral at 100 kHz. The rates
-  between 50 and 100 kHz, and this peripheral at 400 kHz under any of them, 100 kHz
-  included, are unmeasured; a letter sweeping them would.
+- This peripheral at 400 kHz under a foreign clock: letter j's requests and letter
+  t's raw rows run at 100 kHz; a letter sweeping the rates would measure it.
+- A START pending behind a tenure that ends with no STOP: no letter stages one. A
+  peer that resets its controller in the middle of a tenure would.
 - The kernel letter, the two-host letters j and v, the dead-channel
   letter p, the standing BUSY's letter u, the repeated START's letter r, the bounds' letter t and the starved channels' letter y on the CH32V003, which no group image of the part holds (the
   suite's header says which letters each image carries; letter r in an
@@ -1219,7 +1211,7 @@ Implemented but not bench-verified, each with what would measure it:
   same code on the same registers. On the CH32V003 only the letters that
   need no peer run green (`a` and `i`, 10 verdicts); its wire letters, each
   in an image of its own run by name, need the peer and fail without it.
-- What a START into a live tenure puts on the wire: at 100 kHz the flags and
+- What a START into a live tenure puts on the wire: the flags and, at 100 kHz,
   the peer's report measure it (held until the STOP, the peer undisturbed);
   the edges themselves want a logic analyser on the two lines.
 - Letters q and l on the CH32V003: their own group images, the board's

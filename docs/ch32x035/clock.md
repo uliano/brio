@@ -183,7 +183,8 @@ list is refused where it is initialized with the dynamic clock's tag.
 discrete-rate surface a delay table is indexed by: `rate_count` (16),
 `rate_hz(i)`, `rate_index()`. `restore()` writes the current rate's
 divider and wait states again, telling the users nothing - their rate never
-changed: the verb a sleep site calls on every family. A Stop or a Standby of
+changed. This stratum has no sleep site to call it: the verb keeps the
+interface of the families that have one. A Stop or a Standby of
 this part keeps the registers, HPRE among them, and wakes on the HSI, its one
 root (RM 2.3.3, 2.3.4), so a wake moves no rate; no sleep chapter here has
 measured it. `rate_changes()` counts the writes of the rate record

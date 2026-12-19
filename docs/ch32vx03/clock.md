@@ -271,10 +271,11 @@ it, the HSI's twin asked for by index, `RateIndexRequested`; two crystal
 rates or two HSI rates at one figure are named by index alone, the
 hertz form not compiling, [the design's rule](../design/clock.md#a-rate-named-by-its-frequency)),
 `restore()` puts the current rate back with no
-switch (after a crystal's fall, below, it enters no root), `switching()` says a switch is between its first and its last
-store, `rate_changes()` counts the writes of the rate record and
+switch (after a crystal's fall, below, it enters no root), `switching()` says
+that a switch, `init()`, `restore()` or `follow_failure()` is writing the tree,
+`rate_changes()` counts the writes of the rate record and
 `rate_settled()` says whether the record names the rate the core runs -
-false inside a switch, and in the wake of a Stop the sleep site armed
+false while `switching()` is true, and in the wake of a Stop the sleep site armed
 (`stop_armed()`) until SWS reports the record's source, which is what a
 busy-wait asks ([../qingke/README.md](../qingke/README.md), "A wait when
 the rate moves under it") - and `lists<U>` is what a clocked driver asserts about itself.
@@ -314,8 +315,8 @@ for the rate in force enters it twice, and both entries can fail. A pack of
 rates on the HSI alone waits for nothing that can fail.
 
 `restore()` around a crystal's fall enters no dead root. Called after one
-that `follow_failure()` has not followed yet, it leaves SYSCLK on the HSI
-and reads the record against the silicon once more; with one landing inside
+that `follow_failure()` has not followed yet, it enters no root, leaves SYSCLK
+where it is and reads the record against the silicon once more; with one landing inside
 it, it points SYSCLK back at the HSI, stops the PLL and the HSE, and reads
 the record again. It answers true both times, the program going on at the
 HSI's rate until `follow_failure()`. It answers false only for a root that
@@ -336,7 +337,8 @@ crystal's rate is taken back by a clock round after `follow_failure()`, not
 by `init()`. A round with a failure inside its switch answers `failed` on the
 same tree.
 
-The last act is the driver's because the sequence goes on after the failure: a
+The driver itself puts SYSCLK back on the HSI and stops the PLL and the HSE,
+as the last thing it does, because the sequence goes on after the failure: a
 failure ahead of the store that starts the HSE is followed by that store, and a
 crystal that answers it would carry the root back under a state that says
 `failed`; and 3.3.6 stops the PLL with the HSE only where the PLL is the system
@@ -451,10 +453,10 @@ HALVED input, which is what exercises the EXTEN bit.
   +178 and -118 on a CH32V203, 198 either way on a CH32V303), the
   kernel tick counting 125 or 126 ticks in 125 ms of the RTC (bound 2
   on the crystal, 4 on the HSI).
-- **`delay_us()` over this clock is late by a constant, never early**
+- **`delay_us()` over this clock is late by 124 to 146 cycles at every rate, never early**
   (letter `c`, eleven runs on each board, `delay_us(500)` at every rate of
   the pack, both ways): 134 cycles over the time asked at every rate on
-  the CH32V203C8T6, 126 to 146 on the CH32V303CBT6, the two reads of the
+  the CH32V203C8T6, 124 to 146 on the CH32V303CBT6, the two reads of the
   core's counter that time it included: about 1 us at 144 MHz, 16 to 18 at 8.
 - **The rates measured against the host's clock**, by bracketing 2000
   kernel ticks between two console lines: every HSI-rooted rate reads
@@ -558,11 +560,13 @@ HALVED input, which is what exercises the EXTEN bit.
   full-speed controller that part has is the host/device one of ch. 23,
   on the HB gate.
 
-- **A root that never starts, and the way back** (letter j, by name, three
-  runs on each board): the HSE asked in bypass over the board's crystal,
+- **A root that never starts, and the way back** (letter j, by name): the HSE
+  asked in bypass over the board's crystal,
   the inverter off and nothing driving OSC_IN, never sets HSERDY, and
-  `hse_start()` answers false after its 100 000 polls, 4862 us at
-  144 MHz. A DynamicClock's switch to a 16 MHz external rate then answers
+  `hse_start()` answers false after its 100 000 polls, at 144 MHz 9030 us on
+  the CH32V203C8T6 and 7641 on the CH32V303CBT6 (one run each: 13 and 11
+  cycles a poll, each of which also asks whether a running watchdog is to be
+  served). A DynamicClock's switch to a 16 MHz external rate then answers
   `failed` and goes back to the rate it left, the HSI's 8 MHz: the record
   names it, the users are told nothing, and the console speaks on at the
   divisor it had. The PLL
@@ -585,7 +589,7 @@ HALVED input, which is what exercises the EXTEN bit.
   it at each one's own rate; the least the two parts add up to is given).
   A crystal's fall made by hand - SYSCLK to the HSI, the crystal and the
   PLL stopped, then the failure's two verbs - 100 us into `delay_us(600)`
-  (`test_vx03_wait` letter `a`): 696 to 698 us in all, from 96 MHz and from
+  (`test_vx03_wait` letter `a`): 696 to 699 us in all, from 96 MHz and from
   the bare crystal alike, and 12 or 13 counts of 61 us on the RTC, which no
   fall moves. A clock round under the preemptive kernel at the same
   instant (`test_vx03_rubato_clock`): 726 to 730 us from 144 MHz to 8, 701
@@ -606,8 +610,9 @@ HALVED input, which is what exercises the EXTEN bit.
   again at 96 MHz, 27 to 28 inside `init<8'000'000>()`, the bare crystal,
   and 29 to 32 inside a round from the HSI to 96 MHz: all 4012 end
   on the HSI, the crystal off, the record the core's 8 MHz, `state()`
-  `failed`, a start false and a round `failed` (a fall that lands behind the
-  switch, its users being told, may leave the answer true). `init()` over a
+  `failed`, a start answering false and a round `failed`. (A fall past the
+  call's last test leaves the answer as it was, true from a start and `done`
+  from a round whose users are being told; `state()` names it.) `init()` over a
   fall nobody has followed ends there too, with 4 ticks (+- 1) in 4 ms of the
   core's clock.
 - **The PLL does not outlive its crystal**: 2 ms after the HSE was stopped
@@ -660,8 +665,9 @@ Implemented but not bench-verified:
 - **The silicon's own fall under a wait, inside `restore()` or inside a
   start.** The falls measured above are made by hand, no flag raised and no
   NMI: what would measure the rest is letter `m`'s hand at the crystal.
-- **`delay_us()` refused inside `restore()` and `follow_failure()`** has no
-  letter: it is argued from the mark `rate_settled()` reads, which both raise.
+- **`delay_us()` refused inside `init()`, `restore()` and `follow_failure()`**
+  has no letter: it is argued from the mark `rate_settled()` reads, which all
+  three raise.
 - **A fall to a FASTER rate under a wait.** The fall keeps HPRE, so it
   goes to 8 MHz over the divider the failed rate had: faster only than a
   crystal below 8 MHz (3.3.2 admits from 3 MHz), which no bench board

@@ -3111,9 +3111,9 @@ void tt_bounds() {
 // START:
 //  - AT 100 AND 400 kHz, 24 BYTES of 0x55. A tenure past nine clocks needs an
 //    acknowledge and no third chip is on the wire, so this board's own client half
-//    gives it from the event vector. start()'s own store of CTLR1 drops ACK, so the
-//    peer's tenure ends on the byte behind the request either way: its NACK is the
-//    staging's. 7 is prime to the 10 us bit and lands on five phases of the 2.5 us
+//    gives it from the event vector. start() answers the request from the wire and
+//    writes no CTLR1, so the client half goes on acknowledging and the peer's tenure
+//    ends whole. 7 is prime to the 10 us bit and lands on five phases of the 2.5 us
 //    one, 18 to 235 us behind, the peer's START being on the wire by the first; the
 //    225 bits are 2250 us and 562 us, so the bound ends inside them.
 //  - AT 20 kHz, ITS PROBE OF NOBODY: nine clocks of 50 us, 450 us, this board not

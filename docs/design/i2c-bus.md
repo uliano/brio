@@ -623,6 +623,19 @@ rises on a low line as well as on a START, and its host tells the two cases
 apart by the lines over the bound alone: a clock that moves is another
 controller's, a wire that stands still with a line low is held.
 
+A START THAT MEETS A FOREIGN TENURE ALL THE SAME - the other controller's
+START landed between the host's read of the wire and its own - waits in the
+silicon. On the CH32V00x, the CH32V203, the CH32V303 and the CH32X035 it
+leaves after that tenure's STOP: measured with the START stored by hand
+inside another board's probe at 100, 50 and 20 kHz, each family's page with
+its runs. Where the tenure ends with no STOP on the wire, its controller
+reset or cut off, the START stays pending, BUSY up over both lines high, and
+the arbiter's per-bus timeout alone answers it: this is what
+`shared_wire_needs_timeout` asks the timeout for. Both are read from the
+block's flags, no edge captured on the CH32X035 or the CH32V00x, and the
+second was seen behind a controller reset before its STOP was out, a staging
+no suite's letter makes.
+
 A BUSY no tenure explains - standing over two lines high and still for the
 whole watch: a glitch read as a START, a line that went low and back with no
 STOP - is cleared in place by every host that keeps a bus state (the PE
@@ -698,7 +711,8 @@ multi-host backoff remain on demand.
   `unstick()` answers `i2c_unstick_untimed` when that wait cannot be
   served: the counter not started yet, or a dynamic clock's rate not settled.
   Nothing was done - the pads were not touched and the wire is as it was -
-  so the program starts its ticker and asks again.
+  so the program asks again once the cause is gone: its ticker started, or
+  the switch or the `restore()` in progress ended.
 - **Multi-host policy.** The host reports `i2c_arb_lost`, and
   `i2c_bus_busy` for a bus another host holds when the request starts
   ("A wire that is not free"), and the arbiter passes both to the

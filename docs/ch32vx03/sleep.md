@@ -85,9 +85,10 @@ What decides correctness even there:
   the HSI with its divisors computed for the program's rate. A
   `delay_us()` on a `DynamicClock` is refused there, false with no time
   spent (`arm()` marks the clock, `stop_armed()`), unless the rate in force
-  is the bare HSI's, which the wake leaves standing; on a fixed `Clock` it
-  is served at the type's rate on the 8 MHz core, late under a PLL's rate
-  and early under a crystal below 8 MHz. That is
+  is on the HSI, divided or not, which the wake leaves standing; on a fixed
+  `Clock` it is served at the type's rate on a core at the HSI's 8 MHz over
+  HPRE as the program left it, late under a PLL's rate and early under a
+  crystal below 8 MHz. That is
   why the model asks a wake path with nothing else to say to post the
   manager `SleepRequested{none}`
   ([design/power.md, "The first event after a wake disarms"](../design/power.md#the-first-event-after-a-wake-disarms)).

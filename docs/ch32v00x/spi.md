@@ -288,10 +288,11 @@ no `y` and runs its letter by name).
   when the engines have it. The order of the fields is this host's: forty
   bytes with no padding, the pads, the buffers and the lengths first, then
   one word holding `clock`, `mode` and `bits` behind `cs_setup_us`, then the
-  reply (the next section). `status()` answers `spi_ok`, `spi_rejected` (a request
-  over a transfer still on the engines, one naming the engines on a host with
+  reply (the next section). `status()` answers `spi_ok`, `spi_rejected` (a
+  request naming the engines on a host with
   none or one they cannot carry, or one whose select setup the wait cannot
-  time), `spi_dma_fault` (a block the engines could
+  time; a request over a transfer still on the engines gets the code in what
+  `start()` returns alone), `spi_dma_fault` (a block the engines could
   not finish) or `spi_stalled` (a polled flag never came within the
   transaction's count of polls);
   after the last two the host has put the block back or will at the next
@@ -479,9 +480,9 @@ r).
   (RM 7.3.1.4, 7.3.1.5), inline, the null D/C a branch; `cs_setup_us`
   is tested before anything is called, and a setup the wait cannot time
   (the STK stopped, a dynamic clock's rate not settled, or below 256 kHz of
-  HCLK a setup of a whole tick or more: 187 us at 187.5 kHz, the 48 MHz
-  root's bottom rung and the 24 MHz root's last but one, 93 us at that
-  root's bottom, 93.75 kHz) is answered
+  HCLK a setup the wait counts as a whole tick or more: 187 us at 187.5 kHz,
+  the 48 MHz root's bottom rung and the 24 MHz root's last but one, 93 us at
+  that root's bottom, 93.75 kHz) is answered
   `spi_rejected` before the D/C or the select moves ("A setup that cannot be
   timed", below); no flush of the receive buffer
   at the start of a transaction, because every path leaves it empty at
@@ -886,7 +887,7 @@ the `status` field of its `SpiDone`, in the handler of `Display`:
 
 | `status` | what happened | what it leaves | who acts |
 |---|---|---|---|
-| `spi_rejected` | the arbiter's FIFO was full; a transfer of the host's own was still on the engines (a program driving `SpiHost` directly); a host with no engines refused a request naming them; the engines could not carry it (16-bit frames off a half-word boundary or over engines of `uint8_t`); or the wait cannot time its `cs_setup_us` (below) | nothing on the wire, the select and D/C untouched, a reset still owed left owed | the program: a full FIFO, or a transfer in flight, may be tried again once it has ended - one a lost request left there until `recover()` (below); a setup refused because the STK is stopped clears once the ticker runs; any other refusal is never cured by posting the request again (`static_assert(Bus::has_dma)`, the buffers aligned, the engines of `uint16_t`) |
+| `spi_rejected` | the arbiter's FIFO was full; a transfer of the host's own was still on the engines (a program driving `SpiHost` directly); a host with no engines refused a request naming them; the engines could not carry it (16-bit frames off a half-word boundary or over engines of `uint8_t`); or the wait cannot time its `cs_setup_us` (below) | nothing on the wire, the select and D/C untouched, a reset still owed left owed | the program: a full FIFO, or a transfer in flight, may be tried again once it has ended - one a lost request left there until `recover()` (below); the rest by the cause ([../design/spi-bus.md](../design/spi-bus.md), "What follows each code, and who acts"). What keeps the two refusals that never clear out of a program: `static_assert(Bus::has_dma)`, the buffers aligned, the engines of `uint16_t` |
 | `spi_stalled` | a polled flag never came within the transaction's count of polls | D/C and select released, then the block reset and reconfigured inside `start()`: frames standing or shifting are gone | nobody, for the host: the next request starts on a clean block. The program judges the device |
 | `spi_dma_fault` | a channel reported a transfer error | requests down, both channels put away, D/C and select released, a reset owed, which the next request that moves something, or `prime()`, pays before anything else | nobody, for the host: the arbiter answers and goes on, and the next request starts on a clean block. The program judges the device and its buffer |
 | `spi_timeout` | a timed arbiter's limit passed with no completion | the arbiter has already called `recover()` | the program judges the device |
@@ -896,11 +897,14 @@ STK's counter, so the program starts its ticker before its first request. The
 host asks the clock's wait for its judgement before anything moves, and
 answers `spi_rejected` where it would refuse: the STK stopped, the rate not
 settled (inside a switch, or a Standby's wake before `restore()`), or a setup
-of a whole tick. The wait judges again when it begins, the select already low.
+it would count as a whole tick, one cycle a microsecond below 1 MHz
+([../design/spi-bus.md](../design/spi-bus.md), "Chip-select setup time is a
+device parameter"). The wait judges again when it begins, the select already low.
 This family runs the cooperative kernel alone, so no clock round lands in
 between; a crystal's failure may, and the setup is then served on the HSI,
 unless it no longer fits the tick of the HSI over HPRE: from a 48 MHz root at
-375 or 187.5 kHz, a setup of 187 or of 93 us and more. That request ends
+375 or 187.5 kHz, where the fall halves the core's rate and the tick to 187 or
+93 cycles, a setup of 187 or of 93 us and more. That request ends
 `spi_rejected` too, the select and the D/C released, nothing clocked.
 
 A stall holds the core for its count of polls, twice the wire's time for its

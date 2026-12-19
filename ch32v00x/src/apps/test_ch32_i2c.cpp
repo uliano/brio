@@ -2525,9 +2525,9 @@ void tj_two_hosts() {
                       (lr.flags & (twilink::report_arblost | twilink::report_buserr)) == 0u);
 
     // Through the ENGINE, its start() thirty microseconds into the same
-    // tenure: the bounded BUSY wait (the document) meets the peer's STOP. The
-    // verdict below ("never a stall") is of this 100 kHz tenure: under a slower
-    // clock the request mostly stalls, the 20 kHz row of 2b.
+    // tenure: the bounded BUSY wait (the document) meets the peer's STOP, and
+    // the request goes out behind it. A tenure longer than the bound is 2b's,
+    // answered i2c_bus_busy.
     link_ready();
     if (!peer_act(Op::arb, host_action(nobody_addr, 0, 0, 600))) {
         bench.verdict("the peer accepted the host command into nobody", false);

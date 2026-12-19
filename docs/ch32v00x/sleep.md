@@ -159,7 +159,11 @@ current rate, or after a crystal's fall enters no root and answers true,
 on the 24 MHz HSI over HPRE as it stood (a 48 MHz root's /4 wakes at 6
 MHz), whatever the clock's record says: arming a Standby
 marks a `DynamicClock` whose root is not the HSI (`stop_armed()`), and a
-`delay_us()` asked in that window is refused, false with no time spent.
+`delay_us()` asked in that window is refused, false with no time spent. A
+fixed `Clock` has no such mark: its `delay_us()` is served there at the type's
+rate on the slower or faster core, late under a 48 MHz type and EARLY under a
+crystal below 24 MHz, up to six times at 4 MHz (read from the arithmetic, not
+measured), so a program with such a clock relies on no delay in that window.
 `Ch32TimedSleepSite<P, Clock>` lifts the no-deadline rule: `init()`
 measures the LSI against the STK (64 undivided counts timed in HCLK
 cycles), `arm(deep)` converts `TimeEvents<P>::ticks_to_next()` into

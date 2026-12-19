@@ -144,7 +144,7 @@ program. A foreign START taken between that read and CTLR1.START holds
 this host's START until the bus is free (15.9.1: START generated "when
 the bus is free"), so a wire shared with another host is named
 `OnSharedWire<Host>` and its arbiter needs a timeout
-(`shared_wire_needs_timeout`).
+(`shared_wire_needs_timeout`; the design page has what the START does there).
 
 ## Documents of record
 
@@ -360,9 +360,10 @@ write-then-read's repeated START; with BTF already up the completion's entry tak
   for the last tenure's STOP to leave CTLR1 (5 ms; a clock held past it is answered
   there, `start()` true with `i2c_timeout` in `status()`, nothing written, with or
   without a per-bus timeout) and for BUSY (100 us), then - BUSY up for all of it and no
-  read finding a line low - takes SWRST and counts it (`unwedges()`). With no per-bus
-  timeout nothing answers a START held under a foreign tenure (read from the code: no
-  letter here stages it without one).
+  read finding a line low - takes SWRST and counts it (`unwedges()`). A request into
+  a foreign tenure that stands when it is made is answered `i2c_bus_busy`, no START
+  set; the foreign START that lands behind the read of the pads is the paragraph
+  before "Documents of record".
 
   `unstick()` needs the STK running, its half bit being a wait on it: without it,
   or while a dynamic clock's rate is not settled, the answer is `i2c_unstick_untimed`
@@ -802,13 +803,13 @@ taken**, and every request was answered `i2c_bus_busy` by `start()`, no START se
 | 24 bytes at 400 kHz | 640 | 0 | a third of the bit x 4 of 9 bits, 15 %; the thread's reads 14.3 %, 62 a tenure | `i2c_bus_busy` in 640 | `i2c_ok` in 640 |
 | probe at 20 kHz | 640 | 0 | half of the bit x 4 of 9 bits, 22 %; the thread's reads 22.2 % | `i2c_bus_busy` in 640 | `i2c_nack_addr` in 640 |
 
-**A START stored by hand into a tenure waits it out, or does not leave.** Raw, the vectors
+**A START stored by hand into a tenure leaves after that tenure's STOP.** Raw, the vectors
 dark, the store swept inside the peer's probe of nobody with this peripheral a bystander
-at 100 kHz: in these ten runs SB rose inside the 3 ms the letter watches in all 640 stores
-at each of 100, 50 and 20 kHz. Another eighteen runs of the same staging read SB in all of
-1152 at 100 kHz but in 95 at 50 kHz and 226 at 20, BUSY standing over both lines high in
-the others. What decides between the two is not established ("Not covered yet"); `start()`
-sets no such START, whose only answer would be the per-bus timeout.
+at 100 kHz: SB rose inside the 3 ms the letter watches in all 640 stores
+at each of 100, 50 and 20 kHz, the same ten runs. `start()` sets no such START into a
+tenure it sees; one can be caught by a foreign START that lands behind its read of the
+pads, and what it meets there, a tenure that ends with no STOP included, is the design
+page's ([../design/i2c-bus.md](../design/i2c-bus.md), "A wire that is not free").
 
 ### The host's cost (`test_x035_i2c`, letter x)
 
@@ -1188,10 +1189,8 @@ Implemented but not bench-verified, each with what would measure it:
 - **The USB_IOEN refusal**: nothing in the stratum sets the bit; the USB
   controller's driver, when it is born, is what would set it and see
   `init()` refuse.
-- **Why a START stored by hand into a tenure of 50 or 20 kHz leaves in one set of
-  runs and mostly stands in another** ("A request into another controller's tenure"):
-  letter w's raw rows against each partner in turn, and with the two boards' resets in
-  a fixed order, would show whether the partner or the state it was left in decides.
+- **A START pending behind a tenure that ends with no STOP**: no letter stages one. A
+  peer that resets its controller in the middle of a tenure would.
 - **What a START into a live tenure puts on the wire.** Letter w reads the
   flags and the far controller's report; the edges want a logic analyser on the two
   lines.

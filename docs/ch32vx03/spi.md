@@ -768,7 +768,7 @@ as the `status` field of its `SpiDone`:
 
 | `status` | what happened | what it leaves | who acts |
 |---|---|---|---|
-| `spi_rejected` | the arbiter's FIFO was full, or a request naming the engines that they cannot carry, or on a host with none, or any request while a block of the host's own is in flight, or a `cs_setup_us` the wait cannot time | nothing on the wire | the program: a full FIFO, or a block in flight, may be tried again once it has ended; a refusal never as it stands - `static_assert(Bus::has_dma)`, aligned buffers, or `SpiEngine::polled` for that request |
+| `spi_rejected` | the arbiter's FIFO was full, or a request naming the engines that they cannot carry, or on a host with none, or any request while a block of the host's own is in flight, or a `cs_setup_us` the wait cannot time | nothing on the wire, the select and the D/C untouched; a reset still owed may have been paid | the program, by the cause ([../design/spi-bus.md](../design/spi-bus.md), "What follows each code, and who acts"). What keeps the two refusals that never clear out of a program: `static_assert(Bus::has_dma)`, and aligned buffers over engines of `uint16_t`, or `SpiEngine::polled` for that request |
 | `spi_stalled` | a polled flag never came within the budget | D/C and select released, then the block reset and put back to the applied mode, rate and width, before `start()` returns | nobody: the next request starts on a clean block. A closed gate is the exception below |
 | `spi_dma_fault` | a channel reported a transfer error, or the instance's vector an overrun - a frame a starved receive channel lost | requests down, both channels put away, D/C and select released, a reset owed, which the next `start()` or `prime()` pays before anything else | nobody: the arbiter answers and goes on, and the next request starts on a clean block |
 | `spi_timeout` | a timed arbiter's limit passed with no completion | the arbiter has already called `recover()`: select and D/C released, the engines put away, the block reset | the program judges the device |
@@ -869,7 +869,9 @@ A SETUP THE WAIT CANNOT TIME is answered `spi_rejected` by `start()`,
 neither the select nor the D/C moved: the STK stopped (no `Ticker` started
 yet), a dynamic clock's rate not settled (inside a switch, or a Stop's
 wake before `restore()`), or a setup of a tick or more, which a byte of
-microseconds reaches below 256 kHz of HCLK alone.
+microseconds reaches below 256 kHz of HCLK alone
+([../design/spi-bus.md](../design/spi-bus.md), "Chip-select setup time is a
+device parameter", has the arithmetic).
 
 The wait asks the same question again when it begins, the select already
 low. A request run by `SpiBus` meets no clock round there, nor does any
@@ -882,8 +884,9 @@ is named among the power manager's voters
 ([../design/spi-bus.md](../design/spi-bus.md), "Chip-select setup time is a
 device parameter"); nothing checks it. A crystal's
 fall in the same instant leaves the setup served on the HSI, unless HPRE
-divides it by 4 or more and its tick is then shorter than the setup: the same
-late refusal.
+divides it by 4 or more: the wait may then count at a faster rate than the
+core's (8 cycles a microsecond, in a pack whose slowest rate is 8 MHz), and 250 us
+are 2000 cycles, the whole tick of a 2 MHz core: the same late refusal.
 
 `serves()` is true for
 every rate: the ceiling is a figure `init()` is given, so whether a rate
@@ -1815,18 +1818,18 @@ against the CH32V203C8T6's, green in ten runs each way.
   bus at 72, 48 and 48 MHz and the ceiling at /16, /8 and /8 (4.5, 6 and
   6 MHz) - each what the new bus makes it; and at every rate a request at
   /2 ran clamped to the
-  ceiling, 32 frames exact both ways against the far client in 8404 to
-  8431, 5009 to 5190 and 2804 to 2894 cycles (the two parts together)
+  ceiling, 32 frames exact both ways against the far client in 9023 to
+  9062, 4977 to 5206 and 2680 to 2719 cycles (the two parts together)
   against floors of 6144, 4096 and 2048 - no bit shorter than HCLK over
-  6 MHz. Ten runs each
-  way. Between the CH32V203C8T6 and the CH32V303CBT6 the same, ten runs
-  each way. A select's setup of 40 us follows each switch, late by a constant
+  6 MHz. Fourteen runs each way between the CH32V203C8T6 and the
+  CH32V303CBT6. A select's setup of 40 us follows each switch, late by
+  some 140 to 150 cycles whatever the rate
   (the same letter, eleven runs on each part): the request longer than the
   same one without it by 151 or 152 cycles over the 5760, 3840 and 1920
   asked on the CH32V203C8T6, by 136 to 144 on the CH32V303CBT6.
 - **A SELECT'S SETUP AND THE CLOCK** (`test_vx03_wait`, twenty runs on each
   part). A crystal's fall made by hand some 60 us into a setup of 250 us
-  starts it again in full, 326 to 330 us in all at the least, from 96 MHz and
+  starts it again in full, 326 to 331 us in all at the least, from 96 MHz and
   from the bare crystal, the request `spi_ok` (letter `b`). With the STK
   stopped the request is refused before anything moves: `spi_rejected`, the
   select never low, nothing received, and the same request served once the

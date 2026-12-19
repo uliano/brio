@@ -882,8 +882,9 @@ public:
     /// the block is not yet the bus's host generates the START "when the
     /// bus is idle" (RM 15.10.1; the CH32V003's 13.11.1), so a foreign
     /// START taken between start()'s read of BUSY and CTLR1.START leaves
-    /// the request behind a tenure that, if it never ends, only the
-    /// arbiter's timeout answers.
+    /// the request behind a tenure: it goes out after that tenure's STOP,
+    /// and where none comes only the arbiter's timeout answers it
+    /// (docs/design/i2c-bus.md, "A wire that is not free").
     static constexpr bool shared_wire_needs_timeout = true;
     static constexpr I2cPins pin_pads = pins;
     /// Are DMA engines bound (both slots name one)? A Request naming
@@ -1138,8 +1139,8 @@ public:
         // BUSY clears a moment after our STOP is seen; on a bus still busy
         // the wait is out of line. A START set into a bus still busy is not
         // a bounded thing on this block: into a held line it was answered
-        // ARLO, into a tenure another controller clocks at 50 or 20 kHz it
-        // mostly stayed held past the STOP, for the per-bus timeout to answer
+        // ARLO, into a tenure another controller clocks it waits for that
+        // tenure's STOP, whenever it comes and if it comes
         // (docs/ch32v00x/i2c.md) - so none is set there.
         // THE WIRE BEFORE THE START (util/i2c_bus.hpp, i2c_bus_busy and
         // i2c_line_held): BUSY standing is judged over bus_free_us
