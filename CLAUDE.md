@@ -10,6 +10,35 @@ which is not published.
 Every edit in the files - code, comments, docs, commit messages - is in
 English.
 
+## brio stands still: read this before anything else
+
+brio is left as it is: it works and it is useful. This is a pause, not an
+end: development resumes when the user says so, and the FIRST thing done
+then is to agree with the user on a new method, before any code, review
+or board. Until that agreement these rules hold, and where another part
+of this file or of the docs asks for more, THESE WIN:
+
+1. **Nothing is opened.** No new feature, target or chapter, no review in
+   search of defects, no bench round. An entry of "Open items and
+   horizon", or a note that says where to resume, is not a request.
+2. **A defect is what a real program meets.** A state reached only by
+   argument, or only by a test that forces it, is at most documented
+   where its reader will look; it opens no work. The repair of a real
+   defect is the smallest that cures it, and what is noticed on the way
+   is noted, not followed.
+3. **Only what a change reaches is tested again**, once, on one board of
+   the family. `brio gate` proves that nothing changed when the images
+   are identical; an image that moved is not by itself a reason to run
+   its suite, and relocated code is the linker's business. Many runs are
+   for a NEW letter whose verdict depends on timing, and a run that
+   passed is not repeated by a second hand.
+4. **A corner that costs more than it is worth is removed, not defended.**
+   A repair that adds states to a mechanism is the moment to ask whether
+   the mechanism should stay.
+
+What brio is for meanwhile is being USED: an application written on it is
+what tells a defect from a possibility.
+
 ## Allowed text symbols
 
 Only ASCII <= 127 in every file of the repo (code, docs, this file).
@@ -140,7 +169,11 @@ disturb:
   changes. A new teaching example is written and compiled here, on the
   desk, before any page describes it.
 
-## Working discipline (read this first, every session)
+## Working discipline (for development, once it resumes)
+
+This is the method the work was done with. It is to be agreed anew before
+development resumes; until then the rules of "brio stands still" win over
+it wherever the two differ.
 
 The failure mode to guard against is EFFORT PARSIMONY: solving the one
 concrete problem on the bench chip instead of building the framework.
@@ -286,7 +319,8 @@ app may contain). Full text: `docs/design/overview.md`.
 
 ## Open items and horizon
 
-Roughly ordered by proximity. None is a decision yet; each gets its
+A record while brio stands still, not a queue. Roughly ordered by
+proximity. None is a decision yet; each gets its
 home in `docs/design/` when taken. The state of every stratum is the
 target table of `README.md` and its `docs/<stratum>/README.md` (the
 document map and the gap lists); the running log and the decisions
