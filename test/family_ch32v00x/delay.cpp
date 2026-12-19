@@ -33,3 +33,20 @@ void delay_verbs() {
     (void)delay_us(dyn, 100);
     (void)delay_us(delay_rate(24'000'000), 10);
 }
+
+/// What a driver binds and asks (util/delay_rate.hpp): the judge and the
+/// bound wait, on a static clock and on a dynamic one, whose rate moves are
+/// counted.
+static_assert(RateChangesCounted<Dyn>);
+void delay_bindings() {
+    constexpr Fast fixed;
+    constexpr Dyn moving;
+    (void)delay_admits(fixed, 100);
+    (void)delay_admits(moving, 100);
+    DelayBound wait = delay_unbound;
+    (void)wait(5, true);
+    wait = &delay_bound<Fast>;
+    (void)wait(5, false);
+    wait = &delay_bound<Dyn>;
+    (void)wait(5, true);
+}

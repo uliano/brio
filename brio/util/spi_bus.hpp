@@ -75,9 +75,10 @@ inline constexpr uint8_t spi_ok = bus_ok;
 /// host refused it - an asynchronous request on a host with no DMA engines,
 /// or one its engines cannot carry (docs/design/spi-bus.md, "Two ways to run
 /// a request"), or a select setup (`cs_setup_us`) its wait cannot time on
-/// the hosts that judge it (SysTick stopped, a dynamic clock's rate not
-/// settled, or on the STM32G0 a setup of a SysTick period or longer at the
-/// slowest internal rates: refused before the select moves;
+/// the hosts that judge it (the core's counter stopped, a dynamic clock's
+/// rate not settled, or a setup of a tick period or longer at the slowest
+/// rates of the STM32G0 and the WCH families: refused before the select
+/// moves;
 /// docs/design/spi-bus.md, "Chip-select setup time is a device
 /// parameter").
 inline constexpr uint8_t spi_rejected = bus_rejected;

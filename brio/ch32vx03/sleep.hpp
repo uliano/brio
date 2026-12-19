@@ -409,6 +409,15 @@ struct Ch32vx03SleepSite {
                     return false;
                 }
                 armed_ = d;
+                if constexpr (!C::is_static) {
+                    // Every wake under this arm leaves SYSCLK on the HSI
+                    // with the clock's record unchanged, and handlers run
+                    // before disarm() puts the rate back: the clock's
+                    // record reads unsettled there and a delay_us() asked
+                    // meanwhile is refused (ch32vx03/clock.hpp,
+                    // rate_settled()).
+                    C::stop_armed();
+                }
                 return true;
             }
             default:

@@ -76,7 +76,7 @@
  *
  * Who calls what, and from where. init() runs in main(), after the
  * clock task's init(): every rate it works out - the instance's bus, a
- * ceiling's code, the chip-select setup's busy-wait - is the clock
+ * ceiling's code, the polled budget - is the clock
  * type's and not the hardware's, so a host
  * initialized at the 8 MHz reset clock under a 144 MHz type clocks
  * SPI1's requests eighteen times and SPI2's and SPI3's nine times
@@ -113,7 +113,8 @@
  * start()'s returned SpiStart alone (util/spi_bus.hpp).
  * One part of a dma request runs in a loop inside start(): a command phase
  * with a data phase behind it. Inside start() the
- * chip-select setup time is a busy wait, and a request that changes the
+ * chip-select setup time is a busy wait ("The select's setup" below), and a
+ * request that changes the
  * mode, the rate or the width drains the block first with the same
  * bounded waits, their answer discarded (apply()). dma_rx_isr(),
  * dma_tx_isr(), dma_isr() and error_isr() are vector bodies, called from the
@@ -153,6 +154,36 @@
  * transaction under the caller's spin budget, and its isr() is its
  * vector's body. The I2S face's smallest use is written out at I2s
  * below.
+ *
+ * THE SELECT'S SETUP. A Request's `cs_setup_us`, the time a device wants
+ * between its select's fall and the first SCK edge, is a busy wait inside
+ * start() whichever engine the request names: delay_us(clock, us) for the
+ * clock init() was given, which init() binds (util/delay_rate.hpp's
+ * DelayBound) and a request calls through the one pointer. The wait reads the
+ * clock's record when it runs, so nothing of it is stored at a commit, and
+ * under the dynamic clock the wait starts again when a crystal's failure or a
+ * preempting clock round moves the rate under it (qingke/delay.hpp). A setup
+ * the wait would refuse refuses the request: start() asks the same pointer for
+ * its judgement before anything moves, and a setup it would not serve - the
+ * STK stopped (no Ticker started yet), the rate not settled (a switch in
+ * progress, a Stop's wake before restore()), or a setup of a tick period or
+ * longer - is answered `spi_rejected`, neither the select nor the D/C moved.
+ * That last one is reached below 256 kHz of HCLK alone, where the factor is
+ * one cycle a microsecond and a millisecond's tick 255 cycles or fewer.
+ *
+ * THE WAIT JUDGES AGAIN WHEN IT BEGINS, the select low, and two things can
+ * have moved the rate in between. A crystal's failure: the setup is then
+ * served on the HSI, unless HPRE divides it by 4 or more and the tick left
+ * there is shorter than the setup. A clock round: never in a cooperative
+ * program (a dispatch runs to its end), nor under a request SpiBus runs (the
+ * bus object answers the round after its own dispatch); but under the
+ * preemptive kernel an active object that calls start() itself and is not
+ * among the power manager's voters has neither protection - the round may move
+ * SCK under its frames, and where it lands under 256 kHz of HCLK a setup
+ * judged servable no longer fits the tick. Refused there, start() releases the
+ * select and the D/C and answers `spi_rejected`, nothing clocked. Such an
+ * object is named a voter (docs/design/spi-bus.md, "Chip-select setup time is a
+ * device parameter"); nothing checks it.
  *
  * Instances on two buses, and that is the rate table. SPI1 sits on PB2,
  * whose rate is HCLK on this family, and SPI2 and SPI3 on PB1, which the
@@ -1412,8 +1443,9 @@ public:
     static bool init(Clock clock, uint32_t max_sck_hz = 0) {
         static_assert(clock_follows<Clock, SpiHost>(),
                       "this SpiHost is initialized with a DynamicClock that does not "
-                      "list it among its Users: its SCK ceiling and its cs_setup timing "
-                      "would go stale on a clock change");
+                      "list it among its Users: its SCK ceiling would go stale, and "
+                      "its transfers would run, across a clock change");
+        wait_ = &delay_bound<Clock>;   // the select's setup, on this clock's own record
         Pfic::disable(S::irq);
         ceiling_hz_ = max_sck_hz;
         derive(clock_hz(clock));
@@ -1621,7 +1653,8 @@ public:
     /// Begin a transaction (SpiBus calls it from main context), on the engine
     /// it names (the class comment). True when it completed inside the call -
     /// a polled request, the empty one and a refused one (spi_rejected, the
-    /// wire untouched); false when the engines have it and the receive
+    /// wire untouched: what the engines cannot carry, a setup the wait would
+    /// refuse); false when the engines have it and the receive
     /// channel's vector will end it, a TransferDone following - exactly
     /// util/bus_master.hpp's engine contract. The request is read where it
     /// lies; what a tenure on the engines needs after the return is copied
@@ -1682,13 +1715,21 @@ public:
         if ((static_cast<uint32_t>(r.cmd_len) + r.len) == 0u) {
             return true;
         }
+        // A setup the bound wait would refuse refuses the request, before
+        // anything moves (the class comment, "The select's setup").
+        if (r.cs_setup_us != 0u && !wait_(r.cs_setup_us, false)) [[unlikely]] {
+            status_ = spi_rejected;
+            return true;
+        }
         if constexpr (has_dma) {
             if (r.engine == SpiEngine::dma) {
                 return start_engines(r);
             }
         }
 
-        open_window(r);
+        if (!open_window(r)) [[unlikely]] {
+            return setup_refused(r);
+        }
         const bool wide = spi_frame_is_halfword(r.bits);
         uint32_t budget = polled_budget(static_cast<uint32_t>(r.cmd_len) + r.len);
         uint8_t st = spi_ok;
@@ -1910,7 +1951,10 @@ private:
     /// The request's settings on the block, then D/C at the level of its first
     /// phase and the select down, with its setup time. What both engines run
     /// first, once a request.
-    [[gnu::always_inline]] static void open_window(const Request& r) {
+    /// False when the bound wait refused the setup after the select fell (the
+    /// class comment, "The select's setup", says who reaches it), with nothing
+    /// clocked: setup_refused() is the caller's next step.
+    [[gnu::always_inline]] static bool open_window(const Request& r) {
         apply(ctlr1_for(r.mode, clamp_code(r.clock), r.bits));
         if (r.cmd_len != 0u) {
             r.dc.clear();
@@ -1918,9 +1962,17 @@ private:
             r.dc.set();
         }
         r.cs.clear();   // assert, active low
-        if (r.cs_setup_us != 0u) {
-            (void)delay_us(cs_rate_, r.cs_setup_us);
-        }
+        return r.cs_setup_us == 0u || wait_(r.cs_setup_us, true);
+    }
+
+    /// A setup the bound wait refused once the select had fallen: the select
+    /// and the D/C released, nothing clocked and nothing on the engines, and
+    /// the request answered as one refused before it moved (spi_rejected).
+    [[gnu::noinline, gnu::cold]] static bool setup_refused(const Request& r) {
+        r.cs.set();
+        r.dc.set();
+        status_ = spi_rejected;
+        return true;
     }
 
     /// Whether a span of `count` frames at `a` crosses a 64 KB boundary, on the
@@ -1998,7 +2050,9 @@ private:
             status_ = spi_rejected;
             return true;
         }
-        open_window(r);
+        if (!open_window(r)) [[unlikely]] {
+            return setup_refused(r);
+        }
         t_.cs = r.cs;
         t_.dc = r.dc;
         if (r.cmd_len != 0u && !command_alone) {
@@ -2135,7 +2189,7 @@ private:
 
     /// Every figure the bus rate decides, for HCLK `hz`: the bus rate and
     /// its shift, the ceiling's division (none when the bus over 256 is
-    /// still above it), the select's setup timing and the polled budget.
+    /// still above it) and the polled budget.
     /// init() and commit() reach it; it writes no register.
     static void derive(uint32_t hz) {
         hclk_hz_ = hz;
@@ -2143,7 +2197,6 @@ private:
         ceiling_ = ceiling_hz_ != 0u ? spi_rate_for(pclk_hz_, ceiling_hz_)
                                      : std::optional<SpiClock>{};
         floor_code_ = ceiling_ ? static_cast<uint8_t>(*ceiling_) : uint8_t{0};
-        cs_rate_ = delay_rate(hz);
         // HCLK over this instance's bus, a power of two (RCC's PPRE): the
         // shift the polled budget turns bus cycles into core cycles with.
         pclk_shift_ = static_cast<uint8_t>(std::countr_zero(hz / pclk_hz_));
@@ -2390,7 +2443,9 @@ private:
     static inline uint32_t pclk_hz_ = 0;
     static inline uint32_t ceiling_hz_ = 0;
     static inline std::optional<SpiClock> ceiling_{};
-    static inline DelayRate cs_rate_{};
+    /// The select's setup wait, bound by init() to its clock
+    /// (qingke/delay.hpp's delay_bound); every wait refused until then.
+    static inline DelayBound wait_ = &delay_unbound;
     static inline uint8_t pclk_shift_ = 0;   ///< log2(HCLK / this bus), derive()
     static inline uint8_t budget_shift_ = 0; ///< take_budget(): the polled budget's shift
     static inline PinSpeed pad_speed_ = PinSpeed::fast;

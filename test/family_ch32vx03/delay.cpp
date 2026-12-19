@@ -29,3 +29,29 @@ void delay_verbs() {
     (void)delay_us(DelayRate{0}, 10);
     (void)delay_us(fast, 65'536u);
 }
+
+struct DelayFollower {
+    static constexpr bool serves(uint32_t) { return true; }
+    static brio::ClockReady prepare(uint32_t) { return brio::ClockReady::ready; }
+    static void commit(uint32_t) {}
+};
+/// A pack fed by the PLL, its landing rate named.
+using Moving = DynamicClock<Rates<Clock<ClockSource::pll, 144'000'000>, Clock<ClockSource::internal, 8'000'000>>,
+                            DelayFollower>;
+
+/// What a driver binds and asks (util/delay_rate.hpp): the judge and the
+/// bound wait, on a static clock and on a dynamic one, whose rate moves are
+/// counted.
+static_assert(RateChangesCounted<Moving>);
+void delay_bindings() {
+    constexpr FastClock fixed;
+    constexpr Moving moving;
+    (void)delay_admits(fixed, 100);
+    (void)delay_admits(moving, 100);
+    DelayBound wait = delay_unbound;
+    (void)wait(5, true);
+    wait = &delay_bound<FastClock>;
+    (void)wait(5, false);
+    wait = &delay_bound<Moving>;
+    (void)wait(5, true);
+}

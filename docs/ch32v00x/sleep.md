@@ -154,7 +154,12 @@ two sites. `Ch32SleepSite<Clock>` is the ladder onto the two modes:
 `light` is Sleep, `standby` and `deep` both Standby, the deepest this
 silicon has; `disarm()` after a Standby calls `Clock::restore()` (a
 static `Clock` re-runs its init, a `DynamicClock` re-applies its
-current rate) because the core woke on the HSI.
+current rate, or after a crystal's fall enters no root and answers true,
+[clock.md](clock.md)) because the core woke on the HSI. Until then a handler runs
+on the 24 MHz HSI over HPRE as it stood (a 48 MHz root's /4 wakes at 6
+MHz), whatever the clock's record says: arming a Standby
+marks a `DynamicClock` whose root is not the HSI (`stop_armed()`), and a
+`delay_us()` asked in that window is refused, false with no time spent.
 `Ch32TimedSleepSite<P, Clock>` lifts the no-deadline rule: `init()`
 measures the LSI against the STK (64 undivided counts timed in HCLK
 cycles), `arm(deep)` converts `TimeEvents<P>::ticks_to_next()` into
@@ -305,6 +310,12 @@ with the probe detached is the desk's next step).
   board the supply reads not low at the 3.3 V level and low from the
   3.5 V one, so it sits between 3.15 and 3.5 V - the ADC's VREFINT
   puts it at 3.27 V (adc.md).
+
+**A microsecond wait in the wake's window** (`test_ch32_wait` letter `f`,
+twenty runs on the CH32V006, 48 MHz from the PLL): the handler that ends a
+Standby runs with SYSCLK still on the HSI, and its `delay_us(20)` is refused;
+refused again in the wake of a second Standby under the same arm, the rate
+put back between the two and the wait served there; served after `disarm()`.
 
 ## Not covered yet
 

@@ -402,7 +402,21 @@ being a gap on the bus. A request names the engines when the other active
 objects must keep running through it, whatever its direction, or when it is a
 long read that wants the wire's rate; the host runs it there at any length,
 and the call spins only through `cs_setup_us` and a command phase in front of
-the data.
+the data. A setup the wait cannot time is answered `spi_rejected` before the
+D/C or the select moves: the STK stopped, a dynamic clock's rate not settled,
+or, at 187.5 kHz, the bottom rung, a setup of 187 us or more, a whole tick
+there.
+
+The wait asks the same question again when it begins, the select already
+low. A request run by `SpiBus` meets no clock round there, nor does any
+request of a cooperative program. An active object that calls `start()`
+itself under the preemptive kernel does, when the round preempts it: SCK,
+a division of HCLK, may then move in the middle of its frames, and where the
+round lands on 187.5 kHz a setup judged servable may be refused - the
+select and the D/C released, nothing clocked, `spi_rejected`. Such an object
+is named among the power manager's voters
+([../design/spi-bus.md](../design/spi-bus.md), "Chip-select setup time is a
+device parameter"); nothing checks it.
 
 An engined transfer keeps the core awake. In this die's Sleep the DMA
 moves nothing ([dma.md](dma.md)), so the kernel's `idle()` asks the
@@ -449,7 +463,7 @@ the handler of `Display`:
 
 | `status` | what happened | what it leaves | who acts |
 |---|---|---|---|
-| `spi_rejected` | the arbiter's FIFO was full; a transfer of the host's own was still on the engines (a program driving `SpiHost` directly); a host with no engines refused a request naming them; or the engines could not carry it (16-bit frames off a half-word boundary or over engines of `uint8_t`) | nothing on the wire, the select and D/C untouched, a reset still owed left owed | the program: a full FIFO, or a transfer in flight, may be tried again once it has ended - one a lost request left there until `recover()` (below); any other refusal is never cured by posting the request again (`static_assert(Bus::has_dma)`, the buffers aligned, the engines of `uint16_t`) |
+| `spi_rejected` | the arbiter's FIFO was full; a transfer of the host's own was still on the engines (a program driving `SpiHost` directly); a host with no engines refused a request naming them; the engines could not carry it (16-bit frames off a half-word boundary or over engines of `uint8_t`); or the wait cannot time its `cs_setup_us` (above) | nothing on the wire, the select and D/C untouched, a reset still owed left owed | the program: a full FIFO, or a transfer in flight, may be tried again once it has ended - one a lost request left there until `recover()` (below); a setup refused because the STK is stopped clears once the ticker runs; any other refusal is never cured by posting the request again (`static_assert(Bus::has_dma)`, the buffers aligned, the engines of `uint16_t`) |
 | `spi_stalled` | a polled flag never came within the transaction's count of polls | D/C and select released, then the block reset and reconfigured inside `start()`: frames standing or shifting are gone | nobody, for the host: the next request starts on a clean block. The program judges the device |
 | `spi_dma_fault` | a channel reported a transfer error | requests down, both channels put away, D/C and select released, a reset owed, which the next request that moves something, or `prime()`, pays before anything else | nobody, for the host: the arbiter answers and goes on, and the next request starts on a clean block. The program judges the device and its buffer |
 | `spi_timeout` | a timed arbiter's limit passed with no completion | the arbiter has already called `recover()` | the program judges the device |
@@ -765,6 +779,28 @@ boot; PB3 is never touched. What the far chip measured of this client:
   frames exact MSb and LSb first, whatever its first answer bit, and eight
   16-bit frames in mode 3, and this host read its answers exact.
 
+### Refusals, the engines' ends and the slips
+
+- **The busy check's refusal is `start()`'s returned value**, never a
+  `status()` left for the transfer in flight (letter `i`, wireless, ten runs):
+  64 leads a run on the engines, 78 to 83 calls refused while one ran, in 6 to
+  11 rounds with the lead's end beside the refused call; none answered
+  `spi_ok` with nothing received, and every lead read ended `spi_ok`.
+- **Every block of the core's-share letter ends** (letter `s`, by name, one
+  run): 240 of 240; the /2 frame 998 to 1001 thousandths of the wire with the
+  completion polled in SRAM, 997 to 1050 waited off the bus.
+- **No slip against the peer** (letter `x`, by name, one run, the CH32V006F8 on
+  `spi_peer`): 10 bursts of 8 frames a mode at HCLK / 256, all byte-exact, and
+  the command channel answers after them.
+
+### A select's setup the clock cannot time (`test_x035_wait`)
+
+Twenty runs. With the STK stopped the request is refused before anything
+moves: `spi_rejected`, the D/C and the select where they stood, nothing
+received, and the same request served once the counter runs (letter `a`). Over
+the 187-cycle tick of the 187.5 kHz rung the wait's judge takes 186 us and
+refuses 187 and 255 (letter `d`).
+
 ### The host above the wire
 
 What a transaction costs beyond its frames' time, measured by letter b at
@@ -1021,11 +1057,9 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- The busy check's refusal answered in `start()`'s returned value, never in `status()`: its busy-check letter judges it over 64 leads on the engines whose end lands beside a refused call; owed, no board of this family on the desk.
-
-- **Letter s's verdict that every block ended** and letter x's that the
-  command channel answers after the slips: a run of each letter would
-  judge them.
+- The select's setup refused once the select has fallen is staged by no
+  letter, nor is a request refused at 187.5 kHz itself, where no console
+  runs: the judge is measured over that rung's tick (above).
 - **The last 11 thousandths of the engines' frame at /2**: letter b
   reads 997 to 1011 with the console quiet, and the same rung measured
   5 000 times over in a scratch letter 998 to 1002, so the engines hold the

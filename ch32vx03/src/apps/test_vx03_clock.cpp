@@ -487,11 +487,13 @@ constexpr uint32_t tick_slack(uint32_t pptt) {
 /// rate in force asks), and on a run no tick lengthened, not more than a
 /// sixteenth over - under the closest pair of distinct rates in the pack
 /// (52 against 48 MHz, 8.3 %), so a factor taken for another rate fails;
-/// the wait's own lateness is some 40 cycles at 144 MHz
-/// (qingke/delay.hpp), cycles that do not grow at a slower rate (the
-/// image runs from the zero-wait window), and the ruler's two reads
-/// around it add some tens more, against the 250 a sixteenth allows at
-/// 8 MHz. Up to
+/// the wait's own path is some 85 instructions in the release listing (53
+/// before its first count, a turn of nine, the return and the call), at
+/// the cost a static clock's wait shows - 40 cycles for 31 instructions
+/// (docs/ch32vx03/platform.md) - 110 cycles, which do not grow at a slower
+/// rate (the image runs from the zero-wait window), and the ruler's two
+/// reads around it add some tens more, against the 250 a sixteenth allows
+/// at 8 MHz. Up to
 /// eight tries for a quiet run - a wait of half a tick period carries a
 /// tick one try in two, so eight leave one rung in 256 unjudged - the
 /// earliest bound judged on every try.

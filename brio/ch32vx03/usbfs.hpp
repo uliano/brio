@@ -878,7 +878,7 @@ struct Usbfs {
             regs().UEP[n].RX_CTRL = usbfs_uep_res_nak;
         }
         for (uint8_t us = 0; us < usbfs_transaction_max_us && (regs().MIS_ST & usbfs_ums_sie_free) == 0u; ++us) {
-            (void)delay_us(rate_, 1u);
+            settle(1);   // timed whether the STK runs or not
         }
         if ((regs().INT_FG & usbfs_uif_transfer) != 0u) {
             const uint8_t status = regs().INT_ST;
@@ -1518,9 +1518,11 @@ private:
     /// so at least three cycles, a third as many turns as HCLK has cycles in
     /// that time: at least `us`, and some four times that by the cost model
     /// (an access to the block four cycles, a taken branch two more). The
-    /// two waits this block's own sequence asks for: the engine's reset
-    /// (init(), before a timer can be assumed to run) and a suspend flag's
-    /// state.
+    /// rate cannot move under it: the block's 48 MHz is cut from the PLL, so
+    /// its clock is a static one (init() checks it). The three waits this
+    /// block's own sequences ask for: the engine's reset (init(), before a
+    /// timer can be assumed to run), a suspend flag's state, and a
+    /// transaction's end at a release (deconfigure_endpoints()).
     static void settle(uint32_t us) {
         if (delay_us(rate_, us)) {
             return;

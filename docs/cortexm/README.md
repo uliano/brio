@@ -71,7 +71,10 @@ ARMv6-M, ARMv7-M and ARMv8-M architectures.
   slower than the internal oscillator fails. `delay_fall_per_us<Clock>()`
   is the internal oscillator's cycles per microsecond, where the clock can
   fall to it, and a time-out counted at the larger of that and the rate in
-  force lasts at least its time either way. The form that takes a `DelayRate` a caller stored is not
+  force lasts at least its time either way. What names no core of all this -
+  `DelayRate`, `delay_rates`, `DelayBound`, `delay_fall_per_us()` - is in
+  `util/delay_rate.hpp`, shared with the QingKe stratum's wait. The form
+  that takes a `DelayRate` a caller stored is not
   watched (the same section, "What the stratum leaves alone").
 - **`cortexm/dwt.hpp`**, for the cores that have it: the DWT's cycle
   counter, `CycleCounter`. CYCCNT is the free-running count of processor

@@ -126,14 +126,37 @@ raised before a rise and lowered after a fall - and tells every user,
 answering `done`, `busy` or `refused`;
 over an HSE boot, `failure_isr()` (the NMI's body) and
 `follow_failure()` take the security system's fall to the HSI
-([../design/clock.md](../design/clock.md), "Three situations"); and the
-discrete-rate surface
-(`rate_count` 16, `rate_hz(i)`, `rate_index()`) is what
-[brio/ch32v00x/delay.hpp](../../brio/ch32v00x/delay.hpp)'s per-rate
-table indexes by. `Rcc` is the resource: the HSI and its trim, the
+([../design/clock.md](../design/clock.md), "Three situations");
+`rate_changes()` counts the writes of the rate record and
+`rate_settled()` says whether the record names the rate the core runs,
+false inside a switch, `init()` and `restore()`, and in the wake of a
+Standby the sleep site armed (it calls `stop_armed()`) where the root is
+not the HSI - what a busy-wait asks
+([../qingke/README.md](../qingke/README.md), "A wait when the rate moves
+under it"); `switching()` says a switch, or `init()`'s or `restore()`'s
+sequence, is in progress. The per-rate table of
+[brio/ch32v00x/delay.hpp](../../brio/ch32v00x/delay.hpp) indexes by the
+discrete-rate surface (`rate_count` 16, `rate_hz(i)`, `rate_index()`).
+
+`restore()` puts the rate back after a Standby: the root up, then the
+divider and the wait states of the rate in force. After a crystal's fall,
+or with one landing inside it, it ends on no root: it answers true, the
+system clock the HSI, the record the HSI over the divider in force, and
+the root's return is `init()`'s. It answers false only for a root that does
+not come back with no failure raised. `init()` with a fall landing inside it
+ends in the same state and answers false, `follow_failure()` owed (a fall
+after its last test, a few instructions before the return, leaves it true and
+`state()` `failed`, as any later one does). Both put SYSCLK on the HSI
+themselves as their last act: a crystal that fails while the PLL locks is
+stopped, the PLL is not (RM 3.3.6 stops it only where it is the system
+clock), and the switch to it may follow.
+
+`Rcc` is the resource: the HSI and its trim, the
 HSE (`hse()`, `hse_ready()`, `hse_bypass()`) and its CSS (`css()`,
 `css_failed()`, `clear_css_failed()`), the LSI, the PLL's state and
-source (`pll_from_hse()`), the switch and the divider as they stand,
+source (`pll_from_hse()`) and its stop (`pll_stop()`), the way back to the
+HSI (`sysclk_to_hsi()`, its wait bounded), the switch and the divider as
+they stand,
 the MCO, the monitor and its failure flag (writing nothing and
 reading false on a part without one), and `clock(bus, mask, on)` /
 `reset(bus, mask)` for the peripheral gates on the HB, PB2 and PB1
@@ -220,6 +243,31 @@ its first proof. On the CH32V006K8 it is two images: the second, letters
   run on, reads 0.5 per cent slow: the sleep suite's long AWU windows
   give the LSI 125.71 kHz on its STK and 125.07 kHz on the host's clock
   ([sleep.md](sleep.md)).
+- **A fall of the clock under a wait restarts it in full** (the CH32V006,
+  twenty runs, TIM2 timing the part before the fall and the part after it at
+  each one's own rate; the least the two parts add up to is given). The fall
+  is made by hand on the PLL over the HSI, 48 MHz to 24 - SYSCLK to the HSI,
+  the PLL stopped, then the failure's two verbs - 100 us into
+  `delay_us(400)` (`test_ch32_wait` letter `a`): 904 or 905 us in all. The
+  wait goes on counting 48 cycles a microsecond, the failed root's rate, so
+  what is left after the fall lasts twice the time asked: late, never early.
+- **`delay_us()` is refused where the rate is not settled** (letters `e` and
+  `f`, the same runs): asked by a handler inside a switch, and by the handler
+  that woke the core from a Standby, before `restore()`; the same handler is
+  served outside the switch and once the rate is back.
+- **`restore()` around a fall** (letter `g`, the same runs): after a fall
+  nobody has followed, and with one landing inside it, it answers true,
+  SYSCLK on the HSI, the record the HSI over the divider in force. 60 falls a
+  run, 4 cycles apart over the last 240 of its 266, 54 of them inside.
+- **`init()` around a fall** (letter `h`, the same runs): 120 falls a run
+  along `init()`, 193 cycles over a running tree, and 120 along
+  `init<24'000'000>()`, 2883 cycles with the divisions that find its divider,
+  walked from before the clock's first store to past the return. 36 and 91
+  a run landed inside and past the store that clears the failed state: each
+  left SYSCLK on the HSI, the record the HSI over the divider, `state()`
+  `failed`. The few ahead of that store are undone by the call, the root
+  back. `init()` after a fall nobody followed brings the tick back to its
+  rate: 10 ticks in 10 ms.
 
 ## Not covered yet
 
@@ -256,11 +304,12 @@ Implemented but not bench-verified, each with what would measure it:
   dynamic clock's `failure_isr()` and `follow_failure()` behind it: a
   failure needs a crystal that stops, which a soldered one does not;
   the CSS's NMI also needs a handler bound by the program that arms it.
-  Within it, a failure landing while `init()` brings the HSE back after
-  a fall: `init()` clears the failed state before `Boot::init()` and
-  re-reads the record from the silicon when it finds it set after its own
-  stores, so the body's record stands whichever lands first - argued
-  from the code, a window of a few instructions no letter can aim at.
+  The falls measured above are made by hand on the PLL over the HSI, no flag
+  raised and no NMI. The security system's own flag and vector, a fall from
+  a root on the HSE, and what the PLL does when its crystal fails while it
+  locks, want a board with a crystal that can be stopped.
+- `delay_us()` refused inside `init()` and `restore()` has no letter: it is
+  argued from the mark `rate_settled()` reads, which both raise.
 - The bypass (`ClockSource::external`, a clock into PA1 with HSEBYP):
   compiled and refused where the chapter refuses (the rate outside
   4..25 MHz, a PLL past 48 MHz, a rate not named); both bench boards

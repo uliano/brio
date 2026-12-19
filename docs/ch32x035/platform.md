@@ -581,8 +581,12 @@ The busy-wait is [delay.hpp](../../brio/ch32x035/delay.hpp)'s
 less, and divides nothing at wait time. It refuses, spending no time, a
 request of one tick period or more (1000 us at the 1000 Hz `Ticker`), a
 request of 65536 us or more (the limit that keeps its 32-bit product
-from wrapping), any request while the counter is stopped, and any
-request when the clock gives zero cycles a microsecond. Its answer is a
+from wrapping), any request while the counter is stopped, any
+request when the clock gives zero cycles a microsecond, and any request
+while a dynamic clock's rate is not settled. A rate that moves under a
+wait - a clock round of a preempting dispatch, under Rubato - starts it
+again ([../qingke/README.md](../qingke/README.md), "A wait when the rate
+moves under it"). Its answer is a
 `[[nodiscard]]` bool, true when the wait was served. Under a
 `DynamicClock` (a clock whose rate the program changes at run time,
 [clock.md](clock.md)) it reads its cycles-per-microsecond factor from a

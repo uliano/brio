@@ -202,8 +202,16 @@ bool rung(uint32_t hz) {
     if (!switched) {
         return false;
     }
-    // Ten 500-us waits are ten ticks whatever the rate: the ticker and
-    // the delay table were both committed.
+    // Twenty 500-us waits are ten ticks whatever the rate: the ticker and
+    // the delay table were both committed. The bound, 10 to 12 ticks: the
+    // waits are never early; each is late by its own path, in the release
+    // listing 74 instructions on the CH32V006 and, with the multiply
+    // routine, 134 on the CH32V003, under 1.5 cycles each (delay_us(100) is
+    // some 60 cycles late over the plain form's 40 instructions on the
+    // CH32V003, docs/ch32v00x/platform.md), so 220 cycles; a tick's handler
+    // can lengthen a wait only at its end, 78 cycles. At the slowest rung, 3
+    // MHz: 20 x 220 + 12 x 78 cycles = 1.78 ms, so 11.78 ms at the most, and
+    // a count begun anywhere in a period reads 10 to 12.
     const uint32_t t0 = Ticker::ticks();
     bool served = true;
     for (uint8_t i = 0; i < 20u; ++i) {

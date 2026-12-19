@@ -124,7 +124,7 @@ What decides correctness even there:
   for that read or leave memory copies at their default `low`, below the
   channels.
 - No brio program has a bus with a second controller. On one, a request into that
-  controller's tenure under a clock of 50 or 20 kHz mostly waits for the per-bus timeout
+  controller's tenure is answered `i2c_bus_busy` at the end of the bound
   ("A request into another controller's tenure", below).
 
 **A wire that is not free is answered at once.** `start()` never sets a
@@ -364,7 +364,9 @@ write-then-read's repeated START; with BTF already up the completion's entry tak
   timeout nothing answers a START held under a foreign tenure (read from the code: no
   letter here stages it without one).
 
-  `unstick()` clocks a stuck client free by hand - a line pulled low as a
+  `unstick()` needs the STK running, its half bit being a wait on it: without it,
+  or while a dynamic clock's rate is not settled, the answer is `i2c_unstick_untimed`
+  and nothing is done. It clocks a stuck client free by hand - a line pulled low as a
   push-pull output over a clear bit and released as a floating input, never
   driven high - and `recover()` puts the peripheral back (SWRST, the timing
   rewritten). `release()` waits, bounded by `stop_drain_us`, for the last
@@ -632,6 +634,30 @@ tenure): `z` and `P` together are 67 and 66 verdicts.
   finding nothing; the event body 125 or 126 cycles on average at 48 MHz,
   137 at most, stamped inside the vector.
 
+### Two roles, the ACK kept, and a wire that is not free
+
+Ten runs of each letter, the CH32V006F8 on `twi_peer` where a partner is named.
+
+- **Both roles of one instance under a dynamic clock** (`test_x035_clock`
+  letter `o`, wireless). The host's `prepare()`, `commit()` and `fail_over()`
+  act only on a block it holds - its bus gate open and no target configured in
+  it (`I2c<1>::holds_target()`: OADDR1, OADDR2's ENDUAL, CTLR1's ENGC, all
+  zero from the RCC reset its `init()` starts from, 15.9.1, 15.9.3, 15.9.4).
+  With the client up and the host a clock user never brought up, a round to 24
+  MHz and back leaves CTLR1, CTLR2, CKCFGR and OADDR1 as the client wrote
+  them; the host up, its own block is re-timed at each rung. A target given
+  the own address 0x00 and nothing else reads as no target, and a host's block
+  made addressable by hand through the resource reads as one.
+- **`flush()` keeps the ACK the program set** (`I2c<1>::pe_cycle()`,
+  `test_x035_i2c` letter `1`, against the partner): ACK lowered at the first
+  of two reads of the peer's controller and `flush()` run at its closing
+  NACK, the second address is refused; with ACK raised again after the flush
+  the second read is answered and exact.
+- **The peer's held SDA is answered by `start()`** (letter `h`, against the
+  partner): `i2c_line_held` within 2 ticks of the post, SDA still low at the
+  reply. Letter `j` races the two controllers on one STOP: arbitration seen in
+  both directions in every run, no round missed.
+
 ### This part as another board's peer: `twi_peer`
 
 `twi_peer` (ch32x035/src/apps/twi_peer.cpp) is the CH32X035's peer on the
@@ -691,8 +717,8 @@ from being short is the sum read below.
 | `stop_drain_us` | 5 ms | 240 332 to 240 392 cycles, 5007 or 5008 us | a client holding SCL 45 ms behind a write of two, both speeds; `start()` true with `i2c_timeout`, no START, no vector entered |
 
 The wait reads what the STK's low half moved (RM 7.5.5), each poll adding the
-difference with one period folded in where the counter restarts from zero, so a bound
-spans ticks; it consults no handler, so it holds with interrupts masked, and a gap of
+difference, and where the counter has restarted from zero what it counted since
+alone, so a bound spans ticks and ends later by at most one poll a tick; it consults no handler, so it holds with interrupts masked, and a gap of
 a whole period between two polls is lost from the sum and ends it later, never
 earlier. On a free bus the two first looks are one load and a branch each, with no
 counter read and no call; the poll is out of line and cold.
@@ -763,31 +789,26 @@ that clock's period, so successive reads do not stay in its high phase. A tick's
 covered yet").
 
 Letter w stages it: this board's probe of nobody at 100 kHz posted into a tenure of the
-peer's controller longer than the bound, the moment swept by 7 us, 64 rounds a kind, eighteen runs. At 100 and 400 kHz the peer writes 24 bytes of
+peer's controller longer than the bound, the moment swept by 7 us, 64 rounds a kind, ten
+runs against the CH32V006F8 on `twi_peer`. At 100 and 400 kHz the peer writes 24 bytes of
 0x55 that this board's own client half acknowledges from the event vector, there being
-no third chip on the wire. Host and client share CTLR1's ACK bit, and `start()`'s store
-clears it for the address phase, so the client half refuses the next byte and the peer's tenure ends on the byte behind the request either way. At
-20 kHz it probes an address nobody answers, nine clocks of 50 us, this peripheral a
-bystander. The bound ran out in every round, and **no reset was taken**.
+no third chip on the wire. At 20 kHz it probes an address nobody answers, nine clocks of
+50 us, this peripheral a bystander. The bound ran out in every round, **no reset was
+taken**, and every request was answered `i2c_bus_busy` by `start()`, no START set.
 
-| the peer's tenure | requests | resets taken | both lines high by arithmetic and read | this request | the peer's tenure |
+| the peer's tenure | requests | resets taken | both lines high, by arithmetic and read | this request | the peer's tenure |
 |---|---|---|---|---|---|
-| 24 bytes at 100 kHz | 1152 | 0 | half of the bit x 4 of 9 bits, 22 %; the thread's reads 16.2 % | `i2c_nack_addr` in 1151, `i2c_bus_error` in 1 | `i2c_nack_data` in 1151, `i2c_bus_error` in 1 |
-| 24 bytes at 400 kHz | 1152 | 0 | a third of the bit x 4 of 9 bits, 15 %; the thread reads too seldom here to say | `i2c_nack_addr` in 1147, `i2c_bus_error` in 5 | `i2c_nack_data` in 1147, `i2c_bus_error` in 5 |
-| probe at 20 kHz | 1152 | 0 | half of the bit x 4 of 9 bits, 22 %; the thread's reads 24.7 % | unanswered in 10 ms in 1049, `i2c_nack_addr` in 103 | `i2c_nack_addr` in 1152 |
+| 24 bytes at 100 kHz | 640 | 0 | half of the bit x 4 of 9 bits, 22 %; the thread's reads 19.4 % | `i2c_bus_busy` in 640 | `i2c_ok` in 640 |
+| 24 bytes at 400 kHz | 640 | 0 | a third of the bit x 4 of 9 bits, 15 %; the thread's reads 14.3 %, 62 a tenure | `i2c_bus_busy` in 640 | `i2c_ok` in 640 |
+| probe at 20 kHz | 640 | 0 | half of the bit x 4 of 9 bits, 22 %; the thread's reads 22.2 % | `i2c_bus_busy` in 640 | `i2c_nack_addr` in 640 |
 
-At 20 kHz, the only rate where the peer's tenure can tell, this peripheral a bystander,
-that tenure is not ended in `i2c_bus_error`, which the letter judges. The rows at 100
-and 400 kHz cannot show that: the acknowledge is this peripheral's.
-
-**A START stored into a tenure mostly stays standing under a clock of 50 or 20 kHz.**
-Raw, the vectors dark, the store swept inside the peer's probe of nobody with this
-peripheral a bystander at 100 kHz, 1152 stores at each rate: at 100 kHz SB rose in all
-of them; at 50 kHz in 95 and at 20 kHz in 226. In the others BUSY stood over both lines
-high with no SB at the end of the 3 ms the letter watches, the probe, 180 or 450 us
-long, over by then. Through `start()` the unanswered rounds above read START in CTLR1
-as well, and what answers such a request is the per-bus timeout. Why the rate decides
-is not established.
+**A START stored by hand into a tenure waits it out, or does not leave.** Raw, the vectors
+dark, the store swept inside the peer's probe of nobody with this peripheral a bystander
+at 100 kHz: in these ten runs SB rose inside the 3 ms the letter watches in all 640 stores
+at each of 100, 50 and 20 kHz. Another eighteen runs of the same staging read SB in all of
+1152 at 100 kHz but in 95 at 50 kHz and 226 at 20, BUSY standing over both lines high in
+the others. What decides between the two is not established ("Not covered yet"); `start()`
+sets no such START, whose only answer would be the per-bus timeout.
 
 ### The host's cost (`test_x035_i2c`, letter x)
 
@@ -1130,26 +1151,12 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- **Both roles of one instance under a dynamic clock.** The host's
-  `prepare()`, `commit()` and `fail_over()` act only on a block it holds -
-  its bus gate open and no target configured in it
-  (`I2c<1>::holds_target()`: OADDR1, OADDR2's ENDUAL, CTLR1's ENGC, all
-  zero from the RCC reset its `init()` starts from, 15.9.1, 15.9.3,
-  15.9.4) - so a client's block keeps its timing and ACK across a clock
-  round, and a host not running vetoes nothing and cuts nothing. A target
-  given the own address 0x00 and nothing else reads as no target, and a
-  host's block made addressable by hand through the resource reads as one.
-  Letter `o` of `test_x035_clock` stages it: the client up and the host a
-  clock user never brought up, a round to 24 MHz, the client's words
-  judged equal; then the host's own block re-timed. Ten runs would
-  establish it.
-- `flush()` keeping the ACK the program set (`I2c<1>::pe_cycle()`):
-  letter `1` of `test_x035_i2c` lowers ACK at the first of two reads of the
-  peer's controller, flushes at its closing NACK and judges the second
-  address refused, then raises ACK after the flush and judges the second
-  read answered and exact - built, not run; ten runs against a partner on
-  `twi_peer` would establish it.
-- A wire that is not free answered by `start()`: letter h judges the peer's held SDA answered `i2c_line_held` within 2 ticks; letter j races the two hosts on one STOP, a round answered `i2c_bus_busy` counted as a miss; letter w counts start()'s `i2c_bus_busy` into a live tenure. Their runs against a partner would establish them.
+- `unstick()`'s half bit that cannot be timed - the STK stopped, a dynamic
+  clock's rate not settled - answers `i2c_unstick_untimed` with the pads
+  untouched (util/i2c_bus.hpp). With the counter stopped it is measured
+  (`test_x035_wait` letter `b`, twenty runs: refused, and another answer with
+  the counter running); with the rate not settled it is argued from the wait
+  the two share.
 - `unstick()` reads the clock first and at every release: SCL low answers
   `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped and no STOP.
   No letter of this target holds the clock while `unstick()` runs; a partner's
@@ -1181,6 +1188,10 @@ Implemented but not bench-verified, each with what would measure it:
 - **The USB_IOEN refusal**: nothing in the stratum sets the bit; the USB
   controller's driver, when it is born, is what would set it and see
   `init()` refuse.
+- **Why a START stored by hand into a tenure of 50 or 20 kHz leaves in one set of
+  runs and mostly stands in another** ("A request into another controller's tenure"):
+  letter w's raw rows against each partner in turn, and with the two boards' resets in
+  a fixed order, would show whether the partner or the state it was left in decides.
 - **What a START into a live tenure puts on the wire.** Letter w reads the
   flags and the far controller's report; the edges want a logic analyser on the two
   lines.

@@ -107,20 +107,21 @@ inline constexpr uint8_t i2c_bus_busy = bus_engine_status + 6;
 inline constexpr uint8_t i2c_unstick_clock_held = 0xFE;
 inline constexpr uint8_t i2c_unstick_short = 0xFF;
 /// The unstick could not time its half bits: a host whose half bit is a
-/// microsecond wait that can be refused (the SysTick wait of the STM32F4,
-/// STM32G0 and STM32H5 hosts: SysTick not running, or the core's rate not
-/// settled - a switch in progress, a Stop's wake before the clock's
-/// restore()) answers this rather than clock pulses of no length. Judged
+/// microsecond wait that can be refused (the core counter's wait of the
+/// STM32F4, STM32G0, STM32H5, CH32V00x, CH32V203, CH32V303 and CH32X035
+/// hosts: the counter not running, or the core's rate not settled - a
+/// switch in progress, a deep sleep's wake before the clock's restore())
+/// answers this rather than clock pulses of no length. Judged
 /// before anything moves, the pads are left as they were: the case a
-/// program meets (SysTick not yet started, or the call made inside a switch
-/// or a Stop's wake window). Once the pulses began no half bit is refused
-/// in a program whose SysTick keeps running: a switch that begins under
-/// them runs to its end before this context resumes, so the rate is
-/// settled again, and five microseconds lie inside one SysTick period at
-/// every rate of the three families. Were one refused, the pulses would
-/// stop, both pads released and handed back to the peripheral, no STOP
-/// made. The wire is as unknown as before the call, and the program asks
-/// again once the wait can be served.
+/// program meets (the ticker not yet started, or the call made inside a
+/// switch or a deep sleep's wake window). Once the pulses began no half bit
+/// is refused in a program whose counter keeps running: whatever moves the
+/// rate under them runs to its end before this context resumes, so the rate
+/// is settled again, and five microseconds lie inside one tick at every rate
+/// of these families. Were one refused, the pulses would stop, both pads
+/// released and handed back to the peripheral, no STOP made. The wire is as
+/// unknown as before the call, and the program asks again once the wait can
+/// be served.
 inline constexpr uint8_t i2c_unstick_untimed = 0xFD;
 
 /// The 7-bit addresses a Request may name: 0x08 to 0x77, the range the

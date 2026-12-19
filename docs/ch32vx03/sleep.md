@@ -82,7 +82,12 @@ What decides correctness even there:
   site named over another type puts the tree back at that type's rate,
   and nothing checks it. The manager calls `disarm()` on the first
   event it receives after the wake, so until then every handler runs on
-  the HSI with its divisors computed for the program's rate, which is
+  the HSI with its divisors computed for the program's rate. A
+  `delay_us()` on a `DynamicClock` is refused there, false with no time
+  spent (`arm()` marks the clock, `stop_armed()`), unless the rate in force
+  is the bare HSI's, which the wake leaves standing; on a fixed `Clock` it
+  is served at the type's rate on the 8 MHz core, late under a PLL's rate
+  and early under a crystal below 8 MHz. That is
   why the model asks a wake path with nothing else to say to post the
   manager `SleepRequested{none}`
   ([design/power.md, "The first event after a wake disarms"](../design/power.md#the-first-event-after-a-wake-disarms)).
@@ -828,6 +833,12 @@ on the first part and 720 to 721 on the second, ended by the LSI's
 alarm and not the rescue - the RTC on the LSI counts through a Stop -
 and inside the derived ceiling over the datasheet's slowest LSI (1207
 ms).
+
+**A microsecond wait in the wake's window** (`test_vx03_wait` letter `f`,
+twenty runs on each part, 96 MHz from the crystal): the handler that ends a
+Stop runs with SYSCLK still on the HSI, and its `delay_us(20)` is refused;
+refused again in the wake of a second Stop under the same arm, the rate put
+back between the two and the wait served there; served after `disarm()`.
 
 ### On the CH32V303VCT6
 

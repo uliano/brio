@@ -97,6 +97,35 @@
  * transaction under a spin budget; its isr() is its vector's body.
  * Nothing here masks interrupts.
  *
+ * THE SELECT'S SETUP. A Request's `cs_setup_us`, the time a device wants
+ * between its select's fall and the first SCK edge, is a busy wait inside
+ * start() whichever engine the request names: delay_us(clock, us) for the
+ * clock init() was given, which init() binds (util/delay_rate.hpp's
+ * DelayBound) and a request calls through the one pointer. The wait reads the
+ * clock's record when it runs, so nothing of it is stored at a commit, and
+ * under the dynamic clock the wait starts again when a preempting clock round
+ * moves the rate under it (qingke/delay.hpp). A setup the wait would refuse
+ * refuses the request: start() asks the same pointer for its judgement before
+ * anything moves, and a setup it would not serve - the STK stopped (no Ticker
+ * started yet), a switch in progress, or a setup of a tick period or longer -
+ * is answered `spi_rejected`, neither the select nor the D/C moved. That last
+ * one is reached on the slow rungs of the ladder alone: 255 us fit the
+ * millisecond tick at every HCLK of 256 kHz and above, and at 187.5 kHz, where
+ * a tick is 187 cycles and the factor one cycle a microsecond, a setup of 187
+ * us or more is refused.
+ *
+ * THE WAIT JUDGES AGAIN WHEN IT BEGINS, the select low, and only a clock round
+ * in between can change the answer. In a cooperative program none lands there
+ * (a dispatch runs to its end), and under the preemptive kernel SpiBus answers
+ * the round after its own dispatch. An active object that calls start() itself
+ * under that kernel and is not among the power manager's voters has neither
+ * protection: the round may move SCK under its frames, and where it lands on
+ * 187.5 kHz a setup of 187 us or more, judged servable, is refused with the
+ * select low - start() releases the select and the D/C and answers
+ * `spi_rejected`, nothing clocked. Such an object is named a voter
+ * (docs/design/spi-bus.md, "Chip-select setup time is a device parameter");
+ * nothing checks it.
+ *
  * What this silicon offers that bears on cost, each item used or declined
  * (docs/ch32x035/spi.md holds the inventory with the measurements):
  *
@@ -1029,8 +1058,9 @@ public:
     static bool init(Clock clock, const Config& cfg) {
         static_assert(clock_follows<Clock, SpiHost>(),
                       "this SpiHost is initialized with a DynamicClock that does not list it "
-                      "among its Users: its SCK ceiling and its cs_setup timing would go stale "
-                      "on a clock change");
+                      "among its Users: its SCK ceiling would go stale, and its transfers would "
+                      "run, across a clock change");
+        wait_ = &delay_bound<Clock>;   // the select's setup, on this clock's own record
         Pfic::disable(S::irq());
         ceiling_hz_ = cfg.max_sck_hz;
         open_drain_ = cfg.open_drain;
@@ -1091,8 +1121,9 @@ public:
     }
 
     /// HCLK changed (a DynamicClock's commit). A Request's `clock` is a
-    /// division of HCLK and scales by itself; the ceiling and the cs_setup
-    /// timing are recomputed. The bus must be idle.
+    /// division of HCLK and scales by itself; the ceiling is recomputed.
+    /// The select's setup reads the clock when it runs and keeps nothing. The
+    /// bus must be idle.
     /// The ClockUser trio (util/clock.hpp): serves() is true for every
     /// rate (a speed the new rate cannot make is refused per request
     /// afterwards); prepare() answers busy while a transfer is in flight
@@ -1143,7 +1174,6 @@ public:
         // A slower rate is a LARGER code, so the ceiling clamps codes from
         // below; code 0 as the floor clamps nothing ("no ceiling").
         floor_code_ = ceiling_ ? static_cast<uint8_t>(*ceiling_) : 0u;
-        cs_rate_ = delay_rate(hz);
         // A new ceiling may clamp the last request's clock to another
         // code: the next request is folded and compared again.
         request_key_ = 0xFFFF'FFFFu;
@@ -1197,7 +1227,8 @@ public:
 
     /// Begin a transaction (SpiBus calls it from main context) on the engine it
     /// names. True when it ended inside the call: a polled request, an empty
-    /// one, a refused one (spi_rejected, nothing touched), a command loop that
+    /// one, a refused one (spi_rejected, nothing touched: what the engines
+    /// cannot carry, a setup the wait would refuse), a command loop that
     /// stalled. False when the engines have it and dma_isr() will end it, a
     /// TransferDone following - util/bus_master.hpp's engine contract.
     /// spi_stalled in status() when a polled transaction's count of polls
@@ -1235,10 +1266,8 @@ public:
     [[gnu::always_inline]] static bool start_body(const Request& r) {
         // THE ONE BUSY CHECK is start()'s, ahead of this body (it stores nothing:
         // util/spi_bus.hpp's SpiStart).
-        if (r.engine == SpiEngine::dma) {
-            if constexpr (has_dma) {
-                return start_engines(r);
-            } else {
+        if constexpr (!has_dma) {
+            if (r.engine == SpiEngine::dma) {
                 // SpiEngine::dma is DMA, and this host has no engines: refused
                 // before the block, the select or the D/C is touched, so
                 // nothing reaches the wire.
@@ -1250,9 +1279,22 @@ public:
         if (r.cmd_len == 0u && r.len == 0u) {
             return true;
         }
+        // A setup the bound wait would refuse refuses the request, before
+        // anything moves (the class comment, "The select's setup").
+        if (r.cs_setup_us != 0u && !wait_(r.cs_setup_us, false)) [[unlikely]] {
+            status_ = spi_rejected;
+            return true;
+        }
+        if constexpr (has_dma) {
+            if (r.engine == SpiEngine::dma) {
+                return start_engines(r);
+            }
+        }
         pay_reset();
         const SpiClock code = clamp(r.clock);
-        open_window(r, code);
+        if (!open_window(r, code)) [[unlikely]] {
+            return setup_refused(r);
+        }
         uint32_t budget = polled_budget(static_cast<uint32_t>(r.cmd_len) + r.len);
         bool ok = true;
         if (r.cmd_len != 0u) {
@@ -1431,7 +1473,10 @@ private:
     /// time. No flush of the receive buffer here: every path leaves it empty
     /// at its end, and the reset behind a stall or a transfer error, init() and
     /// recover() flush what a reset left.
-    [[gnu::always_inline]] static void open_window(const Request& r, SpiClock code) {
+    /// False when the bound wait refused the setup after the select fell (the
+    /// class comment, "The select's setup", says who reaches it), with nothing
+    /// clocked: setup_refused() is the caller's next step.
+    [[gnu::always_inline]] static bool open_window(const Request& r, SpiClock code) {
         apply(r, code);
         if (r.cmd_len != 0u) {
             r.dc.clear();
@@ -1439,9 +1484,17 @@ private:
             r.dc.set();
         }
         r.cs.clear();   // assert, active low
-        if (r.cs_setup_us != 0u) {
-            (void)delay_us(cs_rate_, r.cs_setup_us);
-        }
+        return r.cs_setup_us == 0u || wait_(r.cs_setup_us, true);
+    }
+
+    /// A setup the bound wait refused once the select had fallen: the select
+    /// and the D/C released, nothing clocked and nothing on the engines, and
+    /// the request answered as one refused before it moved (spi_rejected).
+    [[gnu::noinline, gnu::cold]] static bool setup_refused(const Request& r) {
+        r.cs.set();
+        r.dc.set();
+        status_ = spi_rejected;
+        return true;
     }
 
     /// The reset a transfer error left to the next request that moves
@@ -1750,17 +1803,15 @@ private:
     /// class comment's. Once a transaction, in the flash under either placement.
     /// False: the engines have it and dma_isr() ends it.
     static bool start_engines(const Request& r) {
-        status_ = spi_ok;
-        if (r.cmd_len == 0u && r.len == 0u) {
-            return true;
-        }
         if (!engines_carry(r)) [[unlikely]] {
             status_ = spi_rejected;
             return true;
         }
         pay_reset();
         const SpiClock code = clamp(r.clock);
-        open_window(r, code);
+        if (!open_window(r, code)) [[unlikely]] {
+            return setup_refused(r);
+        }
         tenure_.cs = r.cs;
         tenure_.dc = r.dc;
         const uint8_t* out = r.cmd.get();   // a command alone: the echo discarded
@@ -1967,7 +2018,9 @@ private:
     static inline std::optional<SpiClock> ceiling_{};
     static inline bool open_drain_ = false;
     static inline bool high_speed_ = false;
-    static inline DelayRate cs_rate_{};
+    /// The select's setup wait, bound by init() to its clock
+    /// (qingke/delay.hpp's delay_bound); every wait refused until then.
+    static inline DelayBound wait_ = &delay_unbound;
 };
 
 // =============================================================================

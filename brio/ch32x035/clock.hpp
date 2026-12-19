@@ -427,6 +427,25 @@ struct DynamicClock {
     static constexpr uint8_t rate_count = 16;
     static constexpr uint32_t rate_hz(uint8_t i) { return source_hz / hpre_divider(i); }
     static uint8_t rate_index() { return idx_; }
+    /// How many times the rate record - hz() and rate_index() - has been
+    /// written since reset, wrapping at 2^32. A busy-wait in progress
+    /// (qingke/delay.hpp) compares it at each poll, because under the
+    /// preemptive kernel a clock round of a higher-priority dispatch runs
+    /// under a lower one's wait; when it moved, the wait starts again at
+    /// the rate then in force. Any context; one load.
+    [[gnu::always_inline]] static uint32_t rate_changes() { return changes_; }
+    /// Whether the rate record names the rate the silicon runs: false from
+    /// the first store to the return of init(), restore() and a switch -
+    /// the divider moves before the record, and init() and restore() pass
+    /// through HPRE 1, up to 256 times the rate of the record. A busy-wait
+    /// (qingke/delay.hpp) refuses to begin while it is false. A Stop's or a
+    /// Standby's wake is no such window: it leaves SYSCLK on the HSI, the
+    /// one root there is, over a divider that is a register and keeps its
+    /// value (RM 2.3.3, 2.3.4). Any context; one load.
+    [[gnu::always_inline]] static bool rate_settled() { return !switching_; }
+    /// A switch is in progress: init(), restore() or commit(), from its
+    /// first store to its return.
+    static bool switching() { return switching_; }
 
     /// Is U one of the users this clock lists? Drivers assert this in
     /// init(clock) (clock_follows).
@@ -437,9 +456,11 @@ struct DynamicClock {
     /// 0. Its answer is Boot::init()'s; called once in main() as
     /// Clock::init() is.
     static bool init() {
+        const SwitchWindow window;   // unsettled to the return (rate_settled())
         const bool ok = Boot::init();
         hz_ = Boot::hz;
         idx_ = 0;
+        changes_ = changes_ + 1u;
         return ok;
     }
 
@@ -461,6 +482,7 @@ struct DynamicClock {
         if (code == 0xFF) {
             return false;
         }
+        const SwitchWindow window;
         const bool ok = init();
         apply(code);
         return ok;
@@ -471,13 +493,20 @@ struct DynamicClock {
         return init(hz);
     }
 
-    /// After a Stop or a Standby: the root back up (Boot's init), then the
-    /// current rate's divider and wait states again. The users are told
-    /// nothing: their rate never changed, only the silicon forgot it.
+    /// The verb a sleep site calls after a Stop or a Standby, as on every
+    /// family: the root's init, then the current rate's divider and wait
+    /// states again, the users told nothing. A wake of this part is on the
+    /// HSI, its one root, with the registers kept (RM 2.3.3, 2.3.4), so the
+    /// rate it finds is the rate on record.
     static bool restore() {
+        if (switching_) {
+            return true;   // under a switch in progress: the switch's own rate is on its way
+        }
+        const SwitchWindow window;
         const bool ok = Boot::init();
         Rcc::hpre(idx_);
         flash_ctl()->ACTLR = flash_latency_for(hz_);
+        changes_ = changes_ + 1u;   // HPRE 1 for a moment: a wait this cut counted at a faster rate
         return ok;
     }
 
@@ -524,6 +553,7 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
         }
         const uint8_t code = pending_;
         pending_ = no_rate;
+        const SwitchWindow window;   // unsettled to the return (rate_settled())
         users_hold_tick<Users...>();
         apply(code);
         users_commit<false, Users...>(hz_);
@@ -593,12 +623,37 @@ private:
         }
         hz_ = next;
         idx_ = code;
+        changes_ = changes_ + 1u;
     }
 
-    static inline uint32_t hz_ = Boot::hz;
-    static inline uint8_t idx_ = 0;
+    /// The rate record, hz() and rate_index(): written by every switch,
+    /// which under the preemptive kernel runs in the power manager's
+    /// dispatch over a lower one's wait. Volatile, so that every read is a
+    /// load of the word as it stands; a reader that needs the two of one
+    /// moment reads them between two reads of rate_changes(), as
+    /// qingke/delay.hpp's wait does.
+    static inline volatile uint32_t hz_ = Boot::hz;
+    static inline volatile uint8_t idx_ = 0;
+    /// rate_changes(): moved after every write of hz_ and idx_.
+    static inline volatile uint32_t changes_ = 0;
+    /// A switch's window, SwitchWindow's below: read by any handler through
+    /// rate_settled().
+    static inline volatile bool switching_ = false;
+    /// Plain, both: pending_ is written and read inside one
+    /// prepare-and-commit call of the one dispatch that switches, running_
+    /// stored once as the kernel starts.
     static inline uint8_t pending_ = no_rate;
     static inline bool running_ = false;
+    /// The window in which the record may not name the rate the silicon
+    /// runs: switching_ from its first store to whichever return the scope
+    /// takes, an outer window's value put back.
+    struct SwitchWindow {
+        const bool outer = switching_;
+        SwitchWindow() { switching_ = true; }
+        ~SwitchWindow() { switching_ = outer; }
+        SwitchWindow(const SwitchWindow&) = delete;
+        SwitchWindow& operator=(const SwitchWindow&) = delete;
+    };
 };
 
 } // namespace brio

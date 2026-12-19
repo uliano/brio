@@ -3,10 +3,10 @@
  *
  * Microsecond busy-waits on the STK counter of the CH32V006 and the
  * CH32V003, for a wait shorter than a tick: a pad's settling time, a
- * peripheral's start-up. `delay_us`, `delay_rate` and `delay_rates` are
- * the QingKe core stratum's (qingke/delay.hpp, whose account they are,
- * the measurements on the CH32V006K8U6 among them), over this family's
- * device header. The smallest use, after the clock task and the ticker
+ * peripheral's start-up. `delay_us` and its judge and binding for a driver
+ * (`delay_admits`, `delay_bound`) are the QingKe core stratum's
+ * (qingke/delay.hpp, whose account they are, the measurements on the
+ * CH32V006K8U6 among them), over this family's device header. The smallest use, after the clock task and the ticker
  * are initialized:
  *
  *     if (!brio::delay_us(clock, 100)) { ... }   // refused: no time spent

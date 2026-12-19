@@ -88,3 +88,20 @@ void mco_verbs() {
     Mco::off();
     (void)Mco::source();
 }
+
+/// What a driver binds and asks (util/delay_rate.hpp): the judge and the
+/// bound wait, on a static clock and on a dynamic one, whose rate moves are
+/// counted.
+static_assert(RateChangesCounted<SysClock>);
+void delay_bindings() {
+    constexpr Top fixed;
+    constexpr SysClock moving;
+    (void)delay_admits(fixed, 100);
+    (void)delay_admits(moving, 100);
+    DelayBound wait = delay_unbound;
+    (void)wait(5, true);
+    wait = &delay_bound<Top>;
+    (void)wait(5, false);
+    wait = &delay_bound<SysClock>;
+    (void)wait(5, true);
+}

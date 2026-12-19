@@ -123,7 +123,97 @@ refuses: a request of one tick period or more (1000 us at the 1000 Hz
 and any request when the clock gives zero cycles a microsecond. It
 divides nothing at wait time: the QingKe V2 has no divide instruction,
 and the V4 runs the same multiply-only code. Under a clock that changes
-rate it reads its factor from a per-rate table built at compile time.
+rate it reads its factor from a per-rate table built at compile time,
+it starts again when the rate moves under it, and it refuses a wait
+asked while the clock's rate is not settled ("A wait when the rate moves
+under it", below). A driver's own wait is bound to its clock by its
+`init(clock)`: `delay_bound<Clock>` is the wait and, with `serve` false,
+the judge of the same refusals with no time spent (`delay_admits()`),
+stored as a `DelayBound`, one pointer (`util/delay_rate.hpp`, which holds
+what the wait shares with the Cortex-M stratum's and names no core).
+
+#### A wait when the rate moves under it
+
+`delay_us(clock, us)` counts HCLK cycles on the STK at the clock's rate,
+against the compare that ends a tick. Under a clock fixed at compile time
+nothing moves either. Under a dynamic clock
+([design/clock.md](../design/clock.md): a clock that moves between its
+rates at run time) two contexts can, with the wait in progress:
+
+- a crystal's failure, whose body runs as the non-maskable interrupt, on
+  the CH32V203, the CH32V303 and the CH32V00x;
+- a clock round (the power manager's switch of the rate) run by a
+  higher-priority dispatch over a wait in a lower one, under the
+  preemptive kernel, on the CH32V203, the CH32V303 and the CH32X035. The
+  CH32V00x has no preemptive platform, and the CH32X035 no crystal.
+
+Both end in the ticker's `commit()`, which writes a new compare and
+sets the count to zero, wherever in a tick it stood. The STK counts up, so a
+wait that reads a count below its last one takes it for the restart at
+the compare and credits itself the rest of that tick - cycles that never
+ran, up to a whole tick of them. The wait would end early, the more so
+the sooner in a tick the move fell; and after a move to a faster rate it
+would also be counting the slower rate's cycles. A switch's first step
+does no harm of its own: the ticker's `hold()` stops the count where it
+stands, and a wait reads no progress until `commit()` starts it again.
+
+So each dynamic clock counts every write of its rate record (the rate it
+believes the core runs, which `hz()` and `rate_index()` answer) and
+answers the count with `rate_changes()`. The wait reads it at each poll,
+and when it moved the wait starts again in full, at the rate then
+recorded and against the compare then standing. A wait a move cuts lasts
+at least the time asked after the move; at most, the part served before
+it, the moving context's own time, and the whole request again, counted at
+the rate the record's index names:
+
+- after a clock round, the rate the core runs: about twice the time asked
+  in all;
+- after a crystal's fall on the CH32V203 and the CH32V303, the pack's
+  slowest rate at or above the HSI over HPRE as it stood: the same where
+  the pack names that rate, and longer by the ratio of the two where it
+  does not (a pack whose slowest rate is 8 MHz, fallen under HPRE / 2,
+  counts twice the cycles);
+- after a fall on the CH32V00x, the failed root's rate, up to twice the
+  core's (below): up to three times the time asked in all.
+
+The count cannot catch a wait that BEGINS while the record names a rate
+the core does not run. `rate_settled()` answers that, and the wait
+refuses to begin while it is false. Each family has its own windows:
+
+| family | while a switch runs | after a wake | after a crystal's fall |
+|---|---|---|---|
+| CH32V203, CH32V303 | the record is written first, then the core runs the old rate, then the 8 MHz HSI the switch parks on: unsettled from the first store to the return, `restore()` included; in `follow_failure()` to the end of the rate's own sequence, before the users are told | a Stop leaves SYSCLK on the HSI over the prescalers as they were, slower than any PLL rate's record, faster than that of a crystal below 8 MHz: unsettled while a Stop the sleep site armed stands and SWS does not report the record's source | settled: the failure body records what the silicon runs, and the factor is that of the pack's slowest rate at or above it |
+| CH32V006, CH32V003 | the divider moves before the record, and `init()` and `restore()` pass through the undivided root: unsettled from the first store to the return | a Standby leaves SYSCLK on the 24 MHz HSI, half the 48 MHz of a PLL root's record and three times the 8 MHz of one over a 4 MHz crystal, up to six times a crystal root's own: unsettled in the same way; nothing to mark for a root that is the HSI | settled, the factor the failed root's: up to twice the time asked (below) |
+| CH32X035 | as the CH32V00x: the divider before the record | none: the one root is the HSI, and Stop and Standby keep HPRE | no crystal |
+
+On the CH32V00x the rate index names a divider of the ROOT, so after a
+fall it still names the failed root's rate, never slower than the HSI's
+(the clock's failure body checks it at compile time). A wait asked or
+restarted there counts the failed root's cycles on a slower core: late,
+never early, at most twice the time asked. The cap comes sooner by the
+same ratio: after a fall from 48 MHz to 24 a request of 500 us or more is
+refused, until the program brings its root back.
+
+**The cost.** The poll is nine instructions a turn against the plain
+form's seven, in the release listings of all three families alike: one
+load and one branch more. Before its first count the entry reads the
+count of changes, the marks, the index, the compare and the count of
+changes again: 53 instructions on the CH32V203 and the CH32V303, 46 on
+the CH32V006, 33 on the CH32X035, whose clock has no sleep to ask about,
+against the plain form's 20. While a Stop or a Standby the sleep site
+armed stands, the question of the root adds 6 on the CH32V203 and the
+CH32V303, with a call to the reader of SWS, and 11 on the CH32V006. The
+CH32V003 adds its multiply routine, at most 100 more. A restart is ten instructions, and that routine again on
+the CH32V003. A static clock's wait is the plain form and pays none of it.
+
+**What the stratum leaves alone.** A static clock does not watch: its
+crystal's failure is a panic. A wait on a `DelayRate` a caller stored is
+not watched; it is for a rate that cannot move, which is the CH32V203's
+and the CH32V303's two USB drivers', whose `init()` takes a static clock
+alone. A deep sleep entered other than through a sleep site's `arm()` is
+not seen: the record reads settled through its wake. And the silicon
+moves SYSCLK before the failure handler's first instruction: a poll the
+core completes between the two counts its few cycles at the rate it left.
 
 ### `qingke/schedule.hpp`: the preemptive kernel's request
 

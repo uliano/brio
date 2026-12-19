@@ -98,6 +98,8 @@
 
 #include <stdint.h>
 
+#include <concepts>
+
 #include "ch32v00x/afio.hpp"
 #include "ch32v00x/device.hpp"
 #include "ch32v00x/watchdog_wait.hpp"
@@ -203,9 +205,24 @@ struct Rcc {
     static bool pll_on() { return (rcc()->CTLR & rcc_pllon) != 0u; }
     static bool pll_ready() { return (rcc()->CTLR & rcc_pllrdy) != 0u; }
     static bool pll_from_hse() { return (rcc()->CFGR0 & rcc_pllsrc) != 0u; }
+    /// PLLON alone. A PLL that is SYSCLK cannot be stopped (the write is
+    /// ignored, RM 3.4.1): sysclk_to_hsi() first.
+    static void pll_stop() { rcc()->CTLR &= ~rcc_pllon; }
 
     // ---- the switch and the divider as they stand ------------------------
     static uint32_t sysclk_source() { return rcc()->CFGR0 & rcc_sws_mask; }
+    /// Point SYSCLK at the HSI, HPRE and the wait states as they stand, and
+    /// wait, bounded, until SWS confirms it: what the silicon does by itself
+    /// when a crystal fails (3.3.6). No clock's record follows it.
+    static bool sysclk_to_hsi() {
+        rcc()->CFGR0 = (rcc()->CFGR0 & ~rcc_sw_mask) | rcc_sw_hsi;
+        for (uint32_t turn = 0; turn < clock_timeout_turns; ++turn) {
+            if (sysclk_source() == rcc_sws_hsi) {
+                return true;
+            }
+        }
+        return false;
+    }
     static uint8_t hpre_code() { return static_cast<uint8_t>((rcc()->CFGR0 & rcc_hpre_mask) >> 4); }
     static void hpre(uint8_t code) {
         rcc()->CFGR0 = (rcc()->CFGR0 & ~rcc_hpre_mask) | (static_cast<uint32_t>(code & 0xFu) << 4);
@@ -493,6 +510,43 @@ struct DynamicClock {
     static constexpr uint8_t rate_count = 16;
     static constexpr uint32_t rate_hz(uint8_t i) { return source_hz / hpre_divider(i); }
     static uint8_t rate_index() { return idx_; }
+    /// How many times the rate record - hz() and rate_index() - has been
+    /// written since reset, wrapping at 2^32: by every switch and by the
+    /// crystal's failure body. A busy-wait in progress (qingke/delay.hpp)
+    /// compares it at each poll, because the failure body runs as the
+    /// non-maskable interrupt, under any wait; when it moved, the wait
+    /// starts again at the rate then in force. Any context; one load.
+    [[gnu::always_inline]] static uint32_t rate_changes() { return changes_; }
+    /// Whether the rate record names the rate the silicon runs, or a faster
+    /// one a fall left it at. False from the first store to the return of
+    /// init(), restore() and a switch - the divider moves before the record
+    /// on the way up, and init() and restore() pass through HPRE 1, up to
+    /// 256 times the rate of the record - and, while a Standby the sleep
+    /// site armed (stop_armed()) stands, whenever SWS does not report
+    /// Boot's root: a wake leaves SYSCLK on the HSI (RM 2.3.3) over the
+    /// divider as it was, half the rate of a root that is the PLL on the
+    /// HSI and up to six times a 4 MHz crystal's. A busy-wait
+    /// (qingke/delay.hpp) refuses to begin while it is false. Any context;
+    /// two loads, and RCC's CFGR0 while a Standby's mark stands over a
+    /// root that is not the HSI.
+    [[gnu::always_inline]] static bool rate_settled() {
+        if constexpr (root_is_hsi) {
+            return !switching_;   // a wake's HSI is the root itself
+        } else {
+            return !switching_ && (!stopped_ || on_record_root());
+        }
+    }
+    /// The sleep site's call as it arms a Standby (ch32v00x/sleep.hpp):
+    /// from here to the site's disarm() the rate reads unsettled whenever
+    /// SYSCLK is off the record's root. Main context.
+    static void stop_armed() {
+        if constexpr (!root_is_hsi) {
+            stopped_ = true;
+        }
+    }
+    /// A switch is in progress: init(), restore() or commit(), from its
+    /// first store to its return.
+    static bool switching() { return switching_; }
 
     /// Is U one of the users this clock lists? Drivers assert this in
     /// init(clock) (clock_follows).
@@ -502,13 +556,16 @@ struct DynamicClock {
     /// Boot's init(): the root at its undivided rate, HPRE 1, rate index
     /// 0. Its answer is Boot::init()'s, and false as well when the HSE it
     /// brought back fails again before init() tests for that failure, a
-    /// few instructions before it returns (the failure body's record
-    /// stands: follow_failure() then tells the users); a failure landing
+    /// few instructions before it returns (SYSCLK is then left on the HSI,
+    /// at the rate on record, and follow_failure() tells the users); a failure landing
     /// after that test leaves init() true and state() failed, as any later
     /// failure does. Called once in main() as Clock::init() is. After a
     /// failure, fallen() says whom it tells.
     static bool init() {
-        const bool was_fallen = fell_;
+        const SwitchWindow window;   // unsettled to the return (rate_settled())
+        // Followed or not: the users' part is owed either way, the failure
+        // body having moved the tick to the HSI's rate.
+        const bool was_fallen = fell_ || failed_;
         // Cleared BEFORE the root comes back, never after: from Boot::init()'s
         // switch on, the security system watches the HSE again, and a
         // failure the body records then must stand (the state's comment
@@ -520,20 +577,24 @@ struct DynamicClock {
         // users either way. A root still dead keeps fallen(), so no set()
         // can follow: every user is told here the rate the silicon holds,
         // by the forced commit's verbs.
-        if (was_fallen && !ok) {
+        if (was_fallen && !ok && !failed_) {
+            fell_ = true;
             record_fall();
             (void)users_fail_over<false, Users...>(hz_);   // init()'s false already says the root is dead
             return ok;
         }
         hz_ = Boot::hz;
         idx_ = 0;
+        changes_ = changes_ + 1u;
         if (failed_) {
-            // The root came back and failed again: the body ran, and its
-            // record - read back from the silicon - wins over the two
-            // stores above whichever came first; hz() answers the HSI's
-            // rate, follow_failure() tells the users, and the answer is
-            // the root's death.
-            record_fall();
+            // The HSE failed while Boot's init ran: the body's record wins
+            // over the two stores above whichever came first. A failure
+            // while the PLL locks stops the HSE and not the PLL (3.3.6: the
+            // PLL only where it is the system clock), and Boot's init may
+            // have switched to it since, so the silicon is put where the
+            // record says; hz() answers the HSI's rate, follow_failure()
+            // tells the users, and the answer is the root's death.
+            end_on_hsi();
             return false;
         }
         if (was_fallen) {
@@ -563,8 +624,17 @@ struct DynamicClock {
         if (code == 0xFF) {
             return false;
         }
+        const SwitchWindow window;
         const bool ok = init();
         apply(code);
+        if (failed_) {
+            // apply() wrote the root's rate over the fall's record, as in
+            // commit(), and the silicon is on the HSI: end_on_hsi() put it
+            // there, or the failure landed since.
+            record_fall();
+            users_commit_tick<Users...>(hz_);
+            return false;
+        }
         return ok;
     }
     template <uint32_t hz>
@@ -576,12 +646,56 @@ struct DynamicClock {
     /// After a Standby: the root back up (Boot's init, which also puts
     /// HPRE at 1 and the wait states at the root's), then the current
     /// rate's divider and wait states again. The users are told nothing:
-    /// their rate never changed, only the silicon forgot it.
+    /// their rate never changed, only the silicon forgot it. True with
+    /// nothing done under a switch in progress.
+    ///
+    /// A CRYSTAL'S FAILURE ENDS IT ON THE HSI, AND TRUE: the program goes
+    /// on at the rate on record, and the root's return is init()'s alone.
+    ///  - A failure before the call (state() failed, or fallen()): nothing
+    ///    to do. The record is the HSI over HPRE, and a Standby's wake
+    ///    leaves exactly that: the HSI as the system clock (RM 2.3.3), the
+    ///    register contents, HPRE among them, held.
+    ///  - One that lands inside, in Boot's init or around the divider's
+    ///    store: the failure body's record can be older than that store.
+    ///    So, as the last act, SW is pointed at the HSI (RM 3.4.2: the
+    ///    hardware forced it there at the failure, and Boot's init may have
+    ///    asked for the dead root since), the HSE and the PLL are stopped
+    ///    as 3.3.6 leaves them, and the record is read again from HPRE.
+    /// False is left to a root that did not come back with no failure
+    /// raised (a crystal that never reports ready): the security system
+    /// watches from HSERDY on (3.3.6).
     static bool restore() {
+        if (switching_) {
+            return true;
+        }
+        if (failed_ || fell_) {
+            drop_stop_mark();
+            return true;
+        }
+        const SwitchWindow window;
         const bool ok = Boot::init();
         flash_ctl()->ACTLR = flash_latency_for(Boot::hz);
         Rcc::hpre(idx_);
-        flash_ctl()->ACTLR = flash_latency_for(hz_);
+        // Lowered from the record only while no fall is recorded, the record
+        // loaded BEFORE the question: a fall that landed early in Boot's init
+        // left the HSI's rate in it, and the root may have come back since,
+        // faster than those wait states serve. The root's, kept then, serve
+        // both; follow_failure() lowers them.
+        const uint32_t hz = hz_;
+        if (!failed_) {
+            flash_ctl()->ACTLR = flash_latency_for(hz);
+        }
+        changes_ = changes_ + 1u;   // HPRE 1 for a moment: a wait this cut counted at a faster rate
+        if constexpr (!root_is_hsi) {
+            if (failed_) {
+                end_on_hsi();
+                drop_stop_mark();
+                return true;
+            }
+        }
+        if (ok) {
+            drop_stop_mark();
+        }
         return ok;
     }
 
@@ -648,6 +762,7 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
         }
         const uint8_t code = pending_;
         pending_ = no_rate;
+        const SwitchWindow window;   // unsettled to the return (rate_settled())
         users_hold_tick<Users...>();
         apply(code);
         if (failed_) {
@@ -710,18 +825,29 @@ public:
      * the failed rate's: Boot's root is never slower than the HSI
      * (checked), so delay_us(), which dispatches on the index, stays "at
      * least" - longer, by the ratio of the two roots, until the program
-     * brings its root back with init() and a switch.
+     * brings its root back with init() and a switch. The record moves
+     * rate_changes(), so a delay_us() the handler interrupted starts its
+     * wait again (qingke/delay.hpp).
+     *
+     * `Css` is where the security system's flag is read and cleared: Rcc,
+     * the silicon's CSSF and CSSC, in every program. A suite that stages a
+     * fall by hand - SYSCLK moved to the HSI and the PLL stopped, as 3.3.6
+     * does, with no failure to raise the flag - names a type whose
+     * css_failed() answers true and whose clear_css_failed() clears
+     * nothing, and so runs this body whole; that is also how a board with
+     * no crystal runs it, over a root that is the PLL on the HSI.
      */
+    template <typename Css = Rcc>
     [[gnu::always_inline]] static bool failure_isr() {
-        static_assert(Boot::uses_hse,
+        static_assert(Boot::uses_hse || !std::same_as<Css, Rcc>,
                       "brio DynamicClock: the failure body watches the HSE, and Boot does not use it");
         static_assert(source_hz >= hsi_hz,
                       "brio DynamicClock: a root slower than the HSI would leave every delay_us() "
                       "short after a failure");
-        if (!Rcc::css_failed()) {
+        if (!Css::css_failed()) {
             return false;
         }
-        Rcc::clear_css_failed();
+        Css::clear_css_failed();
         failed_ = true;
         record_fall();
         users_commit_tick<Users...>(hz_);
@@ -760,6 +886,21 @@ private:
         const uint8_t code = Rcc::hpre_code();
         idx_ = code;
         hz_ = hsi_hz / hpre_divider(code);
+        changes_ = changes_ + 1u;
+    }
+
+    /// The last act of init() and of restore() when the failure body ran
+    /// inside them: the tree made what 3.3.6 leaves, whatever Boot's init
+    /// has done since the failure - SW on the HSI (3.4.2), the PLL and the
+    /// HSE stopped - then the record read again from HPRE, and the tick told.
+    /// The wait states stay the root's, enough for the HSI, until
+    /// follow_failure(). Main context, with failed_ set.
+    static void end_on_hsi() {
+        (void)Rcc::sysclk_to_hsi();
+        Rcc::pll_stop();
+        Rcc::hse(false);
+        record_fall();
+        users_commit_tick<Users...>(hz_);
     }
 
     static ClockReady prepare_rate(uint32_t hz) {
@@ -794,10 +935,25 @@ private:
         }
         hz_ = next;
         idx_ = code;
+        changes_ = changes_ + 1u;
     }
 
-    static inline uint32_t hz_ = Boot::hz;
-    static inline uint8_t idx_ = 0;
+    /// The rate record, hz() and rate_index(): written by every switch and
+    /// by the crystal's failure body, which runs as the non-maskable
+    /// interrupt and so lands between any two instructions of main context
+    /// or of a handler. Volatile, so that every read is a load of the word
+    /// as it stands; a reader that needs the two of one moment reads them
+    /// between two reads of rate_changes(), as qingke/delay.hpp's wait does.
+    static inline volatile uint32_t hz_ = Boot::hz;
+    static inline volatile uint8_t idx_ = 0;
+    /// rate_changes(): moved after every write of hz_ and idx_. The failure
+    /// body's increment can cut a switch's in main context and be lost in
+    /// it, which no reader minds: a wait compares the count with the value
+    /// it read itself, and the failure body has finished its increment
+    /// before the wait it interrupted polls again.
+    static inline volatile uint32_t changes_ = 0;
+    /// Plain, both: main context's alone, pending_ inside one
+    /// prepare-and-commit call, running_ stored once as the kernel starts.
     static inline uint8_t pending_ = no_rate;
     static inline bool running_ = false;
     /// Set by the failure body, which runs as the NMI (no critical section
@@ -807,9 +963,50 @@ private:
     /// second failure can come), and in init() BEFORE Boot::init() brings
     /// the HSE back, never after. The record the body writes (hz_, idx_,
     /// record_fall()) is re-read from the silicon by main context wherever
-    /// it finds failed_ set after a store of its own (commit(), init()).
+    /// it finds failed_ set after a store of its own (commit(), init(),
+    /// restore()).
     static inline volatile bool failed_ = false;
-    static inline bool fell_ = false;
+    /// Main context's store, and any handler's load through rate_settled().
+    static inline volatile bool fell_ = false;
+    /// A switch's window, SwitchWindow's below: read by any handler through
+    /// rate_settled().
+    static inline volatile bool switching_ = false;
+    /// A Standby armed and not yet disarmed: set by stop_armed(), dropped by
+    /// a restore() made with no Standby armed (drop_stop_mark()). Not there
+    /// in a program whose root is the HSI, which a wake does not move.
+    static inline volatile bool stopped_ = false;
+
+    static constexpr bool root_is_hsi = Boot::source == ClockSource::internal;
+    /// SYSCLK on the root the record was computed from - the HSI after a
+    /// failure, whose record is the HSI's, and Boot's otherwise.
+    [[gnu::always_inline]] static bool on_record_root() {
+        constexpr uint32_t root = Boot::source == ClockSource::pll ? rcc_sws_pll
+                                  : root_is_hsi                    ? rcc_sws_hsi
+                                                                   : rcc_sws_hse;
+        return failed_ || fell_ || Rcc::sysclk_source() == root;
+    }
+    /// The rate is back; the Standby's mark goes with the Standby alone.
+    /// While SLEEPDEEP still stands - a handler's restore() under an armed
+    /// Standby - the kernel may idle into it again, and its wake leaves
+    /// SYSCLK off the record once more. The site's disarm() drops SLEEPDEEP
+    /// before it restores, so its restore() ends the mark.
+    static void drop_stop_mark() {
+        if constexpr (!root_is_hsi) {
+            if ((pfic_sctlr() & sctlr_sleepdeep) == 0u) {
+                stopped_ = false;
+            }
+        }
+    }
+    /// The window in which the record may not name the rate the silicon
+    /// runs: switching_ from its first store to whichever return the scope
+    /// takes, an outer window's value put back.
+    struct SwitchWindow {
+        const bool outer = switching_;
+        SwitchWindow() { switching_ = true; }
+        ~SwitchWindow() { switching_ = outer; }
+        SwitchWindow(const SwitchWindow&) = delete;
+        SwitchWindow& operator=(const SwitchWindow&) = delete;
+    };
 };
 
 } // namespace brio

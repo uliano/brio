@@ -356,6 +356,15 @@ struct Ch32SleepSite {
                 Pwr::standby(true);
                 pfic_sctlr() |= sctlr_sleepdeep;
                 armed_ = SleepDepth::standby;
+                if constexpr (!Clock::is_static) {
+                    // Every wake under this arm leaves SYSCLK on the HSI
+                    // with the clock's record unchanged, and handlers run
+                    // before disarm() puts the rate back: the record reads
+                    // unsettled there where the root is not the HSI, and a
+                    // delay_us() asked meanwhile is refused
+                    // (ch32v00x/clock.hpp, rate_settled()).
+                    Clock::stop_armed();
+                }
                 return true;
         }
         return false;

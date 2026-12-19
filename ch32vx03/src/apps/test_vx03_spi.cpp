@@ -6502,10 +6502,13 @@ void tr_next_request() {
 /// is the one this letter commits; SPI1's second column is letter p's,
 /// listed here so that the two letters share one clock and one round's
 /// code (letter p leaves it with no ceiling, so it never refuses this one's
-/// rates).
+/// rates). The last rate is none of the letter's own (rebase_rates): it is
+/// the bare HSI a switch lands on when neither the rate asked nor the rate
+/// left would take, which a pack of PLL rates must name.
 using Dyn = DynamicClock<Rates<Clock<ClockSource::pll, 144'000'000>, Clock<ClockSource::pll, 96'000'000>,
-                               Clock<ClockSource::pll, 48'000'000>>,
+                               Clock<ClockSource::pll, 48'000'000>, Clock<ClockSource::internal, 8'000'000>>,
                          Ticker, Serial, PairHost, Moved>;
+constexpr uint8_t rebase_rates = 3;   // 144, 96 and 48 MHz
 using DynRounds = brio::RateRound<brio::Managed<brio::Ch32vx03Platform<>, Dyn>>;   // its one switch: a clock round
 
 /// The ceiling this letter declares: 6 MHz, which /8 honours on a 48 MHz
@@ -6549,15 +6552,17 @@ void to_rebase() {
     bool books = true;
     bool wires = true;
     bool setups = true;
-    // cs_setup_us = 40 at each rate: 40 x HCLK in MHz cycles, the delay rate
-    // commit() recomputes. Bound: delay_us() ends at the first poll of the STK's
-    // counter past the cycles asked (a turn of a load, a subtraction and a
-    // compare, under 20 cycles) after its own multiply and gate (under 20 more):
-    // within 40 cycles over; 100 is the bound. A rate left at the one before the
-    // switch would be off by half (144 against 96 MHz) or by a factor of two (96
-    // against 48): thousands of cycles.
+    // cs_setup_us = 40 at each rate: 40 x HCLK in MHz cycles, the factor read
+    // from the clock's record as the setup begins (ch32vx03/spi.hpp). The bound
+    // over it is the setup's own path, in the release listing: the judge asked
+    // before the select moves and the wait after it run the same 53 instructions
+    // up to the first count, the wait a turn of nine beyond the cycles asked and
+    // both a return of 14, with the two calls under 160 instructions: at two
+    // cycles each 320. A factor left at the rate before a switch would be off by
+    // 48 cycles a microsecond at every step of 144, 96 and 48 MHz: 1920 cycles.
     constexpr uint8_t setup_asked_us = 40;
-    for (uint8_t i = 0; i < Dyn::rate_count; ++i) {
+    constexpr uint32_t setup_path_most = 320;
+    for (uint8_t i = 0; i < rebase_rates; ++i) {
         // The ceiling stands from an init() at the rate in force; then the
         // switch, whose switch is the commit() this letter is about.
         console_drain_ticks();
@@ -6585,7 +6590,7 @@ void to_rebase() {
         const uint32_t with = setup_span(setup_asked_us);
         const uint32_t spent = with - bare;
         const uint32_t want_setup = static_cast<uint32_t>(setup_asked_us) * (hz / 1'000'000u);
-        const bool setup_ok = with > bare && spent >= want_setup && spent <= want_setup + 100u;
+        const bool setup_ok = with > bare && spent >= want_setup && spent <= want_setup + setup_path_most;
         setups = setups && setup_ok;
         pair_rate_hz = hz;
         pair_ceiling_hz = rebase_ceiling;
@@ -6620,8 +6625,8 @@ void to_rebase() {
     bench.verdict("... and at each rate a request at /2 runs clamped to the ceiling - never faster than it on the "
                   "core's counter - exact both ways against the far client",
                   wires);
-    bench.verdict("COMMIT() RECOMPUTES THE SELECT'S SETUP TIME: at each rate a request's cs_setup_us of 40 spends "
-                  "40 us of the new HCLK, within 100 cycles over (the letter's arithmetic)",
+    bench.verdict("THE SELECT'S SETUP FOLLOWS THE CLOCK: at each rate a request's cs_setup_us of 40 spends 40 us of "
+                  "the HCLK in force, within 320 cycles over (the letter's arithmetic)",
                   setups);
     bench.verdict("the suite's own rate is in force again, the command channel answering", command(Op::ping));
     pair_done();

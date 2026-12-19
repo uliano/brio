@@ -164,12 +164,15 @@ constexpr Serial serial;
 // flash_safe_sysclk_hz, so an erase needs nothing of the tree. 48 MHz is
 // where FLASH_CTLR.SCKMOD may be set at all, because the access clock it
 // then chooses is HCLK whole and the ceiling is 60 MHz. 144 MHz is the
-// refusal, measured rather than assumed.
+// refusal, measured rather than assumed. The bare HSI is never asked for:
+// it is where a switch lands when neither the rate asked nor the rate left
+// would take, and a pack whose switches can fail names it.
 // ---------------------------------------------------------------------------
 using Work = Clock<ClockSource::pll, 96'000'000>;
 using Slow = Clock<ClockSource::pll, 48'000'000>;
 using Full = Clock<ClockSource::pll, 144'000'000>;
-using SysClock = DynamicClock<Rates<Work, Slow, Full>, Ticker, Serial>;
+using Landing = Clock<ClockSource::internal, 8'000'000>;
+using SysClock = DynamicClock<Rates<Work, Slow, Full, Landing>, Ticker, Serial>;
 using SysClockRounds = brio::RateRound<brio::Managed<brio::Ch32vx03Platform<>, SysClock>>;   // its one switch: a clock round
 constexpr SysClock clock;
 

@@ -540,7 +540,10 @@ froze time, `commit` for a clock that changed rate), and the busy-wait
 at least, never early, no division at wait time, and refused - with no
 time spent and a `[[nodiscard]]` answer - for a request of one tick
 period or more, above the 65536 us gate its 32-bit arithmetic rests on,
-or with the counter stopped.
+with the counter stopped, or while a dynamic clock's rate is not settled.
+A rate that moves under it starts it again
+([../qingke/README.md](../qingke/README.md), "A wait when the rate moves
+under it").
 
 The failing half is [brio/ch32vx03/reset.hpp](../../brio/ch32vx03/reset.hpp):
 `ResetFlag` (the six bits by name, plus `all` and `watchdog`),

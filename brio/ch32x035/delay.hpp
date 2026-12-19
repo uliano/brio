@@ -3,8 +3,9 @@
  *
  * A wait shorter than a tick, for a driver's settling time or a bus's
  * setup time: a microsecond busy-wait on the STK counter, which spins
- * the calling context for the time asked and returns. `delay_us`,
- * `delay_rate` and `delay_rates` are the QingKe core stratum's
+ * the calling context for the time asked and returns. `delay_us`
+ * and its judge and binding for a driver (`delay_admits`,
+ * `delay_bound`) are the QingKe core stratum's
  * (qingke/delay.hpp, whose account they are, the measurement on the
  * CH32X035F8U6 among them), over this family's device header.
  *

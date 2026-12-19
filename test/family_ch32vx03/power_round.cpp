@@ -37,3 +37,30 @@ void power_round_kernel() {
     (void)brio::post<Pm>(brio::RateRequested{SysClock::rate_hz(0), brio::ReplyTo<brio::RateOutcome>{}});
     (void)brio::post<Pm>(brio::SleepRequested{brio::SleepDepth::deep, brio::ReplyTo<brio::SleepVote>{}});
 }
+
+/// A pack of rates on the HSI alone waits for nothing that can fail, so its
+/// switches compile with no landing rate named: two divided rates, the bare
+/// 8 MHz in neither.
+using HsiPack = brio::DynamicClock<brio::Rates<brio::Clock<brio::ClockSource::internal, 4'000'000>,
+                                               brio::Clock<brio::ClockSource::internal, 2'000'000>>, User>;
+using HsiP = brio::Managed<brio::Ch32vx03Platform<>, HsiPack>;
+using HsiPm = brio::RateManager<HsiP>;
+using HsiK = brio::Tenuto<HsiP, HsiPm>;
+void power_round_hsi_pack() {
+    HsiK::init_all();
+    (void)HsiK::step();
+    (void)brio::post<HsiPm>(brio::RateRequested{HsiPack::rate_hz(1), brio::ReplyTo<brio::RateOutcome>{}});
+}
+
+/// One rate on the PLL and one on the HSI divided: a failed switch lands on
+/// that one, so the pack compiles with the bare 8 MHz unnamed.
+using DividedPack = brio::DynamicClock<brio::Rates<brio::Clock<brio::ClockSource::pll, 144'000'000>,
+                                                   brio::Clock<brio::ClockSource::internal, 4'000'000>>, User>;
+using DividedP = brio::Managed<brio::Ch32vx03Platform<>, DividedPack>;
+using DividedPm = brio::RateManager<DividedP>;
+using DividedK = brio::Tenuto<DividedP, DividedPm>;
+void power_round_divided_landing() {
+    DividedK::init_all();
+    (void)DividedK::step();
+    (void)brio::post<DividedPm>(brio::RateRequested{DividedPack::rate_hz(1), brio::ReplyTo<brio::RateOutcome>{}});
+}

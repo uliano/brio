@@ -70,8 +70,8 @@ idiom as `print(serial, ...)`.
   index byte at run time (the target's `delay_us` dispatches this way
   and never divides at wait time) instead of being recomputed from
   `hz()` as a value. A dynamic clock whose rate can move under a wait
-  in progress (the STM32F4's, the STM32G0's, the STM32G4's and the
-  STM32H5's) also
+  in progress (the STM32F4's, the STM32G0's, the STM32G4's, the
+  STM32H5's and the three QingKe families') also
   counts every write of its rate record and answers the count with
   `rate_changes()`. A wait reads it to see that the rate moved.
 
@@ -98,7 +98,7 @@ the two every part has.
 | stm32f4 | `Clock<src, hz, hse_hz, hse_mode>` and `DynamicClock<Rates<R0, R1, ...>, Users...>` (`stm32f4/clock.hpp`) | the STM32G0's model with the APB prescalers unpinned: `pclk1_hz`/`pclk2_hz` beside `hz` (45 and 90 MHz at 180) and `apb_hz(clock, bus)` for a peripheral's own rate, `clock_hz` still HCLK; the sources spell the root (`hsi`, `hse`, `pll_hsi`, `pll_hse` with the HSE's rate and mode); a rate is a tuple of five (root, regulator scale, over-drive, flash latency, both APB prescalers) and the frequency ladders are keyed on the part class in the device tables, a rate refused where no manual was read; the dynamic switch is not direction-aware because it cannot be: neither the PLL nor the scale nor the over-drive bits may be written while the PLL is SYSCLK, so every switch parks on the HSI and everything after the park is a rise; `restore()` after a Stop re-runs the rate in force telling no user; the HSE's clock security system's fall to the HSI is the `failed` situation, the pack naming the HSI rate |
 | stm32h5 | `Clock<src, hz, hse_hz, hse_mode, plls>` and `DynamicClock<Rates<R0, R1, ...>, Users...>` (`stm32h5/clock.hpp`) | the STM32F4's model (a rate a tuple, every switch parking on the HSI) with the kernel PLLs held still: PLL2 and PLL3 run through every switch, so the pack's rates share them, the HSI's divider and PLL1's root, and the switch is a sequence of its own, not a rate's `init()`; the STM32F4's spelling of the sources plus the CSI's two (`csi`, `pll_csi`); every bus at HCLK; the kernel clocks of the PLLs' other outputs named in the type too (`plls`), so the one-truth rule covers them; `restore()` after a Stop; the HSE's clock security system's fall to the HSI is the `failed` situation, a fixed clock's answer a clock fault. Detail: [The STM32H5 realization in detail](#the-stm32h5-realization-in-detail) |
 | stm32g4 | `Clock<src, hz, regime, hse_hz, hse_mode>` and `DynamicClock<Rates<R0, R1, ...>, Users...>` (`stm32g4/clock.hpp`) | the STM32F4's model (a rate a tuple, every switch parking on the HSI16) with one PLL that feeds SYSCLK alone, so the switch IS each rate's own sequence, private to the fixed `Clock` and reached by the `DynamicClock` and `init()`; the tuple is (root, core voltage range - range 1 boost, range 1 normal or range 2, named by the program below 150 MHz - flash latency), every bus at HCLK; the AHB at /2 held 1 us on 7.2.7's rule and on the range's own; the latency never under the HSI16's in its range, so a Stop's wake and the crystal's fall land on a latency that serves them; the HSI16 never turned off by a switch; `restore()` after a Stop; the HSE's clock security system's fall to the HSI16 is the `failed` situation, a fixed clock's answer a clock fault ([the STM32G4 clock page](../stm32g4/clock.md)) |
-| ch32v00x | `Clock<src, hz>` and `DynamicClock<Boot, Users...>` (`ch32v00x/clock.hpp`) | the AVR's shape, the simplest of all: one root (the HSI, or `ClockSource::pll`, the PLL being a fixed doubler of it) and one divider, HPRE, so the dynamic set is the boot rate over the divider's ladder; its one switch, the power manager's clock round, asks the users, moves the divider, then tells them, the flash wait states raised before a rise and lowered after a fall; `restore()` puts the rate back after a Standby, from which the core wakes on the HSI; `crystal` is named and refused until a board carries one; `delay_us` on the STK counter, refused at a tick period or more |
+| ch32v00x | `Clock<src, hz>` and `DynamicClock<Boot, Users...>` (`ch32v00x/clock.hpp`) | the AVR's shape, the simplest of all: one root (the HSI, a crystal or an external clock of 4 to 25 MHz, or `ClockSource::pll`, a fixed doubler of either) and one divider, HPRE, so the dynamic set is the boot rate over the divider's ladder; its one switch, the power manager's clock round, asks the users, moves the divider, then tells them, the flash wait states raised before a rise and lowered after a fall; `restore()` puts the rate back after a Standby, from which the core wakes on the HSI; `lsi` is named and refused; the HSE's clock security system's fall to the HSI is the `failed` situation; `delay_us` on the STK counter, refused at a tick period or more |
 | ch32vx03 | `Clock<src, hz, xtal_hz>` and `DynamicClock<Rates<R0, R1, ...>, Users...>` (`ch32vx03/clock.hpp`) | the STM32F4's model (a rate a tuple, every switch parking on the HSI) for the family's own reason: the PLL's fields take a write only with the PLL off and the PLL will not stop while it is SYSCLK; the peripheral prescalers are pinned by a cap (PB1 halved above 72 MHz), the tuple carries the USB and ADC dividers, `restore()` puts the tree back after a wake, and `delay_us` is refused at a tick period or more. Detail: [The CH32V203 and CH32V303 realization in detail](#the-ch32v203-and-ch32v303-realization-in-detail) |
 | ch32x035 | `Clock<internal, hz>` and `DynamicClock<Boot, Users...>` (`ch32x035/clock.hpp`) | the CH32V00x's shape with less under it: one root, the 48 MHz HSI (no PLL, no crystal oscillator, no clock switch), and one divider, HPRE, sixteen codes from /1 to /256 and /6 out of reset; its one switch, the power manager's clock round, asks the users, moves the divider, then tells them, the flash wait states raised before a rise and lowered after a fall; no bus prescaler at all, so `pclk_hz` is `hz` for every block; `restore()` for a sleep that stopped the tree; `delay_us` on the STK counter, refused at a tick period or more ([the CH32X035 clock page](../ch32x035/clock.md)) |
 | rp2040 | `Clock<src, hz, crystal_hz, peri>` alone (`rp2040/clock.hpp`) | no dynamic clock yet, and a tree of a shape none of the others has: not one root feeding prescaled buses but a generator per clock domain, each with its own mux and its own fractional divider, so clk_sys, clk_peri, clk_adc, clk_usb and clk_rtc are five independent rates and there is no bus prescaler at all. The task therefore states two numbers, `hz` for clk_sys and `pclk_hz` for clk_peri, and the fourth template parameter picks which of them clk_peri follows: clk_sys undivided by default, or the crystal, under which the serial ports keep their rate through every change of clk_sys, which is the shape a dynamic clock would be built on here; `ClockSource` is `crystal` and `pll` only (the ring oscillator has no exact rate to be a truth, and `internal` is not declared), the PLL ratio searched exactly at compile time from the crystal; `delay_us` is `cortexm/delay.hpp`'s on clk_sys |
@@ -271,9 +271,10 @@ So a switch asks first, waits for nobody, and tells after:
   STM32G0, STM32G4 and STM32H5 the pack must name that rate (the build
   refuses a pack without it: the STM32G4's wherever its type is used,
   the others' at the switch, `commit()`), so the index
-  the clock keeps names it too; the CH32V203/CH32V303's pack may leave it
-  out, and its index then names the pack's fastest rate, so that delays
-  stay "at least";
+  the clock keeps names it too. On the CH32V203 and the CH32V303 the
+  landing is the pack's fastest rate on the HSI, 8 MHz or a divided one,
+  and the switch does not compile without one unless every rate of the pack
+  is on the HSI;
 - the reverse check: a driver initialized with a dynamic clock asserts
   `clock_follows<Clock, Driver>()` in its `init(clock)`. It must be
   among that clock's users, or the build stops with a message naming
@@ -540,18 +541,17 @@ STM32G4), checked where the
 body is bound. From the body on, a `delay_us()` begun after it
 dispatches on a rate index whose rate is never below the silicon's, so
 it stays "at least" until the forced commit. A `delay_us()` the failure
-cuts is the other case. On the STM32F4, the STM32G4 and the STM32H5 the
+cuts is the other case. On the STM32F4, the STM32G4, the STM32H5, the
+CH32V203, the CH32V303 and the CH32V00x the
 body counts its write of the record (`rate_changes()`), and the wait
-starts again in full at the rate recorded
-([the Cortex-M stratum page](../cortexm/README.md), "A wait when the
-rate moves under it"). On the CH32V203, the CH32V303 and the CH32V00x
-the wait is not watched: their tick's commit clears the STK's count
-under it, and a wait in progress when the failure lands can end early
-(`qingke/delay.hpp`). A bus driver's own waits on the STM32F4, the
-STM32G0 and the STM32H5 (an SPI host's select setup, an I2C host's
-`unstick()` half bit) are this watched wait, bound to the clock by the
-driver's `init()` (`delay_bound()`, `cortexm/delay.hpp`) and never to a
-rate the driver stored; a driver that waits on a rate stored at its
+starts again in full at the rate recorded (the pages of the two core
+strata, [Cortex-M](../cortexm/README.md) and
+[QingKe](../qingke/README.md), each under "A wait when the
+rate moves under it"). A bus driver's own waits on the STM32F4, the
+STM32G0, the STM32H5 and the QingKe families (an SPI host's select setup,
+an I2C host's `unstick()` half bit) are this watched wait, bound to the
+clock by the driver's `init()` (`delay_bound()`, `cortexm/delay.hpp` and
+`qingke/delay.hpp`) and never to a rate the driver stored; a driver that waits on a rate stored at its
 last commit keeps that rate until `follow_failure()` tells it the
 fallback's.
 On the STM32H5 the silicon also stops the PLLs the crystal fed, the
@@ -596,18 +596,24 @@ fixed and dynamic clocks both take the CSS's fall over an HSE boot.
   not). Where a dynamic clock counts its rate's moves (`rate_changes()`),
   a wait that a move cuts starts again at the new rate. The move can be
   a crystal's failure, or a preempting dispatch's clock round under
-  Rubato. The wait then lasts at least the time asked and at most about
-  twice it - the part served before the move, then the whole request
-  again - plus each part's rounding and the moving context's own time; a
+  Rubato. The wait then lasts at least the time asked, and at most the
+  part served before the move and the whole request again, plus each
+  part's rounding and the moving context's own time: about twice the time
+  asked where the new rate's count is the core's own. It is more where a
+  crystal's fall leaves the wait's table at a faster rate than the core's:
+  on the CH32V00x up to three times the time asked
+  ([the QingKe stratum](../qingke/README.md#a-wait-when-the-rate-moves-under-it)
+  has the bound of each family). A
   second move inside the same wait adds another request. Such a clock
   also answers `rate_settled()`, false while its record (the rate it
   believes the core runs) names a rate the core is not running: a switch
-  from its first store to its return, and every wake of a Stop the sleep
+  from its first store to its return, and every wake of a Stop (on the
+  CH32V00x, of a Standby) the sleep
   site armed until the system clock runs the record's source again (the
   mark stands from the site's `arm()` to its `disarm()`, so a second Stop
   under one arm is covered too; the STM32G4, which has no sleep site,
   keeps a simpler mark, [the Cortex-M stratum page](../cortexm/README.md)
-  says how). A wait asked then is refused, false at once: a wait the
+  says how; the CH32X035's sleeps keep its rate and need none). A wait asked then is refused, false at once: a wait the
   function serves is never early, and these are the waits it does not
   serve.
 
@@ -740,7 +746,7 @@ at their `init`.
 | `clock_follows<C, Driver>()` | `util/clock.hpp` | the reverse check for a driver's `init(clock)` |
 | `Clock<...>` | each family's `clock.hpp` (the realizations table) | that family's static clock, its parameters the tree's |
 | `DynamicClock<...>` | the families with one (the realizations table) | that family's dynamic clock over a boot clock or a pack of rate tuples |
-| `delay_us(clock, us)` | `avrxt/delay.hpp`, `cortexm/delay.hpp`, `qingke/delay.hpp`, `rp2350/delay.hpp` | the short wait, "at least"; `delay_rates<Clock>` in `cortexm/delay.hpp` the per-rate table of a dynamic clock |
+| `delay_us(clock, us)` | `avrxt/delay.hpp`, `cortexm/delay.hpp`, `qingke/delay.hpp`, `rp2350/delay.hpp` | the short wait, "at least"; `delay_rates<Clock>` in `util/delay_rate.hpp` the per-rate table of a dynamic clock |
 
 Target pages: [the AVR page](../avrxt/README.md),
 [the SAM C21 clock page](../samc21/clock.md),

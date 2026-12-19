@@ -244,7 +244,10 @@ The timebase is [brio/ch32v00x/ticker.hpp](../../brio/ch32v00x/ticker.hpp)'s
 `BasicTicker<tps>` over the STK (`Ticker` at 1000 Hz), the busy-wait
 [brio/ch32v00x/delay.hpp](../../brio/ch32v00x/delay.hpp)'s `delay_us`
 (at least, never early, refused at one tick period and above, no
-division at wait time), and the failing half
+division at wait time; under a dynamic clock started again when the rate
+moves under it and refused while the rate is not settled,
+[../qingke/README.md](../qingke/README.md), "A wait when the rate moves
+under it"), and the failing half
 [brio/ch32v00x/reset.hpp](../../brio/ch32v00x/reset.hpp): `ResetFlag`,
 `Reset::flags/clear_flags/take_flags/software`, `ResetReporter` (the
 panic reporter that resets) and `fault_reset<P>()`, the fault vector's

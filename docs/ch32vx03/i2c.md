@@ -113,8 +113,10 @@ What decides correctness even there:
   ticker runs, the bounds of `start()` and `release()` are counts of polls,
   longer than named (measured for `start()`, "The two bounds of `start()`"
   below; `release()` polls the same way, read from the code), and `unstick()`
-  clocks its pulses with no half bit between them, `delay_us` refusing
-  with the counter stopped (derived from the code, not measured).
+  answers `i2c_unstick_untimed` with the pads untouched: it clocks no pulse
+  whose half bit it cannot time, a dynamic clock's rate not settled the
+  other case (`test_vx03_wait` letter `d`, twenty runs on each board: refused
+  with the counter stopped, another answer with it running).
 - **The two vectors bound by the program**, under the crt's names and
   with the one spelling of a binding, `BRIO_CH32_VECTOR` or one of its
   two forms ([platform.md](platform.md)). A vector left unbound runs the
@@ -818,7 +820,9 @@ The bus back from a stuck target, and the host back from a lost tenure:
 
 ```cpp
 const uint8_t pulses = Bus::unstick();   // 0 = never stuck, i2c_unstick_short = SDA still low,
-                                         // i2c_unstick_clock_held = SCL held: nothing driven
+                                         // i2c_unstick_clock_held = SCL held: nothing driven,
+                                         // i2c_unstick_untimed = no time to count the pulses on
+                                         // (the ticker not started yet): nothing driven
 (void)Bus::recover();                    // always answers true: SWRST, the timing, PE back
 ```
 
@@ -1204,8 +1208,9 @@ short; what keeps the wait from being short is the sum read below.
 | `stop_drain_us` | 5 ms | 480 161 to 480 165, 5002 us | 480 133 to 480 178, 5001 or 5002 us | a client holding SCL 45 ms behind a write of two, both speeds; `start()` true with `i2c_timeout`, no START, no vector entered |
 
 The wait reads what the STK's low half moved (the QingKe V4 manual ch. 5), each poll
-adding the difference with one period folded in where the counter restarts from zero,
-so a bound spans ticks; it consults no handler, so it holds with interrupts masked,
+adding the difference, and where the counter has restarted from zero what it counted
+since alone, so a bound spans ticks and ends later by at most one poll a tick; it
+consults no handler, so it holds with interrupts masked,
 and a gap of a whole period between two polls is lost from the sum and ends it later,
 never earlier. On a free bus the two first looks are one load and a branch each, with
 no counter read and no call; the poll is out of line and cold.

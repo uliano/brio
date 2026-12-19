@@ -181,9 +181,16 @@ a fall. A driver that derives a rate from the clock and is not in the
 list is refused where it is initialized with the dynamic clock's tag.
 `hz()`, `pclk_hz()`, `can_run_at(hz)`, `lists<U>`, and the
 discrete-rate surface a delay table is indexed by: `rate_count` (16),
-`rate_hz(i)`, `rate_index()`. `restore()` puts the current rate back
-after a sleep that stopped the tree, telling the users nothing - their
-rate never changed.
+`rate_hz(i)`, `rate_index()`. `restore()` writes the current rate's
+divider and wait states again, telling the users nothing - their rate never
+changed: the verb a sleep site calls on every family. A Stop or a Standby of
+this part keeps the registers, HPRE among them, and wakes on the HSI, its one
+root (RM 2.3.3, 2.3.4), so a wake moves no rate; no sleep chapter here has
+measured it. `rate_changes()` counts the writes of the rate record
+and `rate_settled()` says whether the record names the rate the core
+runs, false inside a switch, `init()` and `restore()` alone (the divider
+moves before the record there): what a busy-wait asks ([../qingke/README.md](../qingke/README.md),
+"A wait when the rate moves under it").
 
 ## How to use it
 
@@ -364,6 +371,15 @@ letter `a`. What they measured:
   ([../ch32vx03/platform.md](../ch32vx03/platform.md)); the `.noinit`
   word survived the programming.
 
+- **`delay_us()` is refused inside a switch** (`test_x035_wait` letter `c`,
+  twenty runs): asked by a handler inside `commit()`, refused; by the same
+  handler outside it, served.
+- **A clock round under a wait restarts it in full** (`test_x035_rubato_clock`,
+  twenty runs, TIM2 timing the part before the move and the part after it at
+  each one's own rate; the least the two parts add up to is given). Under the
+  preemptive kernel, a round 100 us into `delay_us(600)`: 736 to 741 us in
+  all from 48 MHz to 6, 711 or 712 from 6 to 48.
+
 ## Not covered yet
 
 Driver gaps, each with its reason:
@@ -393,6 +409,8 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- **The rate a Stop or a Standby wakes at**: from the manual (above); a wake
+  timed against a host's clock would measure it.
 - **The clock output's waveform**: the multiplexer is measured (letter
   `e`); what leaves PB9 wants a package that bonds it and a counter on
   the pad.

@@ -1608,15 +1608,25 @@ private:
     /// The draining registers (deconfigure_endpoints()) laid to rest once
     /// none of them can have a transaction under way: usb_transaction_max_us
     /// waited on the STK counter (ch32vx03/delay.hpp, at least the time
-    /// asked; refused, and nothing waited, only where the STK does not run,
-    /// which no kernel that dispatches the device allows), then each
+    /// asked), and where that refuses - the STK not running, in a program
+    /// that dispatches this device without the kernel's tick - by a loop of
+    /// register reads, each turn three instructions and so at least three
+    /// cycles: a register cleared under a transaction would be written back
+    /// by its end, so the wait is never skipped. The rate cannot move under
+    /// it: the module's 48 MHz is cut from the PLL, so its clock is a static
+    /// one (init() checks it). Then each
     /// disabled again and cleared. configure_endpoint()'s first step; one
     /// load and a branch when nothing drains.
     static void settle() {
         if (draining_ == 0u) {
             return;
         }
-        (void)delay_us(rate_, usbd_transaction_max_us);
+        if (!delay_us(rate_, usbd_transaction_max_us)) {
+            const uint32_t turns = usbd_transaction_max_us * rate_.cycles_per_us / 3u;
+            for (uint32_t i = 0; i < turns; ++i) {
+                (void)regs().ISTR;
+            }
+        }
         for (uint8_t r = 1; r < 8u; ++r) {
             if ((draining_ & (1u << r)) != 0u) {
                 (void)disable_register(r);

@@ -154,37 +154,14 @@
 
 #include <stdint.h>
 
-#include <array>
-#include <concepts>
-
 #if !defined(__CM0PLUS_REV) && !defined(__CM0_REV) && !defined(__CM4_REV) && !defined(__CM33_REV)
 #error "cortexm/delay.hpp: include the family's device header first (samc21/delay.hpp, stm32g0/delay.hpp, rp2040/delay.hpp, stm32f4/delay.hpp and stm32h5/delay.hpp do)"
 #endif
 
 #include "util/clock.hpp"
+#include "util/delay_rate.hpp"
 
 namespace brio {
-
-/// The cycles-per-microsecond factor, precomputed. delay_us(clock, us)
-/// folds it at compile time, and a dynamic clock keeps one per rate of its
-/// pack (delay_rates below); a caller that stores one keeps it for a rate
-/// that cannot move under it (the SAM C21's and the PL022's select setup,
-/// the RP2040's I2C spin, each on a clock fixed at compile time) and never
-/// divides at wait time. A driver a DynamicClock commits stores none FOR A
-/// WAIT: a stored rate goes stale between a crystal's fall and the forced
-/// commit, so it binds its wait to the clock instead (delay_bound(),
-/// below). The I2C hosts of the STM32F4, STM32G0 and STM32H5 store one for
-/// their time-outs, counts of cycles (delay_fall_per_us(), below, is what
-/// keeps those long enough through a fall; the STM32G0 has none).
-struct DelayRate {
-    uint32_t cycles_per_us = 0;
-};
-
-/// Ceil: a 48.000001 MHz claim pays 49 cycles per microsecond and a
-/// 64.000001 MHz one 65 - late, never early, the at-least direction.
-constexpr DelayRate delay_rate(uint32_t hz) {
-    return {static_cast<uint32_t>((hz + 999'999UL) / 1'000'000UL)};
-}
 
 /// Busy-wait AT LEAST `us` microseconds on the SysTick counter, at the
 /// rate `rate` was made from.
@@ -239,35 +216,6 @@ constexpr DelayRate delay_rate(uint32_t hz) {
     }
     return true;
 }
-
-/// The per-rate factors of a DYNAMIC clock, expanded at compile time over
-/// its discrete-rate surface (rate_count, rate_hz(i)): one table in
-/// flash, indexed by rate_index() at wait time - which is the reason no
-/// division ever runs here.
-template <typename Clock>
-inline constexpr auto delay_rates = [] {
-    std::array<DelayRate, Clock::rate_count> table{};
-    for (uint8_t i = 0; i < Clock::rate_count; ++i) {
-        table[i] = delay_rate(Clock::rate_hz(i));
-    }
-    return table;
-}();
-
-/// A dynamic clock whose rate can move under a wait in progress: it
-/// counts every write of its rate record, and says whether the record
-/// names the rate the silicon runs (the file header). Each of the three
-/// answers the wait reads - rate_changes(), rate_settled() and
-/// rate_index() - is a load of a VOLATILE word of the clock's (the
-/// STM32F4's, STM32G0's, STM32G4's and STM32H5's DynamicClock declare
-/// their count, their flags and their record so), which is what keeps the
-/// wait's reads in the order it writes them and makes each a fresh load:
-/// the compiler neither moves two volatile accesses past each other nor
-/// keeps one from an earlier read.
-template <typename Clock>
-concept RateChangesCounted = requires {
-    { Clock::rate_changes() } -> std::same_as<uint32_t>;
-    { Clock::rate_settled() } -> std::same_as<bool>;
-};
 
 /// The wait of delay_us(DelayRate, us) for a clock that counts its rate's
 /// changes: the same refusals and one more - a rate not settled (the file
@@ -405,59 +353,12 @@ template <typename Clock>
     return settled && per_us != 0u && us * per_us < period;
 }
 
-/// A DRIVER'S WAIT, BOUND TO ITS CLOCK. A driver's engine functions cannot
-/// name the Clock type - init(clock) is the one member that sees it - so
-/// init() binds the wait here and the engine calls what was bound: one
-/// pointer, one indirect call per wait. `serve` true is delay_us(clock,
-/// us) - the watched form where the clock counts its rate's changes, the
-/// static form at a constant rate where the clock is static, chosen at
-/// compile time - and false is delay_admits(clock, us), the judgement with
-/// no time spent. Nothing the driver stores at a commit takes part: the
-/// wait reads the clock's own record at the moment it runs, so a rate that
-/// moved under it, or a crystal's fall recorded before the driver's
-/// commit, is the clock's to tell and not the driver's to remember.
-using DelayBound = bool (*)(uint32_t us, bool serve);
-
+/// What a driver's init(clock) stores as its wait (util/delay_rate.hpp's
+/// DelayBound, which says why): `serve` true is delay_us(clock, us), false
+/// delay_admits(clock, us).
 template <typename Clock>
 [[nodiscard]] bool delay_bound(uint32_t us, bool serve) {
     return serve ? delay_us(Clock{}, us) : delay_admits(Clock{}, us);
-}
-
-/// What a driver holds before its init() binds a clock: every wait
-/// refused, no time spent.
-[[nodiscard]] inline bool delay_unbound(uint32_t, bool) { return false; }
-
-/// THE FLOOR OF A TIME-OUT COUNTED IN CORE CYCLES. A driver that bounds a
-/// wait for a flag by a count of polls, or by the DWT's cycle counter,
-/// counts CYCLES, not time: at a rate faster than the one it counted for,
-/// the bound runs out early. Between a crystal's failure and the forced
-/// commit (follow_failure()) the rate a driver recorded at its last commit
-/// is the rate the crystal left, and a failure that lands inside the bound
-/// moves the core under it; either way the core runs at most the faster of
-/// that rate and the rate the security system falls to. This is that
-/// fallback's cycles per microsecond - the rate the clock's
-/// fallback_index() names - for every dynamic clock that names one, whether
-/// or not its pack holds a crystal's rate (on the STM32F4 and the STM32H5
-/// every one does; with no crystal in the pack the floor only lengthens a
-/// bound), and 0 for every other clock:
-/// a static clock's failure is a panic, and the STM32G0's dynamic clock
-/// drives no crystal. A bound counted at the
-/// larger of the two lasts at least its time through the fall; init()
-/// stores it, a constant of the clock type.
-template <typename Clock>
-constexpr uint32_t delay_fall_per_us() {
-    if constexpr (Clock::is_static) {
-        return 0u;
-    } else if constexpr (requires { Clock::fallback_index(); }) {
-        constexpr uint8_t f = Clock::fallback_index();
-        if constexpr (f < Clock::rate_count) {
-            return delay_rate(Clock::rate_hz(f)).cycles_per_us;
-        } else {
-            return 0u;   // a pack that names no fallback: the failure body's binding refuses it
-        }
-    } else {
-        return 0u;
-    }
 }
 
 } // namespace brio

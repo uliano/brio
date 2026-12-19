@@ -5982,8 +5982,9 @@ void tv_held_remedies() {
           " at its return; the hold over, the standing STOP ", u_freed ? "out and the wire free" : "NOT OUT", crlf);
     bench.verdict("the staging: the peer's target holds SCL behind a write of two, this host's STOP standing", staged_u);
     // THE TIME IS THE MEASURE (the edge count cannot move under a held clock): the
-    // call is its one half bit, 5 us by delay_us(), plus its pad and PFIC stores, a
-    // read and the ruler's two reads - under a microsecond at 96 MHz - and at most one
+    // call is its one half bit, 5 us by delay_us(), judged first (one call of the same
+    // wait, no time spent), plus its pad and PFIC stores, a read and the ruler's
+    // two reads - under a microsecond at 96 MHz - and at most one
     // tick entry, about one more: under 8 us. One pulse would add a whole bit, 10 us,
     // so 12 us tells "read the clock and stopped" from "pulsed".
     bench.verdict("unstick() under a held clock answers i2c_unstick_clock_held after its one half bit, pulsing "

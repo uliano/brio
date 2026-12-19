@@ -1099,6 +1099,8 @@ public:
                       "this I2cHost is initialized with a DynamicClock that does not "
                       "list it among its Users: its timing table would go stale on a "
                       "clock change");
+        wait_ = &delay_bound<Clock>;                 // unstick()'s half bits, on this clock's own record
+        fall_per_us_ = delay_fall_per_us<Clock>();   // poll_for_us()'s floor through a crystal's fall
         Pfic::disable(S::event_irq());
         Pfic::disable(S::error_irq());
         duty_ = duty;
@@ -1223,8 +1225,9 @@ public:
 
 private:
     /// Every figure the bus rate decides, for HCLK `hz` - the bus rate,
-    /// both rows and whether each is legal, FREQ, the delay rate - and the
-    /// applied row rewritten on an enabled block where it is legal. A
+    /// both rows and whether each is legal, FREQ, the delay rate start()'s two
+    /// bounded waits count at (never unstick()'s half bit) - and the applied
+    /// row rewritten on an enabled block where it is legal. A
     /// speed with no row at the rate keeps its last row, so at a rate with
     /// no row at all no register is written and the copies describe the
     /// registers, every request then refused by speed_ok(). init() and
@@ -1248,7 +1251,7 @@ private:
                 t_.freq = t->freq_mhz;
             }
         }
-        delay_rate_ = delay_rate(hz);
+        core_rate_ = delay_rate(hz);
         if (S::enabled() && valid_[static_cast<uint8_t>(applied_)]) {
             S::timing(table_[static_cast<uint8_t>(applied_)]);
             S::enable();
@@ -1631,54 +1634,29 @@ public:
     /// wire was never stuck), i2c_unstick_clock_held when SCL read low
     /// before a pulse or at a release (no STOP), or i2c_unstick_short (0xFF) when
     /// nine pulses and a STOP left SDA low - a short, not a client
-    /// (util/i2c_bus.hpp). A healthy wire is left alone.
+    /// (util/i2c_bus.hpp) -, or i2c_unstick_untimed when a half bit could not be
+    /// timed. A healthy wire is left alone.
+    ///
+    /// THE HALF BIT IS delay_us(clock, 5) on the clock init() bound
+    /// (half_bit()): the wait that starts again when the rate moves under
+    /// it. A half bit it refuses - the STK not running, the rate not
+    /// settled - is answered and not spent as a pulse of no length: judged
+    /// before the pads move, i2c_unstick_untimed with nothing touched. None
+    /// is refused once the pulses began while the STK runs: a switch or a failure under them
+    /// runs to its end before this context resumes, so the rate is
+    /// settled again, and five microseconds lie inside one tick at every rate
+    /// of this family. The answer is read all the same: were it a refusal, both
+    /// pads would be released and handed back, no STOP, the same answer.
     static uint8_t unstick() {
+        if (!wait_(half_bit_us, false)) {
+            return i2c_unstick_untimed;   // judged before anything moves
+        }
         Pfic::disable(S::event_irq());
         Pfic::disable(S::error_irq());
         SclPin::output(true, PinDrive::open_drain);
         SdaPin::output(true, PinDrive::open_drain);
 
-        // THE CLOCK FIRST (util/i2c_bus.hpp, i2c_unstick_clock_held): both
-        // pads released, half a bit for the pull-up, then SCL read - low, it
-        // is held by something no pulse of ours moves, and nothing is driven.
-        spin_half_bit();
-        bool clock_held = !SclPin::read();
-        uint8_t released_at = 0xFF;
-        bool free_now = SdaPin::read();
-        if (clock_held) {
-            free_now = true;
-        } else if (!free_now) {
-            uint8_t pulses = 0;
-            for (uint8_t i = 0; i < 9u && released_at == 0xFF; ++i) {
-                SclPin::clear();
-                spin_half_bit();
-                SclPin::set();
-                spin_half_bit();
-                if (!SclPin::read()) {   // held at a release: not ours to clock
-                    clock_held = true;
-                    break;
-                }
-                ++pulses;
-                if (SdaPin::read()) {
-                    released_at = pulses;
-                }
-            }
-            if (!clock_held) {
-                // A STOP: SDA low while SCL is high, then SDA released.
-                SdaPin::clear();
-                spin_half_bit();
-                SclPin::set();
-                spin_half_bit();
-                if (!SclPin::read()) {   // held under the STOP: no STOP was made
-                    clock_held = true;
-                }
-                SdaPin::set();
-                spin_half_bit();
-            }
-            free_now = SdaPin::read();
-        } else {
-            released_at = 0;
-        }
+        const uint8_t answer = unstick_wire();
 
         SclPin::function(PinDrive::open_drain);
         SdaPin::function(PinDrive::open_drain);
@@ -1689,13 +1667,7 @@ public:
         [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::error_irq())>
             vector_need_error{};   // util/vector_need.hpp
         Pfic::enable(S::error_irq());
-        if (clock_held) {
-            return i2c_unstick_clock_held;
-        }
-        if (!free_now) {
-            return i2c_unstick_short;
-        }
-        return released_at == 0xFF ? 0u : released_at;
+        return answer;
     }
 
     /// Put the ENGINE back where start() is legal - the verb a timed
@@ -2190,8 +2162,11 @@ private:
 
     /// The time on the STK's counter (the QingKe V4 manual ch. 5), which runs at HCLK from
     /// Ticker::init() on, in main and in a handler, masked or not: each poll
-    /// adds what the counter's low half moved since the last, one period
-    /// folded in where it restarted from zero, so the bound may span many
+    /// adds what the counter's low half moved since the last, and where it
+    /// restarted from zero what it counted since: at the compare that leaves
+    /// out the few cycles between the last poll and the restart, and at a
+    /// commit of the ticker - a crystal's failure, which zeroes the count
+    /// anywhere in a period - it credits nothing that did not run. The bound may span many
     /// ticks. A gap of a whole period or more between two polls, a handler
     /// that long, is lost from the sum and the wait ends later, never
     /// earlier. THE BUDGET is what ends it where the counter does not move,
@@ -2201,10 +2176,20 @@ private:
     /// poll's real length over poll_min_cycles (docs/ch32vx03/i2c.md has it measured). Out of
     /// line and cold, reached only on a bus not free, with every call of its
     /// poll inlined.
+    ///
+    /// CYCLES, NOT TIME: `us` is converted at the faster of the rate the last
+    /// commit recorded and fall_per_us_, the bare HSI's 8 MHz a crystal's
+    /// failure drops the core to (RM 3.3.6; slower yet under a standing
+    /// HPRE; 0 under a static clock, whose failure is a panic). Between a
+    /// fall and the forced commit the recorded rate is the crystal's, and a
+    /// fall that lands inside the wait moves the core under it; the core
+    /// never runs faster than the larger of the two. The price: under a
+    /// dynamic clock at a rate below 8 MHz each bound lasts 8 MHz over that
+    /// rate times as long.
     template <typename Pred>
     [[gnu::noinline, gnu::cold, gnu::flatten]] static bool poll_for_us(Pred pred, uint16_t us) {
-        const uint32_t cycles = us * delay_rate_.cycles_per_us;
-        const uint32_t period = stk()->CMPLR + 1u;
+        const uint32_t per_us = core_rate_.cycles_per_us > fall_per_us_ ? core_rate_.cycles_per_us : fall_per_us_;
+        const uint32_t cycles = us * per_us;
         uint32_t polls = cycles / poll_min_cycles;
         uint32_t last = stk()->CNTL;
         uint32_t elapsed = 0;
@@ -2214,7 +2199,7 @@ private:
             }
             --polls;
             const uint32_t now = stk()->CNTL;
-            elapsed += now >= last ? now - last : now + period - last;
+            elapsed += now >= last ? now - last : now;   // restarted from zero: what it counted since
             last = now;
         }
         return pred();
@@ -2312,8 +2297,57 @@ private:
         return false;
     }
 
-    /// Half a standard-mode bit, for the unstick.
-    static void spin_half_bit() { (void)delay_us(delay_rate_, 5); }
+    /// unstick()'s walk of the wire, both pads already released GPIO, its
+    /// answer returned with both released again.
+    static uint8_t unstick_wire() {
+        // THE CLOCK FIRST (util/i2c_bus.hpp, i2c_unstick_clock_held): both
+        // pads released, half a bit for the pull-up, then SCL read - low, it
+        // is held by something no pulse of ours moves, and nothing is driven.
+        if (!half_bit()) {
+            return i2c_unstick_untimed;
+        }
+        if (!SclPin::read()) {
+            return i2c_unstick_clock_held;
+        }
+        if (SdaPin::read()) {
+            return 0u;   // nothing stuck: no pulse
+        }
+        uint8_t released_at = 0;   // the pulse that freed SDA, 0 while none has
+        for (uint8_t pulses = 1; pulses <= 9u && released_at == 0u; ++pulses) {
+            SclPin::clear();
+            const bool low = half_bit();
+            SclPin::set();
+            if (!low || !half_bit()) {
+                return i2c_unstick_untimed;   // both pads released: SDA is not ours here
+            }
+            if (!SclPin::read()) {   // held at a release: not ours to clock
+                return i2c_unstick_clock_held;
+            }
+            if (SdaPin::read()) {
+                released_at = pulses;
+            }
+        }
+        // A STOP: SDA low while SCL is high, then SDA released.
+        SdaPin::clear();
+        const bool timed = half_bit() && half_bit();
+        const bool held = !SclPin::read();   // held under the STOP: no STOP was made
+        SdaPin::set();
+        if (!timed) {
+            return i2c_unstick_untimed;
+        }
+        if (held) {
+            return i2c_unstick_clock_held;
+        }
+        if (!half_bit()) {
+            return i2c_unstick_untimed;
+        }
+        return SdaPin::read() ? released_at : i2c_unstick_short;
+    }
+
+    /// Half a standard-mode bit, unstick()'s unit: delay_us(clock, 5)
+    /// through the wait init() bound.
+    static constexpr uint32_t half_bit_us = 5;
+    static bool half_bit() { return wait_(half_bit_us, true); }
 
     /// The tenure in flight as the handlers walk it, and CTLR2's FREQ, in
     /// ONE object: a handler forms one base address and reaches every
@@ -2339,7 +2373,13 @@ private:
     static inline uint32_t pclk_hz_ = 0;
     static inline I2cTiming table_[i2c_speed_count]{};
     static inline bool valid_[i2c_speed_count]{};
-    static inline DelayRate delay_rate_{};
+    /// The core's rate at the last commit, and the rate a crystal's failure
+    /// drops it to (init()): poll_for_us()'s two figures.
+    static inline DelayRate core_rate_{};
+    static inline uint8_t fall_per_us_ = 0;
+    /// unstick()'s half-bit wait, bound by init() to its clock
+    /// (qingke/delay.hpp's delay_bound); every wait refused until then.
+    static inline DelayBound wait_ = &delay_unbound;
 };
 
 template <uint8_t n>

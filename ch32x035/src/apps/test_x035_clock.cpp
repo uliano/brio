@@ -190,10 +190,11 @@ bool rung(uint32_t hz, const char* way) {
     // table, both committed by set(), must agree. The bound, 10 to 12 ticks:
     // the waits are never early, and at 9.6 MHz the table rounds up to 10
     // cycles a microsecond, so they span at least 10 ms and at most 10.42
-    // ms, plus each wait's lateness - 108 to 140 cycles at 48 MHz behind
-    // two wait states (docs/ch32x035/platform.md, letter d), 160 allowed
-    // for the rate table's lookup, no more at a lower rung, whose flash
-    // waits less: 20 x 160 cycles = 1.07 ms at 3 MHz - plus at most one
+    // ms, plus each wait's lateness: its path is 55 instructions in the
+    // release listing (33 before the first count, a turn of nine, the return
+    // and the call), and at 3 MHz, whose flash has no wait state, two cycles
+    // each and some fifty for its taken transfers are 160: 20 x 160 cycles =
+    // 1.07 ms at 3 MHz - plus at most one
     // tick's handler at a wait's end per tick, 167 cycles from the edge to
     // the code it interrupted (the same page, letter w): 12 x 56 us = 0.67
     // ms at 3 MHz. At most 11.74 ms (10.9 at 9.6 MHz), so a count begun

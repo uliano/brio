@@ -1802,9 +1802,9 @@ void td_dma() {
         {"64 polled", Path::engines_polled, 64, 0, false, false, 0, 0x99, 0x17},
         {"32 of 16 bits", Path::engines, 32, 0, true, false, 0, 0x42, 0x24},
         {"after a refusal", Path::engines, 16, 0, true, false, 0, 0x24, 0x81},
-        {"asynchronous 8-bit", Path::engines, 32, 0, false, false, 0, 0x61, 0x16},
+        {"engines 8-bit", Path::engines, 32, 0, false, false, 0, 0x61, 0x16},
         {"then POLLED 16-bit", Path::engines_polled, 32, 0, true, false, 0, 0x62, 0x26},
-        {"asynchronous 16-bit", Path::engines, 24, 0, true, false, 0, 0x63, 0x36},
+        {"engines 16-bit", Path::engines, 24, 0, true, false, 0, 0x63, 0x36},
         {"then POLLED 8-bit", Path::engines_polled, 32, 0, false, false, 0, 0x64, 0x46},
         {"no out, 8-bit", Path::engines, 16, 0, false, true, 0, 0xFF, 0xA5},
         {"no out, 16-bit", Path::engines, 8, 0, true, true, 0, 0xFF, 0x3C},
@@ -1837,22 +1837,20 @@ void td_dma() {
         dma_irqs[i] = e.dma_entries;
     }
     bench.verdict("a 128-frame block through both engines, exact BOTH ways", ok[0]);
-    bench.verdict("ONE DMA interrupt, no SPI one: the receive block's end proves the transmit's",
+    bench.verdict("ONE DMA interrupt, no SPI one",
                   dma_irqs[0] == 1u && spi_irqs[0] == 0u);
     bench.verdict("with no transfer fault on either channel", DmaTx::faults() == 0u && DmaRx::faults() == 0u);
-    bench.verdict("a command frame in the loop inside start(), 32 data frames on the engines (one DMA interrupt): all 33 "
-                  "heard, the data read exact",
+    bench.verdict("a command frame in the loop, 32 data frames on the engines (one DMA interrupt): all 33 heard, the "
+                  "data read exact",
                   ok[1] && dma_irqs[1] == 1u);
-    bench.verdict("a POLLED request on the engined host runs its loop inside start(), exact, no interrupt at all",
+    bench.verdict("a POLLED request runs its loop inside start(), exact, no interrupt at all",
                   ok[2] && spi_irqs[2] == 0u && dma_irqs[2] == 0u);
-    bench.verdict("16-bit frames ride the engines in half-word beats (one DMA interrupt), exact against a foreign "
-                  "client",
+    bench.verdict("16-bit frames ride the engines in half-word beats (one DMA interrupt), exact",
                   ok[3] && spi_irqs[3] == 0u && dma_irqs[3] == 1u);
     bench.verdict("16-bit frames from an ODD buffer, which the engines cannot carry, are refused with nothing on the "
-                  "wire, and the next request is exact against the foreign client",
+                  "wire, and the next request is exact",
                   odd_refused && ok[4] && spi_irqs[4] == 0u && dma_irqs[4] == 1u);
-    bench.verdict("a POLLED request on the engined host moves its OWN width after an asynchronous one at the other, "
-                  "both orders",
+    bench.verdict("a POLLED request moves its OWN width after an asynchronous one at the other, both orders",
                   ok[5] && ok[6] && ok[7] && ok[8]);
     bench.verdict("a read with no out buffer clocks the 0xFF cell (heard so by the client) at 8 and 16 bits",
                   ok[9] && ok[10]);
@@ -2728,8 +2726,8 @@ void th_stalled() {
     bench.verdict("A POLLED REQUEST OVER A BLOCK HELD IN RESET ends spi_stalled within its derived bound, never "
                   "before it, the D/C and the select released",
                   st == spi_stalled && took >= bound_of_sixteen && took < wall_of_sixteen && released);
-    bench.verdict("the host has put the block back: the reset line let go, SPE and MSTR up, nothing in the receive "
-                  "buffer, and with no recover() the next request is spi_ok",
+    bench.verdict("the host has put the block back: SPE and MSTR up, nothing in the receive buffer, and with no "
+                  "recover() the next request is spi_ok",
                   (ctlr1 & (spi_spe | spi_mstr)) == (spi_spe | spi_mstr) && (statr & (spi_rxne | spi_ovr)) == 0u &&
                       after == spi_ok);
 
@@ -2766,12 +2764,11 @@ void th_stalled() {
             ++good_next;
         }
     }
-    bench.verdict("EVERY STALL PATH ON THE ENGINED HOST, the polled command phase in front of an asynchronous block "
-                  "among them, ends spi_stalled inside start() within its bound and never before it, the D/C and "
-                  "the select released, no channel interrupt",
+    bench.verdict("EVERY STALL PATH ON THE ENGINED HOST, the polled command phase in front of a block on the engines "
+                  "among them, ends spi_stalled within its bound and never before it, the D/C and the select "
+                  "released, no channel interrupt",
                   good_stalls == 3u);
-    bench.verdict("and each time, with no recover(), the next polled request and the next asynchronous one, on the "
-                  "engines with their one interrupt, are spi_ok",
+    bench.verdict("and each time, with no recover(), the next polled request and the next on the engines are spi_ok",
                   good_next == 3u);
 
     // 3. A CLOSED GATE, which a reset does not open. Each request stalls on its
@@ -2814,8 +2811,8 @@ void th_stalled() {
     uint8_t good_faults = 0;
     uint8_t good_after_fault = 0;
     real_faults<DmaHost>(good_faults, good_after_fault);
-    bench.verdict("A BLOCK RUNNING PAST THE END OF A MEMORY, read or written, is a transfer error: dma_isr() true once, "
-                  "spi_dma_fault, the D/C and the select released",
+    bench.verdict("A BLOCK RUNNING PAST THE END OF A MEMORY is a transfer error: dma_isr() true once, spi_dma_fault, "
+                  "the D/C and the select released",
                   good_faults == 2u);
     bench.verdict("and with no recover() the next polled request and the next on the engines are spi_ok; a refused "
                   "request behind a fault leaves the block alone and the reset owed, the next prime() pays it",
@@ -2849,7 +2846,7 @@ void th_stalled() {
     dma_done();
     print(serial, "  ", holes.blocks, " blocks over the rest of the map: ", holes.faults, " transfer errors, ",
           holes.hung, " with no answer", crlf);
-    bench.verdict("every one of those blocks ended, and the next asynchronous request is spi_ok",
+    bench.verdict("every one of those blocks ended, and the next request is spi_ok",
                   holes.hung == 0u && after_holes == spi_ok);
     // The engines count what was staged here; letter d judges that it has none.
     DmaTx::clear_faults();
