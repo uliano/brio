@@ -113,8 +113,9 @@
 //      arbiter with a per-bus timeout and with none, the next request on the wire
 //      behind it; and both bounds with the STK stopped, a count of polls
 //   w  A REQUEST INTO A TENURE ANOTHER CONTROLLER IS CLOCKING: the peer's long
-//      write, the post's moment swept, both speeds: no reset taken, and at 20 kHz
-//      the other controller's tenure not ended in i2c_bus_error
+//      write, the post's moment swept, both speeds: no reset taken, the other
+//      controller's tenure whole at 100 and 400 kHz and not ended in
+//      i2c_bus_error at 20
 //   y  THE ENGINES' CHANNELS STARVED: a memory-to-memory block at very_high above
 //      them, up before the START, caught at the third byte and on a read's second-
 //      last byte, writes and reads: the status, the far end's count, the next read's
@@ -3112,10 +3113,12 @@ void tt_bounds() {
 //  - AT 100 AND 400 kHz, 24 BYTES of 0x55. A tenure past nine clocks needs an
 //    acknowledge and no third chip is on the wire, so this board's own client half
 //    gives it from the event vector. start() answers the request from the wire and
-//    writes no CTLR1, so the client half goes on acknowledging and the peer's tenure
-//    ends whole. 7 is prime to the 10 us bit and lands on five phases of the 2.5 us
-//    one, 18 to 235 us behind, the peer's START being on the wire by the first; the
-//    225 bits are 2250 us and 562 us, so the bound ends inside them.
+//    writes no CTLR1, so the client half goes on acknowledging; the letter keeps it up
+//    past that answer, to the last byte, and judges the peer's tenure whole: every
+//    byte taken here, i2c_ok there. 7 is prime to the 10 us bit and lands on five
+//    phases of the 2.5 us one, 18 to 235 us behind, the peer's START being on the
+//    wire by the first; the 225 bits are 2250 us and 562 us, so the bound ends
+//    inside them.
 //  - AT 20 kHz, ITS PROBE OF NOBODY: nine clocks of 50 us, 450 us, this board not
 //    addressed, its block a bystander as it would be beside a third chip, the moment
 //    40 to 257 us behind. What the peer's tenure ends with is then the reset's doing.
@@ -3150,6 +3153,7 @@ void print_row(const char* name, const uint8_t (&row)[6]) {
 /// The foreign tenures: `arb`'s aux8 at the peer (its header): 0, 1 and 2 as the
 /// names say, 3 a probe at 50 kHz, and 100 kHz under any other value.
 enum class Foreign : uint8_t { bytes_100k = 0, bytes_400k = 1, probe_20k = 2, probe_50k = 3, probe_100k = 4 };
+constexpr uint8_t foreign_bytes = 24;   ///< what it writes at 100 and 400 kHz
 
 /// The peer's tenure armed, and for its bytes the client half up; its START follows
 /// the STOP of the window made here.
@@ -3164,7 +3168,7 @@ bool live_arm(Foreign kind) {
         a.target = nobody_addr;
     } else {
         a.target = twilink::dut_addr;
-        a.count = 24;
+        a.count = foreign_bytes;
         a.seed = 0x55;
     }
     if (!peer_act(Op::arb, a)) {
@@ -3204,6 +3208,10 @@ void live_round(LiveTally& t, Foreign kind, uint32_t delay) {
     // address at 100 kHz, is 2.25 ms, the 20 kHz probe 0.45 ms).
     const bool answered = sync || brio::wait_until<Ruler>(host_answered, 10'000);
     const uint8_t st = answered ? Host::status() : no_answer;
+    if (kind != Foreign::probe_20k) {
+        // 5 ms: twice the tenure's 2.25 ms at 100 kHz.
+        (void)brio::wait_until<Ruler>([] { return live_count >= foreign_bytes; }, 5'000);
+    }
     live_client = false;
     if (!answered) {
         // Unanswered in 10 ms, over 20 tenures of the peer's. What stands then is
@@ -3227,7 +3235,10 @@ void live_round(LiveTally& t, Foreign kind, uint32_t delay) {
     settle_ms(3);
     host_ready();
     twilink::Report r{};
-    const uint8_t peer_row = peer_report(r) ? status_row(r.mstatus) : uint8_t{5};
+    // A tenure the peer gave up on leaves mstatus at zero, i2c_ok's value: an ok is
+    // one only with the report's own flag beside it.
+    const bool ended = peer_report(r) && (r.mstatus != i2c_ok || (r.flags & twilink::report_host_ok) != 0u);
+    const uint8_t peer_row = ended ? status_row(r.mstatus) : uint8_t{5};
     t.peer[reset][peer_row] = static_cast<uint8_t>(t.peer[reset][peer_row] + 1u);
 }
 
@@ -3323,6 +3334,7 @@ void tw_live_tenure() {
     bool no_reset = true;
     bool all_busy = true;
     bool bystander_clean = true;
+    bool whole = true;
     for (const Foreign kind : {Foreign::bytes_100k, Foreign::bytes_400k, Foreign::probe_20k}) {
         LiveTally t;
         constexpr uint8_t rounds = 64;
@@ -3351,6 +3363,9 @@ void tw_live_tenure() {
         all_busy = all_busy && t.busy == t.rounds;
         if (kind == Foreign::probe_20k) {
             bystander_clean = t.peer[0][4] == 0u && t.peer[1][4] == 0u;
+        } else {
+            // Row 0 is i2c_ok: every round's 24 bytes acknowledged there and taken here.
+            whole = whole && t.peer[0][0] == rounds && t.taken == uint16_t{rounds} * foreign_bytes;
         }
     }
     host_ready();
@@ -3368,6 +3383,7 @@ void tw_live_tenure() {
                   all_busy);
     bench.verdict("and at 20 kHz, this block a bystander, the other controller's tenure is not ended in i2c_bus_error",
                   bystander_clean);
+    bench.verdict("and at 100 and 400 kHz its tenure is whole: the 24 bytes of every round taken here, i2c_ok there", whole);
     bench.verdict("and the command channel is back", command(Op::ping));
 }
 

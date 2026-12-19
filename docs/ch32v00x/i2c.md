@@ -757,13 +757,12 @@ kHz of the forty the bound spans.
 
 Judged in letter j, a request posted into a tenure of the peer's controller longer
 than the bound, the moment swept by 7 us, this request at 100 kHz. At 100 and 400 kHz
-the peer writes 24 bytes that this board's own client half acknowledges, there being
-no third chip on the wire. At
+the peer writes 24 bytes that this board's own client half acknowledges to the last,
+there being no third chip on the wire. At
 20 kHz the peer probes an address nobody answers, this peripheral a bystander. The bound ran out in every round and **no reset was taken in
-960 of 960 rounds** (ten runs, 32 rounds at each of the three rates). At 20 kHz the
-peer's tenure ended `i2c_nack_addr` in all 320. At 100 and 400 kHz the letter counts it
-clean, 320 of 320 at each, when the peer reports `i2c_ok` or `i2c_nack_data`, and
-does not print which.
+1920 of 1920 rounds** (twenty runs, 32 rounds at each of the three rates). The peer's
+tenure was whole in every one: at 20 kHz it ended `i2c_nack_addr`, at 100 and 400 kHz its
+24 bytes were all taken here and it ended `i2c_ok`.
 
 **What a request meets, both ways out**, at either speed:
 
@@ -783,7 +782,7 @@ does not print which.
 - **A line seen low in the bound: no reset, and the request answered from the wire.**
   Behind each of the three tenures above
   the lines move inside the bound, and `start()` answers `i2c_bus_busy` with
-  nothing on the wire, in all 960 rounds. In the 24-byte rounds this
+  nothing on the wire, in all 1920 rounds. In the 24-byte rounds this
   chip's own client half takes the peer's bytes from its event vector while the
   watch runs, and the host's body must not run there with no tenure of its own:
   its idle phase drops the event enables, the client half's next byte goes

@@ -465,7 +465,7 @@ column 0 (SCL PC2, SDA PC1), the bus pulled up by a 1.5 kOhm resistor from each 
 board's PB3, which the suite drives high from its boot. The suite is two images, `test_x035_i2c-1` (the
 single-host wire letters) and `-2` (the kernel, the two hosts, the dead
 channel, the stuck BUSY, the vectors' client, the cost, the bounds, the live
-tenure): `z` and `P` together are 67 and 66 verdicts.
+tenure): `z` and `P` together are 70 and 69 verdicts.
 
 - **The lot probe** answered present: FREQ, CKCFGR and OADDR1 hold what
   they are given, PE sets, and a START on the idle bus raises SB with MSL
@@ -790,7 +790,7 @@ that clock's period, so successive reads do not stay in its high phase. A tick's
 covered yet").
 
 Letter w stages it: this board's probe of nobody at 100 kHz posted into a tenure of the
-peer's controller longer than the bound, the moment swept by 7 us, 64 rounds a kind, ten
+peer's controller longer than the bound, the moment swept by 7 us, 64 rounds a kind, twenty
 runs against the CH32V006F8 on `twi_peer`. At 100 and 400 kHz the peer writes 24 bytes of
 0x55 that this board's own client half acknowledges from the event vector, there being
 no third chip on the wire. At 20 kHz it probes an address nobody answers, nine clocks of
@@ -799,14 +799,14 @@ taken**, and every request was answered `i2c_bus_busy` by `start()`, no START se
 
 | the peer's tenure | requests | resets taken | both lines high, by arithmetic and read | this request | the peer's tenure |
 |---|---|---|---|---|---|
-| 24 bytes at 100 kHz | 640 | 0 | half of the bit x 4 of 9 bits, 22 %; the thread's reads 19.4 % | `i2c_bus_busy` in 640 | `i2c_ok` in 640 |
-| 24 bytes at 400 kHz | 640 | 0 | a third of the bit x 4 of 9 bits, 15 %; the thread's reads 14.3 %, 62 a tenure | `i2c_bus_busy` in 640 | `i2c_ok` in 640 |
-| probe at 20 kHz | 640 | 0 | half of the bit x 4 of 9 bits, 22 %; the thread's reads 22.2 % | `i2c_bus_busy` in 640 | `i2c_nack_addr` in 640 |
+| 24 bytes at 100 kHz | 1280 | 0 | half of the bit x 4 of 9 bits, 22 %; the thread's reads 18.8 % | `i2c_bus_busy` in 1280 | `i2c_ok` in 1280, the 24 bytes taken |
+| 24 bytes at 400 kHz | 1280 | 0 | a third of the bit x 4 of 9 bits, 15 %; the thread's reads 18.6 %, 62 a tenure | `i2c_bus_busy` in 1280 | `i2c_ok` in 1280, the 24 bytes taken |
+| probe at 20 kHz | 1280 | 0 | half of the bit x 4 of 9 bits, 22 %; the thread's reads 23.4 % | `i2c_bus_busy` in 1280 | `i2c_nack_addr` in 1280 |
 
 **A START stored by hand into a tenure leaves after that tenure's STOP.** Raw, the vectors
 dark, the store swept inside the peer's probe of nobody with this peripheral a bystander
-at 100 kHz: SB rose inside the 3 ms the letter watches in all 640 stores
-at each of 100, 50 and 20 kHz, the same ten runs. `start()` sets no such START into a
+at 100 kHz: SB rose inside the 3 ms the letter watches in all 1280 stores
+at each of 100, 50 and 20 kHz, the same twenty runs. `start()` sets no such START into a
 tenure it sees; one can be caught by a foreign START that lands behind its read of the
 pads, and what it meets there, a tenure that ends with no STOP included, is the design
 page's ([../design/i2c-bus.md](../design/i2c-bus.md), "A wire that is not free").

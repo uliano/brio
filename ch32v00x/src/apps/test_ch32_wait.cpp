@@ -56,11 +56,19 @@
 //      in force, state() failed. init(hz) is served only until the first
 //      clock round, so its falls are staged as the program starts and the
 //      letter judges that reading. Then init() after a fall nobody followed:
-//      the kernel tick back at its 1000 a second
+//      the kernel tick back at its 1000 a second; and init(hz) after a fall
+//      followed, read as the program starts too: refused with nothing done,
+//      served again behind an init()
+//   i  A FALL WHILE THE RATE IS TOLD: a clock user listed ahead of the tick
+//      makes the fall in its commit(), so the tick is told the root's rate
+//      behind the failure body: in a clock round from 48 MHz to 24, every user
+//      told, and in init() after a fall followed, the tick alone. The round
+//      `failed`, init() false; SYSCLK on the HSI, the record the divider in
+//      force, state() failed, the tick at the rate the core runs
 // and `z` runs them all.
 //
 // build: boards = v006k8,v006f8,v003f4
-// build: groups = a,bc,d,ef,g,h
+// build: groups = a,bc,d,ef,g,h,i
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -85,6 +93,7 @@
 #include "util/print.hpp"
 #include "util/spi_bus.hpp"
 #include "util/test_cut_wait.hpp"
+#include "util/test_fall_walk.hpp"
 #include "util/test_rate.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
@@ -120,7 +129,9 @@ using WaitCheck = WaitProbe<PendSoftware>;
 // ---- the clock ------------------------------------------------------------------------
 
 using Boot = Clock<ClockSource::pll, 48'000'000>;
-using SysClock = DynamicClock<Boot, Ticker, Serial, Host, Wire, WaitCheck>;
+/// Letter i's fall, ahead of the tick in the order the users are told.
+using ToldFall = FallWhileTold<selection_carries(test_letters, 'i')>;
+using SysClock = DynamicClock<Boot, ToldFall, Ticker, Serial, Host, Wire, WaitCheck>;
 constexpr SysClock clock;
 /// The ladder's rungs by index: HPRE 1 and 2, 48 and 24 MHz.
 constexpr uint8_t top_index = 0;
@@ -703,33 +714,59 @@ void init_report(const char* name, const InitSweep& s) {
 
 bool init_staged(const InitSweep& s) { return s.back && s.inside != 0u && s.bracketed; }
 
+// THE TICK'S BOUND. Ten ticks' worth of HCLK on TIM2 over 8, at 48 MHz 60000
+// counts, inside its 16 bits. The count begins anywhere in a tick and ends
+// anywhere in one, so 10 +- 1 ticks are read; a tick left at the HSI's reload
+// under the PLL would make 20, and one left at the root's under the HSI 5. Both
+// count HCLK: no oscillator enters.
+constexpr uint32_t tick_span = 10u;
+
+/// Ticks counted in ten milliseconds of a core that runs at `hclk`.
+uint32_t ticks_in_span(uint32_t hclk) {
+    (void)start_watch(watch_divider);
+    const uint32_t t0 = Ticker::ticks();
+    while (watch() < tick_span * (hclk / 1'000u) / watch_divider) {}
+    return Ticker::ticks() - t0;
+}
+bool tick_right(uint32_t ticks) { return ticks >= tick_span - 1u && ticks <= tick_span + 1u; }
+
 constexpr uint32_t init_half_hz = Boot::hz / 2u;
 InitSweep half_sweep{};
+
+/// init(hz) over a fall that has been followed: refused, nothing done, until an
+/// init() has brought the root back.
+struct Refused {
+    bool staged = false;    ///< the fall made and followed, and the root back behind the refusal
+    Restored left{};        ///< the silicon and the record after the call
+    uint32_t ticks = 0;     ///< in tick_span of the rate the core runs
+    bool served = false;    ///< the same call served again behind init()
+} refused;
+
+void init_at_rate_after_followed() {
+    const bool fell = stage_fall() && SysClock::failure_isr<StagedCss>() && SysClock::follow_failure() == RateChange::done;
+    refused.left.answer = SysClock::init<init_half_hz>();
+    refused.left.on_hsi = Rcc::sysclk_source() == rcc_sws_hsi;
+    refused.left.hz = SysClock::hz();
+    const uint32_t root = refused.left.on_hsi ? hsi_hz : Boot::hz;
+    refused.left.tree_hz = root / hpre_divider(Rcc::hpre_code());
+    refused.ticks = ticks_in_span(refused.left.tree_hz);
+    refused.staged = SysClock::init() && Rcc::sysclk_source() == rcc_sws_pll && fell;
+    refused.served = SysClock::init<init_half_hz>() && SysClock::hz() == init_half_hz;
+}
 
 /// The falls inside init(hz), in main() before anything moves the rate.
 void sweep_init_at_rate() {
     if constexpr (selection_carries(test_letters, 'h')) {
         (void)start_watch(1u);
         const auto at_rate = [] { return SysClock::init<init_half_hz>(); };
-        half_sweep = init_sweep(init_half_hz, init_rate_step, at_rate, at_rate);
+        half_sweep = init_sweep(init_half_hz, init_rate_step, [] { return SysClock::init() && SysClock::init<init_half_hz>(); },
+                                at_rate);
+        init_at_rate_after_followed();
         // init() tells no user the rate: the console and the tick, left at the
         // last fall's, are bound again.
         half_sweep.back = SysClock::init() && Serial::init(clock, 115200) && Ticker::init(clock) && half_sweep.back;
         (void)start_watch(watch_divider);
     }
-}
-
-// THE TICK'S BOUND. Ten ticks' worth of HCLK on TIM2 over 8 at 48 MHz: 60000
-// counts, inside its 16 bits. The count begins anywhere in a tick and ends
-// anywhere in one, so 9 to 11 ticks are read; a tick left at the HSI's reload
-// would make 20. Both count HCLK: no oscillator enters.
-constexpr uint32_t tick_span = 10u;
-
-uint32_t ticks_in_span() {
-    (void)start_watch(watch_divider);
-    const uint32_t t0 = Ticker::ticks();
-    while (watch() < tick_span * (Boot::hz / 1'000u) / watch_divider) {}
-    return Ticker::ticks() - t0;
 }
 
 void th_init_and_fall() {
@@ -740,7 +777,7 @@ void th_init_and_fall() {
     console_drain();
     const bool fell = stage_fall() && SysClock::failure_isr<StagedCss>();
     const bool up = SysClock::init() && Rcc::sysclk_source() == rcc_sws_pll && !SysClock::fallen();
-    const uint32_t ticks = ticks_in_span();
+    const uint32_t ticks = ticks_in_span(Boot::hz);
     const bool back = Round::set_index(top_index) == RateChange::done;
     init_report("init()", whole);
     init_report("init<24 MHz>()", half_sweep);
@@ -751,7 +788,87 @@ void th_init_and_fall() {
                   whole.wrong == 0u);
     bench.verdict("the same inside init<24 MHz>()", half_sweep.wrong == 0u);
     bench.verdict("init() after a fall nobody followed: the PLL, and the tick at its rate",
-                  fell && up && ticks >= tick_span - 1u && ticks <= tick_span + 1u);
+                  fell && up && tick_right(ticks));
+    print(serial, "  a fall followed, init<24 MHz>(): ", refused.left.answer ? "ANSWERED TRUE" : "refused", ", ",
+          refused.left.on_hsi ? "on the HSI" : "ON THE PLL", ", the record ", refused.left.hz, ", the core at ",
+          refused.left.tree_hz, "; ", refused.ticks, " ticks in ", tick_span, " ms of the core's clock", crlf);
+    // 10 ms of the core's clock hold 10 +- 1 of its ticks: tick_span, above.
+    bench.verdict("after a fall followed init<24 MHz>() is refused, nothing done: on the HSI, the record and the tick the "
+                  "core's; served again behind an init()",
+                  refused.staged && !refused.left.answer && refused.left.on_hsi && refused.left.hz == refused.left.tree_hz &&
+                      tick_right(refused.ticks) && refused.served);
+}
+
+// =============================================================================
+// i - a fall while the rate is told
+// =============================================================================
+//
+// A fall cannot be aimed at the few instructions between two users' commits by
+// a timer, so it is made there: ToldFall's commit() does it, once, and the
+// users behind it, the tick first, are told the rate the clock loaded before
+// it. What each call must leave is read before anything follows the fall, and
+// the console, whose divisor is one of those told, speaks after the follow-up.
+
+struct Told {
+    bool made = false;    ///< the fall made, and by the telling
+    bool answer = false;  ///< the answer the clock owes: the round failed, init() false
+    bool on_hsi = false;
+    bool failed = false;
+    uint32_t hz = 0;
+    uint32_t tree_hz = 0;
+    uint32_t ticks = 0;
+    bool back = false;    ///< followed, the PLL and 48 MHz taken back
+};
+
+void fall_now() {
+    const bool staged = stage_fall();
+    fall_made = SysClock::failure_isr<StagedCss>() && staged;
+}
+
+/// The fall armed, `call` made - true when it answered what it owes - and the
+/// clock read as it was left, then followed.
+template <typename Call>
+Told told_reading(Call call) {
+    Told t{};
+    console_drain();
+    fall_made = false;
+    ToldFall::arm(fall_now);
+    t.answer = call();
+    t.made = fall_made && !ToldFall::armed();
+    ToldFall::disarm();
+    t.on_hsi = Rcc::sysclk_source() == rcc_sws_hsi;
+    t.failed = SysClock::state() == ClockState::failed;
+    t.hz = SysClock::hz();
+    t.tree_hz = hsi_hz / hpre_divider(Rcc::hpre_code());
+    t.ticks = ticks_in_span(t.tree_hz);
+    t.back = follow() && Round::set_index(top_index) == RateChange::done && SysClock::hz() == Boot::hz;
+    return t;
+}
+
+void print_told(const char* what, const Told& t) {
+    print(serial, "  ", what, ": ", t.answer ? "answered as owed" : "ANSWERED AS IF NOTHING FELL", ", state() ",
+          t.failed ? "failed" : "NOT FAILED", ", ", t.on_hsi ? "on the HSI" : "NOT ON THE HSI", ", the record ", t.hz,
+          ", the HSI over HPRE ", t.tree_hz, "; ", t.ticks, " ticks in ", tick_span, " ms of the core's clock", crlf);
+}
+
+bool told_end(const Told& t) { return t.answer && t.failed && t.on_hsi && t.hz == t.tree_hz; }
+
+void ti_fall_while_told() {
+    const bool top = Round::set_index(top_index) == RateChange::done;
+    const Told round = told_reading([] { return Round::set_index(half_index) == RateChange::failed; });
+    // init() tells the tick only where a fall came before: one made, and followed.
+    const bool fell = stage_fall() && SysClock::failure_isr<StagedCss>() && SysClock::follow_failure() == RateChange::done;
+    const Told start = told_reading([] { return !SysClock::init(); });
+    print_told("a round to 24 MHz", round);
+    print_told("init()", start);
+    bench.verdict("each fall made while the rate was told, and followed, 48 MHz taken back",
+                  top && fell && round.made && round.back && start.made && start.back);
+    bench.verdict("a round answers failed: on the HSI, the record the divider in force, state() failed", told_end(round));
+    // 10 ms of the core's clock hold 10 +- 1 of its ticks: tick_span, above.
+    bench.verdict("and the tick runs at the rate the core runs", tick_right(round.ticks));
+    bench.verdict("init() answers false and ends the same way", told_end(start));
+    // 10 +- 1 again.
+    bench.verdict("and the tick runs at the rate the core runs", tick_right(start.ticks));
 }
 
 void banner() {
@@ -853,6 +970,7 @@ int main() {
     bench.letter('f', "a handler's delay_us() in two Standbys' wake windows refused", tf_standby_refusal);
     bench.letter('g', "restore() after a fall, and with falls landing inside it", tg_restore_and_fall);
     bench.letter('h', "init() and init(hz) with falls landing inside them", th_init_and_fall);
+    bench.letter('i', "a round and init() with a fall landing while the rate is told", ti_fall_while_told);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL48" : "FAILED", " tick=", tick_ok ? "STK" : "FAILED",

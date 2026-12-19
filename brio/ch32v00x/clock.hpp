@@ -586,23 +586,22 @@ struct DynamicClock {
         hz_ = Boot::hz;
         idx_ = 0;
         changes_ = changes_ + 1u;
+        if (was_fallen) {
+            users_commit_tick<Users...>(hz_);   // ahead of the question: a failure can land while it is told
+        }
         if (failed_) {
-            // The HSE failed while Boot's init ran: the body's record wins
-            // over the two stores above whichever came first. A failure
-            // while the PLL locks stops the HSE and not the PLL (3.3.6: the
-            // PLL only where it is the system clock), and Boot's init may
-            // have switched to it since, so the silicon is put where the
-            // record says; hz() answers the HSI's rate, follow_failure()
-            // tells the users, and the answer is the root's death.
+            // The HSE failed while Boot's init ran, or while the tick was
+            // told: the body's record and its tick win over the stores above
+            // whichever came first. A failure while the PLL locks stops the
+            // HSE and not the PLL (3.3.6: the PLL only where it is the system
+            // clock), and Boot's init may have switched to it since, so the
+            // silicon is put where the record says; hz() answers the HSI's
+            // rate, follow_failure() tells the users, and the answer is the
+            // root's death.
             end_on_hsi();
             return false;
         }
-        if (was_fallen) {
-            // A root that came back lifts fallen(), the tick is told, and a
-            // set() tells the rest.
-            fell_ = false;
-            users_commit_tick<Users...>(hz_);
-        }
+        fell_ = false;   // the root came back, and a set() tells the users but the tick
         return ok;
     }
 
@@ -611,13 +610,15 @@ struct DynamicClock {
     /// asked or told (call it before any user's init(), as init()). False
     /// when `hz` is not a rate of the set, or as init()'s false, and false
     /// with nothing done once the kernel runs (the clock's `running`
-    /// state) or after a crystal's failure. The
+    /// state) or after a crystal's failure, followed or not: the root's
+    /// return is init()'s, which tells the tick (fallen()), and this serves
+    /// again behind it. The
     /// template form refuses a rate the set has not got at compile time.
     /// After this, a rate changes only through the power manager's clock
     /// round (util/power.hpp's RateRequested): this clock has no other
     /// public switch.
     static bool init(uint32_t hz) {
-        if (state() != ClockState::boot) {
+        if (state() != ClockState::boot || fell_) {
             return false;   // not a boot any more: the rate changes through the manager's round
         }
         const uint8_t code = hpre_for(source_hz, hz);
@@ -752,8 +753,13 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
     /// Make the prepared switch: the divider and the wait states, then
     /// every user told the rate reached, in list order. `done`; `refused`
     /// when nothing is prepared (no ready prepare() since the last commit
-    /// or abandon); `failed` when a crystal's failure landed during the
-    /// switch. Call it right after the prepare() that answered ready,
+    /// or abandon); `failed` when a crystal's failure landed inside the
+    /// call, the users' telling included: SYSCLK is then the HSI, the
+    /// record and the tick at the rate it gives over the divider,
+    /// state() `failed` and follow_failure(), which tells every user,
+    /// owed (one that lands after the last test, a few instructions before
+    /// the return, leaves the answer `done` and state() `failed`, as any
+    /// later one does). Call it right after the prepare() that answered ready,
     /// in the same handler: the users' readiness is a fact of that moment.
     /// Main context; never waits.
     static RateChange commit() {
@@ -765,16 +771,22 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
         const SwitchWindow window;   // unsettled to the return (rate_settled())
         users_hold_tick<Users...>();
         apply(code);
-        if (failed_) {
-            // The security system's body ran while the divider moved: its
-            // record, read back from the silicon, wins; the users are
-            // follow_failure()'s to tell, and the tick the switch held runs
-            // again at the record whatever the order of the two.
-            record_fall();
-            users_commit_tick<Users...>(hz_);
-            return RateChange::failed;
+        if constexpr (root_is_hsi) {
+            users_commit<false, Users...>(hz_);   // no root to lose: nothing to ask
+        } else {
+            if (!failed_) {
+                users_commit<false, Users...>(hz_);
+            }
+            // Asked again behind the telling. The security system's body can
+            // land while the divider moves or while the users are told, and
+            // the rate they are told is loaded ahead of the first of them:
+            // the tick the body had told the HSI's rate would then be told
+            // the root's.
+            if (failed_) {
+                end_on_hsi();
+                return RateChange::failed;
+            }
         }
-        users_commit<false, Users...>(hz_);
         return RateChange::done;
     }
     /// Drop a prepared switch: nothing moves.
@@ -889,11 +901,16 @@ private:
         changes_ = changes_ + 1u;
     }
 
-    /// The last act of init() and of restore() when the failure body ran
-    /// inside them: the tree made what 3.3.6 leaves, whatever Boot's init
-    /// has done since the failure - SW on the HSI (3.4.2), the PLL and the
-    /// HSE stopped - then the record read again from HPRE, and the tick told.
-    /// The wait states stay the root's, enough for the HSI, until
+    /// The last act of init(), of commit() and of restore() when the failure
+    /// body ran inside them: the tree made what 3.3.6 leaves, whatever Boot's
+    /// init has done since the failure - SW on the HSI (3.4.2), the PLL and
+    /// the HSE stopped - then the record read again from HPRE, and the tick
+    /// told. A switch moves the divider alone, so it finds SYSCLK on the HSI
+    /// already and the SWS poll ends at the first read; but a failure that
+    /// cuts Rcc::hpre() between its load of CFGR0 and its store has SW put
+    /// back on the dead root, and the store of SW here undoes that. The wait
+    /// states stay
+    /// the root's over the divider in force, enough for the HSI, until
     /// follow_failure(). Main context, with failed_ set.
     static void end_on_hsi() {
         (void)Rcc::sysclk_to_hsi();

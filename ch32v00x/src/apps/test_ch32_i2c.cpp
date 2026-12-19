@@ -88,7 +88,7 @@
 //      no race (race_missed()), the misses printed; a START set into a tenure the peer's
 //      controller is clocking, raw and through the engine; start()'s watch of both
 //      lines judged by requests posted into a tenure longer than its bound, at
-//      100, 400 and 20 kHz, no reset taken; and THIS BOARD
+//      100, 400 and 20 kHz, no reset taken and that tenure whole; and THIS BOARD
 //      AS THE CLIENT of that controller - written to (the one-byte-late
 //      stretch measured) and read from (the client as a transmitter, the
 //      byte it is asked beyond the closing NACK dropped by flush())
@@ -2318,20 +2318,21 @@ struct LiveRound {
 
 /// The three foreign tenures: `arb`'s aux8 at the peer (its header).
 enum class Foreign : uint8_t { bytes_100k = 0, bytes_400k = 1, probe_20k = 2 };
+constexpr uint8_t foreign_bytes = 24;   ///< what it writes at 100 and 400 kHz
 
 /// A TENURE LONGER THAN THE BOUND, two ways. AT 100 AND 400 kHz its controller
 /// writes 24 bytes of 0x55, whose acknowledges this board's own client half gives,
 /// the only other chip on the wire: it answers from the event vector (the vector's
 /// glue below), ADDR cleared, each byte taken, the clock free; start() answers the
-/// request from the wire and writes no CTLR1, so the client goes on acknowledging
-/// and the peer's tenure ends whole (a NACK on a later byte, were a CTLR1 store to
-/// drop ACK, is accepted too). AT 20 kHz its probe of nobody, nine clocks of 50 us,
-/// this block a bystander as beside a third chip. `delay` is the post's moment
-/// behind the peer's START.
+/// request from the wire and writes no CTLR1, so the client goes on acknowledging,
+/// and the letter keeps it up past that answer, to the tenure's last byte: what the
+/// peer's tenure ends with is then the request's doing and not the letter's. AT
+/// 20 kHz its probe of nobody, nine clocks of 50 us, this block a bystander as
+/// beside a third chip. `delay` is the post's moment behind the peer's START.
 LiveRound live_round(Foreign kind, uint32_t delay) {
     LiveRound out{};
     twilink::Params a = host_action(kind == Foreign::probe_20k ? nobody_addr : twilink::dut_addr,
-                                    kind == Foreign::probe_20k ? 0 : 24, 0x55, 200);
+                                    kind == Foreign::probe_20k ? 0 : foreign_bytes, 0x55, 200);
     a.pattern = twilink::pattern_fixed;
     a.aux8 = static_cast<uint8_t>(kind);
     if (!peer_act(Op::arb, a)) {
@@ -2369,6 +2370,10 @@ LiveRound live_round(Foreign kind, uint32_t delay) {
     // unanswered past four times that stands (the 20 kHz row's finding).
     const bool answered = sync || brio::wait_ticks<P>(host_answered, 10);
     out.status = answered ? Host::status() : no_answer;
+    if (kind != Foreign::probe_20k) {
+        // 5 ms: twice the tenure's 2.25 ms at 100 kHz.
+        (void)brio::wait_until<Ruler>([] { return live_count >= foreign_bytes; }, 5'000);
+    }
     live_client = false;
     if (!answered) {
         (void)Host::recover();
@@ -2381,7 +2386,9 @@ LiveRound live_round(Foreign kind, uint32_t delay) {
     settle_ms(3);
     twilink::Report r{};
     out.peer_reported = peer_report(r);
-    out.peer_status = r.mstatus;
+    // A tenure the peer gave up on leaves mstatus at zero, i2c_ok's value: an ok
+    // is one only with the report's own flag beside it.
+    out.peer_status = r.mstatus == i2c_ok && (r.flags & twilink::report_host_ok) == 0u ? no_answer : r.mstatus;
     return out;
 }
 
@@ -2587,7 +2594,7 @@ void tj_two_hosts() {
             uint8_t answered = 0;
             uint8_t stalled = 0;
             uint8_t last_other = i2c_ok;
-            uint8_t peer_clean = 0;
+            uint8_t peer_whole = 0;
             uint16_t taken = 0;
             uint16_t sum_bad = 0;
             for (uint8_t k = 0; k < rounds; ++k) {
@@ -2599,13 +2606,18 @@ void tj_two_hosts() {
                 if (w.status != i2c_bus_busy && w.status != no_answer) {
                     last_other = w.status;
                 }
-                peer_clean = static_cast<uint8_t>(peer_clean + (w.peer_reported && (kind == Foreign::probe_20k ? w.peer_status == i2c_nack_addr : (w.peer_status == i2c_nack_data || w.peer_status == i2c_ok)) ? 1u : 0u));
+                // Whole: the probe of nobody to its own NACK, the bytes every one taken
+                // here and acknowledged, the peer's report i2c_ok.
+                const bool whole = kind == Foreign::probe_20k
+                                       ? w.peer_status == i2c_nack_addr
+                                       : (w.peer_status == i2c_ok && w.taken == foreign_bytes);
+                peer_whole = static_cast<uint8_t>(peer_whole + (w.peer_reported && whole ? 1u : 0u));
                 taken = static_cast<uint16_t>(taken + w.taken);
                 sum_bad = static_cast<uint16_t>(sum_bad + (w.sum != static_cast<uint16_t>(w.taken * 0x55u) ? 1u : 0u));
             }
             print(serial, "  a request into the peer's ", kind == Foreign::probe_20k ? "probe at 20" : kind == Foreign::bytes_400k ? "24 bytes at 400" : "24 bytes at 100",
                   " kHz: ", rounds, " posted, the bound ran out in ", ran_out, ", resets taken ", resets, ", answered i2c_bus_busy by start() in ",
-                  answered, ", another status in ", rounds - answered - stalled, " (the last ", last_other, "), unanswered in 10 ms ", stalled, ", the peer's tenure clean in ", peer_clean, ", bytes taken ", taken, ", sums off ", sum_bad, crlf);
+                  answered, ", another status in ", rounds - answered - stalled, " (the last ", last_other, "), unanswered in 10 ms ", stalled, ", the peer's tenure whole in ", peer_whole, ", bytes taken ", taken, ", sums off ", sum_bad, crlf);
             // At every rate the clock moves inside the bound - a half bit is 1.25 us at
             // 400 kHz, 5 at 100 and 25 at 20, against 100 us - so the lines move and the
             // request is answered i2c_bus_busy by start() in every round, nothing of it on
@@ -2614,7 +2626,7 @@ void tj_two_hosts() {
                           "and start() answers every request i2c_bus_busy with nothing on the wire, the peer's tenure "
                           "whole",
                           resets == 0u && ran_out == rounds && sum_bad == 0u && answered == rounds &&
-                              (kind == Foreign::probe_20k ? peer_clean == rounds : true));
+                              peer_whole == rounds);
         }
         host_ready();
     }

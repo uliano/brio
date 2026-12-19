@@ -123,7 +123,8 @@ rate of its set, and the one switch is the power manager's clock round
 (the keyed `set(RateKey, hz)`), which asks every user (one with work in
 flight answers busy and the round waits), moves HPRE - wait states
 raised before a rise and lowered after a fall - and tells every user,
-answering `done`, `busy` or `refused`;
+answering `done`, `busy`, `refused` or, when the crystal fails inside it,
+`failed`;
 over an HSE boot, `failure_isr()` (the NMI's body) and
 `follow_failure()` take the security system's fall to the HSI
 ([../design/clock.md](../design/clock.md), "Three situations");
@@ -149,7 +150,19 @@ after its last test, a few instructions before the return, leaves it true and
 `state()` `failed`, as any later one does). Both put SYSCLK on the HSI
 themselves as their last act: a crystal that fails while the PLL locks is
 stopped, the PLL is not (RM 3.3.6 stops it only where it is the system
-clock), and the switch to it may follow.
+clock), and the switch to it may follow. A clock round ends with the same
+act and answers `failed`, and `done` with `state()` `failed` for a fall past
+its own last test. `init(hz)` answers false with nothing done from a crystal's
+fall, followed or not, until an `init()` has brought the root back: it is that
+call that tells the tick.
+
+Each of them tells the kernel tick a rate loaded before the telling - a round
+every user, `init()` after a fall the tick alone - so a crystal that fails
+in the middle of it tells the tick the HSI's rate first and the clock tells it
+the root's after. Both ask about the failure behind the telling, and the last
+act tells the tick the HSI's again. A round asks nothing where the root is
+`ClockSource::internal`; the PLL pays the question, one load and one branch a
+round, over the crystal and over the HSI alike.
 
 `Rcc` is the resource: the HSI and its trim, the
 HSE (`hse()`, `hse_ready()`, `hse_bypass()`) and its CSS (`css()`,
@@ -259,16 +272,29 @@ its first proof. On the CH32V006K8 it is two images: the second, letters
   nobody has followed, and with one landing inside it, it answers true,
   SYSCLK on the HSI, the record the HSI over the divider in force. 60 falls a
   run, 4 cycles apart over the last 240 of its 266, 54 of them inside.
-- **`init()` around a fall** (letter `h`, the same runs): 120 falls a run
-  along `init()`, 193 cycles over a running tree, and 120 along
-  `init<24'000'000>()`, 2883 cycles with the divisions that find its divider,
-  walked from before the clock's first store to past the return. 36 and 91
-  a run landed inside and past the store that clears the failed state: each
+- **`init()` around a fall** (letter `h` on the CH32V006, forty runs over two starts
+  of the chip). `init()` over a running tree takes 212 cycles and is walked again
+  in every run, 120 falls each, the same counts in all forty: 41 a run landed
+  inside and past the store that clears the failed state. `init<24'000'000>()` is
+  refused once the kernel runs, so its 120 falls are staged once a start, as the
+  program starts, and every run behind that start judges the one reading. The two
+  starts read the same: 2902 cycles with the divisions that find its divider, 92
+  falls inside and past that store. Both walks go from before the clock's first
+  store to past the return, and each of those falls
   left SYSCLK on the HSI, the record the HSI over the divider, `state()`
-  `failed`. `init()` answered false, but for 5 of the 36, which fell past its
-  last test and were answered true. The few ahead of that store are undone by the call, the root
-  back. `init()` after a fall nobody followed brings the tick back to its
-  rate: 10 ticks in 10 ms.
+  `failed`. Both calls answered false, but for 6 of the 41 and one of the 92,
+  which fell past the last test and were answered true. The few ahead of that
+  store are undone by the call, the root back. `init()` after a fall nobody
+  followed, staged in every run, brings the tick back to its rate: 10 ticks in
+  10 ms. After a fall that was followed, staged at the same two starts,
+  `init<24'000'000>()` is refused and moves nothing, SYSCLK on the HSI, the
+  record and the tick the core's; behind an `init()` it serves again.
+- **A fall while the rate is told** (letter `i`, twenty runs on the CH32V006,
+  one fall a run in each call, made by a clock user listed ahead of the tick): a
+  round from 48 MHz to 24 answers `failed` and `init()` false. Both end on the
+  HSI, the record what the core runs at, 12 MHz and 24, and the tick with it: 10
+  ticks in 10 ms. Without the question behind the telling the same falls
+  left 5 ticks, the round answering `done` and `init()` true.
 
 ## Not covered yet
 
@@ -309,6 +335,9 @@ Implemented but not bench-verified, each with what would measure it:
   raised and no NMI. The security system's own flag and vector, a fall from
   a root on the HSE, and what the PLL does when its crystal fails while it
   locks, want a board with a crystal that can be stopped.
+- **A fall between the divider's store and the telling**, inside a round: no
+  letter makes one there. Read in the code: the users are then not told, and the
+  last act restarts the tick the switch held.
 - `delay_us()` refused inside `init()` and `restore()` has no letter: it is
   argued from the mark `rate_settled()` reads, which both raise.
 - The bypass (`ClockSource::external`, a clock into PA1 with HSEBYP):

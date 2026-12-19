@@ -77,6 +77,37 @@ struct PrepareStamp {
     static void commit(uint32_t) {}
 };
 
+/// A clock user whose commit() is a crystal's failure, once, when a letter
+/// asked for it: the moment no lead can be aimed at, a failure landing while
+/// the users are told the rate. Listed AHEAD of the tick, so the tick is told
+/// behind it. Marked a tick itself (util/clock.hpp, clock_tick_user), so a
+/// clock that tells its ticks alone reaches it too; the failure's body, which
+/// does that, finds it disarmed. `arm()` takes what stages the failure, the
+/// clock's failure body included; it runs in the context of the call that
+/// tells the users. `Carried` false leaves a user that does nothing.
+template <bool Carried = true>
+struct FallWhileTold {
+    using Fall = void (*)();
+    static constexpr bool clock_tick = true;
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    static void hold() {}
+    static void commit(uint32_t) {
+        if constexpr (Carried) {
+            if (const Fall f = fall_; f != nullptr) {
+                fall_ = nullptr;
+                f();
+            }
+        }
+    }
+    static void arm(Fall f) { fall_ = f; }
+    static void disarm() { fall_ = nullptr; }
+    static bool armed() { return fall_ != nullptr; }
+
+private:
+    static inline Fall volatile fall_ = nullptr;
+};
+
 /// `Stage` is the suite's:
 ///   Clock, Ruler                 the DynamicClock judged; the suite's CycleRuler
 ///   Timer::count()               a free-running 32-bit count of the core's clock

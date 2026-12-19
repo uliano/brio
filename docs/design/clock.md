@@ -577,9 +577,12 @@ the tick with them. The contract is one for the four entries. The clock
 ends on its internal oscillator with the crystal and the PLL it fed
 stopped, `hz()` is the rate the core runs at, the tick rides it,
 `state()` is `failed` and `follow_failure()` is owed. A start
-answers false. A round answers `failed`; on the CH32 families one that
-lands while the users are being told may leave the answer `done` with
-`state()` `failed`, as it would a moment later. `restore()` answers true,
+answers false. A round answers `failed`, for a failure that lands while the
+users are being told the rate as well: the question is asked again behind
+them, since the tick among them can have been told the crystal's rate after
+the failure told it the internal oscillator's (on the CH32V203 and the
+CH32V303 it is not asked there, and such a round may answer `done` with
+`state()` `failed`). `restore()` answers true,
 because the program can go on: false is kept for a root that does not come
 back with no failure raised, which a sleep site turns into its clock fault.
 A start called over a failure nobody has followed answers false, and a
