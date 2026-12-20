@@ -1,0 +1,6 @@
+# clangd config for the STM32G0 half of this experiment: these TUs are
+# compiled by the stm32g0/ CMake project (its CMakeLists globs
+# ../experiments/*/stm32g0/*.cpp), so point clangd at that project's
+# database - same pattern as stm32g0/.clangd, path adjusted for depth.
+CompileFlags:
+  CompilationDatabase: ../../../build-cmake/stm32g0b1re-release

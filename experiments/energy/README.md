@@ -410,6 +410,112 @@ figures a fixed 200 MHz would do the work with 14 % less charge than 250 and
 still meet the peak, which by estimate brings the variable clock's advantage
 with a Stop under 10 %.
 
+## The clock ladder on the STM32G0, through the board's IDD jumper
+
+The same question, the same rule and the same commands on a chip whose
+voltage moves less: `experiments/energy/stm32g0/clock_ladder.cpp` names the
+rates, `experiments/energy/clock_ladder_stm32.hpp` is the body, and
+`experiments/energy/ladder_meter.py` sends the commands and reads the current.
+
+**The set-up.** A NUCLEO-G0B1RE powered by its USB, an SDM3065X multimeter in
+the place of the jumper JP3, which feeds the STM32G0B1 alone: nothing is
+subtracted. The supply is 3.23 V by the probe's reading, the meter's range a
+fixed 20 mA. From 64 to 24 MHz the PLL in the regulator's Range 1, from 16 to
+4 MHz HSI16 in Range 2, the lower voltage; 2 MHz is the low-power run mode.
+
+**The prediction, written before measuring.** With a Stop the variable clock
+never reaches 10 %, peaks included; without a Stop, and with peaks, it wins
+clearly. Both held.
+
+**Steady states.** A round is the CRC-16 of 1024 bytes, about 96000 cycles;
+"gated" is Sleep with the clocks of the flash, the SRAM, the ports and the
+unused peripherals stopped too.
+
+| HCLK | Run | Sleep | Sleep, gated | charge per round |
+|---|---|---|---|---|
+| 64 MHz, PLL, Range 1 | 7.06 mA | 4.15 mA | 2.50 mA | 10.8 uC |
+| 48 MHz, PLL, Range 1 | 5.58 mA | 3.36 mA | 2.11 mA | 11.1 uC |
+| 32 MHz, PLL, Range 1 | 3.95 mA | 2.46 mA | 1.63 mA | 11.7 uC |
+| 24 MHz, PLL, Range 1 | 3.14 mA | 2.07 mA | 1.45 mA | 12.2 uC |
+| 16 MHz, HSI16, Range 2 | 1.64 mA | 1.04 mA | 0.70 mA | 9.8 uC |
+| 8 MHz, HSI16, Range 2 | 0.98 mA | 0.69 mA | 0.52 mA | 11.4 uC |
+| 4 MHz, HSI16, Range 2 | 0.65 mA | 0.51 mA | 0.43 mA | 15.4 uC |
+| 2 MHz, low-power run | 0.44 mA | 0.36 mA | 0.32 mA | 20.7 uC |
+
+Stop 1 takes 7.5 uA, Stop 0 107 uA, Standby 1.6 uA.
+
+- **16 MHz takes 9 % less charge for the same work than 64 MHz, and no other
+  rate takes less than 64.** That is all a lower voltage can give here, where
+  the STM32H5 had 19 %: with a Stop, whose current is nothing beside the
+  work's, the rule's 10 % is out of reach by construction.
+- **brio's Sleep takes more than twice the data sheet's** here as well
+  (1.9 mA at 64 MHz, DS13560 table 30, every peripheral clock off).
+
+**The same work every 125 ms.** Mean current in mA; the load is the share of
+the period the work takes at 64 MHz; every Sleep is gated. No strategy was
+late in any period.
+
+| strategy | 0 % | 2 % | 10 % | 35 % | 70 % |
+|---|---|---|---|---|---|
+| 64 MHz, then Stop | 0.007 | 0.174 | 0.677 | 2.44 | 4.90 |
+| 48 MHz, then Stop | | | | | 5.06 |
+| 32 MHz, then Stop | 0.007 | 0.190 | 0.744 | 2.68 | - |
+| 24 MHz, then Stop | | | | 2.79 | - |
+| 16 MHz, then Stop | 0.006 | 0.159 | 0.617 | - | - |
+| 64 MHz, then Sleep | 2.50 | 2.60 | 2.94 | 4.09 | 5.68 |
+| 48 MHz, then Sleep | | | | | 5.26 |
+| 24 MHz, then Sleep | | | | 2.95 | - |
+| 16 MHz, then Sleep | 0.695 | 0.784 | 1.05 | - | - |
+| 8 MHz, then Sleep | 0.516 | 0.601 | 0.856 | - | - |
+| 2 MHz, then Sleep | 0.316 | 0.408 | - | - | - |
+| variable: 64 MHz, then Sleep at 2 MHz | 0.323 | 0.484 | 0.968 | 2.67 | 5.03 |
+| variable: 16 MHz, then Sleep at 2 MHz | 0.322 | 0.445 | 0.817 | - | - |
+
+An empty cell was not measured; a dash cannot finish in time.
+
+**A load with peaks**: seven light periods, then one whose work is 70 % of a
+period at 64 MHz, which 48 MHz still finishes in time and 32 does not.
+
+| strategy | 0 % | 2 % | 10 % | 35 % |
+|---|---|---|---|---|
+| 64 MHz, then Stop | 0.614 | 0.760 | 1.20 | 2.75 |
+| 48 MHz, then Stop | 0.632 | 0.783 | 1.24 | 2.83 |
+| variable: 32 MHz, 64 for the peak, then Stop | 0.618 | 0.778 | 1.26 | 2.96 |
+| variable: 16 MHz, 64 for the peak, then Stop | 0.617 | 0.751 | 1.16 | - |
+| 64 MHz, then Sleep | 2.89 | 2.99 | 3.28 | 4.29 |
+| 48 MHz, then Sleep | 2.51 | 2.60 | 2.88 | 3.88 |
+| variable: 64 MHz, then Sleep at 2 MHz | 0.905 | 1.05 | 1.47 | 2.96 |
+| variable: 16 MHz, 64 for the peak, then Sleep at 2 MHz | 0.884 | 1.01 | 1.34 | - |
+
+**The verdict**: the best variable strategy against the best fixed one, in
+per cent; "as brio sleeps" leaves every clock on in Sleep.
+
+| load | 0 % | 2 % | 10 % | 35 % | 70 % |
+|---|---|---|---|---|---|
+| peaks, with a Stop | +0.5 | -1.2 | -3.7 | +7.9 | |
+| peaks, no Stop, gated | -64.7 | -61.1 | -53.5 | -23.8 | |
+| peaks, no Stop, as brio sleeps | -73.6 | -71.2 | -64.4 | -33.5 | |
+| even, no Stop, gated | +2.0 | +9.2 | -4.5 | -9.6 | -4.4 |
+| even, no Stop, as brio sleeps | +3.3 | +17.1 | -5.7 | -10.5 | -6.1 |
+
+- **With a Stop: no use**, under any load. 16 MHz then Stop where the work
+  fits, 64 MHz then Stop where it does not, and the clock never moves.
+- **Peaks and no Stop: useful**, by 24 to 74 %. Two rates, 64 and 2 MHz, give
+  most of it: a third, 16 MHz for the light periods, takes off 9 % at most.
+- **An even load and no Stop: no use beyond doubt.** The one point at the
+  threshold, 35 % as brio sleeps, falls to about 9.7 % once the period's
+  drift below is taken out.
+- **The fixed rate must be chosen for the load.** Against 32 MHz instead of
+  24, and 64 instead of 48, the variable clock seemed to gain 22 and 18 %
+  under the even loads of 35 and 70 %: the fault was the fixed clock's.
+
+**What bounds these figures.** The period comes from the RTC on the LSI, an
+RC: by the meter's own pace it is up to 1.5 % longer when the chip rests on
+the low-power regulator (Stop 1 or 2 MHz) than when it does not, and those
+means read that much low. Every point with work lies within 4 % of the sum of
+the steady states, and two points measured again came back within 0.1 %. One
+chip, at room temperature.
+
 ## Status
 
 This section is about the event logger and its meter.
