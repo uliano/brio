@@ -303,6 +303,113 @@ chip was not recorded, and the diode lets it rise by a few per cent as
 the current falls. One chip, one supply voltage, the internal
 oscillator, a prescaled clock. The AVR DB's figures are not measured.
 
+## The clock ladder on the STM32H5, where the voltage follows the clock
+
+The AVR's answer does not carry over by itself: the STM32H5 lowers its core
+voltage with the rate, so a slower clock can cost less per cycle and not
+only less per second. `experiments/energy/stm32h5/clock_ladder.cpp` holds
+the states, `experiments/energy/ladder_smu.py` sends the commands and reads
+the current.
+
+**The rule, set before measuring.** The variable clock is useful if, under
+at least one realistic load, it takes at least 10 % less than the best fixed
+clock that meets every deadline.
+
+**The set-up.** An STM32H562RG on the WeAct 64-pin board, USB unplugged, fed
+3.0 V on its 3.3 V pins by an SMU4201 source-measure unit with a 100 uF
+capacitor beside the board. 250 MHz runs at VOS0 and every other rate at
+VOS3, the two scales brio uses. The meter sees the whole board: its own
+share, 0.684 mA read with the chip in Standby (a few microamperes), is
+subtracted from every figure below, and it read the same to 0.1 uA before
+and after the steady states.
+
+**Steady states.** The work unit is one round, the CRC-16 of 1024 bytes
+(about 100000 cycles). "Gated" is Sleep with the clocks of the flash, the
+SRAMs, the buses and the unused peripherals stopped too, by the RCC's
+low-power enables.
+
+| HCLK | Run | Sleep | Sleep, gated | charge per round |
+|---|---|---|---|---|
+| 250 MHz, PLL, VOS0 | 34.6 mA | 15.6 mA | 10.7 mA | 14.1 uC |
+| 100 MHz, PLL | 11.1 mA | 5.42 mA | 4.01 mA | 11.4 uC |
+| 60 MHz, PLL | 7.43 mA | 3.99 mA | 3.13 mA | 12.6 uC |
+| 32 MHz, HSI | 3.84 mA | 1.99 mA | 1.53 mA | 12.2 uC |
+| 25 MHz, PLL | 4.06 mA | 2.61 mA | 2.26 mA | 16.6 uC |
+| 8 MHz, HSE | 2.07 mA | 1.60 mA | 1.49 mA | 26.5 uC |
+| 4 MHz, CSI | 1.21 mA | 0.98 mA | 0.92 mA | 31.2 uC |
+
+Stop takes 0.159 mA at SVOS5 and 0.251 mA at SVOS3.
+
+- **100 MHz takes 19 % less charge for the same work than 250 MHz**: the
+  voltage scale. Below 32 MHz the charge climbs again, as on the AVR, and a
+  PLL kept running for a low rate costs more than the oscillator alone:
+  25 MHz takes more than 32.
+- **brio's Sleep takes about twice the data sheet's** (7.3 mA at 250 MHz, 2.5
+  at 100, DS14258 table 34, every peripheral clock off). The core does
+  sleep: its wake-ups are the 1 ms tick's and no others. The clocks left on
+  are a good part of it, the flash interface's alone 2.5 mA at 250 MHz
+  (table 38 gives 10.2 uA/MHz). Gating them takes six register writes, once;
+  3.4 mA over the data sheet remain unexplained at 250 MHz.
+
+**The same work every 125 ms.** Mean current in mA; the load is the share of
+the period the work takes at 250 MHz; every Sleep is gated. No strategy was
+late in any period.
+
+| strategy | 0 % | 2 % | 10 % | 35 % | 70 % |
+|---|---|---|---|---|---|
+| 250 MHz, then Stop | 0.253 | 0.936 | 3.73 | 12.4 | 24.6 |
+| 100 MHz, then Stop | 0.228 | 0.773 | 2.98 | 9.83 | - |
+| 32 MHz, then Stop | 0.157 | 0.710 | 3.01 | - | - |
+| 250 MHz, then Sleep | 10.7 | 11.1 | 13.1 | 19.1 | 27.6 |
+| 100 MHz, then Sleep | 4.00 | 4.34 | 5.79 | 10.3 | - |
+| 32 MHz, then Sleep | 1.53 | 1.87 | 3.32 | - | - |
+| 8 MHz, then Sleep | 1.49 | 1.83 | - | - | - |
+| variable: 250 MHz, then Sleep at 4 MHz | 1.01 | 1.68 | 4.39 | 12.9 | 24.7 |
+| variable: 100 MHz, then Sleep at 4 MHz | 0.99 | 1.49 | 3.54 | 9.89 | - |
+
+**A load with peaks**: seven light periods, then one whose work is 70 % of a
+period at 250 MHz, which 100 MHz cannot finish in time. The columns are the
+light periods' load.
+
+| strategy | 0 % | 2 % | 10 % | 35 % |
+|---|---|---|---|---|
+| 250 MHz, then Stop | 3.30 | 3.88 | 6.34 | 14.0 |
+| variable: 100 MHz, 250 for the peak, then Stop | 3.26 | 3.74 | 5.67 | 11.7 |
+| variable: 32 MHz, 250 for the peak, then Stop | 3.20 | 3.69 | 5.71 | - |
+| 250 MHz, then Sleep | 12.8 | 13.2 | 14.9 | 20.2 |
+| variable: 100 MHz, 250 for the peak, then Sleep at 100 | 6.69 | 6.99 | 8.25 | 12.2 |
+| variable: 100 MHz, 250 for the peak, then Sleep at 4 MHz | 3.95 | 4.39 | 6.18 | 11.7 |
+
+- **An even load and a Stop: no use.** The slowest fixed clock that meets the
+  deadline without leaving the low voltage, then a Stop, takes the least at
+  every load; the variable clock at best ties.
+- **Peaks and a Stop: useful when the light periods have work**, by the rule
+  above: 10.5 % less at 10 % and 16 % less at 35 %, but 3 and 5 % below that.
+  Two rates are enough: 32 or 100 MHz for the light periods differ by 1 %.
+- **Peaks and no Stop** (a peripheral needs its clock): the variable clock
+  takes 42 to 69 % less than 250 MHz in Sleep. This is its real ground.
+- **An even load and no Stop: it depends.** 19 % less at 2 % and 11 % less at
+  70 %, 4 % less at 35 %, 7 % more at 10 %. With no work at all a fixed 4 MHz
+  takes less still.
+- **Each wake or rate change costs**: 0.07 to 0.10 mA at eight periods a
+  second, some 10 uC a period. Those points alone depart from the sum of the
+  steady states by more than 5 %, and they repeat within 0.5 %.
+
+**Reading a pulsed current with a source-measure unit.** The source must
+answer load steps of 33 mA: with 116 uF in all on the rail the SMU4201 let it
+move by 0.33 V from end to end, an SMU4001 by 1.44 V, whatever its slew
+setting. At 50 line cycles a reading each answer is the mean of the new
+integral and the previous answer; the script undoes it. One pulsed point read
+with integrals of 1 and of 50 line cycles gave 4.43 mA both times; integrals
+of 5 cycles gave 4.20, unexplained, and are not used.
+
+**What this does not say.** One chip, at room temperature, with the LDO: the
+parts with an SMPS gain more from the lower voltage. The scale in between,
+VOS1 (200 MHz), is not measured, because brio does not use it: by table 32's
+figures a fixed 200 MHz would do the work with 14 % less charge than 250 and
+still meet the peak, which by estimate brings the variable clock's advantage
+with a Stop under 10 %.
+
 ## Status
 
 This section is about the event logger and its meter.
