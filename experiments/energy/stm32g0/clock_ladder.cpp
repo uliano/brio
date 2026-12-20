@@ -102,6 +102,17 @@ bool boot_after_standby() {
     return was;
 }
 
+[[gnu::always_inline]] inline bool wake_every(uint32_t counts) { return brio::Rtc::set_wakeup(brio::RtcWakeupClock::div16, counts - 1u); }
+
+[[gnu::always_inline]] inline void wake_isr() { (void)brio::Rtc::isr(); }
+
+[[gnu::always_inline]] inline void enter_standby() {
+    brio::Pwr::enter(brio::PwrMode::standby);
+    (void)brio::Pwr::arm(brio::PwrMode::sleep);
+}
+
+[[gnu::always_inline]] inline bool debug_in_stop() { return brio::Pwr::debug_in_stop(); }
+
 }  // namespace
 
 #include "../clock_ladder_stm32.hpp"

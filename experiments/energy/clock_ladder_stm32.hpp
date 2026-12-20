@@ -17,6 +17,10 @@
 //   sleep_clocks(bool)   the clocks of what is not the core, on in Sleep
 //   cycles_init(), cycles_of(f)           a ruler for one round
 //   boot_after_standby() the flag read, then cleared
+//   wake_every(counts), wake_isr()        the RTC's wake-up timer, an interrupt
+//                        every `counts` of wake_hz, and its flag cleared
+//   enter_standby()      returns only when the entry is refused
+//   debug_in_stop()      a probe keeps the clocks on in a Stop
 
 namespace {
 
@@ -40,7 +44,7 @@ volatile uint32_t edges;   // written by the RTC's vector alone
 uint32_t wakes;            // the WFIs left since the run began
 
 bool start_periods() {
-    return brio::Rtc::set_wakeup(brio::RtcWakeupClock::div16, wake_hz / periods_per_second - 1u);
+    return wake_every(wake_hz / periods_per_second);
 }
 
 /// Asleep in whatever mode is armed until the period after `seen` begins.
@@ -144,7 +148,7 @@ void run_sleep(uint32_t span, Tally& t) {
 
 /// One Stop for the whole time: the wake-up timer set to its end.
 bool run_stop(const Request& r, Tally& t) {
-    if (!brio::Rtc::set_wakeup(brio::RtcWakeupClock::div16, r.seconds * wake_hz - 1u)) {
+    if (!wake_every(r.seconds * wake_hz)) {
         return false;
     }
     const uint32_t seen = edges;
@@ -155,13 +159,12 @@ bool run_stop(const Request& r, Tally& t) {
 
 /// No return when the Standby is taken: its wake is a boot.
 bool run_standby(const Request& r) {
-    if (!brio::Rtc::set_wakeup(brio::RtcWakeupClock::div16, r.seconds * wake_hz - 1u)) {
+    if (!wake_every(r.seconds * wake_hz)) {
         return false;
     }
     brio::Ticker::pause();        // a tick pended before the mask would refuse the entry
     brio::disable_interrupts();
-    brio::Pwr::enter(brio::PwrMode::standby);
-    (void)brio::Pwr::arm(brio::PwrMode::sleep);
+    enter_standby();
     brio::enable_interrupts();
     brio::Ticker::resume();
     (void)start_periods();
@@ -367,7 +370,7 @@ void serve_once() {
 
 /// The RTC's vector, whole: a period has begun.
 [[gnu::always_inline]] inline void on_period() {
-    (void)brio::Rtc::isr();
+    wake_isr();
     edges = edges + 1u;
 }
 
@@ -388,7 +391,7 @@ int main() {
         brio::print(serial, brio::crlf, "clock_ladder on ", board_name, ": clock ",
                     clock_ok ? "ok" : "FAILED", ", tick ", tick_ok ? "ok" : "FAILED", ", rtc ",
                     rtc_ok ? "ok" : "FAILED", ", debug in Stop ",
-                    brio::Pwr::debug_in_stop() ? "ON, A STOP IS NOT MEASURABLE" : "off",
+                    debug_in_stop() ? "ON, A STOP IS NOT MEASURABLE" : "off",
                     from_standby ? ", from Standby" : "", brio::crlf, "> ");
     }
 
