@@ -1,0 +1,6 @@
+# clangd config for the STM32F4 half of this experiment: these TUs are
+# compiled by the stm32f4/ CMake project (its CMakeLists globs
+# ../experiments/*/stm32f4/*.cpp), so point clangd at that project's
+# database - same pattern as stm32f4/.clangd, path adjusted for depth.
+CompileFlags:
+  CompilationDatabase: ../../../build-cmake/stm32f446re-release
