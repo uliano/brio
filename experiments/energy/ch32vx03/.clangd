@@ -1,0 +1,6 @@
+# clangd config for the CH32 half of this experiment: these TUs are
+# compiled by the ch32vx03/ CMake project (its CMakeLists globs
+# ../experiments/*/ch32vx03/*.cpp), so point clangd at that project's
+# database - same pattern as ch32vx03/.clangd, path adjusted for depth.
+CompileFlags:
+  CompilationDatabase: ../../../build-cmake/ch32v203c8-release

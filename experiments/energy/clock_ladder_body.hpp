@@ -1,4 +1,4 @@
-// clock_ladder_stm32 - the body of an STM32's clock_ladder.cpp: the commands,
+// clock_ladder_body - the body of a target's clock_ladder.cpp: the commands,
 // the states they hold and the loop. See README.md for the experiment. What
 // each command does is in experiments/energy/stm32h5/clock_ladder.cpp, which
 // is whole by itself and does not include this.
@@ -17,8 +17,8 @@
 //   sleep_clocks(bool)   the clocks of what is not the core, on in Sleep
 //   cycles_init(), cycles_of(f)           a ruler for one round
 //   boot_after_standby() the flag read, then cleared
-//   wake_every(counts), wake_isr()        the RTC's wake-up timer, an interrupt
-//                        every `counts` of wake_hz, and its flag cleared
+//   wake_every(counts), wake_isr()        the RTC's interrupt every `counts` of
+//                        wake_hz, and what its handler owes it
 //   enter_standby()      returns only when the entry is refused
 //   debug_in_stop()      a probe keeps the clocks on in a Stop
 

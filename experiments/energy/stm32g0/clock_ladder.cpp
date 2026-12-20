@@ -3,7 +3,7 @@
 // microcontroller alone (see ../README.md for the experiment this belongs to;
 // ../ladder_smu.py is the host's half). The commands are those of
 // ../stm32h5/clock_ladder.cpp, whose header says what each one holds; the
-// body is shared, ../clock_ladder_stm32.hpp. What is this chip's:
+// body is shared, ../clock_ladder_body.hpp. What is this chip's:
 //
 //   the rates      64, 48, 32 and 24 MHz on the PLL in the regulator's Range 1;
 //                  16, 8 and 4 MHz on HSI16 in Range 2, the lower voltage;
@@ -115,7 +115,7 @@ bool boot_after_standby() {
 
 }  // namespace
 
-#include "../clock_ladder_stm32.hpp"
+#include "../clock_ladder_body.hpp"
 
 extern "C" void USART2_LPUART2_IRQHandler() { on_console_interrupt(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }

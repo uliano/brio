@@ -414,7 +414,7 @@ with a Stop under 10 %.
 
 The same question, the same rule and the same commands on a chip whose
 voltage moves less: `experiments/energy/stm32g0/clock_ladder.cpp` names the
-rates, `experiments/energy/clock_ladder_stm32.hpp` is the body, and
+rates, `experiments/energy/clock_ladder_body.hpp` is the body, and
 `experiments/energy/ladder_meter.py` sends the commands and reads the current.
 
 **The set-up.** A NUCLEO-G0B1RE powered by its USB, an SDM3065X multimeter in
@@ -711,7 +711,160 @@ Sleep at 8 MHz: repeated, the same, and not explained. 72 MHz is the best of
 no comparison at that load. The Stop points without work read 2 to 13 uA over
 the single Stop. No period was late. One chip, at room temperature.
 
-## The clock ladder: the five chips together
+## The clock ladder on the CH32V203 and the CH32V303
+
+Two RISC-V chips with one regulator voltage: a slower clock buys nothing but a
+slower clock. `experiments/energy/ch32vx03/clock_ladder.cpp` names the rates,
+the body is the STM32G0's and `experiments/energy/ladder_smu.py` the host's
+half; the rule and the tables' terms are those above.
+
+**The set-up.** A CH32V203C8 and a CH32V303CB on WeAct boards wired to each
+other, the wires left in place, one board at a time fed on its 3.3 V pins, its
+USB unplugged, by the SMU4201 with 100 uF beside it. The supply is 3.0 V, for
+the reason below. The PLL runs from the HSI, the period comes from the RTC's
+alarm on the LSE crystal, and the pads are parked as analog inputs. This family
+gates one clock in Sleep alone, the SRAM's: it changes no figure, so there is
+no "gated" column.
+
+The meter sees the whole board. Its share, 0.639 mA on the CH32V203's and
+0.617 on the CH32V303's, is the reading in the Stop on the low-power
+regulator less the data sheets' 10.5 and 30 uA for it: that Stop is taken, not
+measured. Standby would not do as the zero, because the boards take 0.02 to 0.03
+mA more in it than in the Stop.
+
+**The prediction, written before measuring.** With a Stop the variable clock is
+of no use under any load; under an even load without a Stop it stays between
+-3 and +13 %; with peaks of 70 % over light periods of 2 % and no Stop it takes
+about 60 % less. It held, but for the even load at 10 %, which reads -5 and -6.
+
+**Steady states.** A round is the CRC-16 of 1024 bytes, some 16600 cycles.
+
+| HCLK | V203 Run | V203 Sleep | V203 charge per round | V303 Run | V303 Sleep | V303 charge per round |
+|---|---|---|---|---|---|---|
+| 144 MHz, PLL | 10.2 mA | 3.01 mA | 1.17 uC | 16.8 mA | 3.87 mA | 1.94 uC |
+| 112 MHz, PLL | 7.98 mA | 2.40 mA | 1.18 uC | 13.2 mA | 3.08 mA | 1.95 uC |
+| 72 MHz, PLL | 5.28 mA | 1.69 mA | 1.21 uC | 8.71 mA | 2.22 mA | 2.00 uC |
+| 56 MHz, PLL | 4.18 mA | 1.40 mA | 1.24 uC | 6.86 mA | 1.82 mA | 2.02 uC |
+| 24 MHz, PLL | 2.01 mA | 0.816 mA | 1.39 uC | 3.18 mA | 1.02 mA | 2.20 uC |
+| 20 MHz, PLL | 1.74 mA | 0.743 mA | 1.43 uC | 2.72 mA | 0.923 mA | 2.25 uC |
+| 8 MHz, HSI | 0.809 mA | 0.415 mA | 1.68 uC | 1.22 mA | 0.506 mA | 2.53 uC |
+
+The Stop on the main regulator takes 67 uA on the CH32V203 and 95 on
+the CH32V303. The cheapest rate to work at is the highest. In Sleep at 144 MHz
+the data sheets give 2.8 and 3.5 mA (tables 4-7-1 and 4-7, at 3.3 V, the
+peripherals off), close to these; in Run 7.1 and 12.2 (tables 4-6-1 and 4-6),
+about 30 % less than these, which is not explained.
+
+**The same work every 125 ms**, mA; the load is the share of the period the
+work takes at 144 MHz.
+
+| strategy | 0 % | 2 % | 10 % | 35 % | 70 % |
+|---|---|---|---|---|---|
+| *CH32V203* | | | | | |
+| 144 MHz, then Stop | 0.014 | 0.217 | 1.03 | 3.54 | 7.08 |
+| 112 MHz, then Stop | 0.014 | 0.218 | 1.04 | 3.57 | 7.13 |
+| 72 MHz, then Stop | 0.013 | 0.224 | 1.06 | 3.67 | - |
+| 24 MHz, then Stop | 0.014 | 0.253 | 1.21 | - | - |
+| 8 MHz, then Stop | 0.011 | 0.300 | - | - | - |
+| 144 MHz, then Sleep | 3.01 | 3.15 | 3.72 | 5.50 | 7.99 |
+| 112 MHz, then Sleep | 2.40 | 2.54 | 3.11 | 4.89 | 7.39 |
+| 56 MHz, then Sleep | 1.40 | 1.54 | 2.11 | 3.89 | - |
+| 24 MHz, then Sleep | 0.816 | 0.958 | 1.53 | - | - |
+| 20 MHz, then Sleep | 0.743 | 0.886 | 1.46 | - | - |
+| 8 MHz, then Sleep | 0.415 | 0.557 | - | - | - |
+| variable: 144 MHz, then Sleep at 8 MHz | 0.418 | 0.613 | 1.39 | 3.81 | 7.21 |
+| variable: 72 MHz, then Sleep at 8 MHz | 0.417 | 0.611 | 1.39 | 3.79 | - |
+| variable: 20 MHz, then Sleep at 8 MHz | 0.417 | 0.607 | 1.37 | - | - |
+| *CH32V303* | | | | | |
+| 144 MHz, then Stop | 0.036 | 0.371 | 1.71 | 5.88 | 11.7 |
+| 112 MHz, then Stop | 0.035 | 0.373 | 1.72 | 5.91 | 11.8 |
+| 72 MHz, then Stop | 0.035 | 0.382 | 1.77 | 6.07 | - |
+| 24 MHz, then Stop | 0.035 | 0.413 | 1.92 | - | - |
+| 8 MHz, then Stop | 0.032 | 0.461 | - | - | - |
+| 144 MHz, then Sleep | 3.87 | 4.13 | 5.16 | 8.38 | 12.9 |
+| 112 MHz, then Sleep | 3.07 | 3.33 | 4.37 | 7.59 | 12.1 |
+| 56 MHz, then Sleep | 1.82 | 2.08 | 3.11 | 6.32 | - |
+| 24 MHz, then Sleep | 1.02 | 1.28 | 2.32 | - | - |
+| 20 MHz, then Sleep | 0.922 | 1.18 | 2.22 | - | - |
+| 8 MHz, then Sleep | 0.506 | 0.764 | - | - | - |
+| variable: 144 MHz, then Sleep at 8 MHz | 0.510 | 0.837 | 2.14 | 6.18 | 11.9 |
+| variable: 72 MHz, then Sleep at 8 MHz | 0.510 | 0.838 | 2.15 | 6.21 | - |
+| variable: 20 MHz, then Sleep at 8 MHz | 0.510 | 0.829 | 2.10 | - | - |
+
+**A load with peaks**: seven light periods, then a heavy one. A peak of 70 %
+fits 112 MHz; one of 90 % fits 144 alone.
+
+| strategy | 0 % | 2 % | 10 % | 35 % |
+|---|---|---|---|---|
+| *CH32V203, peaks of 70 %* | | | | |
+| 144 MHz, then Stop | 0.898 | 1.07 | 1.78 | 3.99 |
+| 112 MHz, then Stop | 0.904 | 1.08 | 1.80 | 4.02 |
+| variable: 72 MHz, 144 for the peak, then Stop | 0.898 | 1.08 | 1.82 | 4.10 |
+| variable: 8 MHz, 144 for the peak, then Stop | 0.895 | 1.15 | - | - |
+| 112 MHz, then Sleep | 3.02 | 3.15 | 3.65 | 5.20 |
+| variable: 112 MHz, then Sleep at 8 MHz | 1.26 | 1.43 | 2.11 | 4.22 |
+| variable: 8 MHz, 144 for the peak, then Sleep at 8 MHz | 1.26 | 1.39 | - | - |
+| *CH32V203, peaks of 90 %* | | | | |
+| 144 MHz, then Stop | 1.15 | 1.32 | 2.04 | 4.24 |
+| variable: 72 MHz, 144 for the peak, then Stop | 1.15 | 1.33 | 2.07 | 4.35 |
+| variable: 8 MHz, 144 for the peak, then Stop | 1.15 | 1.40 | - | - |
+| 144 MHz, then Sleep | 3.81 | 3.93 | 4.43 | 5.99 |
+| variable: 144 MHz, then Sleep at 8 MHz | 1.51 | 1.68 | 2.36 | 4.47 |
+| variable: 8 MHz, 144 for the peak, then Sleep at 8 MHz | 1.50 | 1.63 | - | - |
+| *CH32V303, peaks of 70 %* | | | | |
+| 144 MHz, then Stop | 1.50 | 1.79 | 2.97 | 6.60 |
+| 112 MHz, then Stop | 1.50 | 1.80 | 2.98 | 6.64 |
+| variable: 72 MHz, 144 for the peak, then Stop | 1.50 | 1.80 | 3.01 | 6.77 |
+| variable: 8 MHz, 144 for the peak, then Stop | 1.49 | 1.87 | - | - |
+| 112 MHz, then Sleep | 4.20 | 4.43 | 5.34 | 8.14 |
+| variable: 112 MHz, then Sleep at 8 MHz | 1.93 | 2.21 | 3.35 | 6.87 |
+| variable: 8 MHz, 144 for the peak, then Sleep at 8 MHz | 1.93 | 2.15 | - | - |
+| *CH32V303, peaks of 90 %* | | | | |
+| 144 MHz, then Stop | 1.91 | 2.21 | 3.38 | 7.02 |
+| variable: 72 MHz, 144 for the peak, then Stop | 1.92 | 2.22 | 3.43 | 7.19 |
+| variable: 8 MHz, 144 for the peak, then Stop | 1.91 | 2.29 | - | - |
+| 144 MHz, then Sleep | 5.32 | 5.54 | 6.45 | 9.26 |
+| variable: 144 MHz, then Sleep at 8 MHz | 2.34 | 2.62 | 3.76 | 7.30 |
+| variable: 8 MHz, 144 for the peak, then Sleep at 8 MHz | 2.33 | 2.56 | - | - |
+
+**The verdict**: the best variable strategy measured against the best fixed
+one, in per cent.
+
+| load | 0 % | 2 % | 10 % | 35 % | 70 % |
+|---|---|---|---|---|---|
+| CH32V203, peaks of 70 %, with a Stop | -0.3 | +0.6 | +1.8 | +2.8 | |
+| CH32V203, peaks of 90 %, with a Stop | -0.2 | +0.5 | +1.3 | +2.7 | |
+| CH32V203, peaks of 70 %, no Stop | -58.2 | -55.9 | -42.1 | -18.9 | |
+| CH32V203, peaks of 90 %, no Stop | -60.5 | -58.6 | -46.9 | -25.5 | |
+| CH32V203, even, no Stop | +0.5 | +9.1 | -6.2 | -2.4 | -2.4 |
+| CH32V303, peaks of 70 %, with a Stop | -0.4 | +0.5 | +1.6 | +2.6 | |
+| CH32V303, peaks of 90 %, with a Stop | -0.1 | +0.4 | +1.5 | +2.4 | |
+| CH32V303, peaks of 70 %, no Stop | -54.2 | -51.4 | -37.3 | -15.6 | |
+| CH32V303, peaks of 90 %, no Stop | -56.1 | -53.8 | -41.7 | -21.2 | |
+| CH32V303, even, no Stop | +0.8 | +8.5 | -5.1 | -2.2 | -1.9 |
+
+- **With a Stop: no use.** There is no lower voltage to work at, so every rate
+  under 144 MHz takes more for the same work, and the one rate that does the
+  work best also meets the peaks.
+- **Peaks and no Stop: useful**, by 16 to 61 %. All of it is the rest's: one
+  switch down to 8 MHz before each Sleep. A third rate for the light periods
+  takes off 3 % more at most.
+- **An even load and no Stop: no use**, 6 % less at best.
+
+Every point with work lies within 2 % of the sum of the steady states. No
+period was late. The CH32V203's peaks and its 20 MHz were taken in a second
+session, where six points of the first, repeated, read the same within 0.001
+mA. One chip of each, at room temperature.
+
+**Why not 3.3 V.** At 3.3 V the points with work read less than the board takes
+at rest. Between two pulses the source's current rang through zero for the whole
+period, and over the quiet part of it the meter reported 0.2 to 0.3 mA less than
+the load took, by the balance of charge on the capacitor. At 3.15 and at 3.0 V
+the same balance closes within 0.005 mA. What in the instrument depends on the
+level is not known: a pulsed point is worth checking against the sum of the
+steady states before a series is trusted.
+
+## The clock ladder: the seven chips together
 
 The best variable strategy against the best fixed one, every Sleep of the
 STM32 gated; a minus is current the variable clock saves.
@@ -723,19 +876,21 @@ STM32 gated; a minus is current the variable clock saves.
 | STM32G0B1 | +8 to -4 % | -10 to +9 % | -24 to -65 % |
 | STM32G474 | +2 to -5 % | -7 to +6 % | -18 to -61 % |
 | STM32F446 | 0 to -10 % | -15 to +7 % | -24 to -58 % |
+| CH32V203 | +3 to 0 % | -6 to +9 % | -19 to -61 % |
+| CH32V303 | +3 to 0 % | -5 to +8 % | -16 to -56 % |
 
-- **The one ground common to the four STM32 is a load with peaks where the
-  chip may not Stop.** There the saving is the rest's, not the work's: the
-  clock falls while the core sleeps. On the three measured through their IDD
-  jumper two rates, the peak's and the lowest, give most of it; a third for
-  the light periods takes off 12 % more at most.
+- **The one ground common to the six 32-bit chips is a load with peaks where
+  the chip may not Stop.** There the saving is the rest's, not the work's: the
+  clock falls while the core sleeps. On all but the STM32H5 two rates, the
+  peak's and the lowest, give most of it; a third for the light periods takes
+  off 12 % more at most.
 - **With a Stop the saving is the work's alone**, and it is bounded by what
   the lower voltage takes off the charge per round: 19 % on the STM32H5, 9 on
   the STM32G0, 12 on the STM32G4, 15 on the STM32F446, less the share of the
   peaks, which cannot use it. The STM32H5 alone passes the rule, against a
   fixed 250 MHz; the estimate in its section puts a fixed 200 MHz, which brio
   does not offer, within 10 % of the variable clock. The STM32F446 comes to
-  9.9 % at its best.
+  9.9 % at its best. The CH32 pair has one voltage, and nothing to save.
 - **A Stop, where the program can take one, beats every choice of rate**: at
   loads of 2 and 10 %, even or with peaks, the best strategy without a Stop
   takes from 1.05 to 2.6 times the current of the best with one.

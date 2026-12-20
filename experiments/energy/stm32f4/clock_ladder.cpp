@@ -3,7 +3,7 @@
 // microcontroller alone (see ../README.md for the experiment this belongs to;
 // ../ladder_meter.py is the host's half). The commands are those of
 // ../stm32h5/clock_ladder.cpp, whose header says what each one holds; the
-// body is shared, ../clock_ladder_stm32.hpp. What is this chip's:
+// body is shared, ../clock_ladder_body.hpp. What is this chip's:
 //
 //   the rates      180 MHz in regulator scale 1 with the over-drive, 168 in
 //                  scale 1 without it, 144 in scale 2, 120, 72 and 24 in
@@ -141,7 +141,7 @@ bool debug_in_stop() { return brio::Pwr::debug_in_stop(); }
 
 }  // namespace
 
-#include "../clock_ladder_stm32.hpp"
+#include "../clock_ladder_body.hpp"
 
 extern "C" void USART2_IRQHandler() { on_console_interrupt(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }

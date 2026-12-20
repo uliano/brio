@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""ladder_smu - the host's half of the STM32H5 clock ladder: feeds the board
-from an Aim-TTi SMU4201 (or SMU4001), sends the program (stm32h5/clock_ladder.cpp) one
-command a point, and reads the supply current while the state is held.
+"""ladder_smu - the host's half of the clock ladder where a source-measure
+unit feeds the whole board: an Aim-TTi SMU4201 (or SMU4001). Sends the program
+(stm32h5/clock_ladder.cpp, ch32vx03/clock_ladder.cpp) one command a point, and
+reads the supply current while the state is held.
 
-    ladder_smu.py on | off | state     the supply alone
-    ladder_smu.py check                one point read three ways (the method)
-    ladder_smu.py steady               the steady states
-    ladder_smu.py duty                 the same work every 125 ms
-    ladder_smu.py mixed                seven light periods and a heavy one
-    ladder_smu.py say "RUN 100 12"     one command, measured
+    ladder_smu.py --chip h562 on | off | state     the supply alone
+    ladder_smu.py --chip h562 check                one point read three ways
+    ladder_smu.py --chip h562 steady               the steady states
+    ladder_smu.py --chip h562 duty                 the same work every 125 ms
+    ladder_smu.py --chip h562 mixed                seven light periods and a heavy one
+    ladder_smu.py --chip h562 say "RUN 100 12"     one command, measured
 
 THE READING. The meter integrates over 50 power-line cycles, one second:
 eight whole periods of the program's 125 ms, so a pulsed load is averaged
@@ -22,9 +23,9 @@ THE SUPPLY. The board hangs some 16 uF on the 3.3 V rail, past the 0.2 uF
 the source is stable with unless "high reactance" is on, and the instrument's
 default slew overshoots into its own over-voltage protection: the output is
 switched on at 0 V and ramped slowly. A pulsed load needs some 100 uF more
-beside the board (VOLTS, below).
+beside the board (CHIPS, below).
 
-Every run appends to logs/ladder_<kind>_<time>.jsonl, one object a point with
+Every run appends to logs/ladder_<chip>_<kind>_<time>.jsonl, one object a point with
 every reading in it; nothing is averaged away.
 """
 
@@ -41,26 +42,61 @@ import time
 import serial
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# A load step moves the rail before the source answers it. Into 116 uF, for the
-# 33 mA between a Stop and 250 MHz: an SMU4201 0.17 V either way, an SMU4001
-# 0.6 V down and 0.85 V up - run that one from 2.65 V, where the whole swing
-# stays inside the chip's 1.71..3.6 V.
-VOLTS = 3.0
-OVP = 3.6            # the STM32H5's VDD ceiling is 3.6 V in operation
-LIMIT = 0.1          # ample for 250 MHz (32 mA), little for a short
+OVP = 3.6            # every chip's VDD ceiling in operation is 3.6 V
+LIMIT = 0.1          # ample for the hungriest (32 mA), little for a short
 RANGE = "200MA"
 SLEW = 210           # V/s, the SMU4201's least: at the default the switch-on overshoots
 REACTANCE = 1        # the source stable into the board's capacitors
 PERIOD_S = 0.125
-FULL_HZ = 250_000_000
+SPAN = 6             # seconds a point: three integrals clear of the meter's memory
+LOADS = (0, 2, 10, 35, 70)   # per cent of a period at the full rate
+
+# strategies: the rate that works, the rate it rests at in Sleep (0: a Stop).
+# mixed: the light periods' rate, the heavy one's, the rest's, by the heavy
+# one's work in per cent of a period. gates: whether duty and mixed are taken
+# with the clocks gated in Sleep too.
+CH32 = {
+    # Not 3.3 V: there, with the 100 uF, the source rings for a whole period
+    # after each pulse, and where its current swings through zero it reads up to
+    # 0.3 mA less than the load takes. At 3.0 the charge balances.
+    "volts": 3.0, "probe": "*WCH-Link*", "stops": (1, 0), "gates": (0,),
+    "rates": (144, 112, 72, 56, 24, 20, 8),
+    "strategies": ((144, 0), (112, 0), (72, 0), (24, 0), (8, 0),
+                   (144, 144), (112, 112), (72, 72), (56, 56), (24, 24), (20, 20), (8, 8),
+                   (144, 8), (72, 8), (24, 8), (20, 8)),
+    "mixed": {70: ((144, 144, 0), (112, 112, 0), (72, 144, 0), (8, 144, 0),
+                   (144, 144, 144), (112, 112, 112),
+                   (144, 144, 8), (112, 112, 8), (72, 112, 8), (8, 144, 8)),
+              90: ((144, 144, 0), (72, 144, 0), (8, 144, 0),
+                   (144, 144, 144), (144, 144, 8), (72, 144, 8), (8, 144, 8))},
+}
+CHIPS = {
+    "h562": {
+        # A load step moves the rail before the source answers it. Into 116 uF,
+        # for the 33 mA between a Stop and 250 MHz: an SMU4201 0.17 V either
+        # way, an SMU4001 0.6 V down and 0.85 V up - run that one from 2.65 V,
+        # where the whole swing stays inside the chip's 1.71..3.6 V.
+        "volts": 3.0, "probe": "*CMSIS-DAP*", "stops": (5, 3), "gates": (0, 1),
+        "rates": (250, 100, 60, 32, 25, 8, 4),
+        "strategies": ((250, 0), (100, 0), (32, 0),                 # a fixed clock and a Stop
+                       (250, 250), (100, 100), (32, 32), (8, 8),    # a fixed clock and Sleep
+                       (250, 32), (250, 4), (100, 32), (100, 4)),   # the variable clock and Sleep
+        "mixed": {70: ((250, 250, 0), (250, 250, 250),              # a fixed clock
+                       (100, 250, 0), (32, 250, 0),                 # the variable clock
+                       (250, 250, 32), (100, 250, 100), (100, 250, 32), (100, 250, 4))},
+    },
+    "v203": CH32,
+    "v303": CH32,
+}
 
 
 class Smu:
     """The few SCPI verbs the ladder needs, over the instrument's socket."""
 
-    def __init__(self, host):
+    def __init__(self, host, level):
         self.s = socket.create_connection((host, 5025), timeout=5)
         self.s.settimeout(5)
+        self.level = level
 
     def ask(self, q):
         self.s.sendall(q.encode() + b"\n")
@@ -116,8 +152,8 @@ class Smu:
         self.set("OUTPut:STATe 1")
         self.until(self.is_on, "the output on")
         self.until(lambda: self.volts() < 0.1, "0 V")   # a live reading, not the last session's
-        self.set(f"SOURce:VOLTage:FIXed:LEVel {VOLTS}")
-        self.until(lambda: abs(self.volts() - VOLTS) < 0.01 and self.is_on(), f"{VOLTS} V")
+        self.set(f"SOURce:VOLTage:FIXed:LEVel {self.level}")
+        self.until(lambda: abs(self.volts() - self.level) < 0.01 and self.is_on(), f"{self.level} V")
 
     def off(self):
         self.set("OUTPut:STATe 0")
@@ -152,10 +188,10 @@ class Board:
         self.s.write(line.encode() + b"\n")
 
 
-def console_port(given):
+def console_port(given, probe):
     if given:
         return given
-    found = glob.glob("/dev/serial/by-id/*CMSIS-DAP*")
+    found = glob.glob(f"/dev/serial/by-id/{probe}")
     if len(found) != 1:
         sys.exit(f"name the console with --port: {len(found)} probes found")
     return found[0]
@@ -163,10 +199,12 @@ def console_port(given):
 
 class Bench:
     def __init__(self, args):
-        self.smu = Smu(args.smu)
-        self.board = Board(console_port(args.port))
+        self.chip = CHIPS[args.chip]
+        self.full = self.chip["rates"][0]
+        self.smu = Smu(args.smu, self.chip["volts"])
+        self.board = Board(console_port(args.port, self.chip["probe"]))
         os.makedirs(os.path.join(HERE, "logs"), exist_ok=True)
-        name = f"ladder_{args.verb}_{time.strftime('%Y%m%d_%H%M%S')}.jsonl"
+        name = f"ladder_{args.chip}_{args.verb}_{time.strftime('%Y%m%d_%H%M%S')}.jsonl"
         self.log = open(os.path.join(HERE, "logs", name), "a", encoding="ascii")
         print("log", self.log.name)
         if not self.smu.is_on():
@@ -220,24 +258,21 @@ class Bench:
 
     def round_cycles(self):
         self.board.send("ROUND")
-        got = self.board.wait(r"round=(\d+) cycles", 2)
+        got = self.board.wait(r"round=(\d+) cycles", 4)
         if got is None:
             raise RuntimeError("ROUND: no answer")
         return int(got[1].group(1))
 
     def rounds(self, percent):
-        """The rounds that fill `percent` of a period at 250 MHz."""
-        return round(percent / 100 * PERIOD_S * FULL_HZ / self.round_cycles())
-
-
-SPAN = 6             # seconds a point: three integrals clear of the meter's memory
+        """The rounds that fill `percent` of a period at the full rate."""
+        return round(percent / 100 * PERIOD_S * self.full * 1e6 / self.round_cycles())
 
 
 def steady(b):
     b.hold("STANDBY", 8)
-    for scale in (5, 3):
-        b.hold(f"STOP {scale}", SPAN)
-    for mhz in (250, 100, 60, 32, 25, 8, 4):
+    for n in b.chip["stops"]:
+        b.hold(f"STOP {n}", SPAN)
+    for mhz in b.chip["rates"]:
         b.gate(0)
         b.hold(f"RUN {mhz}", SPAN, mhz=mhz)
         b.hold(f"SLEEP {mhz}", SPAN, mhz=mhz, gate=0)
@@ -246,40 +281,29 @@ def steady(b):
     b.hold("STANDBY", 8)   # the board's own share again: the drift over the run
 
 
-# (the rate that works, the rate it rests at in Sleep; 0: a Stop)
-STRATEGIES = ((250, 0), (100, 0), (32, 0),                    # a fixed clock and a Stop
-              (250, 250), (100, 100), (32, 32), (8, 8),       # a fixed clock and Sleep
-              (250, 32), (250, 4), (100, 32), (100, 4))       # the variable clock and Sleep
-LOADS = (0, 2, 10, 35, 70)                                    # per cent of a period at 250 MHz
-
-# (light periods, the heavy one, the rest)
-MIXED = ((250, 250, 0), (250, 250, 250),                      # a fixed clock
-         (100, 250, 0), (32, 250, 0),                         # the variable clock
-         (250, 250, 32), (100, 250, 100), (100, 250, 32), (100, 250, 4))
-
-
 def duty(b):
     for load in LOADS:
         n = b.rounds(load)
-        for gate in (0, 1):
+        for gate in b.chip["gates"]:
             b.gate(gate)
-            for work, rest in STRATEGIES:
-                if load * 250 / work > 95 or (gate and rest == 0):
+            for work, rest in b.chip["strategies"]:
+                if load * b.full / work > 95 or (gate and rest == 0):
                     continue   # cannot finish in time; no Sleep to gate
                 b.hold(f"DUTY {work} {work} {rest} {n} 0 0", SPAN, load=load, work=work, rest=rest, gate=gate)
 
 
 def mixed(b):
-    heavy = b.rounds(70)
-    for load in (0, 2, 10, 35):
-        light = b.rounds(load)
-        for gate in (0, 1):
-            b.gate(gate)
-            for lo, hi, rest in MIXED:
-                if load * 250 / lo > 95 or (gate and rest == 0):
-                    continue
-                b.hold(f"DUTY {lo} {hi} {rest} {light} {heavy} 8", SPAN, load=load, light=lo, heavy=hi,
-                       rest=rest, gate=gate)
+    for peak, strategies in b.chip["mixed"].items():
+        heavy = b.rounds(peak)
+        for load in LOADS[:-1]:
+            light = b.rounds(load)
+            for gate in b.chip["gates"]:
+                b.gate(gate)
+                for lo, hi, rest in strategies:
+                    if load * b.full / lo > 95 or (gate and rest == 0):
+                        continue
+                    b.hold(f"DUTY {lo} {hi} {rest} {light} {heavy} 8", SPAN, load=load, peak=peak, light=lo,
+                           heavy=hi, rest=rest, gate=gate)
 
 
 def check(b):
@@ -288,19 +312,20 @@ def check(b):
     n = b.rounds(10)
     for plc in (50, 5, 1):
         b.smu.aperture(plc)
-        b.hold(f"DUTY 250 250 0 {n} 0 0", 12, plc=plc)
+        b.hold(f"DUTY {b.full} {b.full} 0 {n} 0 0", 12, plc=plc)
     b.smu.aperture(50)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--chip", required=True, choices=sorted(CHIPS))
     ap.add_argument("--smu", default="192.168.1.7")
-    ap.add_argument("--port", help="the console (default: the one CMSIS-DAP probe attached)")
+    ap.add_argument("--port", help="the console (default: the one probe of the chip's kind attached)")
     ap.add_argument("verb", choices=("on", "off", "state", "check", "steady", "duty", "mixed", "say"))
     ap.add_argument("command", nargs="?")
     args = ap.parse_args()
     if args.verb in ("on", "off", "state"):
-        smu = Smu(args.smu)
+        smu = Smu(args.smu, CHIPS[args.chip]["volts"])
         if args.verb != "state":
             getattr(smu, args.verb)()
         print("on" if smu.is_on() else "off", smu.volts(), "V", 1e3 * smu.amps(), "mA")

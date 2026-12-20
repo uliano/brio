@@ -3,7 +3,7 @@
 // microcontroller alone (see ../README.md for the experiment this belongs to;
 // ../ladder_meter.py is the host's half). The commands are those of
 // ../stm32h5/clock_ladder.cpp, whose header says what each one holds; the
-// body is shared, ../clock_ladder_stm32.hpp. What is this chip's:
+// body is shared, ../clock_ladder_body.hpp. What is this chip's:
 //
 //   the rates      170 MHz in range 1 boost, 150, 128 and 64 in range 1, all
 //                  on the PLL; 26 MHz on the PLL and 16 on the HSI16 in range
@@ -217,7 +217,7 @@ uint32_t cycles_of(void (*f)()) {
 
 }  // namespace
 
-#include "../clock_ladder_stm32.hpp"
+#include "../clock_ladder_body.hpp"
 
 extern "C" void USART2_IRQHandler() { on_console_interrupt(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
