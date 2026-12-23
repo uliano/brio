@@ -163,7 +163,9 @@ whose source is not the HSI keeps the wait states the HSI needs, so that a
 Stop's wake or the security system's fall, which put the core on the HSI
 with the latency as it was, never fetch too fast.
 The regulator is at VOS3 up to 100 MHz and at VOS0 above, never at VOS1 or
-VOS2 (ES0565 2.2.18's workaround taken on every silicon revision), and the
+VOS2 (ES0565 2.2.18's workaround taken on every silicon revision) unless
+the rate is a `FourScaleClock`, refused at run time on the revisions the
+erratum names, and the
 change of scale runs from SRAM with interrupts masked (35 us measured at
 64 MHz). `init()` also enables the instruction cache unless
 `IcacheMode::off` is passed, after an MPU region has made the flash's

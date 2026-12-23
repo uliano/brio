@@ -83,6 +83,37 @@ static_assert(!ladder_read || regime_for(32'000'000u).wait_states == 1);
 static_assert(!ladder_read || regime_for(8'000'000u).wait_states == 0);
 static_assert(!ladder_read || !regime_for(251'000'000u).known);
 
+// The four scales, asked for: each edge, table 48's wait states there, and
+// the same regime as the default's at 100 MHz and below and above 200.
+constexpr bool four(uint32_t hz, VoltageScale s, uint8_t ws) {
+    const RateRegime r = regime_for(hz, RunScales::four);
+    return !ladder_read || (r.known && r.scale == s && r.wait_states == ws);
+}
+static_assert(four(100'000'000u, VoltageScale::vos3, 4) && four(102'000'000u, VoltageScale::vos2, 3));
+static_assert(four(120'000'000u, VoltageScale::vos2, 3) && four(150'000'000u, VoltageScale::vos2, 4));
+static_assert(four(152'000'000u, VoltageScale::vos1, 4) && four(170'000'000u, VoltageScale::vos1, 4));
+static_assert(four(200'000'000u, VoltageScale::vos1, 5) && four(202'000'000u, VoltageScale::vos0, 4));
+static_assert(four(250'000'000u, VoltageScale::vos0, 5) && !regime_for(251'000'000u, RunScales::four).known);
+static_assert(!middle_scales_barred(0x1007u) && middle_scales_barred(0x1001u) == (expected_dev_id == 0x484u));
+
+/// `mega` a parameter so that nothing here is looked at where `offered` is
+/// false (the names depend on it).
+template <bool offered, uint32_t mega = 1'000'000u>
+void four_scales() {
+    if constexpr (offered) {
+        using C200 = FourScaleClock<ClockSource::pll_hse, 200u * mega, 8u * mega>;
+        using C150 = FourScaleClock<ClockSource::pll_hse, 150u * mega, 8u * mega>;
+        static_assert(C200::regime.scale == VoltageScale::vos1 && C150::regime.scale == VoltageScale::vos2);
+        (void)C200::init();
+        (void)C150::init();
+        (void)C200::restore();
+        using Pack = DynamicClock<Rates<C200, C150, Clock<ClockSource::hsi, 32'000'000>>>;
+        (void)Pack::init();
+        (void)Pack::restore();
+    }
+}
+template void four_scales<middle_scales_read>();
+
 static_assert(FlashLatency::wrhighfreq_for(0) == 0 && FlashLatency::wrhighfreq_for(1) == 0);
 static_assert(FlashLatency::wrhighfreq_for(3) == 1 && FlashLatency::wrhighfreq_for(5) == 2);
 

@@ -16,10 +16,12 @@
 //   STANDBY [s]        one Standby; the wake is a boot, and the banner the
 //                      answer. The chip takes a few microamperes: what the
 //                      meter reads is the board's own share
-//   GATE <0|1>         1: in Sleep the clocks of the flash, the SRAMs, the
-//                      buses and every peripheral but APB2's (the console)
-//                      stop too, until GATE 0 or a reset. Out of reset they
-//                      all run on, and brio leaves them so
+//   GATE <0|1|2|3>     what else stops in Sleep, until the next GATE or a
+//                      reset. 0: nothing, the reset state and brio's
+//                      default. 1: the clocks of the flash, the SRAMs, the
+//                      buses and every peripheral but APB2's (the console).
+//                      2 and 3: Rcc::sleep_gate()'s two choices, the flash
+//                      alone, the flash and the SRAMs
 //
 // THE SAME WORK EVERY 125 ms - the question itself:
 //   DUTY <light_mhz> <heavy_mhz> <rest_mhz> <light> <heavy> <every> [s]
@@ -37,8 +39,13 @@
 // do; the instruction cache is on; every pad but the console's and the debug
 // port's stays in the analog mode it has out of reset.
 //
-// The rates: 250 MHz runs at the regulator's scale VOS0, every other one at
-// VOS3, the two scales brio uses (docs/stm32h5/clock.md).
+// The rates, over the regulator's four Run scales (RunScales::four,
+// docs/stm32h5/clock.md): 250 and 202 MHz at VOS0, 200 and 152 at VOS1, 150
+// and 102 at VOS2, 100 and below at VOS3. The pairs a step apart (202 and
+// 200, 152 and 150, 102 and 100) do the same work a second within 2 % at two
+// voltages: what a scale is worth, read directly. A silicon revision that
+// may not run at VOS1 or VOS2 (ES0565 2.2.18) refuses those four rates, and
+// the run says FAILED.
 //
 // build: boards = h562rg,h562vg
 // build: monitor_speed = 115200
@@ -71,18 +78,22 @@ namespace {
 template <uint32_t hz>
 using Pll = brio::Clock<brio::ClockSource::pll_hse, hz, board::hse_hz>;
 
+template <uint32_t hz>
+using PllFour = brio::FourScaleClock<brio::ClockSource::pll_hse, hz, board::hse_hz>;
+
 /// The console's two wires cross between the probe and the board's header,
 /// the probe's output on PA10. A hand-made lead that joins them straight,
 /// as one with no 3.3 V wire may, is served by the USART exchanging its two
-/// pads: true here, and nothing else changes.
-constexpr bool console_lead_straight = true;
+/// pads: true for such a lead, and nothing else changes.
+constexpr bool console_lead_straight = false;
 
 using Serial = brio::Uart<board::console_usart,
                           brio::UartPins{.tx = board::console_tx, .rx = board::console_rx}, 64, 256,
                           brio::NoDmaEngine, brio::NoDmaEngine,
                           brio::UartOptions{.swap = console_lead_straight}>;
 using SysClock = brio::DynamicClock<
-    brio::Rates<board::Clock, Pll<100'000'000>, Pll<60'000'000>,
+    brio::Rates<board::Clock, PllFour<202'000'000>, PllFour<200'000'000>, PllFour<152'000'000>,
+                PllFour<150'000'000>, PllFour<102'000'000>, Pll<100'000'000>, Pll<60'000'000>,
                 brio::Clock<brio::ClockSource::hsi, 32'000'000>, Pll<25'000'000>,
                 brio::Clock<brio::ClockSource::hse, 8'000'000, board::hse_hz>,
                 brio::Clock<brio::ClockSource::csi, 4'000'000>>,
@@ -360,7 +371,7 @@ private:
     static void take(Serial s, const Request& r) {
         if (!SysClock::can_run_at(r.light_hz) || !SysClock::can_run_at(r.heavy_hz) ||
             (r.rest_hz != 0u && !SysClock::can_run_at(r.rest_hz))) {
-            brio::print(s, "refused: the rates are 250, 100, 60, 32, 25, 8 and 4 MHz", brio::crlf);
+            brio::print(s, "refused: the rates are 250, 202, 200, 152, 150, 102, 100, 60, 32, 25, 8 and 4 MHz", brio::crlf);
             return;
         }
         if (r.seconds == 0u || r.seconds > 30u) {   // 32 s is the wake-up timer's reach
@@ -404,14 +415,18 @@ private:
     /// Rcc::sleep_gate() offers the memories' alone, and this clears the
     /// peripherals' too.
     static void cmd_gate(const Cmd& c, Serial s) {
-        const uint32_t on = number(c, 0, 0) == 0u ? 0xffff'ffffu : 0u;   // all ones out of reset
+        const uint32_t choice = number(c, 0, 0);
+        const uint32_t on = choice != 1u ? 0xffff'ffffu : 0u;   // all ones out of reset
         RCC->AHB1LPENR = on;
         RCC->AHB2LPENR = on;
         RCC->AHB4LPENR = on;
         RCC->APB1LLPENR = on;
         RCC->APB1HLPENR = on;
         RCC->APB3LPENR = on;
-        brio::print(s, "gate=", on == 0u ? 1u : 0u, brio::crlf);
+        if (choice == 2u || choice == 3u) {
+            brio::Rcc::sleep_gate(choice == 2u ? brio::SleepGate::flash : brio::SleepGate::memories);
+        }
+        brio::print(s, "gate=", choice <= 3u ? choice : 0u, brio::crlf);
     }
     /// The cycles one round takes at the boot rate, the cache warm.
     static void cmd_round(const Cmd&, Serial s) {
@@ -424,7 +439,7 @@ private:
         brio::print(s, "round=", cycles, " cycles at ", SysClock::hz(), brio::crlf);
     }
     static void cmd_help(const Cmd&, Serial s) {
-        brio::print(s, "RUN [mhz] [s] | SLEEP [mhz] [s] | STOP [3|5] [s] | STANDBY [s] | ROUND | GATE <0|1>",
+        brio::print(s, "RUN [mhz] [s] | SLEEP [mhz] [s] | STOP [3|5] [s] | STANDBY [s] | ROUND | GATE <0|1|2|3>",
                     brio::crlf,
                     "DUTY <light_mhz> <heavy_mhz> <rest_mhz, 0 Stop> <light> <heavy> <every> [s]",
                     brio::crlf);

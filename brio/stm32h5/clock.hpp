@@ -120,7 +120,8 @@
  *   4. the voltage scale for the target - VOS3 up to 100 MHz, VOS0 above,
  *      never VOS1 or VOS2 (ES0565 2.2.18, stm32h5/pwr.hpp says why, and
  *      what it means on the STM32H523, whose errata sheet has no such
- *      item) - in SRAM with interrupts masked;
+ *      item) unless the type asks for the four scales (RunScales, below) -
+ *      in SRAM with interrupts masked;
  *   5. the roots the type uses - the system's and every PLL's: the HSE
  *      (its bypass bits written while it is off, 11.8.1) and the CSI,
  *      waited for;
@@ -304,7 +305,7 @@ inline constexpr uint32_t pll_medium_ref_max_hz = 2'000'000u;
 inline constexpr uint32_t pll_medium_vco_min_hz = 150'000'000u;
 inline constexpr uint32_t pll_medium_vco_max_hz = 420'000'000u;
 /// The medium VCO's output ceiling by scale (DS14258 table 49): 210 MHz
-/// at VOS0, 88 MHz at VOS3 - the two scales the clock task uses, VOS3 for
+/// at VOS0, 88 MHz at VOS3, the clock task's two default scales, VOS3 for
 /// every rate up to 100 MHz (stm32h5/pwr.hpp).
 inline constexpr uint32_t pll_medium_out_max_hz = 210'000'000u;
 inline constexpr uint32_t pll_medium_out_max_vos3_hz = 88'000'000u;
@@ -473,12 +474,39 @@ constexpr PllConfig pll_config_for(uint32_t in_hz, uint32_t p_hz, uint32_t q_hz,
     return PllConfig{};
 }
 
+/// Which of the regulator's Run scales a clock may use.
+///
+/// `two`, the default: VOS3 to 100 MHz and VOS0 above, right on every
+/// silicon revision. `four`: each rate at the lowest scale that allows it -
+/// VOS3 to 100 MHz, VOS2 to 150, VOS1 to 200, VOS0 to 250 (DS14258 table
+/// 20) - so that a rate of 100 to 200 MHz runs at a lower core voltage.
+///
+/// ES0565 2.2.18 bars VOS1 and VOS2 on revisions A and Z of the STM32H562,
+/// H563 and H573, where a flash read there may fail. The revision is the
+/// chip's and not the build's, so a rate that needs either scale is refused
+/// when it is asked for: init() answers false on such a chip, and a
+/// DynamicClock's switch `failed`, the clock back at the rate it left.
+enum class RunScales : uint8_t { two, four };
+
+/// The Run scale of a system clock of `hz` under a choice of scales.
+constexpr VoltageScale scale_for(uint32_t hz, RunScales scales) {
+    if (hz <= pll_vos3_max_hz) {
+        return VoltageScale::vos3;
+    }
+    if (scales == RunScales::four && hz <= pll_out_max_hz(VoltageScale::vos2)) {
+        return VoltageScale::vos2;
+    }
+    if (scales == RunScales::four && hz <= pll_out_max_hz(VoltageScale::vos1)) {
+        return VoltageScale::vos1;
+    }
+    return VoltageScale::vos0;
+}
+
 /// The exact integer ratio for `out_hz` from an `in_hz` root on PLL1's P
 /// output alone, or a config with m == 0 when none exists: pll_config_for()
-/// with the scale `out_hz` itself runs at (VOS3 up to 100 MHz, VOS0 above).
-constexpr Pll1Config pll1_config_for(uint32_t in_hz, uint32_t out_hz) {
-    const PllConfig c = pll_config_for(in_hz, out_hz, 0u, 0u,
-                                       out_hz <= pll_vos3_max_hz ? VoltageScale::vos3 : VoltageScale::vos0, true);
+/// with the scale `out_hz` itself runs at (scale_for()).
+constexpr Pll1Config pll1_config_for(uint32_t in_hz, uint32_t out_hz, RunScales scales = RunScales::two) {
+    const PllConfig c = pll_config_for(in_hz, out_hz, 0u, 0u, scale_for(out_hz, scales), true);
     return Pll1Config{c.m, c.n, c.p, c.rge, c.medium};
 }
 
@@ -491,22 +519,24 @@ struct RateRegime {
     uint8_t wait_states = 0;
 };
 
-/// The two-scale policy (VOS3 to 100 MHz, VOS0 above; stm32h5/pwr.hpp)
-/// over table 48's bands. On a class whose manual was not read, the reset
+/// The rate's scale (scale_for()) over table 48's bands. On a class whose manual was not read, the reset
 /// rate alone, at the reset scale and latency.
-constexpr RateRegime regime_for(uint32_t hz) {
+constexpr RateRegime regime_for(uint32_t hz, RunScales scales = RunScales::two) {
     constexpr SysclkLadder l = sysclk_ladder();
     if (!l.known) {
         return hz == hsi_reset_hz ? RateRegime{true, VoltageScale::vos3, 3} : RateRegime{};
     }
-    const bool low = hz <= l.vos3_hz;
-    if (!low && hz > l.vos0_hz) {
+    if (hz > l.vos0_hz) {
         return RateRegime{};
     }
-    const uint32_t* bands = low ? l.vos3_band_hz : l.vos0_band_hz;
+    const VoltageScale scale = scale_for(hz, scales);
+    const uint32_t* bands = scale == VoltageScale::vos3   ? l.vos3_band_hz
+                            : scale == VoltageScale::vos2 ? l.vos2_band_hz
+                            : scale == VoltageScale::vos1 ? l.vos1_band_hz
+                                                          : l.vos0_band_hz;
     for (uint8_t ws = 0; ws < 6; ++ws) {
         if (bands[ws] != 0u && hz <= bands[ws]) {
-            return RateRegime{true, low ? VoltageScale::vos3 : VoltageScale::vos0, ws};
+            return RateRegime{true, scale, ws};
         }
     }
     return RateRegime{};
@@ -1228,7 +1258,7 @@ constexpr uint32_t pll_root_hz(PllRoot r, uint32_t hse_hz, uint8_t hsidiv) {
 
 /// DS14258 table 48's window on a kernel output at the scale the system
 /// clock runs at: 1 MHz at least, pll_out_max_hz() at most - 250 MHz at
-/// VOS0, 100 MHz at VOS3, the two scales the task uses. 0 (not run) fits.
+/// VOS0, 100 MHz at VOS3, the task's two default scales. 0 (not run) fits.
 constexpr bool pll_out_in_window(uint32_t out, VoltageScale s) {
     return out == 0u || (out >= pll_out_min_hz && out <= pll_out_max_hz(s));
 }
@@ -1252,10 +1282,12 @@ struct DynamicClock;
  * kernel clocks the task also runs: the rate of each PLL output it asks
  * for, and each PLL's root; `pll1_q_hz` .. `pll3_r_hz` state them back, 0
  * for an output the type does not run, and a driver that selects an output
- * checks it against that rate (pll_output_hz()).
+ * checks it against that rate (pll_output_hz()). `scales` is the choice of
+ * the regulator's Run scales (RunScales, above; FourScaleClock below names
+ * the other one).
  */
 template <ClockSource src, uint32_t sys_hz, uint32_t hse_hz = 0, HseMode hse_mode = HseMode::crystal,
-          PllOutputs outs = PllOutputs{}>
+          PllOutputs outs = PllOutputs{}, RunScales scales = RunScales::two>
 struct Clock {
     static constexpr ClockSource source = src;
     static constexpr uint32_t hz = sys_hz;
@@ -1300,7 +1332,10 @@ struct Clock {
     static constexpr uint32_t root_hz =
         uses_hse ? hse_hz : (uses_csi ? csi_hz : (hsi_undivided_hz >> hsidiv));
 
-    static constexpr RateRegime regime = regime_for(sys_hz);
+    static constexpr RateRegime regime = regime_for(sys_hz, scales);
+    static_assert(scales == RunScales::two || middle_scales_read,
+                  "brio Clock: the four Run scales are offered where the class's errata sheet was read "
+                  "for VOS1 and VOS2 (the STM32H562, H563, H573, H523 and H533) - take the default two");
     static_assert(!rm0481_class || regime.known,
                   "brio Clock: this rate is above the part's ceiling (250 MHz at VOS0, RM0481 "
                   "table 48)");
@@ -1412,7 +1447,7 @@ struct Clock {
     static constexpr Pll1Config pll =
         uses_pll ? (pll1_kernel ? Pll1Config{pll1_config.m, pll1_config.n, pll1_config.p, pll1_config.rge,
                                              pll1_config.medium}
-                                : pll1_config_for(root_hz, sys_hz))
+                                : pll1_config_for(root_hz, sys_hz, scales))
                  : Pll1Config{};
     static_assert(!uses_pll || pll1_kernel || pll.m != 0u,
                   "brio Clock: no exact PLL1 ratio for this rate (RM0481 11.4.5: the reference "
@@ -1586,7 +1621,7 @@ private:
             return false;
         }
         // 4. the voltage scale.
-        if (!Pwr::set_scale(regime.scale)) {
+        if (!Pwr::set_scale<regime.scale>()) {
             return false;
         }
         // 5. the roots.
@@ -1642,6 +1677,15 @@ private:
         return FlashLatency::set(wait_states);
     }
 };
+
+/// The same clock with the regulator's four Run scales (RunScales::four): a
+/// rate of 100 to 200 MHz at the lowest core voltage that allows it, refused
+/// at run time on a silicon revision that may not.
+///
+///     using SysClock = brio::FourScaleClock<brio::ClockSource::pll_hse, 200'000'000, 8'000'000>;
+template <ClockSource src, uint32_t sys_hz, uint32_t hse_hz = 0, HseMode hse_mode = HseMode::crystal,
+          PllOutputs outs = PllOutputs{}>
+using FourScaleClock = Clock<src, sys_hz, hse_hz, hse_mode, outs, RunScales::four>;
 
 /// The rate of PLL output `o` under clock type C: the rate the type states,
 /// 0 for an output it does not run. What a driver's kernel choice is
@@ -2686,7 +2730,7 @@ private:
             return false;
         }
         // 3. the voltage scale.
-        if (!Pwr::set_scale(R::regime.scale)) {
+        if (!Pwr::set_scale<R::regime.scale>()) {
             return false;
         }
         // 4. the roots: the system's and PLL1's always; the HSE a stopped

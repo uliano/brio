@@ -195,23 +195,38 @@ latency allow, so the scale may move either way there. The rest follows
 the order a rising rate needs: the scale, then the roots, the PLLs and the
 switch, and the wait states lowered last.
 
-**Two voltage scales of four.** The regulator has four Run scales, VOS3
+**Two voltage scales by default, four on request.** The regulator has four Run scales, VOS3
 (reset, up to 100 MHz), VOS2 (150 MHz), VOS1 (200 MHz) and VOS0 (250
 MHz), DS14258 table 20. ES0565 2.2.18: on
 silicon revisions A and Z a flash read at VOS1 or VOS2 may fail with an
 ECC double error and an NMI, and the change from VOS3 to VOS0 is to run
 from SRAM. The bench chips are revision X, which the erratum does not
 concern, but the stratum compiles for every revision and cannot know at
-compile time which it will meet, so it takes the workaround on every
-part: **VOS3 up to 100 MHz, VOS0 above, never VOS1 or VOS2**, and the
+compile time which it will meet, so by default it takes the workaround on
+every part: **VOS3 up to 100 MHz, VOS0 above, never VOS1 or VOS2**, and the
 change of scale runs from SRAM (`.ram_text`, copied with `.data`) with
 interrupts masked, since the vector table and every handler are in
 flash. The price: a rate between 100 and 200 MHz runs at VOS0's higher
 core voltage, and the change masks interrupts while the supply settles
 (measured below). ES0621, the STM32H523/H533's errata, has no such
-item: the stratum keeps the same two scales on that class, so its 100 to
-200 MHz rates pay VOS0's voltage without an erratum asking for it
-("Not covered yet").
+item; the default is the same there.
+
+A program that wants the lower voltage asks for it in the clock's type:
+
+```cpp
+using SysClock = brio::FourScaleClock<brio::ClockSource::pll_hse, 200'000'000, 8'000'000>;   // VOS1
+```
+
+`FourScaleClock` is `Clock` with `RunScales::four`: VOS3 to 100 MHz, VOS2
+to 150, VOS1 to 200, VOS0 to 250, each with its own column of table 48. It
+stands wherever a `Clock` does, a `DynamicClock`'s pack included, beside
+rates of the default kind. The chip's revision is read when the scale is
+asked for (`Pwr::middle_scales_allowed()`): on revision A or Z of the
+STM32H562, H563 or H573 `init()` answers false, and a switch `failed` with
+the clock back at the rate it left, before anything is written to the
+regulator. On the H543/H553, whose errata sheet was not read, it does not
+compile. No scale lies below VOS3: a rate under 100 MHz has no lower
+voltage to win.
 
 **The wait states follow table 48** in its VOS3 and VOS0 columns: at
 VOS3 one wait state per 20 MHz (0 up to 20 MHz, 4 up to 100), at VOS0
@@ -363,7 +378,7 @@ The silicon's offer, each item used or declined:
 | the HSI48 and the CRS | used by the drivers that need them | `Rcc::hsi48_enable()`, started by the RNG and the USB device and stopped by neither's `release()` (a program that wants it off calls `Rcc::hsi48_enable(false)` with both released); the CRS trims it to the USB host's frames ([crs.md](crs.md), [usb.md](usb.md)); not the clock task's, since no SYSCLK root is the HSI48 |
 | the AHB and APB prescalers | declined (kept at 1) | every bus is rated for 250 MHz; a divided bus would only slow a peripheral |
 | the TIMPRE timer-clock doubling | declined (left at its reset value, 0) | with TIMPRE clear and every APB prescaler at 1 the timers' kernel clock is HCLK (RCC_CFGR1, 11.8.5); a timer clock above the bus clock is a timer driver's question, not the system clock's |
-| the four voltage scales | VOS3 and VOS0 used, VOS1 and VOS2 declined | ES0565 2.2.18 on revisions A and Z, above |
+| the four voltage scales | VOS3 and VOS0 by default, VOS1 and VOS2 on request | ES0565 2.2.18 on revisions A and Z, above |
 | the flash prefetch | used | on from one wait state, 7.3.4's rule; its effect is measured below |
 | the instruction cache | used, on by default | measured below; `IcacheMode::off` leaves it off |
 | the cache's direct-mapped mode | offered (`Icache::two_way(false)`), not used | lower power, lower hit rate (8.5); a program's choice |
@@ -1251,6 +1266,14 @@ fifteen times on each board, every run green:
   again in the wake of a second Stop under the same arm, and served once
   `disarm()` has put the rate back.
 
+**The four Run scales** (`test_stm32h5_platform` letter v, on the
+STM32H562RG alone, 15 runs): 150, 200, 102 and 152 MHz, each set from the
+one before, so that the scale went from VOS0 to VOS2, to VOS1, to VOS2, to
+VOS1 and back to VOS0. At each the scale was reached and settled, the rate
+stood 65 to 66 ppm over the LSE's (the suite's 250 MHz's own offset), 256
+KB of flash read with the instruction cache off summed as at 250 MHz, and
+the flash recorded no ECC error.
+
 ## Not covered yet
 
 Driver gaps:
@@ -1316,12 +1339,10 @@ Implemented but not bench-verified:
   48 and 49) and the ceilings (table 21) the type and the drivers enforce
   there are the H562's and H563's. The board and the part's own data
   sheet would settle both.
-- **VOS1 and VOS2 on the STM32H523/H533**: ES0621 has no flash erratum
-  at those scales, but the stratum's rule (VOS3 to 100 MHz, VOS0 above)
-  holds on every part, so a rate from 100 to 200 MHz there runs at VOS0's
-  higher voltage. Lifting it per class is a decision on the scale table
-  of `stm32h5/clock.hpp`, owed with a current measurement on the 48-pin
-  board.
+- **What VOS1 and VOS2 save**: no current was measured at either scale; an
+  ammeter in the chip's supply would. They were run on one STM32H562 of
+  revision X, not on the STM32H523, and the refusal on revisions A and Z
+  is compiled and was met by no chip.
 - **The first 30 us of a PLL's output at better than 1 %**: letter i counts
   from the first LSE edge after the ready flag ("The first milliseconds",
   above); a capture of the output on a pad by another board's timer would

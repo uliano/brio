@@ -405,7 +405,7 @@ of 5 cycles gave 4.20, unexplained, and are not used.
 
 **What this does not say.** One chip, at room temperature, with the LDO: the
 parts with an SMPS gain more from the lower voltage. The scale in between,
-VOS1 (200 MHz), is not measured, because brio does not use it: by table 32's
+VOS1 (200 MHz), is not measured: by table 32's
 figures a fixed 200 MHz would do the work with 14 % less charge than 250 and
 still meet the peak, which by estimate brings the variable clock's advantage
 with a Stop under 10 %.
@@ -888,8 +888,8 @@ STM32 gated; a minus is current the variable clock saves.
   the lower voltage takes off the charge per round: 19 % on the STM32H5, 9 on
   the STM32G0, 12 on the STM32G4, 15 on the STM32F446, less the share of the
   peaks, which cannot use it. The STM32H5 alone passes the rule, against a
-  fixed 250 MHz; the estimate in its section puts a fixed 200 MHz, which brio
-  does not offer, within 10 % of the variable clock. The STM32F446 comes to
+  fixed 250 MHz; the estimate in its section puts a fixed 200 MHz at VOS1,
+  not measured, within 10 % of the variable clock. The STM32F446 comes to
   9.9 % at its best. The CH32 pair has one voltage, and nothing to save.
 - **A Stop, where the program can take one, beats every choice of rate**: at
   loads of 2 and 10 %, even or with peaks, the best strategy without a Stop

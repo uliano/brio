@@ -77,11 +77,15 @@ CHIPS = {
         # way, an SMU4001 0.6 V down and 0.85 V up - run that one from 2.65 V,
         # where the whole swing stays inside the chip's 1.71..3.6 V.
         "volts": 3.0, "probe": "*CMSIS-DAP*", "stops": (5, 3), "gates": (0, 1),
-        "rates": (250, 100, 60, 32, 25, 8, 4),
-        "strategies": ((250, 0), (100, 0), (32, 0),                 # a fixed clock and a Stop
-                       (250, 250), (100, 100), (32, 32), (8, 8),    # a fixed clock and Sleep
+        "sleep_gates": (1, 2, 3),   # everything, the flash alone, the flash and the SRAMs
+        "rates": (250, 202, 200, 152, 150, 102, 100, 60, 32, 25, 8, 4),
+        "strategies": ((250, 0), (200, 0), (150, 0), (100, 0), (32, 0),   # a fixed clock and a Stop
+                       (250, 250), (200, 200), (150, 150),          # a fixed clock and Sleep
+                       (100, 100), (32, 32), (8, 8),
                        (250, 32), (250, 4), (100, 32), (100, 4)),   # the variable clock and Sleep
         "mixed": {70: ((250, 250, 0), (250, 250, 250),              # a fixed clock
+                       (200, 200, 0), (200, 200, 200),
+                       (100, 200, 0), (32, 200, 0), (100, 200, 4),  # the variable clock, its peak at 200
                        (100, 250, 0), (32, 250, 0),                 # the variable clock
                        (250, 250, 32), (100, 250, 100), (100, 250, 32), (100, 250, 4))},
     },
@@ -250,7 +254,8 @@ class Bench:
         return point
 
     def gate(self, on):
-        """The flash, bus and peripheral clocks off in Sleep, or left on."""
+        """What stops in Sleep beside the core: 0 nothing, 1 the flash, bus
+        and peripheral clocks; the program's header has any other number."""
         self.board.send(f"GATE {on}")
         got = self.board.wait(r"gate=(\d)", 2)
         if got is None or int(got[1].group(1)) != on:
@@ -276,8 +281,9 @@ def steady(b):
         b.gate(0)
         b.hold(f"RUN {mhz}", SPAN, mhz=mhz)
         b.hold(f"SLEEP {mhz}", SPAN, mhz=mhz, gate=0)
-        b.gate(1)
-        b.hold(f"SLEEP {mhz}", SPAN, mhz=mhz, gate=1)
+        for g in b.chip.get("sleep_gates", (1,)):
+            b.gate(g)
+            b.hold(f"SLEEP {mhz}", SPAN, mhz=mhz, gate=g)
     b.hold("STANDBY", 8)   # the board's own share again: the drift over the run
 
 

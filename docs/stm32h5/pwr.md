@@ -95,7 +95,7 @@ What decides correctness even there:
 - ES0621 Rev 3 (the STM32H523, revision A): 2.2.17, 2.11.1, 2.10.1 and
   2.2.18 are ES0565's 2.2.32, 2.12.1, 2.11.1 and 2.2.33, word for word,
   met where those are; it carries neither 2.2.5 nor 2.2.7, and no item
-  on VOS1 or VOS2 ([clock.md](clock.md), "Not covered yet").
+  on VOS1 or VOS2 ([clock.md](clock.md), "Two voltage scales by default").
 - ES0565 Rev 9, revision X (the bench chips): 2.12.1 (the IWDG's early
   interrupt does not wake from Stop - reproduced below), 2.11.1 and
   2.2.32 (acted on in stm32h5/lptim.hpp), 2.2.33 (the first flash erase

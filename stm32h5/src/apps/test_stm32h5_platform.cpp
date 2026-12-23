@@ -43,6 +43,13 @@
 //      set by Clock::init() from the suite's own rate (so from a PLL at
 //      VOS0), counted over 8192 LSE periods and judged within the derived
 //      bound of its root; the suite's clock is set again after each
+//   v  THE REGULATOR'S FOUR RUN SCALES (RunScales::four): 150, 200, 102 and
+//      152 MHz from the crystal, set one from the other so that the scale
+//      moves between VOS2 and VOS1 both ways and from and to VOS0 - at each
+//      the scale and the wait states, the rate against the LSE, 256 KB of
+//      flash read with the cache off against the sum the suite's own clock
+//      gave, and no ECC error; on a silicon revision ES0565 2.2.18 bars, the
+//      refusal
 //   i  THE INSTRUCTION CACHE: a fixed loop of 64 single-cycle 32-bit
 //      instructions (256 bytes) from flash at 250 MHz, with the cache off
 //      and on and the prefetch off and on, in cycles per pass beside what
@@ -464,6 +471,103 @@ void tf_rates() {
 }
 
 // =============================================================================
+// v - the regulator's four Run scales
+// =============================================================================
+/// 256 KB from the flash's base, summed with the instruction cache off, so
+/// that every word is the flash array's answer at the scale in force.
+uint32_t flash_sum() {
+    const bool cached = Icache::enabled();
+    (void)Icache::disable();
+    uint32_t sum = 0;
+    const volatile uint32_t* p = reinterpret_cast<const volatile uint32_t*>(FLASH_BASE_NS);
+    for (uint32_t i = 0; i < 65'536u; ++i) {
+        sum = (sum << 1 | sum >> 31) + p[i];
+    }
+    if (cached) {
+        (void)Icache::enable();
+    }
+    return sum;
+}
+
+struct AtScale {
+    bool up = false;
+    VoltageScale scale = VoltageScale::vos0;
+    bool settled = false;
+    uint8_t wait_states = 0;
+    uint32_t cycles = 0;
+    uint32_t sum = 0;
+};
+
+/// Set the rate from whatever clock is in force and leave it running.
+template <typename Rate>
+AtScale at_scale() {
+    AtScale r;
+    r.up = Rate::init();
+    r.scale = Pwr::active_scale();
+    r.settled = Pwr::active_ready();
+    if (r.up) {
+        r.wait_states = FlashLatency::wait_states();
+        r.cycles = LseRuler::cycles_over(lse_periods);
+        r.sum = flash_sum();
+        Ticker::advance(lse_periods * 1000u / board::lse_hz);
+    }
+    return r;
+}
+
+template <typename Rate>
+void scale_line(const char* name, const AtScale& r, uint32_t sum) {
+    const uint32_t hz = static_cast<uint32_t>(static_cast<uint64_t>(r.cycles) * board::lse_hz / lse_periods);
+    const uint32_t err = hz > Rate::hz ? hz - Rate::hz : Rate::hz - hz;
+    const uint32_t ppm = static_cast<uint32_t>(static_cast<uint64_t>(err) * 1'000'000u / Rate::hz);
+    print(serial, "  ", name, ": init ", r.up ? "true" : "FALSE", ", VOS", 3u - static_cast<uint32_t>(r.scale), ", ",
+          r.wait_states, " WS, ", hz, " Hz, ", ppm, " ppm off, flash sum ", hex(r.sum), crlf);
+    bench.verdict(name, ": the scale reached and settled, table 48's wait states",
+                  r.up && r.scale == Rate::regime.scale && r.settled && r.wait_states == Rate::regime.wait_states);
+    bench.verdict(name, ": the rate within the two crystals' 110 ppm (letter f's bound)",
+                  r.up && ppm <= crystal_ppm);
+    bench.verdict(name, ": 256 KB of flash read as at 250 MHz", r.up && r.sum == sum);
+}
+
+void tv_scales() {
+    if (!lse_started || !brio::wait_until<Ruler>([] { return Rcc::lse_ready(); }, 3'000'000)) {
+        bench.verdict("the LSE crystal is ready within 3 s of boot", false);
+        return;
+    }
+    using C150 = FourScaleClock<ClockSource::pll_hse, 150'000'000, board::hse_hz>;
+    using C200 = FourScaleClock<ClockSource::pll_hse, 200'000'000, board::hse_hz>;
+    using C102 = FourScaleClock<ClockSource::pll_hse, 102'000'000, board::hse_hz>;
+    using C152 = FourScaleClock<ClockSource::pll_hse, 152'000'000, board::hse_hz>;
+    static_assert(C150::regime.scale == VoltageScale::vos2 && C200::regime.scale == VoltageScale::vos1 &&
+                  C102::regime.scale == VoltageScale::vos2 && C152::regime.scale == VoltageScale::vos1);
+    console_drain();
+    if (!Pwr::middle_scales_allowed()) {
+        const bool refused = !C200::init();
+        const bool untouched = Pwr::scale() == SysClock::regime.scale;
+        const bool back = SysClock::init();
+        print(serial, "  this silicon revision may not run at VOS1 or VOS2 (ES0565 2.2.18)", crlf);
+        bench.verdict("200 MHz at VOS1 is refused, the scale left as it was, and the suite's clock comes back",
+                      refused && untouched && back);
+        return;
+    }
+    const uint32_t ecc_before = FLASH->ECCCORR | FLASH->ECCDETR;
+    const uint32_t sum = flash_sum();
+    const AtScale a150 = at_scale<C150>();   // VOS0 to VOS2
+    const AtScale a200 = at_scale<C200>();   // VOS2 to VOS1
+    const AtScale a102 = at_scale<C102>();   // VOS1 to VOS2
+    const AtScale a152 = at_scale<C152>();   // VOS2 to VOS1
+    const bool back = SysClock::init();      // VOS1 to VOS0
+    const uint32_t ecc_after = FLASH->ECCCORR | FLASH->ECCDETR;
+    scale_line<C150>("150 MHz", a150, sum);
+    scale_line<C200>("200 MHz", a200, sum);
+    scale_line<C102>("102 MHz", a102, sum);
+    scale_line<C152>("152 MHz", a152, sum);
+    bench.verdict("no ECC error, corrected or detected, was recorded",
+                  ((ecc_before | ecc_after) & (FLASH_ECCR_ECCC | FLASH_ECCR_ECCD)) == 0u);
+    bench.verdict("the suite's clock is back, 250 MHz at VOS0",
+                  back && Pwr::active_scale() == VoltageScale::vos0 && Pwr::active_ready());
+}
+
+// =============================================================================
 // i - the instruction cache
 // =============================================================================
 /// The loop: `passes` turns of 64 `add.w` (single-cycle 32-bit data
@@ -796,6 +900,7 @@ int main() {
     bench.letter('d', "delay_us on the SysTick counter", td_delay);
     bench.letter('e', "the clock tree against the task's constants", te_clock);
     bench.letter('f', "the rate of every root against the LSE crystal", tf_rates);
+    bench.letter('v', "the regulator's four Run scales: 102 to 200 MHz at VOS2 and VOS1", tv_scales);
     bench.letter('i', "the instruction cache: a fixed loop from flash, cache and prefetch off and on", ti_icache);
     bench.letter('s', "the console transport's cost: interrupts and cycles per byte", ts_console);
     bench.letter('m', "the platform's own costs: the critical section, the tick, idle()", tm_costs);

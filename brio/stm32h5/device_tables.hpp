@@ -68,6 +68,19 @@ inline constexpr uint16_t expected_dev_id = 0u;
 /// H503 and the H5Ex/H5Fx).
 inline constexpr bool rm0481_class = expected_dev_id != 0u;
 
+/// Whether the class's errata sheet was read for what it says of the Run
+/// scales VOS1 and VOS2: ES0565 (the STM32H562, H563 and H573) and ES0621
+/// (the STM32H523 and H533).
+inline constexpr bool middle_scales_read = expected_dev_id == 0x484u || expected_dev_id == 0x478u;
+
+/// Whether silicon revision `rev_id` (DBGMCU_IDCODE.REV_ID) may not run at
+/// VOS1 or VOS2: ES0565 2.2.18, revisions A (0x1000) and Z (0x1001), where a
+/// flash read at either scale may fail with an ECC double error and an NMI.
+/// ES0621 has no such item.
+constexpr bool middle_scales_barred(uint32_t rev_id) {
+    return expected_dev_id == 0x484u && (rev_id == 0x1000u || rev_id == 0x1001u);
+}
+
 // ---- GPIO ports (RM0481 13; the device header) ----------------------------------------
 
 /// Whether the device header declares GPIO port `letter` - the port-level
@@ -333,18 +346,19 @@ struct SysclkLadder {
     uint32_t vos2_hz = 0;
     uint32_t vos1_hz = 0;
     uint32_t vos0_hz = 0;      ///< the part's ceiling
-    /// The top of each wait-state band (LATENCY 0..5) at VOS3 and at VOS0,
-    /// the two scales the clock uses (stm32h5/clock.hpp says why); a band
+    /// The top of each wait-state band (LATENCY 0..5) at each scale; a band
     /// that does not exist at that scale is 0.
     uint32_t vos3_band_hz[6] = {};
     uint32_t vos0_band_hz[6] = {};
+    uint32_t vos2_band_hz[6] = {};
+    uint32_t vos1_band_hz[6] = {};
 };
 
 /// Table 48 is one table for every class of RM0481, and the general
 /// operating conditions of DS14258 (table 20, the STM32H562 and H563) and
 /// of DS14540 (table 19, the STM32H523) give the same four ceilings (100,
-/// 150, 200 and 250 MHz). The VOS1 and VOS2 columns are stated for
-/// completeness and not used (stm32h5/clock.hpp, ES0565 2.2.18).
+/// 150, 200 and 250 MHz). The VOS1 and VOS2 columns serve a clock that
+/// asks for the four scales (RunScales, stm32h5/clock.hpp).
 constexpr SysclkLadder sysclk_ladder() {
     if constexpr (!rm0481_class) {
         return SysclkLadder{};
@@ -354,6 +368,8 @@ constexpr SysclkLadder sysclk_ladder() {
             100'000'000u, 150'000'000u, 200'000'000u, 250'000'000u,
             {20'000'000u, 40'000'000u, 60'000'000u, 80'000'000u, 100'000'000u, 0u},
             {42'000'000u, 84'000'000u, 126'000'000u, 168'000'000u, 210'000'000u, 250'000'000u},
+            {30'000'000u, 60'000'000u, 90'000'000u, 120'000'000u, 150'000'000u, 0u},
+            {34'000'000u, 68'000'000u, 102'000'000u, 136'000'000u, 170'000'000u, 200'000'000u},
         };
     }
 }

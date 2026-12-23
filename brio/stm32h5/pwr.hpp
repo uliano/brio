@@ -51,9 +51,11 @@
  *    double error and an NMI, and the change from VOS3 to VOS0 is to run
  *    from SRAM so that no flash read happens during the transition. The
  *    stratum compiles for every revision and cannot know at compile time
- *    which one it will run on, so it takes the workaround whole on every
- *    part: the clock task uses VOS3 and VOS0 ALONE (a rate above 100 MHz
- *    runs at VOS0, never at VOS1 or VOS2), and the change of scale runs
+ *    which one it will run on, so by default it takes the workaround whole
+ *    on every part: the clock task uses VOS3 and VOS0 ALONE (a rate above
+ *    100 MHz runs at VOS0, never at VOS1 or VOS2; a program that asks for
+ *    the four scales, RunScales in stm32h5/clock.hpp, has the revision read
+ *    at run time and is refused on A and Z), and the change of scale runs
  *    from SRAM in both directions with interrupts masked - the vector
  *    table and every handler are in flash, so an interrupt during the
  *    transition would be the flash read the workaround forbids. What it
@@ -63,9 +65,7 @@
  *    time, measured by the platform suite (docs/stm32h5/clock.md). The
  *    STM32H523's errata sheet (ES0621 Rev 3, revision A) has no such
  *    item, so there the rule is a cost with no erratum behind it: the
- *    stratum keeps one rule for the family, and the STM32H523 runs its
- *    100..200 MHz rates at VOS0 like the rest (docs/stm32h5/clock.md,
- *    "Not covered yet").
+ *    stratum keeps one default for the family (docs/stm32h5/clock.md).
  *  - 10.5.2: "When exiting the Stop or Standby mode, the voltage range is
  *    the VOS3" - so a program at VOS0 comes back from a Stop at VOS3, and
  *    the clock task's re-run (stm32h5/sleep.hpp) raises it again.
@@ -308,8 +308,8 @@ struct PwrOn {
     static bool active_ready() { return (PWR->VOSSR & PWR_VOSSR_ACTVOSRDY) != 0u; }
 
     /// Change the scale and wait until the supply has settled at it: false
-    /// when it does not within ready_spins polls, or when `s` is VOS1 or
-    /// VOS2, which this stratum never uses (the header comment says why).
+    /// when it does not within ready_spins polls, or, nothing written, when
+    /// `s` is VOS1 or VOS2, which are set_scale<s>()'s below.
     /// Main context, with the system on a clock the LOWER of the two
     /// scales allows; it masks interrupts for the whole change and runs it
     /// from SRAM.
@@ -321,6 +321,36 @@ struct PwrOn {
             return true;
         }
         return change_in_ram(static_cast<uint32_t>(s) << PWR_VOSCR_VOS_Pos, s == VoltageScale::vos0);
+    }
+
+    /// The same for a scale known at compile time, any of the four: what the
+    /// clock task calls. VOS1 and VOS2 are refused, nothing written, on a
+    /// silicon revision that may not run there (middle_scales_barred():
+    /// ES0565 2.2.18) and on a class whose errata sheet was not read; a
+    /// program that names neither carries no code for them.
+    template <VoltageScale s>
+    static bool set_scale() {
+        if constexpr (s == VoltageScale::vos1 || s == VoltageScale::vos2) {
+            if (!middle_scales_allowed()) {
+                return false;
+            }
+            if (scale() == s && active_scale() == s && active_ready()) {
+                return true;
+            }
+            // VOSRDY is for a rise alone (10.11.6).
+            return change_in_ram(static_cast<uint32_t>(s) << PWR_VOSCR_VOS_Pos,
+                                 static_cast<uint8_t>(s) > static_cast<uint8_t>(active_scale()));
+        } else {
+            return set_scale(s);
+        }
+    }
+
+    /// Whether this chip may run at VOS1 and VOS2: its class's errata sheet
+    /// was read, and its silicon revision, read from DBGMCU_IDCODE, is not
+    /// one that sheet bars.
+    static bool middle_scales_allowed() {
+        return middle_scales_read &&
+               !middle_scales_barred((DBGMCU->IDCODE & DBGMCU_IDCODE_REV_ID_Msk) >> DBGMCU_IDCODE_REV_ID_Pos);
     }
 
     // ---- the raw registers, for a suite -------------------------------------
