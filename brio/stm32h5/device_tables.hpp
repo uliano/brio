@@ -1782,6 +1782,22 @@ inline constexpr uint32_t pwr_pmcr_sram1_off = PWR_PMCR_SRAM1SO;
 #else
 inline constexpr uint32_t pwr_pmcr_sram1_off = 0u;
 #endif
+/// The clock enables in Sleep of the SRAM blocks on AHB2 (RCC_AHB2LPENR,
+/// RM0481 11.8.34), every block the device header declares.
+constexpr uint32_t rcc_ahb2_sleep_sram_mask() {
+    uint32_t m = RCC_AHB2LPENR_SRAM2LPEN;
+#if defined(RCC_AHB2LPENR_SRAM3LPEN)
+    m |= RCC_AHB2LPENR_SRAM3LPEN;
+#endif
+#if defined(RCC_AHB2LPENR_SRAM4LPEN)
+    m |= RCC_AHB2LPENR_SRAM4LPEN;
+#endif
+#if defined(RCC_AHB2LPENR_SRAM5LPEN)
+    m |= RCC_AHB2LPENR_SRAM5LPEN;
+#endif
+    return m;
+}
+inline constexpr uint32_t rcc_ahb2_sleep_sram = rcc_ahb2_sleep_sram_mask();
 constexpr uint32_t pwr_pmcr_sram2_off_mask() {
     uint32_t m = 0u;
 #if defined(PWR_PMCR_SRAM2SO)

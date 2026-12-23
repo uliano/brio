@@ -10,6 +10,14 @@
 
 using namespace brio;
 
+// The memories' clocks in Sleep: every header, whatever SRAMs it declares.
+void sleep_gates() {
+    Rcc::sleep_gate(SleepGate::flash);
+    Rcc::sleep_gate(SleepGate::memories);
+    Rcc::sleep_gate(SleepGate::none);
+    (void)(Rcc::sleep_gate() == SleepGate::none);
+}
+
 // The PLL1 search, folded: 250 MHz from an 8 MHz crystal is M = 2, N = 125,
 // P = 2 on the wide VCO with a 4 MHz reference (RGE 10).
 constexpr Pll1Config p250 = pll1_config_for(8'000'000u, 250'000'000u);

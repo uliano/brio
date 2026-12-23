@@ -167,6 +167,37 @@ line. And table 558: PC13 is the wake-up pin only while the RTC and TAMP
 drive nothing on it, so no peripheral of the chip can drive a wake-up
 pin: a wake by a pin's edge needs a wire.
 
+### The memories' clocks in Sleep
+
+Sleep stops the CPU's clock alone. The flash interface, the SRAMs and
+every enabled peripheral keep theirs, unless their bit in the RCC's
+low-power enables is cleared (RCC_AHBxLPENR and RCC_APBxLPENR, RM0481
+11.6 and 11.8.33 on): then the hardware stops the clock at each WFI and
+starts it at each wake. brio leaves all of them set, and offers the
+memories' share as one call, made once after the clock's `init()`:
+
+```cpp
+brio::Rcc::sleep_gate(brio::SleepGate::flash);   // the flash interface stops in Sleep
+```
+
+| Choice | Stops in Sleep | For a program that |
+|---|---|---|
+| `none` (reset) | nothing | does anything |
+| `flash` | the flash interface | has no DMA reading the flash while it sleeps |
+| `memories` | the flash interface and every SRAM | has no DMA in flight while it sleeps |
+
+**WARNING: a DMA transfer that touches a stopped memory is corrupted in
+silence.** The channel does not wait for the wake. It runs to its end
+during the Sleep, reads stale data, loses what it writes, and reports a
+complete transfer with no error flag (measured, "Bench findings"). Neither
+the driver nor the DMA's checks for it. What reaches the flash by DMA is
+easy to miss: a constant table, or a string literal handed to a transmit
+engine. A serial receive ring on a DMA channel is in flight for as long
+as the port is open, so it rules `memories` out. In doubt, leave `none`.
+
+The peripherals' own bits are not touched: a peripheral disabled in Run
+has no clock in Sleep either, and an enabled one is there to work.
+
 ### What wakes a Stop - the scale matters
 
 Table 108 gives the RTC/TAMP, the IWDG and the EXTI a wake column at all
@@ -247,6 +278,7 @@ inside it masks interrupts for 35 us ([clock.md](clock.md)).
 | Feature | Used? | Why |
 |---|---|---|
 | Sleep (WFI, SLEEPDEEP clear) | yes | the kernel's idle on every timebase |
+| The memories' clock enables in Sleep (LPENR) | offered | `Rcc::sleep_gate()`, off by default for what it does to a DMA transfer ("The memories' clocks in Sleep") |
 | Stop at SVOS3, SVOS4, SVOS5 | yes | the two deep rungs' prices; SVOS5 the SysTick site's default deep rung, SVOS3 the tickless one's |
 | FLPS (the flash in low-power mode) | yes | the deep rungs' default; with the instruction cache serving the wake its price is not seen at all (the latency table) |
 | SRAM shut-off in Stop | offered | `StopConfig::sram_off`, refused at run time for a block the program lives in: SRAM1 (static data) and the block of the stack's top - SRAM3 on the H562 and H523 images - so SRAM2, and the Ethernet SRAM where the class has one (not the STM32H523), are what is left |
@@ -342,6 +374,8 @@ The headers are the reference; in outline:
   `temperature_high()`, `vbat_charging()`, `debug_in_stop()`,
   `debug_in_standby()`, `debug_low_power()`, the raw readbacks. On the
   H503 and the H5Ex/H5Fx only the Run scale and the readbacks compile.
+- `Rcc::sleep_gate(SleepGate)` and its readback: the memories' clocks in
+  Sleep.
 - `Rcc::stop_wake_on_csi()`, `stop_kernel_wake_on_csi()`,
   `hsi_on_in_stop()`, `csi_on_in_stop()`.
 - `Stm32h5SleepSite<Clock, Timebase, standby_price, deep_price,
@@ -405,7 +439,7 @@ void stop_once() {
 ## Bench findings
 
 Both boards, STM32H562RGT6 and STM32H562VGT6, revision X, 250 MHz from
-the 8 MHz crystal. `test_stm32h5_power`'s all-key set (73 verdicts) ran
+the 8 MHz crystal. `test_stm32h5_power`'s all-key set (73 verdicts, letter m's 13 not yet among them) ran
 fifteen times on each board, its Standby letter s (15 verdicts, five
 resets each) ten times on each, and `test_stm32h5_tickless` (40
 verdicts) fifteen times on each, every run green; the figures are the
@@ -425,6 +459,20 @@ at VOS0 back in 366 to 427 us after these Stops of 20 ms. A Stop at SVOS5
 with no wake source at all
 was recovered by `brio flash` in under 3 s (the probe connects with NRST
 held).
+
+**The memories' clocks stopped in Sleep** (letter m, on the STM32H562RG
+alone): 16 KB copied by words, the copy started at the top of a tick's
+period with the WFI right behind it. With every clock left on, a copy from
+the flash and one inside SRAM2 are over at the wake and exact. With
+`flash`, the copy from the flash is over too, complete and with no error
+flag, and 4062 of its 4096 words are wrong, the first of
+them the word one flash line (16 bytes) earlier. The copy inside SRAM2 is exact. With
+`memories` both are over, no error flag, 4095 words of 4096 wrong: the
+destination keeps what it held. The wake costs the same under the three
+choices, 9 cycles from SysTick's wrap to the first load after the WFI, the
+code in the instruction cache. A hundred ticks of the kernel's idle with
+every memory stopped last 100 ms on the wall, a console line leaving
+meanwhile.
 
 **The wake latency** (letter d), from the RTC binary alarm's edge to the
 first instruction after the WFI, calibrated by the same measurement in
@@ -573,6 +621,8 @@ current figure is owed: there is no meter on the desk.
 
 Driver gaps:
 
+- What `Rcc::sleep_gate()` saves is not measured: DS14258's table 38
+  gives the flash interface 10.2 uA/MHz, 2.5 mA at 250 MHz; a meter.
 - The consumption of every mode and price, the SRAM shut-offs', the
   monitors' and ck_apre's at the timed site's undivided rate: a meter.
 - A USART or LPUART waking a Stop on a kernel clock request (the SVOS3

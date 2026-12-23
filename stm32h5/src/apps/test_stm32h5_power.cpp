@@ -59,6 +59,13 @@
 //   k  a Stop through a REAL KERNEL with the plain site: the vote, a lock,
 //      the deadline guard, the first event after the wake, the clock put
 //      back by the manager's disarm - and the plain site's restriction
+//   m  the memories' clocks stopped in Sleep (Rcc::sleep_gate()): a DMA copy
+//      from the flash and one between two halves of SRAM2 started just
+//      before a Sleep, exact where the memories it touches keep their
+//      clock, and where one does not the hazard the verb warns of: over at
+//      the wake, no error flag, the words wrong; the wake's cost on
+//      SysTick; the tick, the console and the idle hook with every memory
+//      gated
 //   t  THE TIMED SITE: deadlines met on the wall through a Stop at SVOS5,
 //      never early, the frozen span handed back to SysTick
 //
@@ -95,6 +102,7 @@
 #include "kernel/time.hpp"
 #include "kernel/time_event.hpp"
 #include "stm32h5/clock.hpp"
+#include "stm32h5/dma.hpp"
 #include "stm32h5/dwt.hpp"
 #include "stm32h5/exti.hpp"
 #include "stm32h5/i2c.hpp"
@@ -687,6 +695,177 @@ void tg_sram2() {
     bench.verdict("both Stops happened", armed && t.stopf && t2.stopf);
     bench.verdict("SRAM2 kept: every word intact", kept_bad == 0u);
     bench.verdict("SRAM2 shut off: the content lost (more than half the words changed)", lost_bad > 512u);
+}
+
+// =============================================================================
+// m - the memories' clocks stopped in Sleep
+// =============================================================================
+using CopyCh = DmaChannel<1, 0>;
+constexpr uint32_t copy_bytes = 16'384;
+static_assert(sram2_bytes == 0u || sram2_bytes >= 2u * copy_bytes);
+
+struct SleptCopy {
+    bool loaded = false;
+    uint32_t left_at_wake = 0;   ///< BNDT, the first thing read after the WFI
+    bool ended = false;          ///< the block over within 1 ms of the wake
+    uint32_t flags = 0;
+    bool tick_woke = false;      ///< the tick pending after the WFI: nothing else ended it
+    uint32_t wrong = 0;          ///< destination words that are not the source's
+    uint32_t first_wrong = 0;    ///< the first one's index, and what it holds
+    uint32_t held = 0;
+};
+
+/// Wait, masked, for the tick's next period to begin: the pending bit
+/// dropped, so that the next WFI lasts the whole period. One kernel tick is
+/// lost each time; this letter reads kernel time only where it does not.
+void tick_edge() {
+    SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk;
+    while ((SCB->ICSR & SCB_ICSR_PENDSTSET_Msk) == 0u) {
+    }
+    SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk;
+}
+
+/// 16 KB copied by words into SRAM2's second 16 KB, started at the top of a
+/// tick's period with a Sleep right behind it, the tick its wake.
+SleptCopy slept_copy(uint32_t source) {
+    SleptCopy r;
+    const uint32_t destination = sram2_base + copy_bytes;
+    for (uint32_t i = 0; i < copy_bytes / 4u; ++i) {
+        reinterpret_cast<volatile uint32_t*>(destination)[i] = 0xDEADBEEFu;
+    }
+    r.loaded = CopyCh::load(DmaBlock{.source = source, .destination = destination, .bytes = copy_bytes,
+                                     .source_width = DmaWidth::word, .destination_width = DmaWidth::word});
+    console_drain();   // the console's own interrupts would end the Sleep
+    __disable_irq();
+    tick_edge();
+    CopyCh::enable();
+    __DSB();
+    __WFI();
+    r.left_at_wake = CopyCh::remaining_bytes();
+    r.tick_woke = (SCB->ICSR & SCB_ICSR_PENDSTSET_Msk) != 0u;
+    const uint32_t c0 = CycleCounter::now();
+    while (CopyCh::enabled() && CycleCounter::now() - c0 < SysClock::hz / 1000u) {
+    }
+    __enable_irq();
+    r.ended = !CopyCh::enabled();
+    r.flags = CopyCh::flags();
+    for (uint32_t i = 0; i < copy_bytes / 4u; ++i) {
+        const uint32_t got = reinterpret_cast<volatile uint32_t*>(destination)[i];
+        if (got != reinterpret_cast<volatile uint32_t*>(source)[i]) {
+            if (r.wrong == 0u) {
+                r.first_wrong = i;
+                r.held = got;
+            }
+            ++r.wrong;
+        }
+    }
+    (void)CopyCh::reset();
+    return r;
+}
+
+struct WakeCost {
+    uint32_t lo = UINT32_MAX;
+    uint32_t hi = 0;
+    bool tick_woke = true;
+};
+/// Cycles from SysTick's wrap to the first load after the WFI, 64 sleeps.
+WakeCost wake_cost() {
+    WakeCost w;
+    console_drain();
+    for (uint32_t i = 0; i < 64u; ++i) {
+        __disable_irq();
+        tick_edge();
+        __DSB();
+        __WFI();
+        const uint32_t v = SysTick->LOAD - SysTick->VAL;
+        w.tick_woke = w.tick_woke && (SCB->ICSR & SCB_ICSR_PENDSTSET_Msk) != 0u;
+        __enable_irq();
+        w.lo = v < w.lo ? v : w.lo;
+        w.hi = v > w.hi ? v : w.hi;
+    }
+    return w;
+}
+
+void tm_sleep_gate() {
+    const bool reset_none = Rcc::sleep_gate() == SleepGate::none;
+    Dma<1>::init();
+    for (uint32_t i = 0; i < copy_bytes / 4u; ++i) {
+        reinterpret_cast<volatile uint32_t*>(sram2_base)[i] = 0xC3A50F1Eu ^ (i * 0x9E3779B9u);
+    }
+    constexpr struct {
+        SleepGate gate;
+        const char* name;
+        bool flash_clocked, sram_clocked;
+    } cases[] = {{SleepGate::none, "none", true, true},
+                 {SleepGate::flash, "flash", false, true},
+                 {SleepGate::memories, "memories", false, false}};
+    bool read_back = true;
+    WakeCost costs[3];
+    uint8_t n = 0;
+    for (const auto& c : cases) {
+        Rcc::sleep_gate(c.gate);
+        read_back = read_back && Rcc::sleep_gate() == c.gate;
+        const SleptCopy from_flash = slept_copy(FLASH_BASE_NS);
+        const SleptCopy from_sram = slept_copy(sram2_base);
+        costs[n] = wake_cost();
+        Rcc::sleep_gate(SleepGate::none);
+        print(serial, "  gate ", c.name, ": left at the wake, of ", copy_bytes, ": flash to SRAM2 ",
+              from_flash.left_at_wake, " (flags ", hex(from_flash.flags), "), SRAM2 to SRAM2 ", from_sram.left_at_wake,
+              " (flags ", hex(from_sram.flags), "); the wake ", costs[n].lo, " .. ", costs[n].hi, " cycles", crlf);
+        print(serial, "    wrong words: flash ", from_flash.wrong, " (first at ", from_flash.first_wrong, ", holding ",
+              hex(from_flash.held), "), SRAM2 ", from_sram.wrong, " (first at ", from_sram.first_wrong, ", holding ",
+              hex(from_sram.held), ")", crlf);
+        bench.verdict(c.name, ": the tick alone ended every Sleep",
+                      from_flash.tick_woke && from_sram.tick_woke && costs[n].tick_woke);
+        // Exact, or the silent corruption: complete at the wake either way
+        // (16 KB at 2 bytes a cycle are 8200 of the period's 250000), no error flag either
+        // way, and more than half the words wrong where a clock was stopped
+        // (a stale word may equal the right one, as an erased flash's do).
+        const auto as_told = [](const SleptCopy& s, bool clocked) {
+            const bool over = s.loaded && s.left_at_wake == 0u && s.ended && (s.flags & DmaFlag::complete) != 0u &&
+                              (s.flags & ~(DmaFlag::complete | DmaFlag::half)) == 0u;
+            return over && (clocked ? s.wrong == 0u : s.wrong > copy_bytes / 8u);
+        };
+        bench.verdict(c.name, c.flash_clocked ? ": the copy from the flash over at the wake, every word right"
+                                              : ": THE HAZARD, the copy from the flash over, no error, its words wrong",
+                      as_told(from_flash, c.flash_clocked));
+        bench.verdict(c.name, c.sram_clocked ? ": the copy inside SRAM2 over at the wake, every word right"
+                                             : ": THE HAZARD, the copy inside SRAM2 over, no error, its words wrong",
+                      as_told(from_sram, c.sram_clocked));
+        ++n;
+    }
+    bench.verdict("none out of reset, and each choice read back", reset_none && read_back);
+    // Between two sleeps of one instruction path the clock tree is all that
+    // differs, and the count is exact to the cycle: the gates cost nothing
+    // or they show.
+    bench.verdict("the wake costs the same cycles whatever the choice",
+                  costs[1].hi == costs[0].hi && costs[2].hi == costs[0].hi);
+
+    // The kernel's own idle for 100 ticks with every memory gated, a line
+    // on its way out by the interrupt transmitter meanwhile.
+    console_drain();
+    Rcc::sleep_gate(SleepGate::memories);
+    for (const uint32_t t = Ticker::ticks(); Ticker::ticks() == t;) {
+    }
+    const uint32_t t0 = Ticker::ticks();
+    const uint32_t w0 = wall();
+    print(serial, "  0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", crlf);
+    uint32_t sleeps = 0;
+    while (Ticker::ticks() - t0 < 100u) {
+        __disable_irq();
+        P::idle();
+        ++sleeps;
+    }
+    const uint32_t span = wall_since(w0);
+    const bool line_out = Serial::tx_idle();
+    Rcc::sleep_gate(SleepGate::none);
+    print(serial, "  100 ticks in ", span, " wall counts, ", sleeps, " sleeps", crlf);
+    // 100 ms are 3276.8 counts: the wall's own count at each end, and the
+    // two crystals' 110 ppm (0.4).
+    bench.verdict("memories: 100 ticks of the kernel's idle last 100 ms on the wall (3275 .. 3279 counts)",
+                  within(span, 3'275u, 3'279u));
+    bench.verdict("memories: the core slept (100 sleeps or more) and the line left whole meanwhile",
+                  sleeps >= 100u && line_out);
 }
 
 // =============================================================================
@@ -1660,6 +1839,7 @@ int main() {
     bench.letter('g', "SRAM2 shut off in a Stop", tg_sram2);
     bench.letter('h', "the wake-up pins with no wire: WKUP1 by its own pull", th_wakeup_pins);
     bench.letter('k', "a Stop through a real kernel, the plain site", tk_kernel_plain);
+    bench.letter('m', "the memories' clocks stopped in Sleep: DMA, the wake, the tick", tm_sleep_gate);
     bench.letter('t', "the timed site: deadlines through a Stop on the wall", tt_timed_site);
     bench.letter('s', "STANDBY, five legs, each a reset (by name only)", ts_standby, false);
     bench.letter('w', "STANDBY ended by WKUP5 (PB7), the peer's edge (by name only, the pair)", tw_wakeup_pin_peer,

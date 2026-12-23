@@ -154,7 +154,10 @@ core's private bus. The bus matrix arbitrates round robin between its
 masters - the core, the two GPDMAs and the others - at each of its
 SLAVES, the targets it serves, each SRAM a slave of its own (2.1.7).
 
-In Sleep the controllers run on and their interrupts wake the core; in
+In Sleep the controllers run on and their interrupts wake the core - but
+with a memory's clock stopped in Sleep (`Rcc::sleep_gate()`, off by
+default) a transfer that touches it is corrupted with no error flag
+([pwr.md](pwr.md), "The memories' clocks in Sleep"); in
 Stop the registers are kept, and table 141 gives the GPDMA no wake-up
 from it; Standby powers them down (16.6). What a channel left running
 across Stop does is not measured ("Not covered yet").

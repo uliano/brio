@@ -542,6 +542,13 @@ struct Unwatched {
     static constexpr bool fell() { return false; }
 };
 
+/// Which memories lose their clock while the core sleeps (Rcc::sleep_gate(),
+/// whose WARNING about DMA is to be read before choosing). A Sleep stops the
+/// CPU's clock alone: the flash interface and the SRAMs keep theirs out of
+/// reset, and take current for it. `flash` stops the flash interface's,
+/// `memories` the flash's and every SRAM's.
+enum class SleepGate : uint8_t { none, flash, memories };
+
 /// The reset and clock control block as a monostate resource.
 struct Rcc {
     Rcc() = delete;
@@ -969,6 +976,40 @@ struct Rcc {
     static void apb1h_reset(uint32_t bits) { pulse(RCC->APB1HRSTR, bits); }
     static void apb2_reset(uint32_t bits) { pulse(RCC->APB2RSTR, bits); }
     static void apb3_reset(uint32_t bits) { pulse(RCC->APB3RSTR, bits); }
+
+    // ---- the memories' clocks in Sleep (11.4.16, 11.8.33, 11.8.34) ------------------------
+    /// Choose the memories whose clock stops in Sleep: a setup verb of the
+    /// main context, called once - the hardware then stops the clock at
+    /// every WFI and starts it at every wake. Out of reset: `none`.
+    ///
+    /// WARNING: A DMA TRANSFER THAT TOUCHES A STOPPED MEMORY IS CORRUPTED
+    /// IN SILENCE. The channel does not wait for the wake: it runs to its
+    /// end during the Sleep, reads stale data, loses what it writes, and
+    /// reports a complete transfer with no error flag (measured,
+    /// docs/stm32h5/pwr.md). Nothing here or in the DMA driver checks it;
+    /// the choice is the program's to get right:
+    ///  - `flash`: no DMA may read the flash while the core sleeps - a
+    ///    constant table, or a string literal handed to a transmit engine,
+    ///    is in flash;
+    ///  - `memories`: no DMA at all may be in flight while the core sleeps -
+    ///    a serial receive ring on a DMA channel always is.
+    /// In doubt, leave `none`.
+    ///
+    /// The peripherals' own enables (the other LPEN bits) are left set: a
+    /// peripheral whose clock is off in Run has none in Sleep either.
+    static void sleep_gate(SleepGate g) {
+        gate(RCC->AHB1LPENR, RCC_AHB1LPENR_FLITFLPEN, g == SleepGate::none);
+        gate(RCC->AHB1LPENR, RCC_AHB1LPENR_SRAM1LPEN, g != SleepGate::memories);
+        gate(RCC->AHB2LPENR, rcc_ahb2_sleep_sram, g != SleepGate::memories);
+    }
+    /// The choice the registers hold, read from the flash's and SRAM1's bits.
+    static SleepGate sleep_gate() {
+        const uint32_t v = RCC->AHB1LPENR;
+        if ((v & RCC_AHB1LPENR_SRAM1LPEN) == 0u) {
+            return SleepGate::memories;
+        }
+        return (v & RCC_AHB1LPENR_FLITFLPEN) == 0u ? SleepGate::flash : SleepGate::none;
+    }
 
     // ---- kernel clock multiplexers (11.4.12, RCC_CCIPR1..5) ------------------------------
     /// Write a kernel-clock selector field: `reg` is the CCIPR's number,

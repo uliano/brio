@@ -400,8 +400,9 @@ private:
                  .every = number(c, 5, 0), .seconds = number(c, 6, 12)});
     }
     /// The low-power enables say which clocks stay on in Sleep; they change
-    /// nothing in Run. Written here and not by a driver: this measures an
-    /// offer of the silicon brio does not take.
+    /// nothing in Run. Written here and not by a driver: brio's
+    /// Rcc::sleep_gate() offers the memories' alone, and this clears the
+    /// peripherals' too.
     static void cmd_gate(const Cmd& c, Serial s) {
         const uint32_t on = number(c, 0, 0) == 0u ? 0xffff'ffffu : 0u;   // all ones out of reset
         RCC->AHB1LPENR = on;
