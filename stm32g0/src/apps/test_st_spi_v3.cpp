@@ -2,19 +2,22 @@
 // on an STM32G0.
 //
 // The letters, what each judges and why no verdict depends on this chip are
-// test/st/spi_v3_suite.hpp; the driver under test is brio/st/spi_v3.hpp
-// through this family's table (brio/stm32g0/spi.hpp). This file is the desk
-// alone: the clock, the pads, the four DMA channels, the vectors and the
-// console.
+// test/st/spi_v3_suite.hpp and, for the I2S, test/st/spi_v3_i2s_suite.hpp; the
+// driver under test is brio/st/spi_v3.hpp through this family's table
+// (brio/stm32g0/spi.hpp). This file is the desk alone: the clock, the counter,
+// the pads, the four DMA channels, the vectors and the console.
 //
 // THE WIRES. SPI1 is the host and SPI2 the client, on four jumpers that
 // carry 32 MHz, so short ones:
 //
-//   signal   SPI1   SPI2
-//   SCK      PB3    PB10
-//   MISO     PB4    PB14
-//   MOSI     PB5    PB11
-//   NSS      PA15   PB12
+//   signal   SPI1   SPI2   as an I2S
+//   SCK      PB3    PB10   CK
+//   MISO     PB4    PB14   -
+//   MOSI     PB5    PB11   SD
+//   NSS      PA15   PB12   WS
+//
+// The I2S letters need SPI2 to be an I2S, as it is on the STM32G0B1; on the
+// STM32G071 they are not there, and the console says so.
 //
 // PB0 is the host's D/C line and stays unconnected. The console is USART2 on
 // PA2 (TX) and PA3 (RX), 115200 baud. Every pad named here is bonded on the
@@ -26,6 +29,7 @@
 
 #include <stdint.h>
 
+#include "../../../test/st/spi_v3_i2s_suite.hpp"
 #include "../../../test/st/spi_v3_suite.hpp"
 #include "stm32g0/clock.hpp"
 #include "stm32g0/dma.hpp"
@@ -34,6 +38,7 @@
 #include "stm32g0/platform.hpp"
 #include "stm32g0/spi.hpp"
 #include "stm32g0/ticker.hpp"
+#include "stm32g0/tim.hpp"
 #include "stm32g0/usart.hpp"
 #include "util/print.hpp"
 #include "util/testbench.hpp"
@@ -81,10 +86,18 @@ struct Desk {
     /// one bus matrix were measured to fall behind it; at PCLK / 4 they keep up.
     static constexpr SpiClock dma_fastest = SpiClock::div4;
 
-    /// The tick's cycle count: right while interrupts are masked for less
-    /// than a millisecond (util/cycle_count.hpp), and a burst of the suite,
-    /// 64 bits at PCLK / 256, is 0.26 ms.
-    static uint32_t cycles() { return Ticker::cycles(); }
+    /// TIM2, the family's one counter of 32 bits, at PCLK. The tick's cycle
+    /// count would not do: it loses a millisecond when interrupts are masked
+    /// for longer than one, and the I2S letters mask them for tens of
+    /// half-words at the divider's slowest.
+    using Counter = Tim<2>;
+    static uint32_t cycles() { return Counter::count(); }
+    static bool count() {
+        Counter::init();
+        const bool ok = Counter::configure({.prescaler = 0, .period = Counter::max_period}) && Counter::clock_ok();
+        Counter::enable(true);
+        return ok;
+    }
     static void idle() {}
     static bool pending(IRQn_Type line) { return Nvic::pending(line); }
     static void clear_pending(IRQn_Type line) { Nvic::clear_pending(line); }
@@ -93,7 +106,10 @@ struct Desk {
     static inline TestBench<Serial> bench{};
 };
 
+static_assert(Desk::Counter::counter_bits == 32u, "a counter that wraps within a letter measures nothing");
+
 using Suite = SpiV3Suite<Desk>;
+using I2sSuite = SpiV3I2sSuite<Desk>;
 
 void banner() {
     print(serial, crlf, "test_st_spi_v3 - ST's SPI / I2S, version 3, on an STM32G0", crlf);
@@ -102,8 +118,18 @@ void banner() {
 
 } // namespace
 
-extern "C" void SPI1_IRQHandler() { Suite::host_isr(); }
-extern "C" void BRIO_STM32G0_SPI2_HANDLER() { Suite::client_isr(); }
+// The I2S half first: it answers false, having touched no register, when none
+// of its letters is waiting for an interrupt.
+extern "C" void SPI1_IRQHandler() {
+    if (!I2sSuite::host_isr()) {
+        Suite::host_isr();
+    }
+}
+extern "C" void BRIO_STM32G0_SPI2_HANDLER() {
+    if (!I2sSuite::client_isr()) {
+        Suite::client_isr();
+    }
+}
 extern "C" void DMA1_Channel1_IRQHandler() { Suite::dma_isr(); }
 extern "C" void DMA1_Channel2_3_IRQHandler() { Suite::dma_isr(); }
 extern "C" void BRIO_STM32G0_DMA1_CH4_UP_HANDLER() { Suite::dma_isr(); }
@@ -114,13 +140,16 @@ int main() {
     const bool clock_ok = SysClock::init();
     const bool serial_ok = Serial::init(Desk::clock, 115200);
     const bool tick_ok = brio::Ticker::init(Desk::clock);
+    const bool count_ok = Desk::count();
     brio::enable_interrupts();
-
-    Suite::letters();
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL 64 MHz" : "FAILED", " tick=",
-                    tick_ok ? "SysTick" : "FAILED", brio::crlf);
+                    tick_ok ? "SysTick" : "FAILED", " count=", count_ok ? "TIM2" : "FAILED", brio::crlf);
+    }
+    Suite::letters();
+    I2sSuite::letters();
+    if (serial_ok) {
         banner();
         Desk::bench.prompt();
     }

@@ -1,9 +1,10 @@
-// The suite of ST's SPI, version 3 (test/st/spi_v3_suite.hpp), on the
-// block's model (brio/host/sim_spi_v3.hpp): the letters a board runs, on a
-// machine of three instances, under cores from one that polls a register in
-// a cycle to one that takes two hundred. A letter must pass on all of them,
-// and the driver must break no rule of the manual on the way: the model
-// lists each one broken (SimBus::breaches()).
+// The suite of ST's SPI, version 3 (test/st/spi_v3_suite.hpp, and its I2S
+// half, test/st/spi_v3_i2s_suite.hpp), on the block's model
+// (brio/host/sim_spi_v3.hpp): the letters a board runs, on a machine of
+// three instances, under cores from one that polls a register in a cycle to
+// one that takes two hundred. A letter must pass on all of them, and the
+// driver must break no rule of the manual on the way: the model lists each
+// one broken (SimBus::breaches()).
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest.h>
@@ -14,6 +15,7 @@
 
 #include "host/sim_spi_v3.hpp"
 #include "../st/sim_bench.hpp"
+#include "../st/spi_v3_i2s_suite.hpp"
 #include "../st/spi_v3_suite.hpp"
 
 using namespace brio;
@@ -61,6 +63,7 @@ struct SimDesk {
 };
 
 using Suite = SpiV3Suite<SimDesk>;
+using I2sSuite = SpiV3I2sSuite<SimDesk>;
 
 void SimDesk::power(const SimPace& pace, const SimDmaPace& dma) {
     SimSpi::reset(pace, dma);
@@ -68,8 +71,16 @@ void SimDesk::power(const SimPace& pace, const SimDmaPace& dma) {
     SimPads::join({'A', 6}, {'B', 14});
     SimPads::join({'A', 7}, {'B', 15});
     SimPads::join({'A', 4}, {'B', 12});
-    SimBus::handler(SpiV3<SimSpi, host>::irq(), &Suite::host_isr);
-    SimBus::handler(SpiV3<SimSpi, client>::irq(), &Suite::client_isr);
+    SimBus::handler(SpiV3<SimSpi, host>::irq(), [] {
+        if (!I2sSuite::host_isr()) {
+            Suite::host_isr();
+        }
+    });
+    SimBus::handler(SpiV3<SimSpi, client>::irq(), [] {
+        if (!I2sSuite::client_isr()) {
+            Suite::client_isr();
+        }
+    });
     for (uint8_t channel = 1; channel <= 4u; ++channel) {
         SimDma::wire(channel, static_cast<uint8_t>(8u + channel));
         SimBus::handler(static_cast<uint8_t>(8u + channel), &Suite::dma_isr);
@@ -98,11 +109,25 @@ std::string joined(const std::vector<std::string>& lines) {
     return all;
 }
 
+/// The same machine with a client that has no I2S.
+struct SpiOnlyDesk : SimDesk {
+    static constexpr uint8_t client = 3;
+    static inline SimBench bench{};
+};
+
 } // namespace
+
+TEST_CASE("the I2S letters are not there on an instance without an I2S, and the console says so") {
+    SimConsole::text.clear();
+    SpiV3I2sSuite<SpiOnlyDesk>::letters();
+    CHECK(SpiOnlyDesk::bench.letters().empty());
+    CHECK(SimConsole::text == "    no I2S letters: instance 3 has no I2S\r\n");
+}
 
 TEST_CASE("the suite of the SPI, version 3, on the model") {
     if (SimDesk::bench.letters().empty()) {
         Suite::letters();
+        I2sSuite::letters();
     }
     for (const SimLetter& l : SimDesk::bench.letters()) {
         for (const Core& core : cores) {

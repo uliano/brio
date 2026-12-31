@@ -693,13 +693,14 @@ and their inverse.
 
 ## The suite
 
-One suite judges the driver for every chip that carries the block,
-`test/st/spi_v3_suite.hpp`. It is written against the block's description,
-the manual's and the registers', and it asks nothing of the core that runs
-it, which may be slower than the wire: a burst is loaded into the FIFOs
-before the clock starts, a time is taken as the difference of two runs, and
-a letter this core is too slow for is skipped with its reason. **No board has
-run it: it has run on the block's model only.**
+One suite judges the driver for every chip that carries the block, in two
+files: `test/st/spi_v3_suite.hpp` for the SPI and
+`test/st/spi_v3_i2s_suite.hpp` for the I2S. It is written against the
+block's description, the manual's and the registers', and it asks nothing of
+the core that runs it, which may be slower than the wire: a burst is loaded
+into the FIFOs before the clock starts, a time is taken as the difference of
+two runs, and a letter this core is too slow for is skipped with its reason.
+**No board has run it: it has run on the block's model only.**
 
 Its link is two instances of one chip on four wires, the first the host and
 the second the client. A letter is one group of verdicts, and on a board one
@@ -720,6 +721,13 @@ command key of the console:
 | `k` | `SpiClient`: `exchange()`, `receive()` and `answer()`, and the three ways a run ends |
 | `l` | the receive-only host and `disable_receive_only()`, the single line out at either end, the receive-only client |
 | `n` | the interrupt line under each of the three enables, for TXE, RXNE, OVR, MODF and CRCERR |
+| `o` | the I2S's registers: eight configurations against the two registers' codes, `i2s_configure()` read back, what is refused, an instance that has no I2S |
+| `p` | the I2S's samples: the five standards, the four data and channel lengths and both CKPOL levels, a transmitter at either end, every half-word on its channel; the last sample whole after `i2s_stop_transmit()` |
+| `q` | the sampling rate, timed against 35.7.4's formulas, an even and an odd divider, with and without the master clock |
+| `r` | TXE, UDR, RXNE, OVR and FRE one by one, the master being the program itself, moving CK and WS by hand: what raises each, what clears it, its interrupt; the two ways a slave starts; both ends in their interrupts |
+
+The last four are there where both instances have an I2S; elsewhere the
+console says they are not.
 
 **On a PC** the wires, the DMA and the interrupts are simulated too, and the
 model of the block (`brio/host/sim_spi_v3.hpp`) shifts every frame bit by bit
@@ -738,12 +746,14 @@ build-cmake/host/test_st_spi_v3
 project. It wants four jumpers between two instances of the chip - SCK to
 SCK, MISO to MISO, MOSI to MOSI, NSS to NSS - and one pad left free, which
 the host drives as its D/C line and the suite reads back; letter `a` needs no
-wire. The application's source names the pads, the slew class and the fastest
+wire. The I2S runs on the same jumpers: CK on SCK's, WS on NSS's, SD on
+MOSI's. The application's source names the pads, the slew class and the fastest
 rate its wires are asked for. `brio flash` writes it, and `brio run <board>
 z` runs every letter and counts the verdicts.
 
-The I2S half has letters of its own, `o` to `r`; on the PC
-`test/test_st_spi_v3_i2s/` judges its verbs against the manual's waveforms.
+On the PC a second program, `test/test_st_spi_v3_i2s/`, judges what no letter
+can see from inside a chip: the I2S's waveforms edge by edge against the
+manual's figures, and the master clock on its pad.
 
 **What it leaves out**: the costs, which `bench_stm32` measures; a second chip
 at the far end, which `test_stm32_rubato_link` gives this host on the
@@ -1265,13 +1275,17 @@ no silicon has run it:
   (a sensor with one SDIO line) would measure it. The single line out is
   measured both ways.
 - **the I2S asynchronous start (ASTRTEN)** and the PCM long-frame
-  synchronization: written and read back, never staged.
+  synchronization: the suite's letters `p` and `r` judge both, on the model
+  alone so far.
 - **the I2S master clock's own frequency**: 256 x Fs, about 12 MHz, needs
   a counter on the pad. Its effect on the sampling rate is measured.
 - **PCM's frame count**: with I2SSTD = 11 WS is a frame synchronization
   pulse, and a slave collects one sample fewer in the same window than
-  under the stereo standards; those that arrive are exact. A receiver that
-  counts PCM frames would settle it.
+  under the stereo standards; those that arrive are exact. On the model the
+  missing one is the first, lost by a slave that starts on the transition of
+  WS (ASTRTEN clear) with CK low at rest; a slave that starts on the level
+  hears them all. The suite's letter `p` judges the second and prints what the
+  first hears.
 - **the TI frame error (FRE)**: the one staging a single board affords, a
   frame-size mismatch, does not raise it.
 - **BSY standing after a raw SPE clear** with the transmit FIFO full, the

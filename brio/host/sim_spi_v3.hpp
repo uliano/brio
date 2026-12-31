@@ -155,6 +155,7 @@ public:
         tx_ = rx_ = {};
         overrun_ = overrun_read_ = false;
         mode_fault_ = mode_fault_seen_ = false;
+        fault_due_ = SimBus::never;
         frame_error_ = false;
         running_ = stopping_ = false;
         fresh_ = begun_ = armed_ = false;
@@ -272,8 +273,14 @@ public:
         kick();
     }
 
-    uint64_t next() const { return std::min({due_, release_, i2s_.next()}); }
+    uint64_t next() const { return std::min({due_, release_, fault_due_, i2s_.next()}); }
     void run() {
+        if (fault_due_ <= SimBus::now()) {
+            fault_due_ = SimBus::never;
+            if (faulty()) {
+                raise_fault();
+            }
+        }
         if (i2s_.next() <= SimBus::now()) {
             i2s_.run();
         }
@@ -431,14 +438,7 @@ private:
             return;
         }
         if (master()) {
-            if (!ti() && !nss_output() && select_low()) {
-                mode_fault_ = true;
-                running_ = stopping_ = false;
-                due_ = SimBus::never;
-                regs_.set(Cr1::reg, Cr1::spe, 0);
-                regs_.set(Cr1::reg, Cr1::mstr, 0);
-                outputs();
-            }
+            fault_due_ = !faulty() ? SimBus::never : std::min(fault_due_, SimBus::now() + fault_delay);
             return;
         }
         if (!ti() && !select_low() && (count_ != 0 || begun_)) {
@@ -450,6 +450,19 @@ private:
         if (!ti() && !cpha() && count_ == 0) {
             put_bit(0);
         }
+        outputs();
+    }
+
+    /// 35.5.11: the select low under an enabled master that watches it.
+    bool faulty() const {
+        return gate_ && !i2s() && enabled() && master() && !ti() && !nss_output() && select_low();
+    }
+    void raise_fault() {
+        mode_fault_ = true;
+        running_ = stopping_ = false;
+        due_ = SimBus::never;
+        regs_.set(Cr1::reg, Cr1::spe, 0);
+        regs_.set(Cr1::reg, Cr1::mstr, 0);
         outputs();
     }
 
@@ -824,6 +837,10 @@ private:
     SimSpiFifo rx_{};
     bool overrun_ = false;
     bool overrun_read_ = false;
+    /// From the select's fall to MODF: some tens of cycles, measured on an
+    /// STM32G0; the manual gives no figure.
+    static constexpr uint32_t fault_delay = 40;
+    uint64_t fault_due_ = SimBus::never;
     bool mode_fault_ = false;
     bool mode_fault_seen_ = false;
     bool frame_error_ = false;

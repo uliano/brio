@@ -1,12 +1,12 @@
-// Host tests for the I2S verbs of ST's SPI driver, version 3
-// (brio/st/spi_v3.hpp), on two simulated instances joined by jumpers
-// (brio/host/sim_spi_v3.hpp and sim_i2s_v3.hpp): instance 1 is the master
-// of the wire and instance 2 its slave, in both directions. A third party
-// listens on the same wires, a logic analyzer of three signals (Wire below)
-// that knows nothing of the driver nor of the model and is compared with
-// the waveforms of RM0444 35.7.2: two ends configured wrong in the same way
-// would agree with each other, and not with it. Section numbers are
-// RM0444's.
+// What only the simulator can judge of the I2S of ST's SPI driver, version
+// 3 (brio/st/spi_v3.hpp), beside the letters that a board and the model run
+// alike (test/st/spi_v3_i2s_suite.hpp, run by test/test_st_spi_v3): the
+// waveforms, the master clock and the clocks a shutdown lets out, seen by a
+// logic analyzer of its own (Wire below), and what the model chose where the
+// manual is silent (brio/host/sim_i2s_v3.hpp). Two instances are joined by
+// jumpers, instance 1 the master of the wire and instance 2 its slave. The
+// analyzer knows nothing of the driver nor of the model and is compared with
+// the waveforms of RM0444 35.7.2. Section numbers are RM0444's.
 // Run with: ctest --preset host (or ctest --preset host -R test_st_spi_v3_i2s)
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
@@ -28,7 +28,6 @@ namespace {
 
 using S1 = SpiV3<SimSpi, 1>;   // the master
 using S2 = SpiV3<SimSpi, 2>;   // the slave
-using S3 = SpiV3<SimSpi, 3>;   // no I2S
 
 using Half = std::vector<uint16_t>;
 
@@ -280,13 +279,6 @@ I2sConfig slave_config(const Format& f, I2sMode mode, bool idle_high) {
 
 constexpr uint32_t paces[] = {1, 2, 7};
 
-// The CK periods of the exchanges, in cycles: one odd, one even. A
-// half-word lasts 16 of them, 80 cycles at the least, and must be read, and
-// the next one written, within that time: at the slowest pace a turn of
-// pump() is 4 x 7 = 28 cycles, and a flag that rises just after it was
-// looked at is served within two turns, 56.
-constexpr uint32_t periods[] = {5, 8};
-
 // =============================================================================
 // Interrupts
 // =============================================================================
@@ -333,90 +325,8 @@ constexpr uint32_t handler_cycles(uint32_t access) { return 16u + 5u * access; }
 }   // namespace
 
 // =============================================================================
-// The words in the registers
+// A rule of the manual broken by force
 // =============================================================================
-
-TEST_CASE("a configuration reaches the registers as 35.9.8 and 35.9.9 code it") {
-    desk({});
-    struct Row {
-        I2sConfig c;
-        uint32_t cfgr, pr;
-    };
-    // I2SCFGR: ASTRTEN 12, I2SMOD 11, I2SE 10, I2SCFG 9:8, PCMSYNC 7,
-    // I2SSTD 5:4, CKPOL 3, DATLEN 2:1, CHLEN 0. I2SPR: MCKOE 9, ODD 8,
-    // I2SDIV 7:0.
-    const Row rows[] = {
-        {{.mode = I2sMode::master_transmit, .divider = 21}, 0x0A00, 0x0015},
-        {{.mode = I2sMode::master_receive, .standard = I2sStandard::msb_justified, .divider = 2, .divider_odd = true},
-         0x0B10, 0x0102},
-        {{.mode = I2sMode::slave_transmit, .standard = I2sStandard::lsb_justified,
-          .data_length = I2sDataLength::bits24, .clock_idle_high = true},
-         0x082A, 0x0002},
-        {{.mode = I2sMode::slave_receive, .standard = I2sStandard::pcm, .data_length = I2sDataLength::bits32,
-          .channel_length = I2sChannelLength::bits32, .pcm_long_frame = true, .asynchronous_start = true},
-         0x19B5, 0x0002},
-        {{.mode = I2sMode::master_transmit, .divider = 255, .divider_odd = true, .master_clock_out = true}, 0x0A00,
-         0x03FF},
-    };
-    for (const Row& r : rows) {
-        CAPTURE(r.cfgr);
-        REQUIRE(S1::i2s_configure(r.c));
-        CHECK(static_cast<uint32_t>(S1::regs().I2SCFGR) == r.cfgr);
-        CHECK(static_cast<uint32_t>(S1::regs().I2SPR) == r.pr);
-        CHECK(S1::i2s_mode());
-        CHECK_FALSE(S1::i2s_enabled());
-        CHECK(S1::i2s_configuration() == r.c.mode);
-        CHECK(S1::i2s_standard() == r.c.standard);
-        CHECK(S1::i2s_data_length() == r.c.data_length);
-        CHECK(S1::i2s_channel_length() == r.c.channel_length);
-        CHECK(S1::i2s_divider() == r.c.divider);
-        CHECK(S1::i2s_divider_odd() == r.c.divider_odd);
-        CHECK(S1::i2s_master_clock_out() == r.c.master_clock_out);
-    }
-    no_breach();
-}
-
-TEST_CASE("the driver refuses what the block has no answer for, and writes nothing") {
-    desk({});
-    SUBCASE("an instance without an I2S") {
-        S3::bus_clock(true);
-        CHECK_FALSE(S3::has_i2s_mode);
-        CHECK_FALSE(S3::i2s_kernel_clock(SimI2sClock::core));
-        CHECK_FALSE(S3::i2s_configure({}));
-        CHECK_FALSE(S3::i2s_enable());
-        CHECK_FALSE(S3::i2s_mode());
-        CHECK(static_cast<uint32_t>(S3::regs().I2SPR) == 2u);
-    }
-    SUBCASE("a master's divider below 2") {
-        for (const uint8_t d : {0, 1}) {
-            CHECK_FALSE(S1::i2s_configure({.mode = I2sMode::master_transmit, .divider = d}));
-            CHECK_FALSE(S1::i2s_configure({.mode = I2sMode::master_receive, .divider = d, .divider_odd = true}));
-            CHECK(i2s_sampling_hz(ker_hz, {.divider = d}) == 0u);
-        }
-        CHECK_FALSE(S1::i2s_mode());
-        CHECK(static_cast<uint32_t>(S1::regs().I2SPR) == 2u);
-    }
-    SUBCASE("an enable with no I2S configured") {
-        CHECK_FALSE(S1::i2s_enable());
-        CHECK_FALSE(S1::i2s_enabled());
-    }
-    SUBCASE("a configuration under either enable") {
-        S1::enable();
-        CHECK_FALSE(S1::i2s_configure({.divider = 9}));
-        CHECK_FALSE(S1::i2s_mode());
-        CHECK(S1::disable());
-        REQUIRE(S1::i2s_configure({.divider = 9}));
-        REQUIRE(S1::i2s_enable());
-        CHECK_FALSE(S1::i2s_configure({.divider = 30}));
-        CHECK(S1::i2s_divider() == 9u);
-        CHECK_FALSE(S1::spi_mode());
-        CHECK(S1::i2s_mode());
-        CHECK(S1::i2s_stop_transmit());
-        CHECK(S1::spi_mode());
-        CHECK_FALSE(S1::i2s_mode());
-    }
-    no_breach();
-}
 
 TEST_CASE("the divider the driver refuses is a breach when it is forced") {
     desk({});
@@ -428,69 +338,8 @@ TEST_CASE("the divider the driver refuses is a breach when it is forced") {
 }
 
 // =============================================================================
-// The samples and the wire
+// The wire
 // =============================================================================
-
-TEST_CASE("a master transmitter reaches a slave receiver in every format") {
-    const Half sent = pattern(16);
-    for (const Format& f : formats()) {
-        NAME_FORMAT(f);
-        for (const uint32_t access : paces) {
-            CAPTURE(access);
-            for (const uint32_t period : periods) {
-                CAPTURE(period);
-                for (const bool idle_high : {false, true}) {
-                    CAPTURE(idle_high);
-                    desk({.access = access});
-                    REQUIRE(S1::i2s_configure(f.config(I2sMode::master_transmit, period, idle_high)));
-                    REQUIRE(S2::i2s_configure(slave_config(f, I2sMode::slave_receive, idle_high)));
-                    REQUIRE(S2::i2s_enable());
-                    REQUIRE(S1::i2s_enable());
-                    Heard h;
-                    pump<S1, S2>(h, sent, sent.size());
-                    judge(f, h, sent, sent.size());
-                    CHECK(S1::i2s_stop_transmit());
-                    S2::i2s_disable();
-                    no_breach();
-                }
-            }
-        }
-    }
-}
-
-TEST_CASE("a slave transmitter reaches a master receiver in every format") {
-    const Half sent = pattern(20);   // more than is read, so that none is missing at the end
-    constexpr size_t want = 16;
-    for (const Format& f : formats()) {
-        NAME_FORMAT(f);
-        for (const uint32_t access : paces) {
-            CAPTURE(access);
-            for (const uint32_t period : periods) {
-                CAPTURE(period);
-                for (const bool idle_high : {false, true}) {
-                    CAPTURE(idle_high);
-                    desk({.access = access});
-                    REQUIRE(S1::i2s_configure(f.config(I2sMode::master_receive, period, idle_high)));
-                    REQUIRE(S2::i2s_configure(slave_config(f, I2sMode::slave_transmit, idle_high)));
-                    REQUIRE(S2::i2s_enable());
-                    // "The I2S data register has to be loaded before the
-                    // master initiates the communication" (35.7.6).
-                    REQUIRE(S2::txe());
-                    Heard h;
-                    h.asked.push_back(S2::channel_right());
-                    S2::data_halfword(sent[0]);
-                    REQUIRE(S1::i2s_enable());
-                    pump<S2, S1>(h, sent, want);
-                    judge(f, h, sent, want);
-                    S1::i2s_disable();
-                    SimBus::advance(2u * 16u * period);   // the slot in progress ends
-                    S2::i2s_disable();
-                    no_breach();
-                }
-            }
-        }
-    }
-}
 
 TEST_CASE("the wire carries 35.7.2's waveforms, clock for clock") {
     constexpr uint32_t period = 9;
@@ -696,187 +545,6 @@ TEST_CASE("the prescaler the driver picks for a rate gives that rate on the wire
 // =============================================================================
 // The flags
 // =============================================================================
-
-TEST_CASE("UDR: a slave transmitter with nothing written when the clock asks") {
-    for (const uint32_t access : paces) {
-        CAPTURE(access);
-        desk({.access = access});
-        // A half-word lasts 16 x 40 = 640 cycles; what is read between two
-        // underruns below is six accesses, 42 cycles at the most.
-        constexpr uint32_t period = 40;
-        REQUIRE(S1::i2s_configure({.mode = I2sMode::master_receive, .divider = period / 2u}));
-        REQUIRE(S2::i2s_configure({.mode = I2sMode::slave_transmit}));
-        S2::error_interrupt(true);
-        REQUIRE(S2::i2s_enable());
-        CHECK_FALSE(S2::underrun());
-        REQUIRE(S1::i2s_enable());
-        // Figure 389: two clocks before the first bit. The interrupt line,
-        // never enabled here, tells the flag without the read that clears it.
-        SimBus::advance(1u * period);
-        CHECK_FALSE(SimBus::raised(S2::irq()));
-        SimBus::advance(2u * period);
-        CHECK(SimBus::raised(S2::irq()));
-        CHECK(S2::underrun());
-        CHECK_FALSE(S2::underrun());          // the read above cleared it (35.7.8)
-        SimBus::advance(16u * period);
-        CHECK(SimBus::raised(S2::irq()));     // the next half-word is missing too
-        CHECK((S2::isr() & SpiFlag::errors) == SpiFlag::underrun);
-        SimBus::advance(16u * period);
-        CHECK(SimBus::raised(S2::irq()));
-        S2::clear_underrun();
-        CHECK_FALSE(SimBus::raised(S2::irq()));
-        CHECK_FALSE(S2::underrun());
-
-        // 35.7.6: switched off, and started again from the left channel.
-        S1::i2s_disable();
-        SimBus::advance(2u * 16u * period);
-        S2::i2s_disable();
-        (void)S1::data_halfword();
-        S1::clear_overrun();
-        S2::clear_underrun();
-        REQUIRE(S2::i2s_enable());
-        CHECK_FALSE(S2::channel_right());
-        const Half sent = pattern(4);
-        Heard h;
-        h.asked.push_back(false);
-        S2::data_halfword(sent[0]);
-        REQUIRE(S1::i2s_enable());
-        pump<S2, S1>(h, sent, 3);
-        CHECK(h.value == Half(sent.begin(), sent.begin() + 3));
-        CHECK(h.right == std::vector<bool>{false, true, false});
-        CHECK((h.flags & SpiFlag::errors) == 0u);
-        S1::i2s_disable();
-        SimBus::advance(2u * 16u * period);
-        S2::i2s_disable();
-        no_breach();
-    }
-}
-
-TEST_CASE("OVR: half-words not read in time are lost until the sequence clears it") {
-    for (const uint32_t access : paces) {
-        CAPTURE(access);
-        desk({.access = access});
-        constexpr uint32_t period = 40;
-        REQUIRE(S1::i2s_configure({.mode = I2sMode::master_transmit, .divider = period / 2u}));
-        REQUIRE(S2::i2s_configure({.mode = I2sMode::slave_receive}));
-        REQUIRE(S2::i2s_enable());
-        REQUIRE(S1::i2s_enable());
-        // The clock stops after each frame of two half-words, all read: two
-        // clocks of figure 389, 32 of data and one for the generator's phase.
-        const auto frame = [](uint16_t left, uint16_t right) {
-            CHECK(S1::txe());
-            S1::data_halfword(left);
-            while (!S1::txe()) {}
-            S1::data_halfword(right);
-            SimBus::advance(35u * period);
-            CHECK_FALSE(S1::busy());
-        };
-        frame(0x1111, 0x2222);
-        CHECK(S2::rxne());
-        CHECK(S2::overrun());
-        CHECK(S2::overrun());                      // SR alone does not clear it
-        CHECK(S2::data_halfword() == 0x1111);      // the one before is kept
-        frame(0x3333, 0x4444);
-        CHECK(S2::data_halfword() == 0x1111);      // lost, though the buffer was free
-        CHECK(S2::overrun());                      // DR and then SR: the sequence, by hand
-        CHECK_FALSE(S2::overrun());
-        frame(0x7777, 0x8888);
-        S2::clear_overrun();
-        CHECK_FALSE(S2::overrun());
-        CHECK_FALSE(S2::rxne());
-        S1::data_halfword(0x5555);
-        Heard h;
-        h.asked.push_back(false);
-        pump<S1, S2>(h, {0x5555, 0x6666}, 2);
-        CHECK(h.value == Half{0x5555, 0x6666});
-        CHECK((h.flags & SpiFlag::errors) == 0u);
-        CHECK(S1::i2s_stop_transmit());
-        S2::i2s_disable();
-        no_breach();
-    }
-}
-
-namespace {
-
-/// A master played by the test on the slave's own wires, one CK period of
-/// 16 cycles with the data moving on the falling edge.
-void clock_bit(bool ws, bool sd) {
-    SimPads::drive(ck2, false);
-    SimPads::drive(ws2, ws);
-    SimPads::drive(sd2, sd);
-    SimBus::advance(8);
-    SimPads::drive(ck2, true);
-    SimBus::advance(8);
-}
-/// A Philips channel of 16 bits: WS moves one clock early.
-void clock_channel(bool right, uint16_t v) {
-    for (int b = 0; b < 16; ++b) {
-        clock_bit(b == 15 ? !right : right, ((v >> (15 - b)) & 1u) != 0u);
-    }
-}
-
-}   // namespace
-
-TEST_CASE("FRE: a slave sees WS move where it should not") {
-    desk({});
-    REQUIRE(S2::i2s_configure({.mode = I2sMode::slave_receive}));
-    REQUIRE(S2::i2s_enable());
-    SUBCASE("inside a channel, and the way back 35.7.8 gives") {
-        clock_bit(true, false);
-        clock_bit(false, false);
-        clock_channel(false, 0xA5C3);
-        CHECK_FALSE(S2::channel_right());
-        CHECK(S2::data_halfword() == 0xA5C3);
-        clock_channel(true, 0x3C5A);
-        CHECK(S2::channel_right());
-        CHECK(S2::data_halfword() == 0x3C5A);
-        CHECK_FALSE(S2::frame_error());
-        for (int b = 0; b < 5; ++b) {
-            clock_bit(false, true);
-        }
-        CHECK_FALSE(S2::frame_error());
-        clock_bit(true, true);
-        CHECK(S2::frame_error());
-        CHECK_FALSE(S2::frame_error());   // the read above cleared it
-        clock_bit(false, true);
-        S2::clear_frame_error();
-        CHECK_FALSE(S2::frame_error());
-        // Off, and on again with WS high.
-        S2::i2s_disable();
-        clock_bit(true, false);
-        REQUIRE(S2::i2s_enable());
-        clock_bit(true, false);
-        clock_bit(false, false);
-        clock_channel(false, 0x1234);
-        CHECK_FALSE(S2::channel_right());
-        CHECK(S2::data_halfword() == 0x1234);
-        CHECK_FALSE(S2::frame_error());
-    }
-    SUBCASE("a stream already running is joined at the next left channel, or in the middle with ASTRTEN") {
-        for (const bool on_level : {false, true}) {
-            CAPTURE(on_level);
-            S2::i2s_disable();
-            REQUIRE(S2::i2s_configure({.mode = I2sMode::slave_receive, .asynchronous_start = on_level}));
-            clock_bit(false, false);
-            REQUIRE(S2::i2s_enable());
-            clock_bit(false, false);                 // WS low, and no transition seen
-            clock_channel(false, 0xBEEF);
-            CHECK(S2::rxne() == on_level);
-            if (on_level) {
-                CHECK(S2::data_halfword() == 0xBEEF);
-            }
-            clock_channel(true, 0xCAFE);
-            if (on_level) {
-                CHECK(S2::data_halfword() == 0xCAFE);
-            }
-            clock_channel(false, 0x0F1E);
-            CHECK_FALSE(S2::channel_right());
-            CHECK(S2::data_halfword() == 0x0F1E);
-            CHECK_FALSE(S2::frame_error());
-        }
-    }
-    no_breach();
-}
 
 TEST_CASE("FRE: the two ends disagree on the length of a channel") {
     for (const bool wide_master : {false, true}) {
@@ -1119,79 +787,8 @@ TEST_CASE("a slave receiver disabled at its last RXNE hears nothing of what foll
 }
 
 // =============================================================================
-// Interrupts and DMA
+// DMA
 // =============================================================================
-
-TEST_CASE("both ends on their interrupts, in both directions") {
-    const Half sent = pattern(64);
-    const Format rows[] = {
-        {I2sStandard::philips, false, I2sDataLength::bits16, I2sChannelLength::bits16},
-        {I2sStandard::lsb_justified, false, I2sDataLength::bits24, I2sChannelLength::bits32},
-        {I2sStandard::pcm, false, I2sDataLength::bits32, I2sChannelLength::bits32},
-    };
-    for (const Format& f : rows) {
-        NAME_FORMAT(f);
-        for (const uint32_t access : paces) {
-            CAPTURE(access);
-            for (const bool master_sends : {true, false}) {
-                CAPTURE(master_sends);
-                // An access costs up to 3 cycles more and a line up to 10 to
-                // be taken. A flag may wait for the other end's handler, so
-                // both have to end within a half-word: 2 x (10 + 16 + 5 x 10)
-                // = 152 cycles of 16 x 10 = 160.
-                constexpr uint32_t period = 10;
-                static_assert(2u * (10u + handler_cycles(7u + 3u)) < 16u * period);
-                desk({.access = access, .jitter = 3, .latency = 10, .seed = 11});
-                REQUIRE(S1::i2s_configure(f.config(
-                    master_sends ? I2sMode::master_transmit : I2sMode::master_receive, period, false)));
-                REQUIRE(S2::i2s_configure(
-                    slave_config(f, master_sends ? I2sMode::slave_receive : I2sMode::slave_transmit, false)));
-                Service::reset(sent);
-                const auto tx = master_sends ? &Service::feed<S1> : &Service::feed<S2>;
-                const auto rx = master_sends ? &Service::take<S2> : &Service::take<S1>;
-                SimBus::handler(master_sends ? S1::irq() : S2::irq(), tx);
-                SimBus::handler(master_sends ? S2::irq() : S1::irq(), rx);
-                (master_sends ? S1::txe_interrupt : S2::txe_interrupt)(true);
-                (master_sends ? S2::rxne_interrupt : S1::rxne_interrupt)(true);
-                SimBus::enable(S1::irq());
-                SimBus::enable(S2::irq());
-                REQUIRE(S2::i2s_enable());     // its first TXE is served here
-                SimBus::idle();
-                if (!master_sends) {
-                    while (Service::sent == 0u) {
-                        SimBus::idle();
-                    }
-                }
-                REQUIRE(S1::i2s_enable());
-                // 64 half-words of 160 cycles, 32 more of zeros or of start-up
-                // at the most.
-                const uint64_t limit = SimBus::now() + (64u + 32u) * 16u * period;
-                while (Service::in.size() < sent.size() && SimBus::now() < limit) {
-                    SimBus::idle();
-                }
-                REQUIRE(Service::in.size() >= sent.size());
-                for (size_t i = 0; i < sent.size(); ++i) {
-                    CAPTURE(i);
-                    CHECK(Service::in[i] == f.received(sent, i));
-                    if (!f.pcm()) {
-                        CHECK(Service::right[i] == f.right(i));
-                    }
-                }
-                SimBus::disable(S1::irq());
-                SimBus::disable(S2::irq());
-                if (master_sends) {
-                    CHECK(S1::i2s_stop_transmit());
-                    S2::i2s_disable();
-                } else {
-                    S1::i2s_disable();
-                    SimBus::advance(2u * 16u * period);
-                    S2::i2s_disable();
-                }
-                no_breach();
-            }
-        }
-    }
-}
 
 TEST_CASE("the two DMA requests serve an I2S as they serve an SPI") {
     // 35.7.9. A beat takes 4 cycles from its request, a half-word 16 x 4.

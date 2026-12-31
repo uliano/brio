@@ -724,8 +724,9 @@ struct I2sConfig {
     bool master_clock_out = false;
 };
 
-/// 35.9.9: I2SDIV = 0 and 1 are forbidden values, and the master clock
-/// and prescaler mean nothing on a slave (they are simply not written).
+/// 35.9.9: I2SDIV = 0 and 1 are forbidden values, and the register "is used
+/// only when the I2S is in master mode": a slave's divider and master clock
+/// output are written like a master's and do nothing, so they are not judged.
 constexpr bool i2s_config_valid(const I2sConfig& c) {
     if (!i2s_is_master(c.mode)) {
         return true;
@@ -986,9 +987,10 @@ struct SpiV3 {
     /// engine that reports is worth more than one that hangs. A CLIENT's
     /// FIFO empties at its host's clock, which this chip cannot bound: the
     /// same budget covers a host no slower than this generator's slowest
-    /// rung at this chip's PCLK, and answers that a window the host closed
-    /// left answers standing in the FIFO, which never leave - false, SPE
-    /// cleared and the FIFO flushed by the clear (35.5.9).
+    /// rung at this chip's PCLK. Answers left in the FIFO by a window the host
+    /// closed never leave it: false, SPE cleared, and the answers STILL THERE,
+    /// for clearing SPE empties no FIFO. Only a reset does (reset()); without
+    /// it they are the first frames of the next window.
     ///
     /// Returns false when a wait ran out (the flags are left readable for
     /// whoever wants to say WHICH).
@@ -3554,8 +3556,8 @@ public:
      * The run ENDS WHEN THE HOST RAISES THE SELECT, however many frames it
      * clocked: fewer than the run, and `count` says how many answers were
      * WRITTEN - up to four of them may still stand in the TXFIFO, which
-     * nothing but the disable procedure or a reset empties, so a program
-     * re-initialises between windows; more, and the frames past the run
+     * nothing but a reset empties, so a program calls `init()` again between
+     * such windows; more, and the frames past the run
      * carry whatever the shifter is left with, 35.5.9's "no underflow" - a
      * caller that wants a fill pads its run.
      *
