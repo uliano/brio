@@ -78,6 +78,7 @@ struct Pad {
     bool held = false;          ///< by the test
     bool held_level = false;
     SimPull leans = SimPull::none;   ///< a resistor off the chip
+    bool resistor = false;           ///< in series between the pad and the wire
     uint8_t net = 0;
     SimSignal* signal = nullptr;
 };
@@ -155,6 +156,14 @@ struct SimPads {
         if (std::find(slow_.begin(), slow_.end(), which) == slow_.end()) {
             slow_.push_back(which);
         }
+    }
+
+    /// A resistor in series with this pad: what it drives reaches the wire
+    /// only while no pad without one drives it, and the two do not fight. How
+    /// a harness lets an instrument overrule the board under test.
+    static void through_resistor(SimPadName at) {
+        pad_[at.index()].resistor = true;
+        settle(pad_[at.index()].net);
     }
 
     // ---- what a pad's registers do ------------------------------------------
@@ -281,6 +290,8 @@ private:
         Net& net = net_[which];
         bool low = false;
         bool high = false;
+        bool weak_low = false;
+        bool weak_high = false;
         bool up = false;
         bool down = false;
         uint32_t pulls = 0;
@@ -288,12 +299,12 @@ private:
         for (const uint8_t i : net.pads) {
             const Pad& p = pad_[i];
             if (p.mode == SimPadMode::output) {
-                say(p, p.out, low, high);
+                say(p, p.out, p.resistor ? weak_low : low, p.resistor ? weak_high : high);
             } else if (p.mode == SimPadMode::function && p.signal != nullptr && p.signal->drives) {
-                say(p, p.signal->level, low, high);
+                say(p, p.signal->level, p.resistor ? weak_low : low, p.resistor ? weak_high : high);
             }
             if (p.held) {
-                (p.held_level ? high : low) = true;
+                (p.held_level ? (p.resistor ? weak_high : high) : p.resistor ? weak_low : low) = true;
             }
             pulls += p.mode != SimPadMode::analog && p.pull == SimPull::up ? 1u : 0u;
             down = down || (p.mode != SimPadMode::analog && p.pull == SimPull::down);
@@ -303,6 +314,10 @@ private:
         if (leans != SimPull::none) {
             up = leans == SimPull::up;
             down = !up;
+        }
+        if (!low && !high) {
+            low = weak_low;
+            high = weak_high;
         }
         if (low && high) {
             if (!net.fighting) {

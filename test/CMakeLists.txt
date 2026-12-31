@@ -69,9 +69,10 @@ foreach(_main IN LISTS SUITE_MAINS)
         -fno-sanitize-recover=all
     )
     # A version's suite (test/st/) runs its driver against a model that counts
-    # every bus access: hundreds of millions of steps, a tenth of the time with
+    # every bus access, and the PIO's model steps through every cycle of its
+    # clock: hundreds of millions of steps, a tenth of the time with
     # the optimizer's first level.
-    if(_suite MATCHES "^test_st_")
+    if(_suite MATCHES "^test_(st_|sim_pio|partner)")
         target_compile_options(${_suite} PRIVATE -O1)
     endif()
     target_link_options(${_suite} PRIVATE

@@ -78,9 +78,14 @@ join, autopush and autopull, the clock dividers, the GPIO mapping and its
 priority, the forced instructions), 11.6 (the examples), 11.7 (the
 registers) - and 9.4 for the pin functions. Appendix D carries no erratum
 against this block; RP2350-E9, which is the pads', is why no letter of
-the suite reads an undriven pin. The driver: `brio/rp2350/pio.hpp` (the
-assembler, `Pio<n>` the block, `PioSm<n, sm>` the machine, the four
-tasks) over `pin.hpp`, `resets.hpp`, `core.hpp` and `dma_engine.hpp`; and
+the suite reads an undriven pin. The driver: `brio/rp2350/pio.hpp`
+(`Pio<n>` the block, `PioSm<n, sm>` the machine, the four tasks) over
+`pin.hpp`, `resets.hpp`, `core.hpp`, `dma_engine.hpp` and
+`pio_program.hpp`, which holds the assembler, a machine's settings with
+the register words they make, and the four tasks' programs. That last
+file needs no device description, so a PC compiles it, and
+`brio/host/sim_pio.hpp` runs the same program words on a model of the
+three blocks; and
 `util/pwm_channel.hpp` for the PwmChannel the PIO PWM satisfies. The
 reference suite: `test_rp2350_pio` (a letter is one command key of the
 suite's console and the group of verdicts it runs, `z` the key that runs

@@ -172,10 +172,13 @@ struct SimBus {
     }
 
     /// Put a model on the bus. `at` is the first of its SimWords, or null
-    /// for a model with none (a DMA made of verbs).
+    /// for a model with none (a DMA made of verbs). Of two due at one
+    /// instant the one attached earlier runs first; `ahead` puts this one
+    /// before all of them, for a model whose outputs the others must find on
+    /// the wires.
     template <SimDevice D>
-    static void attach(D& device, const void* at = nullptr, size_t bytes = 0) {
-        devices_.push_back(Device{
+    static void attach(D& device, const void* at = nullptr, size_t bytes = 0, bool ahead = false) {
+        devices_.insert(ahead ? devices_.begin() : devices_.end(), Device{
             reinterpret_cast<uintptr_t>(at), bytes, &device,
             [](void* d, uint32_t offset, uint8_t width) { return static_cast<D*>(d)->read(offset, width); },
             [](void* d, uint32_t offset, uint32_t value, uint8_t width) {

@@ -154,6 +154,25 @@ wants those wants silicon. `test/test_dcs_link` is its suite, and the
 one that drives the DCS link
 ([../devices/dcs_link.md](../devices/dcs_link.md)) over it.
 
+### The RP2350's PIO made of RAM
+
+`sim_pio.hpp` runs the words of a program for the RP2350's programmable
+I/O, the ones `brio/rp2350/pio_program.hpp` assembles, on a PC: three blocks
+of four state machines each, their FIFOs, dividers and flags, and a DMA
+channel behind a FIFO, on the wires of `sim_pads.hpp`. It counts in cycles
+of clk_sys and keeps that clock beside the one of the simulated bus, so a
+program can face another chip's peripheral at any ratio of the two rates, a
+few parts in a thousand off if a test asks for it. What the data sheet
+leaves undefined, and a machine sent where no instruction was loaded, are
+reported as breaches of the bus. `test/test_sim_pio` judges the model by the
+data sheet's own examples. One figure in it is no document's: the time a
+level takes through the pads and the wires, there and back, chosen because
+with it the model agrees with ceilings measured on silicon
+([../rp2040/spi.md](../rp2040/spi.md),
+[../rp2350/spi.md](../rp2350/spi.md)). A rate that a program reaches on the
+model within a few nanoseconds is therefore not one to count on: it is
+measured on the wires it will have.
+
 ### An I2C host and an EEPROM made of RAM
 
 `sim_i2c_host.hpp` is the same kind of object for I2C: a host whose seam
