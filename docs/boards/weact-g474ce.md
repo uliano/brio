@@ -85,8 +85,8 @@ stratum yet.
 
 Driver gaps:
 
-- **The two-board tests**: the stratum has no SPI or I2C driver and no
-  peer program yet; the pair's wires wait for them.
+- **The two-board tests**: the stratum has no I2C driver and no peer
+  program yet; the pair's wires wait for them.
 - **The USB-C as a device port**: no USB driver on this stratum yet.
 
 Implemented but not bench-verified:

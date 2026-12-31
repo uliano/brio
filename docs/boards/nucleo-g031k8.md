@@ -44,11 +44,11 @@ is where every stm32g0 suite's image is proven to fit.
 
 TIM4/6/7/15, USART3..6, LPUART2, I2C3, SPI3, DMA2, the DAC, every
 comparator, the EXTI's second register group, port E; the LQFP32 bonds
-PA0..PA15, PB0..PB9, PC6, PC14, PC15 and PF2 alone. Fourteen of the
-seventeen stm32g0 suites run here
+PA0..PA15, PB0..PB9, PC6, PC14, PC15 and PF2 alone. Thirteen of the
+twenty-one stm32g0 suites run here
 ([../stm32g0/README.md](../stm32g0/README.md), "The Nucleo-G031K8", with
-the counts and the group images); the two storage suites and the
-FDCAN's do not.
+the counts and the group images); the two storage suites, the
+FDCAN's, the four `test_stm32_rubato` ones and `test_stm32_wait` do not.
 
 ## Flashing and documents
 

@@ -158,7 +158,7 @@ constexpr bool port_exists(char letter) { return gpio_port_present(letter); }
 /// The two edges are forced inline: left to -Os, gcc keeps the body
 /// behind its call sites, and an edge costs a BL and a return on top of
 /// its six instructions - four times a transaction on the SPI host,
-/// counted in the release listing (docs/stm32g0/spi.md). Inline, an
+/// counted in the release listing. Inline, an
 /// edge is the port pointer's load, the null test, the mask's load and
 /// one BSRR or BRR store (7.4.7, 7.4.11: write-one registers, so no
 /// read and no window); the null test stays a predictable branch,
@@ -394,7 +394,7 @@ struct Pin {
     static void set()    { port().BSRR = mask; }
     static void clear()  { port().BRR = mask; }
     static void toggle() { P::out_toggle(mask); }
-    static bool read()   { return (port().IDR & mask) != 0u; }
+    [[gnu::always_inline]] static bool read() { return (port().IDR & mask) != 0u; }
     static bool read_out() { return (port().ODR & mask) != 0u; }
     static bool is_output() {
         return ((port().MODER >> (2u * PinNum)) & 0x3u) == static_cast<uint32_t>(PinMode::output);

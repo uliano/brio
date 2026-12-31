@@ -99,7 +99,7 @@ holds the one fact that decides a reader's choice.
 |---|---|---|
 | avrxt | `SpiHost<n, route>` (`avrxt/spi.hpp`) | polled only: no DMA controller |
 | samc21 | `SpiHost<n, pads, generator, TxEngine, RxEngine, Placement>` (`samc21/spi.hpp`) | engines optional, the pair or the transmit engine alone, inside the DMA controller's budget of two channels an image; the rate is a divisor |
-| stm32g0 | `SpiHost<n, pins, TxEngine, RxEngine, Placement>` (`stm32g0/spi.hpp`) | 4- to 16-bit frames, FIFOs, engines optional |
+| stm32g0 | `SpiHost<n, pins, TxEngine, RxEngine, Placement>` (`stm32g0/spi.hpp`, over `st/spi_v3.hpp`) | 4- to 16-bit frames, FIFOs, engines optional |
 | stm32f4 | `SpiHost<n, pins, TxEngine, RxEngine>` (`stm32f4/spi.hpp`) | one-deep receive register, the rate off the instance's own APB clock, the SCK pad's class under an erratum |
 | stm32h5 | `SpiHost<n, pins, TxEngine, RxEngine, kernel>` (`stm32h5/spi.hpp`) | 4- to 32-bit frames on SPI1..3, 4 to 16 on SPI4..6, FIFOs of 16 or 8 bytes, the run counted by the hardware, a RDY pad the host waits on, engines optional |
 | ch32v00x | `SpiHost<1, pins, TxEngine, RxEngine, Placement>` (`ch32v00x/spi.hpp`) | one-deep receive register, the channels fixed |
@@ -673,8 +673,8 @@ every end, in the four modes, and each family does what its silicon asks:
   already after the edge, and the DMA interrupt needs no wait: half a bit
   is at most 128 core cycles there (PCLK is HCLK, /256 the slowest code),
   and the vector's own body is longer: the pad reads idle when
-  `dma_isr()` answers, at every code ([the STM32G0 SPI
-  page](../stm32g0/spi.md));
+  `dma_isr()` answers, at every code ([the page of ST's SPI, version
+  3](../st/spi_v3.md));
 - **the STM32H5**: EOT rises when the last bit is sampled (ES0565 2.18.2),
   half an SCK period before the last edge in the CPHA = 0 modes; there the
   polled phase's tail and the DMA interrupt wait for the SCK pad's idle level,
@@ -782,8 +782,8 @@ host's `start()` serves both:
   each and spends more time than it was asked. At 187.5 kHz a tick is 187
   cycles; a setup of 187 us is counted as 187 cycles, the whole tick, and
   would last about a millisecond. So the period is reached at the slowest
-  rates alone: on the STM32G0 at the internal root's ([the STM32G0 SPI
-  page](../stm32g0/spi.md)), on the QingKe families below 256 kHz of HCLK,
+  rates alone: on the STM32G0 at the internal root's ([the page of ST's
+  SPI, version 3](../st/spi_v3.md)), on the QingKe families below 256 kHz of HCLK,
   where a tick is at most 255 cycles - for example the CH32X035's bottom rung
   ([the CH32X035 SPI page](../ch32x035/spi.md)), or 8 MHz over 64 on the
   CH32V203 and the CH32V303.
@@ -954,8 +954,9 @@ already after the edge, and nothing else waits for the SCK pad. `status()`
 is `spi_ok`, `spi_rejected`, `spi_dma_fault` or
 `spi_stalled`. Also `prime(mode, clock, bits)`, `bit_order()`/`lsb_first()` on
 the host, `claim_nss_pad()` for a hardware NSS, and the polled transaction
-placed by the last parameter, `InFlash` or `InRam` ([the STM32G0 SPI
-page](../stm32g0/spi.md)).
+placed by the last parameter, `InFlash` or `InRam` ([the page of ST's SPI,
+version 3](../st/spi_v3.md); the instances and the pads are on [the STM32G0
+SPI page](../stm32g0/spi.md)).
 
 ### stm32f4
 

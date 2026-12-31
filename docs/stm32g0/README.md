@@ -343,27 +343,28 @@ the sweep is the only check there is.
 
 ## The Nucleo-G071RB
 
-The STM32G071RB is the bench board's smaller sibling, an LQFP64 with the
-same board layout. Fourteen of the eighteen test suites build for it
+The STM32G071RB is the bench board's smaller sibling, an LQFP64 with the same
+board layout. Thirteen of the family's twenty-one test suites build for it
 (three that do not, `test_stm32_nvm`, `test_stm32_journal` and
-`test_stm32_fdcan`, need a second flash bank or an FDCAN the part has
-not got, and `test_stm32_rubato` is built for the two G0B1 boards alone), and
-the same fourteen build for the Nucleo-G031K8 below. An
-app that builds for more than one board says so in its
-`// build: boards = g0b1re,g071rb,g031k8` line. What a suite cannot do
-on a board it skips by name, printing the reserve's own fact and
-claiming no verdict, so a smaller count is a shorter list of claims and
-never a weaker one. The G071RB and G031K8 columns are the counts their
-boards last reported; where a suite's G0B1RE count has moved since, the
-smaller part's figure is owed a run.
+`test_stm32_fdcan`, need a second flash bank or an FDCAN the part has not got,
+and the four `test_stm32_rubato` suites and `test_stm32_wait` are built for
+the G0B1 boards alone), and the same thirteen build for the Nucleo-G031K8
+below. The SPI's suite is not one of them: it is the version's,
+`test_st_spi_v3`, one for every chip that carries the block, and no board has
+run it ([../st/spi_v3.md](../st/spi_v3.md), "The suite"). An app that builds
+for more than one board says so in its
+`// build: boards = g0b1re,g071rb,g031k8` line. What a suite cannot do on a
+board it skips by name, printing the reserve's own fact and claiming no verdict, so a smaller
+count is a shorter list of claims and never a weaker one. The G071RB and
+G031K8 columns are the counts their boards last reported; where a suite's
+G0B1RE count has moved since, the smaller part's figure is owed a run.
 
-In the tables below a suite's figure is its count of verdicts (the
-"pass" lines its console reports); a letter is one command key of a
-suite's console, the group of verdicts it runs, and `z` is the all-key
-that runs every letter in turn; a figure in parentheses is a letter
-outside `z`. A self-link is the board's own wiring of one instance of a
-peripheral to another of the same board (SPI1 to SPI2, I2C1 to I2C2),
-and a peer is a second board on the other end of a link.
+In the tables below a suite's figure is its count of verdicts (the "pass"
+lines its console reports); a letter is one command key of a suite's console,
+the group of verdicts it runs, and `z` is the all-key that runs every letter
+in turn; a figure in parentheses is a letter outside `z`. A self-link is the
+board's own wiring of one instance of a peripheral to another of the same
+board (I2C1 to I2C2), and a peer is a second board on the other end of a link.
 
 | Suite | G0B1RE | G071RB | What skips there, and why |
 |---|---|---|---|
@@ -379,8 +380,7 @@ and a peer is a second board on the other end of a link.
 | `test_stm32_dma` | 83 (+ `p` 4, `q` 5, `u` 3) | **76**, counted on the one image it was before it split into three | DMA2's five channels, and letter `m`'s peripheral-to-peripheral destination ([dma.md](dma.md)) |
 | `test_stm32_analog` | 133 | **136** | COMP3's register block and its whole signal path |
 | `test_stm32_serial` | 121 (+ y/w/v/x; + `t` 172, the STM32F446RE as peer) | **112** (+ y/w/v) | LPUART2 (two verdicts), and four to ES0418 2.2.4 ([usart.md](usart.md)) |
-| `test_stm32_spi` | 106 (the STM32F446RE as peer) | - | the same self-link letters that skip on the G0B1RE; SPI3 and SPI2's I2S are absent; the peer letters want a board paired with this one, and none is ([spi.md](spi.md)) |
-| `test_stm32_i2c` | 198 (+ `w` 35, the STM32F446RE as peer) | **54** (peer) | the same self-link letters, and the peer set's `s` and `t`, whose third node is the self-link's I2C2; I2C3 is absent and I2C2 has no independent clock |
+| `test_stm32_i2c` | 198 (+ `w` 35, the STM32F446RE as peer) | **54** (peer) | the self-link letters, as on the G0B1RE when its two I2C jumpers are not fitted, and the peer set's `s` and `t`, whose third node is the self-link's I2C2; I2C3 is absent and I2C2 has no independent clock |
 | `test_stm32_nvm` | 85 | - | one flash bank: no storage attic ([nvm.md](nvm.md)) |
 | `test_stm32_journal` | 46 | - | the same |
 | `test_stm32_fdcan` | 95 | - | no FDCAN on this part ([fdcan.md](fdcan.md)) |
@@ -389,11 +389,11 @@ and a peer is a second board on the other end of a link.
 | `test_stm32_rubato_link` | 133 (`y`, the STM32F446RE's `spi_peer`) + 111 (`t`, `u` and `v` by name, its `usart_peer`) | - | built for the two G0B1 boards alone (its boards line): a two-board suite runs only where its partner is wired ([platform.md](platform.md)) |
 | `test_stm32_rubato_i2c` | 202 (`y`, the STM32F446RE's `twi_peer`) | - | built for the two G0B1 boards alone (its boards line): a two-board suite runs only where its partner is wired ([i2c.md](i2c.md), [platform.md](platform.md)) |
 
-The I2C suite's figures on this part were measured with the other board
-as its peer, roles exchanged, in one set (the peer letters have since
-moved to their own all-key, `w`); the SPI and I2C suites' G0B1RE figures
-were measured against an STM32F446RE. The pair these letters run on is
-the STM32G0B1CB's, with an STM32H523CE ("The WeAct STM32G0B1CB" below).
+The I2C suite's figures on this part were measured with the other board as its
+peer, roles exchanged, in one set (the peer letters have since moved to their
+own all-key, `w`); its G0B1RE figures were measured against an STM32F446RE.
+The pair these letters run on is the STM32G0B1CB's, with an STM32H523CE ("The
+WeAct STM32G0B1CB" below).
 
 What the part has not got, all of it read off the header by the
 reserve: TIM4, USART5, USART6, LPUART2, I2C3, SPI3 (and with it SPI2's
@@ -431,7 +431,7 @@ dropped on the drive the probe presents) and nothing can be halted or
 read over SWD until the replug
 ([../probes/st-link.md](../probes/st-link.md)).
 
-Fourteen of the eighteen suites build for it, the same fourteen as for
+Thirteen of the twenty-one suites build for it, the same thirteen as for
 the G071RB:
 
 | Suite | G0B1RE | G071RB | G031K8 | What skips on the G031K8, and why |
@@ -448,7 +448,6 @@ the G071RB:
 | `test_stm32_dma` | 83 | 76 | **62** (+ `u` 3, `w` 0), counted on the one image it was before it split into three | DMA2, the console's DMA-fed rate (five channels, and the letters own all five) and the peripheral-to-peripheral leg; letters `o` (6) and `r` (4) are built and not run here, nor letter `h`'s rate verdict on the interrupt console, and `p` and `q` skip by name (no console engines) |
 | `test_stm32_analog` | 133 | 136 | **67** | the DAC's letters and the comparators' - this part has neither block, so eight of the eighteen letters are compiled out ([adc.md](adc.md)) |
 | `test_stm32_serial` | 121 (+ y/w/v) | 112 | **79** (+ `y` 1, `v` 2, `w` 0), counted on the one image it was before it outgrew the part and before its letters timed the wire | USART2 is a basic instance here (no kernel-clock multiplexer, no wake), LPUART1's only bonded pads are the console's, and there is no LPUART2 |
-| `test_stm32_spi` | 106 (the STM32F446RE as peer) | - | - | the eleven self-link letters, compiled out: the self-link's SPI2 pads (PB10/PC2/PD4/PB12) are bonded to no pin of the LQFP32, and a self-link over SPI2's pads of this package is not written ([spi.md](spi.md)); the peer letters want a paired board, and none is |
 | `test_stm32_i2c` | 198 (+ `w` 35) | 54 (peer) | **54** (peer), not re-counted on its group images | the self-link letters, skipped on the probe's answer like everywhere else - this package does bond I2C2's PA11/PA12, so what rules them out is the desk and not the plastic |
 | `test_stm32_nvm`, `test_stm32_journal` | 85, 46 | - | - | one flash bank: no storage attic |
 | `test_stm32_fdcan` | 95 | - | - | no FDCAN |
@@ -456,7 +455,7 @@ the G071RB:
 | `test_stm32_rubato_clock` | 4, counted on the G0B1CB | - | - | built for the two G0B1 boards alone (its boards line): its wall needs TIM2's ETR taking MCO |
 
 How the images fit: `brio check stm32g0` links each, `brio fit stm32g0`
-lists what each takes, and three suites do not fit whole.
+lists what each takes, and two suites do not fit whole.
 `test_stm32_serial` is built as five group images on the G031K8 (its
 groups line): 48.9, 43.1, 20.7, 51.8 and 42.7 KB, the tightest with 19 %
 left; on the G071RB as two (97.6 and 78.4 KB of its 128). The hungriest
@@ -466,9 +465,6 @@ by `-fstack-usage`). One suite makes a real cut rather than losing
 letters: `test_stm32_dma` gives its three memory-to-memory buffers 256
 words there instead of 512 (every claim restated for the length that
 fits) and gives the console's two DMA channels back to the letters.
-`test_stm32_spi` compiles its eleven self-link letters out (a package
-fact, not a budget one) and, the peer half grown past 95 % of the part,
-builds as two group images (its groups line: 42.4 and 37.2 KB);
 `test_stm32_i2c` keeps every letter it has anywhere and builds as two, the
 self-link's and the peer's (its groups line: 55.0 and 28.0 KB).
 
@@ -495,7 +491,7 @@ Every application of the project builds for it but the two storage
 suites, `test_stm32_nvm` and `test_stm32_journal`: the 128 KB part has
 one flash bank (RM0444 3.3.2), so `nvm_flash.hpp` does not compile there
 ([nvm.md](nvm.md)). Every suite's single-board set runs green on it (the
-I2C and SPI sets' self-link letters skip: no such wire is fitted). The
+I2C set's self-link letters skip: no such wire is fitted). The
 bench unit is revision Z (DBG_IDCODE 0x10016467,
 [vendor/README.md](vendor/README.md)). Where a suite's pad on the
 Nucleo-64s is not bonded on the LQFP48, or carries the board's LED, the
@@ -505,7 +501,6 @@ the leg is compiled out and prints a SKIP line with its reason:
 
 | Suite | What moves on the LQFP48 | What is compiled out, and why |
 |---|---|---|
-| `test_stm32_spi` | SPI2's MISO and MOSI to PB14 and PB11 at AF0 | nothing |
 | `test_stm32_serial` | LPUART1's single wire to PB11 (AF1), LPUART2's to PB6 (AF10) - PC6 is the LED | nothing |
 | `test_stm32_lptim` | LPTIM2's OUT, IN1 and ETR to PA4, PB1 and PA5 at AF5, as on the LQFP32 | nothing |
 | `test_stm32_fdcan` | FDCAN1 to PD0/PD1, UCPD2's dead-battery pull-down on PD0 released by the pin verb that claims it | nothing |
@@ -515,36 +510,31 @@ the leg is compiled out and prints a SKIP line with its reason:
 | `test_stm32_tim` | the PWM letter's LED to PC6, TIM2_CH3 | nothing |
 
 THE PAIR. The board's partner on the desk is the STM32H523CE
-([../stm32h5/README.md](../stm32h5/README.md)), over the Nucleo-64s'
-link pads: USART1 on PA9/PA10, SPI1 on PA15/PB3/PB4/PB5, I2C1 on PB8/PB9
-and the MCO on PA8. The two-board sets of `test_stm32_serial`,
-`test_stm32_spi`, `test_stm32_i2c`, `test_stm32_rubato_link` and
-`test_stm32_rubato_i2c` expect that board's peers (peer kind 0x0A, which
-each suite's ident verdict names); the five read the partner from the
-pair header beside them, `stm32g0/src/apps/stm32g0_pair.hpp`, keyed on
-the board type, which gives every board with no board file the
-STM32F446RE's peers. All five sets are judged against it, twenty runs
-of twenty ([spi.md](spi.md), [i2c.md](i2c.md) and [usart.md](usart.md),
-"On the STM32G0B1CB"; the Rubato suites' sets the same way). The
-single-board
-letters that drive one of those pads - in `test_stm32_tim`,
-`test_stm32_analog`, `test_stm32_lptim`, `test_stm32_serial` and
-`test_stm32_exti`, and the SPI and I2C self-link probes - drive the
-pair's wires as they do on the Nucleos, and run with the far board dark
-(held in reset, its pads analog); each suite's header names
-its pads.
+([../stm32h5/README.md](../stm32h5/README.md)), over the Nucleo-64s' link
+pads: USART1 on PA9/PA10, SPI1 on PA15/PB3/PB4/PB5, I2C1 on PB8/PB9 and the
+MCO on PA8. The two-board sets of `test_stm32_serial`, `test_stm32_i2c`,
+`test_stm32_rubato_link` and `test_stm32_rubato_i2c` expect that board's peers
+(peer kind 0x0A, which each suite's ident verdict names); the four read the
+partner from the pair header beside them, `stm32g0/src/apps/stm32g0_pair.hpp`,
+keyed on the board type, which gives every board with no board file the
+STM32F446RE's peers. All four sets are judged against it, twenty runs of
+twenty ([i2c.md](i2c.md) and [usart.md](usart.md), "On the STM32G0B1CB"; the
+Rubato suites' sets the same way). The single-board letters that drive one of
+those pads - in `test_stm32_tim`, `test_stm32_analog`, `test_stm32_lptim`,
+`test_stm32_serial` and `test_stm32_exti`, and the I2C self-link probe - drive
+the pair's wires as they do on the Nucleos, and run with the far board dark
+(held in reset, its pads analog); each suite's header names its pads.
 
-`test_stm32_serial` and `test_stm32_spi` build as two images each there,
-as on the G071RB, and `test_stm32_dma`, `bench_stm32` and
-`bench_stm32_ram` carry their G0B1RE groups (their channel owners would
-collide in one image). The debug preset links every application but
-`test_stm32_i2c`, `test_stm32_serial-1` and `test_stm32_spi-1`, which
-outgrow 128 KB at `-Og -fno-inline`, as the same three G071RB debug
-images do. Before writing an image over 64 KB to a unit other than the
-bench unit, read its DUAL_BANK option bit: OpenOCD erases the wrong
-pages when it is set ([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md),
-"The DUAL_BANK option bit"). The HSE crystal on
-the board is not driven ([clock.md](clock.md), "Not covered yet").
+`test_stm32_serial` builds as two images there, as on the G071RB, and
+`test_stm32_dma`, `bench_stm32` and `bench_stm32_ram` carry their G0B1RE
+groups (their channel owners would collide in one image). The debug preset
+links every application but `test_stm32_i2c` and `test_stm32_serial-1`, which
+outgrow 128 KB at `-Og -fno-inline`, as the same two G071RB debug images do.
+Before writing an image over 64 KB to a unit other than the bench unit, read
+its DUAL_BANK option bit: OpenOCD erases the wrong pages when it is set
+([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md), "The DUAL_BANK option
+bit"). The HSE crystal on the board is not driven ([clock.md](clock.md), "Not
+covered yet").
 
 **Vector names across the boards.** The start-up code spells ST's own
 handler names, and a shared line's name changes with what shares it:
@@ -592,6 +582,7 @@ in the document.
 | [lptim.md](lptim.md) | The two low-power timers, which are not copies of each other; the opposite enable rules of the two register halves; both errata answered by construction (no verb ever clears ENABLE; flags cleared only where the erratum allows); the waveform arithmetic the chapter never prints; through a Stop only LSE and LSI keep counting |
 | [crc.md](crc.md) | The CRC unit, chapter 14 whole: words, half-words and bytes through one register, the programmable polynomial with the two rules the register does not enforce, big-endian feeding; 2056 cycles per 1000 bytes against the bitwise loop's 109216, and the DMA feeding it with no CPU |
 | [i2c.md](i2c.md) | Chapter 32 whole, both roles, over the Nucleo's own self-link; the `I2cHost` request the other targets share verbatim, the data on the interrupt or the DMA engines as each Request names (`Request::engine`: the interrupt by default, the engines at any length on request, cheaper to the core from two bytes); the timing register's arithmetic both ways; a repeated START as one CR2 store, RXNE before STOPF, a held SDA as a park and not an error; the errata's floors against a 2 MHz core; the far-board tenures and the wake from Stop by the other chip's address; the I2C stack under the preemptive kernel (`test_stm32_rubato_i2c`), and the held wire's two answers told apart by the PE cycle |
-| [spi.md](spi.md) | Chapter 35 whole, both roles, over the self-link; the silicon enforces none of the configuration rule, so the driver's refusals are the only protection; the disable procedure as the erratum's workaround; the host's two ways, a request running on the one it names at any length - polled, and the DMA engines, refusing what they cannot carry (a wide frame off a half-word or on byte engines) and on a host with none, a command before data in the loop; one busy check, the host's own block in flight, before the select or D/C moves; select and D/C high at every request's end, a stall or a transfer error included; the polled wait bounded by a count of polls derived from the request's wire time at the applied rate, some 11 to 34 times the wire in time; when a request ends the wire has ended, the receive loop's tail waiting for the SCK pad's idle level after its early last RXNE; the engines cost the core less from 18 frames of a byte read at PCLK/2 and 4 at PCLK/16, as guidance; every baud code to PCLK/2 with the host pacing and PCLK/4 with both ends on DMA; hardware NSS against a GPIO chip select; the CRC and its window; I2S; the client's polled runs; the extended exchange against the F446; the next request exact after a stall or a bus error on either channel with `recover()` never called, directly and through the arbiter |
+| [spi.md](spi.md) | What the STM32G0 decides around its SPI / I2S: the instances of each part, their addresses, gates, interrupt lines (SPI2 and SPI3 on one vector) and DMAMUX requests, the I2S kernel clocks; the pads by package and what each slew class reaches, the FT_c pads that lack the upper ones; what each bench board carries |
+| [../st/spi_v3.md](../st/spi_v3.md) | The driver and its document, shared with the STM32G4 ([../st/README.md](../st/README.md)): chapter 35 whole, both roles; the silicon enforces none of the configuration rule, so the driver's refusals are the only protection; the disable procedure as the erratum's workaround; the host's two ways, a request running on the one it names at any length - polled, and the DMA engines, refusing what they cannot carry (a wide frame off a half-word or on byte engines) and on a host with none, a command before data in the loop; one busy check, the host's own block in flight, before the select or D/C moves; select and D/C high at every request's end, a stall or a transfer error included; the polled wait bounded by a count of polls derived from the request's wire time at the applied rate, some 11 to 34 times the wire in time; when a request ends the wire has ended, the receive loop's tail waiting for the SCK pad's idle level after its early last RXNE; the engines cost the core less from 18 frames of a byte read at PCLK/2 and 4 at PCLK/16, as guidance; every baud code to PCLK/2 with the host pacing and PCLK/4 with both ends on DMA; hardware NSS against a GPIO chip select; the CRC and its window; I2S; the client's polled runs; the extended exchange against the F446; the next request exact after a stall or a bus error on either channel with `recover()` never called, directly and through the arbiter |
 | [fdcan.md](fdcan.md) | The Bosch M_CAN, the first chapter of this stratum a part can be missing entirely; one enable, reset and divider for both modules; measured with no transceiver, no wire and no second node through the chapter's own loop-backs; the 0xCC padding paragraph that does not describe this part; bus-off recovery timed |
 | [vendor/README.md](vendor/README.md) | RM0444, DS13560, ES0548 (with ES0418 and ES0487 for the STM32G071RB and the STM32G031K8) by revision, the vendored cmsis-device-g0 headers and SVD, the bench chips' IDCODEs, the errata pass |

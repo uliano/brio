@@ -697,8 +697,7 @@ constexpr IRQn_Type spi_irq(uint8_t n) {
 /// is IS_I2S_ALL_INSTANCE(x), a POINTER COMPARISON and therefore not a
 /// constant expression (the IS_UART_FIFO_INSTANCE story again) - it
 /// lists SPI1 alone on every smaller header and SPI1 + SPI2 on the
-/// G0Bx/G0Cx, which is what this function states; Spi<n>::has_i2s()
-/// reads that macro at run time and the bench compares the two.
+/// G0Bx/G0Cx, which is what this function states.
 ///
 /// The register FIELDS are no help: every header of the pack declares
 /// I2SCFGR, I2SPR and all their bit macros for the one SPI_TypeDef every

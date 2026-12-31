@@ -3056,8 +3056,8 @@ private:
     }
 
     /// TIMINGR is PE-gated, so a speed change costs a PE cycle - cached,
-    /// so a run of requests at one speed costs nothing (the spi.hpp
-    /// apply() shape).
+    /// so a run of requests at one speed costs nothing (the
+    /// st/spi_v3.hpp apply() shape).
     static void apply(I2cSpeed s) {
         if (s == applied_) {
             return;
@@ -3111,7 +3111,7 @@ private:
     /// dispatch runs to its end, and under the preemptive kernel the bus
     /// object answers the round when its own dispatch has ended. An active
     /// object that calls start() itself gives the same by being one of the
-    /// power manager's voters (stm32g0/spi.hpp's select setup says what the
+    /// power manager's voters (st/spi_v3.hpp's select setup says what the
     /// omission costs there; here, a watch counted at the rate the round left).
     static inline DelayRate core_rate_{};
     /// unstick()'s half-bit wait, bound by init() to its clock (cortexm/delay.hpp's

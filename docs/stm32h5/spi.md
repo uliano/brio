@@ -860,7 +860,7 @@ Implemented, not bench-verified:
   they need a partner of this family, and the board's partner is an
   STM32G0, whose SPI has neither; their figures above are two STM32H562
   boards'. A second STM32H5 running `spi_peer` would measure them. The H523's `spi_peer` itself is
-  judged from the STM32G0B1CB's suite ([the STM32G0 SPI
+  measured from the STM32G0B1CB's side ([the STM32G0 SPI
   page](../stm32g0/spi.md), "On the STM32G0B1CB").
 - SPI2 and SPI4 beyond letter c's polled runs on the host's own pads (no
   pad of theirs is wired to the peer), SPI5 (compiled on every header, no

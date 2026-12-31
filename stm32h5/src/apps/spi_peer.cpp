@@ -34,18 +34,18 @@
 //    report_cfg_failed: the STM32H5 suite exercises this family's client in
 //    this peer, judged from the host's side, and asks none of them.
 //  - FOR AN STM32G0 HOST (stm32h5_pair.hpp names the STM32G0 peer: the
-//    far board runs the STM32G0 suite), three things the STM32G0 suite asks
-//    and the STM32H5 suite does not, decided at compile time so no other
+//    far board is an STM32G0B1, the bus host), three things of the protocol
+//    the STM32H5 suite does not ask for, decided at compile time so no other
 //    board's image carries them. host_burst: this end becomes the bus host
 //    for a bounded burst, SPI1 on the same pads with the select PA4 driven
 //    as a GPIO for the whole burst, aux16 a division of the host's 32 MHz
 //    kernel clock (the HSI's), the BR code that gives at most 32 MHz /
 //    aux16. A select pulse with no clock under it does not end a window: a
 //    run that the select closes before its first frame is armed again until
-//    the deadline (the STM32G0 suite's letter K stages exactly that).
+//    the deadline.
 //    Under spare_crc the report's aux3 is RXCRC's low byte, the CRC this
-//    client computed over what it received (letter w compares it with the
-//    host's).
+//    client computed over what it received, for the host to compare with
+//    its own.
 //
 // Link: SPI1 at AF5 (SPI6 at AF8 for flag_spi6) on the same pads as the
 // DUT, straight wires: PA4 NSS (input here, pulled up), PA5 SCK, PA6 MISO
@@ -134,7 +134,7 @@ struct C6 {
 using NssPin = Pin<'A', 4>;
 using SckPin = Pin<'A', 5>;
 
-/// The far board runs the STM32G0 suite (the file header).
+/// The far board is an STM32G0B1, the bus host (the file header).
 constexpr bool g0_host = stm32h5pair::peer_kind == spilink::peer_stm32g0;
 /// The STM32H5 peer's revision 7: revision 6 (spi_link_h5.hpp) with the three
 /// additions for an STM32G0 host.
@@ -732,7 +732,7 @@ spilink::Report run_watch(const spilink::Params& a) {
 // ---- the roles inverted, for an STM32G0 host ----------------------------------------
 
 /// SPI1 as a HOST on the link's data pads, the select PA4 a GPIO the burst
-/// holds: the STM32G0 suite's host_burst (spi_link.hpp). Its kernel is the
+/// holds: the protocol's host_burst (spi_link.hpp). Its kernel is the
 /// HSI at 32 MHz, the host's default (stm32h5/spi.hpp).
 constexpr SpiPins host_pins{
     .sck = {'A', 5, PinFunction::af5},

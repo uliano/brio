@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Hold brio's register descriptions against ST's own files.
+
+A description (brio/st/regs/<version>.hpp) is written from the reference
+manual. Two other sources describe the same registers, and neither is
+right everywhere: the device headers (third_party/cmsis-device-*) and the
+SVD files (stm32*/svd). This compares the three, field by field, over every
+header and every SVD of the families that carry the version:
+
+    compare.py <the dump program> [version ...]
+
+The dump program (dump.cpp) prints the descriptions. versions.py says, for
+each version, where its registers are in the other two sources and which
+disagreements are known, each with the manual's section that settles it.
+
+It fails on a disagreement versions.py does not record, and on a record
+that matches nothing any more. What it compares: a register's offset and
+reset value (the SVD's; a header carries none), a field's name, position,
+width and, against an SVD, whether software may write it. A field one side
+has and the other has not is a disagreement too.
+"""
+
+import fnmatch
+import functools
+import glob
+import os
+import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+
+from versions import VERSIONS  # noqa: E402
+
+
+class Field:
+    def __init__(self, name, pos, width, access):
+        self.name, self.pos, self.width, self.access = name, pos, width, access
+
+
+class Reg:
+    def __init__(self, name, offset, reset):
+        self.name, self.offset, self.reset = name, offset, reset
+        self.family = name      # the name a repeated register's macros use: CCR for CCR3
+        self.view = None
+        self.fields = []
+
+
+def described(program):
+    """The dump, as {version: [Reg]}, a repeated register once per copy."""
+    out, regs = {}, None
+    copies = []
+    for line in subprocess.run([program], capture_output=True, text=True, check=True).stdout.splitlines():
+        word = line.split()
+        if word[0] == "block":
+            regs = out.setdefault(word[1], [])
+        elif word[0] == "reg":
+            name, offset, reset, count, stride, first, view = word[1:]
+            copies = []
+            for i in range(int(count)):
+                full = name if int(count) == 1 else f"{name}{int(first) + i}"
+                r = Reg(full, int(offset, 0) + i * int(stride, 0), int(reset, 0))
+                r.family, r.view = name, None if view == "-" else view
+                copies.append(r)
+            regs += copies
+        else:
+            for r in copies:
+                r.fields.append(Field(word[1], int(word[2]), int(word[3]), word[4]))
+    return out
+
+
+@functools.lru_cache(maxsize=None)
+def header(path):
+    """A device header's register structs and field macros."""
+    text = open(path, encoding="utf-8", errors="replace").read()
+    structs = {}
+    for body, name in re.findall(r"typedef struct\s*\{(.*?)\}\s*(\w+_TypeDef)\s*;", text, re.S):
+        body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+        at, members = 0, {}
+        for width, member, dim in re.findall(r"uint(8|16|32)_t\s+(\w+)\s*(?:\[\s*(\w+)\s*\])?\s*;", body):
+            size = int(width) // 8
+            at = (at + size - 1) // size * size
+            n = int(dim.rstrip("Uu"), 0) if dim else 1
+            if not member.upper().startswith("RESERVED"):
+                if dim:
+                    for i in range(n):
+                        members[f"{member}{i}"] = at + i * size
+                else:
+                    members[member] = at
+            at += n * size
+        structs[name] = members
+    pos = {m: int(v, 0) for m, v in re.findall(r"#define\s+(\w+)_Pos\s+\(?(\d+)U?L?\)?", text)}
+    fields = {}
+    for m, value in re.findall(r"#define\s+(\w+)_Msk\s+\(?\s*(0x[0-9A-Fa-f]+)U?L?\s*<<\s*\w+_Pos\s*\)?", text):
+        if m in pos:
+            fields[m] = (pos[m], bin(int(value, 16)).count("1"))
+    return structs, fields
+
+
+@functools.lru_cache(maxsize=None)
+def svd(path):
+    """An SVD's peripherals, derived ones resolved: {peripheral: [Reg]}."""
+    root = ET.parse(path).getroot()
+    peripherals = {p.findtext("name"): p for p in root.iter("peripheral")}
+    out = {}
+    for name, p in peripherals.items():
+        source = peripherals.get(p.get("derivedFrom"), p) if p.find("registers") is None else p
+        regs = []
+        for r in source.iter("register"):
+            reset = r.findtext("resetValue") or source.findtext("resetValue")
+            reg = Reg(r.findtext("name"), int(r.findtext("addressOffset"), 0),
+                      int(reset, 0) if reset else None)
+            for x in r.iter("field"):
+                span = x.findtext("bitRange")
+                if span:
+                    high, low = (int(v) for v in span.strip("[]").split(":"))
+                elif x.findtext("lsb") is not None:
+                    low, high = int(x.findtext("lsb"), 0), int(x.findtext("msb"), 0)
+                else:
+                    low = int(x.findtext("bitOffset"), 0)
+                    high = low + int(x.findtext("bitWidth") or "1", 0) - 1
+                reg.fields.append(Field(x.findtext("name"), low, high - low + 1,
+                                        x.findtext("access") or r.findtext("access")))
+            regs.append(reg)
+        out[name] = regs
+    return out
+
+
+def plain(name):
+    """A name as the three sources can agree on it."""
+    return name.upper().replace("_", "")
+
+
+WRITABLE = {"rw": True, "w": True, "rc_w0": True, "rc_w1": True, "rs": True, "port": True, "r": False}
+
+
+def against_header(version, regs, path, say):
+    structs, macros = header(path)
+    where = VERSIONS[version]
+    present = False
+    for struct, base, copies, stride, first in where.structs:
+        if struct not in structs:
+            continue
+        present = True
+        members = {}
+        for i in range(copies):
+            for member, at in structs[struct].items():
+                name = member if copies == 1 else f"{member}{first + i}"
+                members[plain(name)] = base + i * stride + at
+        for name, at in members.items():
+            if not any(r.offset == at for r in regs):
+                say(name, "", "extra", f"at 0x{at:02x}")
+    if not present:
+        return False
+    for r in regs:
+        names = {plain(n): v for n, v in where.registers.items()}
+        spelled = names.get(plain(r.family), [r.family])
+        theirs = {}
+        for reg_name in [*spelled, r.name]:
+            for prefix in where.prefixes:
+                head = f"{prefix}_{reg_name}_"
+                for m, span in macros.items():
+                    if m.startswith(head):
+                        theirs.setdefault(m[len(head):], span)
+        compare_fields(version, r, {n: (p, w, None) for n, (p, w) in theirs.items()}, say, header_view=True)
+    return True
+
+
+def against_svd(version, regs, peripheral, say):
+    theirs = {r.offset: r for r in peripheral}
+    for r in regs:
+        if r.offset not in theirs:
+            if r.view is None:
+                say(r.name, "", "absent", f"no register at 0x{r.offset:02x}")
+            continue
+        t = theirs[r.offset]
+        if r.view is None and t.reset is not None and t.reset != r.reset:
+            say(r.name, "", "reset", f"0x{t.reset:x}, described 0x{r.reset:x}")
+        compare_fields(version, r, {f.name: (f.pos, f.width, f.access) for f in t.fields}, say)
+    for offset, t in theirs.items():
+        if not any(r.offset == offset for r in regs):
+            say(t.name, "", "extra", f"at 0x{offset:02x}")
+
+
+def compare_fields(version, r, theirs, say, header_view=False):
+    names = VERSIONS[version].names
+    left = {}
+    for name, span in theirs.items():
+        ours = names.get(f"{r.family}.{name}", name)
+        left[plain(ours)] = (name, *span)
+    if not left:
+        return
+    for f in r.fields:
+        found = left.pop(plain(f.name), None)
+        if found is None:
+            say(r.name, f.name, "absent", f"described at {f.pos}, {f.width} bits")
+            continue
+        _, pos, width, access = found
+        if (pos, width) != (f.pos, f.width):
+            say(r.name, f.name, "position", f"at {pos}, {width} bits; described at {f.pos}, {f.width} bits")
+        if access is not None and (access != "read-only") != WRITABLE[f.access]:
+            say(r.name, f.name, "access", f"{access}, described {f.access}")
+    for name, pos, width, _ in left.values():
+        inside = [f for f in r.fields if f.pos <= pos and pos + width <= f.pos + f.width]
+        if header_view and inside:
+            continue    # a header names one bit or one value of a field too (BR_0)
+        say(r.name, name, "extra", f"at {pos}, {width} bits")
+
+
+def main():
+    descriptions = described(sys.argv[1])
+    wanted = sys.argv[2:] or sorted(descriptions)
+    failed = False
+    for version in sorted(set(descriptions) ^ set(VERSIONS)):
+        print(f"{version}: in {'versions.py' if version in VERSIONS else 'dump.cpp'} alone")
+        failed = True
+    for version in wanted:
+        where, regs = VERSIONS[version], descriptions[version]
+        used, unknown, sources = set(), {}, 0
+
+        def sayer(source):
+            def say(register, field, what, detail):
+                for i, k in enumerate(where.known):
+                    if (fnmatch.fnmatch(source, k.source) and fnmatch.fnmatch(register, k.register)
+                            and fnmatch.fnmatch(field, k.field) and what == k.what):
+                        used.add(i)
+                        return
+                unknown.setdefault((register, field, what, detail), []).append(source)
+            return say
+
+        for family in where.families:
+            for path in sorted(glob.glob(f"{ROOT}/third_party/cmsis-device-{family[5:]}/Include/stm32*.h")):
+                name = os.path.basename(path)
+                if name != f"{family}xx.h" and against_header(version, regs, path, sayer(name)):
+                    sources += 1
+            for path in sorted(glob.glob(f"{ROOT}/{family}/svd/*.svd")):
+                for name, peripheral in svd(path).items():
+                    if re.fullmatch(where.instances, name):
+                        against_svd(version, regs, peripheral, sayer(f"{os.path.basename(path)}:{name}"))
+                        sources += 1
+        fields = sum(len(r.fields) for r in regs)
+        print(f"{version}: {len(regs)} registers, {fields} fields against {sources} sources, "
+              f"{len(where.known)} known disagreements")
+        for (register, field, what, detail), at in sorted(unknown.items()):
+            print(f"  {register}{'.' + field if field else ''}: {what}, {detail}\n      in {', '.join(at)}")
+            failed = True
+        for i, k in enumerate(where.known):
+            if i not in used:
+                print(f"  recorded but not found: {k.source} {k.register}.{k.field} {k.what}")
+                failed = True
+        if sources == 0:
+            print("  no source found: is versions.py right?")
+            failed = True
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

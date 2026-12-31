@@ -41,6 +41,9 @@
  *  - USART instances: USART1 and USART2 and LPUART1 everywhere, USART3
  *    on every header but the G411s and the G414, UART4 on every header
  *    but the GBK1CB, UART5 on the G414 and on categories 3 and 4.
+ *  - SPI instances: SPI1 and SPI2 on every header, SPI3 on every header
+ *    but the G411s, SPI4 on category 3 alone; the I2S's clock selector on
+ *    every header but the G414.
  *  - The package: the data sheet of the build's part. DS12288 Rev 6 (the
  *    STM32G474's) is the one read; a package named on any other header is
  *    REFUSED (package_pads_read below), never checked at the port level
@@ -485,6 +488,122 @@ constexpr IRQn_Type usart_irq(uint8_t n) {
     }
 }
 constexpr IRQn_Type lpuart_irq(uint8_t) { return LPUART1_IRQn; }
+
+// ---- SPI / I2S instances (RM0440 ch. 42, 42.4) ---------------------------------------
+
+/// Register block base of SPI1..4 by their number, 0 when the device does
+/// not have it: SPI1 and SPI2 on every header, SPI3 on every header but
+/// the G411s, SPI4 on category 3 (the G471, G473, G474, G483 and G484).
+constexpr uint32_t spi_base(uint8_t n) {
+    switch (n) {
+#if defined(SPI1_BASE)
+        case 1: return SPI1_BASE;
+#endif
+#if defined(SPI2_BASE)
+        case 2: return SPI2_BASE;
+#endif
+#if defined(SPI3_BASE)
+        case 3: return SPI3_BASE;
+#endif
+#if defined(SPI4_BASE)
+        case 4: return SPI4_BASE;
+#endif
+        default: return 0;
+    }
+}
+constexpr bool spi_present(uint8_t n) { return spi_base(n) != 0u; }
+
+/// Which RCC enable register gates an instance, and which bit: SPI1 and
+/// SPI4 sit on APB2 (RCC_APB2ENR, 7.4.19), SPI2 and SPI3 on APB1's first
+/// register (RCC_APB1ENR1, 7.4.17). The reset bits sit at the same
+/// positions (7.4.13, 7.4.11), so one mask serves both.
+struct SpiBusClock {
+    bool apb2 = false;
+    uint32_t mask = 0;
+};
+
+constexpr SpiBusClock spi_bus_clock(uint8_t n) {
+    switch (n) {
+#if defined(RCC_APB2ENR_SPI1EN)
+        case 1: return {true, RCC_APB2ENR_SPI1EN};
+#endif
+#if defined(RCC_APB1ENR1_SPI2EN)
+        case 2: return {false, RCC_APB1ENR1_SPI2EN};
+#endif
+#if defined(RCC_APB1ENR1_SPI3EN)
+        case 3: return {false, RCC_APB1ENR1_SPI3EN};
+#endif
+#if defined(RCC_APB2ENR_SPI4EN)
+        case 4: return {true, RCC_APB2ENR_SPI4EN};
+#endif
+        default: return {};
+    }
+}
+
+/// The instance's interrupt line: one vector each on this family, shared
+/// with nothing (the device header's IRQn list). NonMaskableInt_IRQn for
+/// an instance the device does not have, which Spi<n> refuses first.
+constexpr IRQn_Type spi_irq(uint8_t n) {
+    switch (n) {
+        case 1: return SPI1_IRQn;
+        case 2: return SPI2_IRQn;
+#if defined(SPI3_BASE)
+        case 3: return SPI3_IRQn;
+#endif
+#if defined(SPI4_BASE)
+        case 4: return SPI4_IRQn;
+#endif
+        default: return NonMaskableInt_IRQn;
+    }
+}
+
+/// Whether SPIn can also be an I2S: SPI2 and SPI3, never SPI1 nor SPI4
+/// (table 390's "I2S support" row). Every header's IS_I2S_ALL_INSTANCE
+/// names the same two, or SPI2 alone where there is no SPI3; it compares
+/// pointers, so no constant expression can ask it.
+constexpr bool spi_has_i2s(uint8_t n) { return (n == 2u || n == 3u) && spi_present(n); }
+
+/// The I2S's two-bit kernel-clock field in RCC_CCIPR (7.4.26, I2S23SEL),
+/// its bit position: ONE FIELD FOR BOTH INSTANCES, so what is selected for
+/// one is selected for the other. 0xFF for an instance with no I2S, and on
+/// the G414, whose header gives SPI2 and SPI3 the I2S and declares no
+/// selector.
+struct I2sClockSelect {
+    uint8_t pos = 0xFF;
+};
+
+constexpr I2sClockSelect i2s_clock_select(uint8_t n) {
+#if defined(RCC_CCIPR_I2S23SEL_Pos)
+    if (spi_has_i2s(n)) {
+        return {RCC_CCIPR_I2S23SEL_Pos};
+    }
+#endif
+    (void)n;
+    return {};
+}
+
+/// The DMAMUX request lines SPIn publishes (table 93), 0 for no such
+/// instance. No device header declares them: the numbers are the manual's,
+/// so on a header RM0440 does not cover (`rm0440_part` false) they are
+/// unchecked.
+constexpr uint8_t spi_dma_rx_request(uint8_t n) {
+    switch (n) {
+        case 1: return 10;
+        case 2: return 12;
+        case 3: return 14;
+        case 4: return 106;
+        default: return 0;
+    }
+}
+constexpr uint8_t spi_dma_tx_request(uint8_t n) {
+    switch (n) {
+        case 1: return 11;
+        case 2: return 13;
+        case 3: return 15;
+        case 4: return 107;
+        default: return 0;
+    }
+}
 
 // ---- the UCPD's dead-battery pull-downs ---------------------------------------
 

@@ -1,6 +1,6 @@
 // test_stm32_wait - the bench suite for the waits the STM32G0's bus
 // drivers time on the clock init() bound them to: the SPI host's select
-// setup time (a Request's cs_setup_us, stm32g0/spi.hpp) and the I2C
+// setup time (a Request's cs_setup_us, st/spi_v3.hpp) and the I2C
 // host's unstick() half bit (stm32g0/i2c.hpp). Each is a delay_us() on
 // the clock itself (cortexm/delay.hpp's delay_bound()), and a wait the
 // clock refuses - SysTick not running - is answered as a refusal, never
@@ -115,7 +115,7 @@ void watch_pads(bool on) {
 // =============================================================================
 //
 // SysTick's ENABLE cleared by hand - what a program that runs a request
-// before its ticker starts has, the reachable case (stm32g0/spi.hpp, "THE
+// before its ticker starts has, the reachable case (st/spi_v3.hpp, "THE
 // PER-REQUEST CHIP-SELECT DELAY") - then a polled request of one frame with
 // a setup of 100 us: start() must end within the call with spi_rejected
 // and move nothing - the select never falls (EXTI line 12 counts no fall,

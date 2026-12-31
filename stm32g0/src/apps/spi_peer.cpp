@@ -1,14 +1,15 @@
 // spi_peer - a scriptable SPI CLIENT for the other end of a two-board
-// bus test: the far board is the bus host and the DUT (test_stm32_spi)
-// and drives this one IN BAND over the very bus both are testing, every
-// command travelling as a checksummed frame in the same traffic.
+// bus test: the far board is the bus host and runs the suite
+// (test_stm32f4_spi, test_stm32h5_spi) and drives this one IN BAND over
+// the very bus both are testing, every command travelling as a
+// checksummed frame in the same traffic.
 //
 // The wire format is spi_link.hpp, included by relative path: one file
 // is the single source of truth for every board that speaks it,
 // whatever its architecture. What this silicon makes of it:
 //
 //  - EVERY WINDOW IS ONE CALL OF THE DRIVER'S RUN (SpiClient::answer,
-//    exchange - stm32g0/spi.hpp), and here it is the FIFO that shapes
+//    exchange - st/spi_v3.hpp), and here it is the FIFO that shapes
 //    it: 35.5.8 wants "the data register of the slave ... [to] already
 //    contain data to be sent before starting communication with the
 //    master", so the run fills the TXFIFO with the select still high, and
@@ -97,7 +98,7 @@
 //    VERY-HIGH in modes 0 and 3 - where the edge lands on a LOW clock and
 //    the slip never shows - and at MEDIUM in modes 1 and 2 (console 's'
 //    cycles the first class, 'f' the second). A HOST's data and clock pads
-//    are the same kind of aggressor (docs/stm32g0/spi.md; the stm32f4
+//    are the same kind of aggressor (docs/st/spi_v3.md; the stm32f4
 //    suite hosts with its SCK and its MOSI at medium).
 //
 // THE DARK LISTENER discipline: the command-mode client never drives
@@ -232,7 +233,7 @@ constexpr uint16_t firmware_version = instrument ? 0x0303 : 0x0302;   ///< see s
 /// MEDIUM in every mode, the bench's rule for flying wires: at very-high in
 /// mode 0 that host's letter q read 3 of 48 windows at its /8 (4 MHz)
 /// broken at both ends from one frame on - a slip, the edge coupling into
-/// SCK - and 0 of 144 at medium (docs/stm32g0/spi.md, "The pads").
+/// SCK - and 0 of 144 at medium (docs/st/spi_v3.md, "The pads").
 PinSpeed miso_rising = instrument ? PinSpeed::medium : PinSpeed::very_high;
 PinSpeed miso_falling = PinSpeed::medium;
 /// The class the last init asked for.
@@ -296,7 +297,7 @@ bool engaged() { return engaged_until != 0 && Ticker::millis() < engaged_until; 
 // ---- the runs --------------------------------------------------------------------
 //
 // Every window is ONE CALL of the driver's polled run, in the flash behind
-// its prefetch (docs/stm32g0/spi.md counts the turn). The answers are
+// its prefetch (docs/st/spi_v3.md counts the turn). The answers are
 // precomputed, the received frames only STORED, and every judgement
 // happens after the burst.
 
@@ -372,7 +373,7 @@ bool arm_answer() {
 
 /// What a command asked this client to become. See the header: only
 /// regime_buffer_wait has an exact counterpart on this silicon, and it
-/// is the one the G0 suite commands.
+/// is the one the suites command.
 ///
 /// Everything here frames on the NSS pad: the alternative was TRIED AND
 /// MEASURED (see run_exchange).
@@ -522,7 +523,7 @@ template <typename T>
 }
 
 /// THE CRC RUN, over the resource - the driver's runs carry no CRC phase
-/// (docs/stm32g0/spi.md's gap list). 35.5.14 "CRC transfer managed by
+/// (docs/st/spi_v3.md's gap list). 35.5.14 "CRC transfer managed by
 /// CPU": the answers into the TXFIFO while TXE admits them (three byte
 /// frames or two half-words, the select still high, 35.5.8), CRCNEXT "as
 /// soon as the last data is written in the SPIx_DR register" (35.9.1),
@@ -532,11 +533,11 @@ template <typename T>
 /// the other direction. `in` holds n + 1 frames.
 template <typename T>
 Run crc_run(const T* out, T* in, uint16_t n, uint32_t spins) {
-    const SPI_TypeDef& regs = Raw::regs();
+    auto& regs = Raw::regs();
     uint16_t w = 0;
     uint16_t r = 0;
     const uint16_t want = static_cast<uint16_t>(n + 1u);
-    while (w < n && (regs.SR & SPI_SR_TXE) != 0u) {
+    while (w < n && (regs.SR & SpiFlag::txe) != 0u) {
         put_frame<T>(out[w++]);
     }
     if (w == n) {
@@ -551,13 +552,13 @@ Run crc_run(const T* out, T* in, uint16_t n, uint32_t spins) {
     uint8_t look = 0;
     while (r < want) {
         const uint32_t sr = regs.SR;
-        if (w < n && (sr & SPI_SR_TXE) != 0u) {
+        if (w < n && (sr & SpiFlag::txe) != 0u) {
             put_frame<T>(out[w++]);
             if (w == n) {
                 Raw::crc_next();
             }
         }
-        if ((sr & SPI_SR_RXNE) != 0u) {
+        if ((sr & SpiFlag::rxne) != 0u) {
             in[r++] = get_frame<T>();
             continue;
         }
@@ -574,7 +575,7 @@ Run crc_run(const T* out, T* in, uint16_t n, uint32_t spins) {
         }
     }
     // A frame that landed beside the close is the run's.
-    while (r < want && (regs.SR & SPI_SR_RXNE) != 0u) {
+    while (r < want && (regs.SR & SpiFlag::rxne) != 0u) {
         in[r++] = get_frame<T>();
     }
     return {r, how};

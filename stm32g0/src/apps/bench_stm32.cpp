@@ -162,7 +162,7 @@
 //                    board's: 64 and 256 frames of 8 bits (`spi.dma`) and of
 //                    16 (`spi.dma.w16`) at PCLK/2 and PCLK/8, on the
 //                    engines - the wall against the wire.
-//   e  THE SPI HOST ABOVE THE WIRE (stm32g0/spi.hpp) on letter d's pads,
+//   e  THE SPI HOST ABOVE THE WIRE (st/spi_v3.hpp) on letter d's pads,
 //      MISO free or a peer board's, each op the best of 8 runs of start() (the Request
 //      built outside the clock, as a client builds it; where the request
 //      goes to the engines, the wait for the completion on the masked idle
@@ -901,7 +901,7 @@ void paced_vector() {
     }
 }
 
-// -- the engined SPI host: test_stm32_spi's SPI1 pads, free or wired to a
+// -- the engined SPI host: SPI1 on PB3, PB4 and PB5, free or wired to a
 // peer board's client - the time is the wire's whatever comes back on MISO.
 /// An engine slot an image whose letters do not use it leaves empty: the
 /// three transports below share channels 2 and 3 by number, one per image.
@@ -1175,7 +1175,7 @@ void td_dma() {
 
 // =============================================================================
 // e - the SPI host above the wire: the polled loop, the refusal, a request's
-//     fixed cost, the two ways' fixed costs (stm32g0/spi.hpp over
+//     fixed cost, the two ways' fixed costs (st/spi_v3.hpp over
 //     design/spi-bus.md)
 // =============================================================================
 /// The ENGINELESS host on letter d's pads: its polled loop is what an
@@ -1183,8 +1183,8 @@ void td_dma() {
 /// naming the engines on, and what a host with no engines runs for
 /// everything.
 using SpiSw = SpiHost<1, spi_pins, NoDmaEngine, NoDmaEngine, HotPlace>;
-/// The select and the D/C of `spi.req`: PA15 (the SPI suite's own chip
-/// select on this board, a peer board's select where one is wired) and
+/// The select and the D/C of `spi.req`: PA15 (a peer board's select
+/// where one is wired) and
 /// PB6.
 using ReqCs = Pin<'A', 15>;
 using ReqDc = Pin<'B', 6>;
@@ -2321,7 +2321,7 @@ extern "C" void DMA1_Channel2_3_IRQHandler() {
     }
 }
 /// SPI1's own line, the engined host's error body: a frame its receive
-/// channel lost ends the block there (stm32g0/spi.hpp, error_isr()).
+/// channel lost ends the block there (st/spi_v3.hpp, error_isr()).
 extern "C" void SPI1_IRQHandler() {
     dma_meter.enter();
     if (SpiHw::error_isr() && spi_live) {

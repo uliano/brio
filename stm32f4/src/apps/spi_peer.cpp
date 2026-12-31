@@ -180,7 +180,7 @@ constexpr uint16_t firmware_version = 0x0402;   ///< see spi_link.hpp's Ident
 /// default class is medium; on a bus of jumper wires a fast answer edge is
 /// an AGGRESSOR at the CLIENT's end, and the four classes were walked
 /// with the console's 's' against an STM32G0B1RE host's slip statistics
-/// (test_stm32_spi letter x: ten bursts of eight frames in each mode,
+/// (ten bursts of eight frames in each mode,
 /// the host's own MOSI one class below its driver's):
 ///
 ///   very-high  12 bursts of 40 slip, in modes 0, 1 and 3
@@ -191,7 +191,7 @@ constexpr uint16_t firmware_version = 0x0402;   ///< see spi_link.hpp's Ident
 ///   low        0 of 40
 ///
 /// The rate ladder does not find the slow pad: at low the host's ladder
-/// is exact to 16 MHz on both serves (letter p), above DS10693 table 58's
+/// is exact to 16 MHz on both serves, above DS10693 table 58's
 /// 4 MHz for the class at 50 pF - the wire is lighter than that. Every
 /// init that drives the pad therefore names LOW in the client's Config,
 /// and the console's 's' cycles the four classes for the bench.
@@ -202,9 +202,9 @@ PinSpeed miso_speed = PinSpeed::low;
 /// below were taken with.
 /// SCK is at MEDIUM because at very-high the far STM32G0B1RE's client
 /// sees its edge twice on these wires and its stream slips one bit, both
-/// ends wrong from that frame on (test_stm32_spi letter r wrong in 5 runs
-/// of 5, letter y in 3 of 3), at high in 1 run of 3 - and at medium both
-/// letters are exact in 10 runs of 10. Medium stays inside ES0298
+/// ends wrong from that frame on (the bursts wrong in 5 runs of 5, the
+/// single line's in 3 of 3), at high in 1 run of 3 - and at medium both
+/// are exact in 10 runs of 10. Medium stays inside ES0298
 /// 2.14.5's table 5 for this APB1 (75 MHz of APB ceiling against 45), and
 /// DS10693 table 58's reach for medium (25 MHz at 50 pF) is above the
 /// fastest burst this instance can clock (PCLK1/2 = 22.5 MHz; every suite

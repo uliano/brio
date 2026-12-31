@@ -349,11 +349,12 @@ the verb ORs into the kept word. The cell's type is the beat, as a
 span's element is. They exist because a full-duplex bus has no
 half-transaction: the transmit side of a READ must still put something
 on the wire to make the clock run, and the receive side of a WRITE must
-still be drained or the peripheral overruns. `stm32g0/spi.hpp`'s engined
+still be drained or the peripheral overruns. `st/spi_v3.hpp`'s engined
 host is their first user (a null `tx` feeds all-ones from a held
 half-word, a null `rx` drains into a held sink; a byte beat reads and
-writes the cell's low byte) and `test_stm32_spi` letter `i` is their
-proof.
+writes the cell's low byte): its requests on the engines with one buffer
+or none are their proof on the STM32G0B1 ([../st/spi_v3.md](../st/spi_v3.md),
+"Against a second board").
 
 ### One example per use
 
@@ -555,7 +556,7 @@ Everything below is `test_stm32_dma` on a Nucleo-G0B1RE at 64 MHz, no
 wires.
 
 **A REQUEST IS A LEVEL SERVED ON ENABLE, NOT AN EDGE LATCHED ON THE
-RISE** - the reason this driver has no `kick()`, on any peripheral: `stm32g0/spi.hpp`'s engined host
+RISE** - the reason this driver has no `kick()`, on any peripheral: `st/spi_v3.hpp`'s engined host
 kicks nothing either, and its data phase moves whole with the channels
 merely enabled. Staged on USART1 brought up with its pads never claimed
 (so nothing leaves the die) and TXE therefore standing: a channel armed
@@ -862,9 +863,9 @@ operation is one word in two cycles, 10.4.3's read and write - the same
   handler reads 93 more - the moment the completion is SEEN moves, not
   the pace. One completion interrupt a block (the other two are the
   SysTick's), 776 cycles of busy for 2.6 ms.
-- **The SPI host's engines** have their numbers in [spi.md](spi.md):
+- **The SPI host's engines** have their numbers in [../st/spi_v3.md](../st/spi_v3.md):
   the same 16 cycles a byte as the wire at PCLK/2, with both widths of
-  frame, and some 1090 cycles of fixed cost a transaction.
+  frame, and 991 to 1016 cycles of fixed cost a transaction.
 
 ### The VCP's ceiling (letters `u` and `w`, with `brio stress`)
 

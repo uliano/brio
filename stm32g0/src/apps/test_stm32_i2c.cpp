@@ -835,8 +835,7 @@ bool wire_follows() {
 // It is two jumpers between I2C1's pads and I2C2's, and the peer link is
 // two more to another board on the same two nodes, so a desk carries
 // either or both and the probe below says whether the first is there.
-// Unlike the SPI suite, whose SPI2 reaches no pin of
-// the LQFP32, THIS package bonds every pad of both links - I2C1 on
+// The LQFP32 bonds every pad of both links too - I2C1 on
 // PB8/PB9 and I2C2 on PA11/PA12, the Nucleo-32's own A5 and A4 (DS12992
 // table 12) - so nothing here is compiled out for a package, and the
 // constant stays as the one line a part that does not bond them would

@@ -443,7 +443,7 @@ task asks about and it asks with `if constexpr`. It lives in
 in `dma.hpp`: that separation is the whole point of an optional parameter,
 since a driver with one must not include the DMA driver or every program
 with a console (or a bus) would carry the controller. Two headers need
-the same tag - this one and `stm32g0/spi.hpp`, which has two parameters of
+the same tag - this one and `stm32g0/spi.hpp`, whose host has two parameters of
 its own - and neither is the other's natural home, so it belongs to
 neither. `uart_engines_distinct()` lives here.
 
@@ -1560,7 +1560,7 @@ this pair measures that the STM32F446RE could not:
   200-frame bursts at 921600, 0 gaps, against a far deadline that folds
   milliseconds past its cycle counter's 17 s.
 - **The SPI clock pad on breadboard wire** (`test_stm32_rubato_link`
-  letter `o`, [spi.md](spi.md)): the far client double-clocked at
+  letter `o`, [../st/spi_v3.md](../st/spi_v3.md), "The pads"): the far client double-clocked at
   `very_high` in modes 1 and 2, every pass; at `medium`, the driver's
   default, exact.
 
@@ -1658,8 +1658,8 @@ ES0548 2.11.1's twin, **ES0487 2.10.1**, applies on Y and REPRODUCES with
 its control in letter `f`: the glitch in the stop bit's second half
 reaches the byte, the one in the first half does not.
 
-**AND IT IS WHY THREE OTHER SUITES MOVE THEIR CONSOLE TO LPUART1**
-(`test_stm32_clock`, `test_stm32_spi`, `test_stm32_i2c`): a console whose
+**AND IT IS WHY TWO OTHER SUITES MOVE THEIR CONSOLE TO LPUART1**
+(`test_stm32_clock`, `test_stm32_i2c`): a console whose
 divisor follows the switch under test cannot report on it, and every
 LPUART has a multiplexer (34.4.6). LPUART1_TX/RX reach PA2/PA3 at AF6 -
 the same two pads - which is letter `v`'s shape put to work.

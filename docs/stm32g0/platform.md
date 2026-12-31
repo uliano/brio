@@ -648,7 +648,7 @@ derives from the core's own counts over the release listing:
 `spi_peer` (`y`, 133 verdicts) and `usart_peer` (`t`, `u` and `v` by name, 111 verdicts), three
 runs of each alike, every verdict green. It runs the real SPI and UART
 stacks inside a Rubato pack of seven objects: `util/spi_bus.hpp`'s
-arbiter over the engined `SpiHost<1>` ([spi.md](spi.md); half-word
+arbiter over the engined `SpiHost<1>` ([../st/spi_v3.md](../st/spi_v3.md); half-word
 engines on DMA1 channels 1 and 2), `util/line_reader.hpp`'s
 `LineReader` over `Uart<1>` and its receive ring on DMA1 channel 3
 ([usart.md](usart.md)), a borrower of the reader's lines above it, and
@@ -665,7 +665,7 @@ body, `avrxt/src/apps/rubato_link.hpp`. What it established:
   inside the arbiter's dispatch, so a dispatch above the arbiter holds
   it off for its whole length - TIM14 landed there up to 353 times a
   pass. With the RXFIFO as the write-ahead (no more frames in flight
-  than it holds, [spi.md](spi.md)), a held-off loop leaves a gap on the
+  than it holds, [../st/spi_v3.md](../st/spi_v3.md)), a held-off loop leaves a gap on the
   bus and never a lost frame: the polled loop packed (8 frames) and
   frame by frame (5), a short request on the engines (7 byte frames,
   on the engines at every rung, read at the DMA vector) and the
@@ -683,8 +683,8 @@ body, `avrxt/src/apps/rubato_link.hpp`. What it established:
   and 0). Letter
   `p` therefore judges to PCLK/8 and prints PCLK/4 (exact on 105 of 105
   path rungs over three runs) and PCLK/2 (above the F446 client's
-  22.5 MHz, wrong on every path, as [spi.md](spi.md)'s peer ladder
-  finds).
+  22.5 MHz, wrong on every path, as [../st/spi_v3.md](../st/spi_v3.md),
+  "Against a second board", finds).
 - **The matrix and the arbiter.** The four modes in both widths, LSb
   first and a DORD mismatch on the engines at PCLK/32, byte-exact in
   every pass, the data windows at 725 to 1000 per mille of the control's
@@ -779,7 +779,7 @@ Two drivers take util/placement.hpp's tag as their last template
 parameter, `InFlash` by default:
 
 - `SpiHost` - the polled transaction, ONE flattened instance under
-  `InRam` ([spi.md](spi.md));
+  `InRam` ([../st/spi_v3.md](../st/spi_v3.md));
 - `UartTask` (`Uart`, `LpUart`, `Rs485`) - `isr()` and `dma_isr()`, each
   one instance ([usart.md](usart.md)).
 
@@ -836,13 +836,13 @@ wall of 256 frames:
 What the rows say:
 
 - THE SPI'S RECEIVE LOOP PAYS MOST. The polled transaction is a
-  function of its own in either memory (spi.md says why), and from SRAM
+  function of its own in either memory (`st/spi_v3.hpp` says why), and from SRAM
   its receive loop is 5 % shorter at PCLK/2 (x 1.58 of the wire to
   1.51), its 16-bit loop 11 % (1.38 to 1.22), a polled request 25 to
   33 cycles. Where a loop is the wire's already (everything from PCLK/16
   down, the write shape from PCLK/4) SRAM changes nothing; at PCLK/4 the
   receive loop's flash figure moves with where the image places it
-  (x 1.05 in this image, 1.12 in another: spi.md's open finding), and
+  (x 1.05 in this image, 1.12 in another: st/spi_v3.md's open finding), and
   SRAM's is the wire's within a twenty-fifth.
 - THE USART'S BODIES PAY LESS, because both placements flatten them:
   the completion's launch is inline in the flash too, so SRAM takes a
@@ -857,7 +857,7 @@ What the rows say:
   the SRAM one, the difference the bench's DMA vector, which binds
   letter u's ports beside the SPI host's completion - its entry 255
   cycles where their bodies are inline, 240 where they are calls into
-  SRAM ([spi.md](spi.md)).
+  SRAM ([../st/spi_v3.md](../st/spi_v3.md)).
 - A path's cost from the flash moves with where it sits: two builds of
   `bench_stm32` that differed in the SPI host alone measured the USART
   receiver's entry at 372 and 355 cycles and the refill at 320 and 323;
@@ -937,7 +937,7 @@ A driver that enables a line of the NVIC leaves the vector to the program
 does not bind is the crt's weak alias of `Default_Handler`, a spin the line's
 first interrupt parks the core in. On this family one driver states its line in
 the image (`util/vector_need.hpp`): the SPI host with DMA engines, which enables
-the instance's own line at `init()` for `error_isr()` (stm32g0/spi.hpp), the body on
+the instance's own line at `init()` for `error_isr()` (st/spi_v3.hpp), the body on
 which a block that lost a frame ends; the program binds it (SPI1_IRQHandler, or the reserve's BRIO_STM32G0_SPI2_HANDLER for SPI2 and SPI3) beside the
 DMA vectors.
 

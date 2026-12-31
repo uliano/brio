@@ -408,7 +408,7 @@ struct Pin {
     static void set()    { port().BSRR = mask; }
     static void clear()  { port().BRR = mask; }
     static void toggle() { P::out_toggle(mask); }
-    static bool read()   { return (port().IDR & mask) != 0u; }
+    [[gnu::always_inline]] static bool read() { return (port().IDR & mask) != 0u; }
     static bool read_out() { return (port().ODR & mask) != 0u; }
     static bool is_output() {
         return ((port().MODER >> (2u * PinNum)) & 0x3u) == static_cast<uint32_t>(PinMode::output);

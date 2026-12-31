@@ -1,7 +1,7 @@
 // test/vector_needs/stm32g0.cpp - the vector needs guard's fixture on the
 // STM32G0 (test/vector_needs/CMakeLists.txt): a host with DMA engines, which
 // enables SPI1's own line at init() and states in the image that the program
-// must bind it (brio/stm32g0/spi.hpp, util/vector_need.hpp). The two
+// must bind it (brio/st/spi_v3.hpp, util/vector_need.hpp). The two
 // channels' lines are bound in every build; SPI1's line only where
 // VECTOR_NEEDS_BOUND is defined. Where VECTOR_NEEDS_LIBRARY is defined this
 // is a library of the program's own and library_main.cpp holds main(). The

@@ -190,7 +190,8 @@ from its includes.
 | `cortexm/` | `util/`, and the CMSIS-Core symbols a family's device header brings (the family includes that header first) | what every Cortex-M family shares whatever the vendor: the interrupt controller and its guard, the SysTick ticker, the microsecond delay, the cycle counter |
 | `qingke/` | `kernel/`, `util/`, and the names a QingKe family's device header and its facts define (the family includes them first) | what the three QingKe families share: the interrupt controller and its guard, the vector bindings, the STK ticker, the microsecond delay, the platform over the family's chip traits, the V4's scheduling request ([../qingke/README.md](../qingke/README.md)) |
 | `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/`, `st_wwdg/` | `kernel/`, `util/` | peripheral blocks licensed to more than one vendor (ARM's PrimeCell UART and SSP, Synopsys's DesignWare I2C) or carried unchanged across one vendor's families (ST's USART and LPUART, ST's window watchdog), written once over a traits type each family supplies |
-| `avrxt/`, `samc21/`, `stm32g0/`, `stm32f4/`, `stm32h5/`, `ch32v00x/`, `ch32vx03/`, `ch32x035/`, `rp2040/`, `rp2350/` | `kernel/`, `util/`, and `cortexm/` or `qingke/` or an IP stratum where the family carries the block | one stratum per family: everything that knows the family's device header, the platform type, the clock, the pins and every peripheral driver |
+| `st/` | `kernel/`, `util/` | the drivers of ST's peripherals, one per version of a block and not per family, each over a table of facts the family supplies ([../st/README.md](../st/README.md)) |
+| `avrxt/`, `samc21/`, `stm32g0/`, `stm32f4/`, `stm32h5/`, `stm32g4/`, `ch32v00x/`, `ch32vx03/`, `ch32x035/`, `rp2040/`, `rp2350/` | `kernel/`, `util/`, `cortexm/` or `qingke/`, an IP stratum or `st/` where the family carries the block | one stratum per family: everything that knows the family's device header, the platform type, the clock, the pins and every peripheral driver |
 | `host/` | `kernel/`, `util/`, `gfx/`, `devices/` | the native target: the host platform, the chips made of RAM, the shared-memory display, the graphics reference renderer |
 
 Two targets never meet in one binary, so every target stratum is a
@@ -405,6 +406,22 @@ layers above, not what the peripheral is.
   driver knows no chip" is itself proved by a second realization with
   no silicon under it: a block made of RAM in `host/`, which the host
   suite and a family's compile check both build.
+- **ST's peripherals are driven by version, not by family.** ST designs
+  a block, improves it a few times, and puts the design of the day in
+  each new family, so two families of one age carry the same registers
+  and the same chapter. `st/` holds one driver per such version
+  (`spi_v3` serves the STM32G0 and the STM32G4), over a table each
+  family writes of what is around the block: addresses, clock gates,
+  interrupt lines, DMA requests, pads. It is an IP stratum's idea with
+  two differences. The unit is the version, so the directory holds many
+  blocks and the family a table for each. And the proof is the block's
+  description, not the images: the registers are described in one file,
+  compared by a tool with ST's headers and SVD files; a model written
+  from the manual runs the driver on a PC; one suite judges the version
+  on the model and, once, on a chip that carries it. The processor that
+  runs a test is not part of what the test judges, so moving code or
+  adding a family asks for no second run of what a version has proven
+  ([../st/README.md](../st/README.md), "What a change asks for").
 - **Board facts against device facts.** Which timer reaches which
   port, and which USART sits on which pins per route, are facts of the
   device: on the AVR, tables inside `tca.hpp` and `usart.hpp` over the

@@ -175,8 +175,8 @@ GUARDED = ("ch32vx03",)
 # are read too, for a need stated. The STM32G4 is out though its recipe runs
 # the guard with --units after every link: the fixture's forms are an SPI
 # host with DMA engines leaving a stated line unbound, and the STM32G4 has
-# no SPI or DMA driver, so no driver of it states a line and no form has
-# anything to be refused for; it joins with its first such driver.
+# no DMA driver: its SPI host has no engines and states no line, so no form
+# has anything to be refused for; it joins with its first DMA engine.
 NEEDS_GUARDED = ("rp2040", "rp2350", "ch32v00x", "ch32vx03", "ch32x035", "stm32f4", "stm32g0")
 # The guarded strata whose DMA engines state nothing yet: the fixture's
 # engine_default form - an engine armed through its plainest call, its line

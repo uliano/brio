@@ -773,7 +773,7 @@ unchanged, all of it in `.bss`. These are the figures of a loop that
 inlines take and release.
 In an image with a bus arbiter the compiler keeps `release()` out of
 line, because the arbiter releases from several places, so a release
-on that queue is a call more (read on the STM32G0B1RE's SPI suite).
+on that queue is a call more (read in the image of an SPI suite on the STM32G0B1RE).
 
 **C++ note: `std::optional` returns, and a number for a place.**
 `pop()`, a take with a copy out and the slot released at once, for

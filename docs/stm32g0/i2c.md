@@ -444,11 +444,11 @@ the second all-key `w`, letters `n`..`t` and `E`, **38 verdicts**.
 
 **The driver refuses the four PE-gated fields with PE set; what the silicon
 does with such a write is printed, not judged.** 32.9.1 and 32.9.5 make
-TIMINGR, NOSTRETCH, ANFOFF and DNF the programmer's to write with PE clear
-and say nothing of a write with PE set. On the bench's STM32G0B1RE a raw
-write with PE set lands on none of the four, where `test_stm32_spi`
-measures that die's SPI taking every such write of 35.5.7 - one die each,
-recorded as a reading and not a property of the part.
+TIMINGR, NOSTRETCH, ANFOFF and DNF the programmer's to write with PE clear and
+say nothing of a write with PE set. On the bench's STM32G0B1RE a raw write
+with PE set lands on none of the four, where that die's SPI was measured
+taking every such write of 35.5.7 ([../st/spi_v3.md](../st/spi_v3.md)) - one
+die each, recorded as a reading and not a property of the part.
 
 **The silicon names its own column of table 165.** 32.9.6 makes
 `I2C_TIMEOUTR` "reserved, and its bits are forced by hardware to 0" on an
@@ -1657,9 +1657,10 @@ Implemented but not bench-verified:
   more under a load that never serves the channel stays stretched until the arbiter's timeout. A
   master holding the bus matrix across a beat, or letter `D` with a load past what the bus takes,
   would measure them; DMA2 above is the nearest candidate.
-- **The stray beat on the other transports here.** Letter `C` asks it of I2C's receive and `test_stm32_spi` letter `B` of the SPI's,
-which does not remember one ([spi.md](spi.md)). A stage of the same orders on a
-USART's receive channel would say whether that peripheral does.
+- **The stray beat on the other transports here.** Letter `C` asks it of I2C's
+  receive; the SPI's does not remember one
+  ([../st/spi_v3.md](../st/spi_v3.md), measured). A stage of the same orders
+  on a USART's receive channel would say whether that peripheral does.
 - **ES0418 2.11.6 on the part whose sheet lists it.** Whether the STM32G071RB
   stalls on TXDR left empty, and whether the host's path is clean there: letter `B`
   on a self-link on that board prints the first rate and judges the second. On the

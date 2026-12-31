@@ -1,0 +1,190 @@
+# ST's peripherals by version (`brio/st/`)
+
+This page is for whoever adds, changes or tests a driver of an ST
+peripheral, and for a programmer who wants to know why the STM32G0's SPI
+and the STM32G4's are one driver. A program never names anything of this
+directory: it includes its own family's header and writes the names that
+header gives.
+
+```cpp
+#include "stm32g4/spi.hpp"   // on an STM32G0 "stm32g0/spi.hpp", and the pads' own function numbers
+
+constexpr brio::SpiPins pins{.sck = {'B', 3, brio::PinFunction::af5},   // SPI1, DS12288 table 13
+                             .miso = {'B', 4, brio::PinFunction::af5},
+                             .mosi = {'B', 5, brio::PinFunction::af5},
+                             .nss = {}};
+using Bus = brio::SpiHost<1, pins>;
+```
+
+## What a version is
+
+ST does not design an SPI for each chip. It designs an SPI, improves it a
+few times in twenty years, and puts the design of the day in each new
+family. Two families of the same age carry the same block: the same
+registers at the same offsets, the same bits, the same chapter in the
+manual, word for word. A **version** is one such design. What a family
+adds is around it: at which address an instance sits, which bit opens its
+clock, which interrupt line and which DMA request are its own, which pads
+it reaches.
+
+So a driver here belongs to a version and not to a chip, and everything
+around the block is a **table** each family writes, a few dozen lines of
+facts. A driver written once is also tested once, against the
+description of its block, instead of once for each chip.
+
+ST prints no version number for most of its blocks. The names here are
+those of the open `stm32-data` project, which sorts every STM32 the same
+way, so that a reader can look the same block up there; a suffix it adds
+(`spi_v3_i2s`) is left out where no two versions need it. Only the names
+come from it: brio's descriptions are written from the reference manuals.
+
+## The versions
+
+Which version of each block the four families carry, for the blocks brio
+drives on at least one of them. In bold, the versions with a driver in
+this directory. The others are driven from the family's own directory,
+where the family has a driver for them (its `README.md` says).
+
+| Peripheral | STM32F4 | STM32G0 | STM32G4 | STM32H5 |
+|---|---|---|---|---|
+| ADC | v1 | v2 | v3 | v3 |
+| CAN | bxCAN | FDCAN v1 | FDCAN v1 | FDCAN v1 |
+| comparator | - | v1 | v2 | - |
+| CRC | v1 | v3 | v3 | v3 |
+| CRS | - | v1 | v1 | v1 |
+| DAC | v2 | v4 | v7 | v6 |
+| DMA | v2 | BDMA v1, DMAMUX v1 | BDMA v1, DMAMUX v1 | GPDMA v1 |
+| GPIO | v2 | v2 | v2 | v2 |
+| I2C | v1; the FMPI2C is v2 | v2 | v2 | v3 |
+| IWDG | v1 | v2 | v2 | v3 |
+| LPTIM | - | v1b | v1b_g4 | v2a |
+| QUADSPI | v1 | - | v1 | - |
+| RNG | v1 | - | v1 | v3 |
+| RTC | v2 | v3_g0 | v3_g0 | v3_h5 |
+| SPI / I2S | v2 | **[v3](spi_v3.md)** | **[v3](spi_v3.md)** | v5 |
+| TAMP | - | g0 | g4 | h5 |
+| timers | v1 | v3 | v2 | v2 |
+| USART | v2 | v4 | v4 | v4 |
+| USB | OTG v1 | v4 | v3 | v4 |
+| VREFBUF | - | v1 | v2b | v2a2 |
+| WWDG | v1 | v2 | v2 | v2 |
+
+The STM32F4 alone has the DMA2D, DSI, LTDC and FMC blocks brio drives,
+each at one version bar the FMC (v1 and v2). Two blocks are written once
+in a directory of their own: the USART v4 in
+[st_usart/](../st_usart/README.md) and the WWDG v2 in
+[st_wwdg/](../st_wwdg/README.md).
+
+RCC, PWR, FLASH, SYSCFG, DBGMCU and EXTI are not in the table: they
+describe the chip itself, hardly two families have them alike, and each
+family drives its own.
+
+## The parts of a version
+
+For the version `<name>`, `spi_v3` for example:
+
+| Part | File | What it holds |
+|---|---|---|
+| the description | `brio/st/regs/<name>.hpp` | every register and field, its reset value, what software may do to it and when, written from the manual in the words of `util/register.hpp` |
+| the driver | `brio/st/<name>.hpp` | the resource, the tasks above it, and the concept that says what it asks of a chip |
+| a chip's table | `brio/<family>/<peripheral>.hpp`, over `brio/<family>/chip.hpp` | the instances and what is around them, and the names a program uses |
+| the model | `brio/host/sim_<name>.hpp` | the block made of RAM, written from the manual, that a PC runs the driver against |
+| the suite | `test/st/<name>_suite.hpp` | one set of tests for every chip and for the model |
+| the page | `docs/st/<name>.md` | how it is used, what the silicon does, what it costs, what is missing |
+
+The chip's table has two layers. `brio/<family>/chip.hpp` is the same for
+every peripheral of the family: the word a register is reached through,
+the interrupt controller, the pads, the DMA's words. The concept `StChip`
+in `brio/st/chip.hpp` lists its members and why a driver needs each. The
+second layer is one peripheral's: a type that derives from the first and
+adds, for each instance, the address, the clock gate, the reset, the
+interrupt line and the DMA requests. A family's special case stays in its
+table: the STM32G0B1's SPI2 and SPI3 share an interrupt line and the
+STM32G4's do not, and the driver does not know.
+
+A file of `brio/st/` includes `kernel/`, `util/` and `brio/st/`, and never
+a family's header. The model proves it: the same driver compiles for a
+PC, where there is no family.
+
+## How a version is tested
+
+A test asks whether the driver does what the block's description says. It
+does not ask which processor runs it. Four things follow, each run once
+for the version and not once for each chip.
+
+**The description against ST's own files.** `ctest -R st_registers`
+compares every description, field by field, with the device header of
+every part of the families that carry the version and with their SVD
+files: name, position, width, access, reset value. ST's files have
+mistakes of their own, so a difference is allowed when
+`test/st_registers/versions.py` lists it with the manual's section that
+settles it; any other difference fails, and so does a listed one that is
+no longer there.
+
+**The driver on the model.** `ctest -R test_st_` runs the suite on a PC.
+The model (`brio/host/sim_bus.hpp` is where to start reading) has a bus
+that counts time in the block's clock, an interrupt controller, pads
+joined by jumpers and DMA channels. It is stricter than the silicon: it
+reports as a breach whatever the manual forbids and a chip forgives, a
+data register written when the flag says it is full, a field changed
+under its enable bit. The suite runs at several core speeds, from a core
+that reads a register in a cycle to one that takes two hundred. A driver
+that is right at one speed only fails there.
+
+**The suite on silicon.** The same letters, the same text, on one chip
+that carries the block: the app `test_st_<name>` of the family's project,
+which holds nothing but the desk, the clock, the pads and the vectors. A
+chip answers what a model cannot: whether the manual tells the truth.
+
+**The chip's table.** `brio check <family>` compiles the driver over the
+table for every part of the family, and refuses what the part has not
+got. One run of the suite on the chip proves the lines and the pads.
+
+A verdict is on bytes, bits, order, flags, and on times counted in the
+block's own clock. What an operation costs the core is measured and
+printed, and it fails nothing.
+
+### What a change asks for
+
+| What changed | What is run again |
+|---|---|
+| the driver, the description, the model or the suite of a version | that version: on the PC, and once on one chip that carries it |
+| a chip's table | that table: `brio check` of its family, and the suite once on that chip |
+| anything else: another driver, a program, the place the linker gave the code | nothing |
+
+An image whose bytes moved is not a reason to run anything. Relocating
+code is the linker's work.
+
+## Adding a chip to a version
+
+1. Compare the family's registers with the description: add the family to
+   the version in `test/st_registers/versions.py` and run
+   `ctest -R st_registers`. If the registers differ in more than names,
+   it is another version.
+2. Read the block's chapter in the family's manual beside the one the
+   description was written from. Same text, same block; what differs is
+   the table of instances.
+3. Write the table, `brio/<family>/<peripheral>.hpp`, from the family's
+   manual, data sheet and device headers. `brio/stm32g4/spi.hpp` is the
+   model to copy.
+4. Compile it for every part: a unit in `test/family_<family>/`, and one
+   in its `neg/` for each thing that must be refused.
+5. Write the desk of the suite, `<family>/src/apps/test_st_<name>.cpp`,
+   and run it once on a board.
+
+## Adding a version
+
+The order is the order of the table of parts. The description first,
+compared with ST's files before any line of driver uses it. Then the
+driver, over a table and not over a chip. Then the model, from the manual
+and not from the driver, or it would agree with the driver's mistakes.
+Then the suite; and it is not finished until it has been seen to fail, by
+changing the driver on purpose in the places a person gets wrong.
+
+## Not covered yet
+
+- **No version of this directory has run on silicon in this form.** The
+  suites pass on the models.
+- The model of a DMA channel (`brio/host/sim_dma.hpp`) is a generic one.
+  It proves that a driver asks its engines the right thing, not that a
+  family's DMA driver does it.

@@ -1,13 +1,13 @@
 // test_stm32_rubato_link - the bench suite of the SPI and UART stacks of the
 // STM32G0 stratum under Rubato, the preemptive kernel (kernel/rubato.hpp):
-// util/spi_bus.hpp's arbiter over stm32g0/spi.hpp's SpiHost and its DMA
+// util/spi_bus.hpp's arbiter over st/spi_v3.hpp's SpiHost and its DMA
 // engines, and util/line_reader.hpp's LineReader over stm32g0/usart.hpp's
 // Uart and its receive engine, run against the desk's Nucleo-F446RE and
 // its unchanged instruments (stm32f4/src/apps/spi_peer.cpp, usart_peer.cpp)
 // while an object of the highest priority preempts them at moments the
 // traffic does not choose. Every verdict is the traffic judged byte-exact,
-// as the Tenuto suites (test_stm32_spi's peer letters, test_stm32_serial's
-// second all-key) judge it; nothing here changes a driver or a service.
+// as the Tenuto suite of the UART (test_stm32_serial's second all-key)
+// judges it; nothing here changes a driver or a service.
 //
 // A test_<target>_<subject> suite in the bench grammar (util/testbench.hpp)
 // that runs inside the kernel it tests, as test_stm32_rubato does: the
@@ -21,18 +21,17 @@
 //
 //   THE SPI HOST. SpiHost<1> on PB3/PB4/PB5 with the half-word DMA engines
 //   on DMA1 channels 1 (transmit, armed for its errors alone) and 2
-//   (receive, the transaction's completion) - test_stm32_spi's engined
-//   host. Its paths: the polled loop in its receive shape, frame by frame
-//   below packed_min_frames (6) and PACKED from it (two frames an access to
-//   DR, 35.5.9); a request naming the engines on them, whatever its
-//   length. THE FIFO IS THE WRITE-AHEAD (35.5.9): the
+//   (receive, the transaction's completion). Its paths: the polled loop in
+//   its receive shape, frame by frame below packed_min_frames (6) and
+//   PACKED from it (two frames an access to DR, 35.5.9); a request naming
+//   the engines on them, whatever its length. THE FIFO IS THE WRITE-AHEAD (35.5.9): the
 //   receive shapes keep no more frames in flight than the RXFIFO holds -
 //   three byte frames, two half-words, four packed - so a dispatch above
 //   the arbiter that holds the polled loop off for any length leaves a GAP
 //   ON THE BUS and never a lost frame; the host's one polled failure is
 //   spi_stalled, a wait budget counted in poll turns that a
-//   preemption does not spend (spi.hpp, "The host task"). SCK and MOSI go
-//   out at the driver's default class, medium (docs/stm32g0/spi.md, "The
+//   preemption does not spend (st/spi_v3.hpp, "The host task"). SCK and MOSI go
+//   out at the driver's default class, medium (docs/st/spi_v3.md, "The
 //   pads"; main() says why it serves every judged rung). The clock is
 //   static - a DynamicClock must not
 //   switch with a transaction in flight - and the host stays InFlash.
@@ -64,9 +63,9 @@
 //   character every 87 us, against a longest preemption of 3000 cycles
 //   (47 us) - the receive FIFO holds eight.
 //
-// THE WIRES, fixed on the desk (test_stm32_spi's peer letters and
-// test_stm32_serial's two-board set; the same fitting test_stm32f4_rubato_link
-// runs on, the roles exchanged):
+// THE WIRES, fixed on the desk (those of test_stm32_serial's two-board set
+// and SPI1's four; the same fitting test_stm32f4_rubato_link runs on, the
+// roles exchanged):
 //   SPI1    SCK PB3 -> F446 PB13, MISO PB4 <- F446 PB14, MOSI PB5 -> F446
 //           PB15, the select PA15 (a GPIO) -> F446 PB12
 //   USART1  PA9 (TX) -> F446 PA10, PA10 (RX) <- F446 PA9
@@ -95,9 +94,8 @@
 //      the DMA vector: the engines at every rung), and the DMA engines (32
 //      frames).
 //      Judged to PCLK/8 = 8 MHz; printed, each path's outcome counted,
-//      PCLK/2 = 32 MHz (above the F446 client's 22.5 MHz, DS10693 table 63,
-//      where test_stm32_spi's letter p prints it too) and PCLK/4 = 16 MHz,
-//      which slips on this fitting between one window in twenty and one in
+//      PCLK/2 = 32 MHz (above the F446 client's 22.5 MHz, DS10693 table 63)
+//      and PCLK/4 = 16 MHz, which slips on this fitting between one window in twenty and one in
 //      a hundred and sixty, with the pressure's timer silent as often as
 //      under it, on every path, the engines' included, which no preemption
 //      reaches (letter x). The
@@ -194,7 +192,7 @@
 // mean and 0.38 % at its wander, 1.2 to 1.6 characters over v's longest
 // run of 427 - inside the echo's FIFOs. Letter p's printed rungs stay
 // printed: the H523CE's client is rated to 10 MHz at this wiring
-// (test_stm32_spi's peer_client_ceiling_hz()), under PCLK/4.
+// (docs/stm32g0/spi.md, "On the STM32G0B1CB"), under PCLK/4.
 //
 // build: boards = g0b1re,g0b1cb
 // build: monitor_speed = 115200
@@ -1190,7 +1188,7 @@ extern "C" void TIM14_IRQHandler() {
 
 /// The SPI host's completion, from either of its channels' vectors, and
 /// from SPI1's own line, where a frame the receive channel lost ends the
-/// block (stm32g0/spi.hpp, error_isr()).
+/// block (st/spi_v3.hpp, error_isr()).
 [[gnu::always_inline]] inline void spi_end() {
     done_from_dma = true;
     dma_completions = dma_completions + 1u;

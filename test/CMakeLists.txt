@@ -67,6 +67,12 @@ foreach(_main IN LISTS SUITE_MAINS)
         -fsanitize=${BRIO_UBSAN_CHECKS_CSV}
         -fno-sanitize-recover=all
     )
+    # A version's suite (test/st/) runs its driver against a model that counts
+    # every bus access: hundreds of millions of steps, a tenth of the time with
+    # the optimizer's first level.
+    if(_suite MATCHES "^test_st_")
+        target_compile_options(${_suite} PRIVATE -O1)
+    endif()
     target_link_options(${_suite} PRIVATE
         -fsanitize=${BRIO_UBSAN_CHECKS_CSV}
     )
@@ -97,6 +103,14 @@ if(BRIO_PYTHON3)
     # its host cases - what it refuses, what passes, what is no declaration.
     add_test(NAME test_noinit_guard
         COMMAND ${BRIO_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/test_noinit_guard/guard_cases.py)
+    # brio's descriptions of ST's registers (brio/st/regs/) held against ST's
+    # device headers and SVD files: a program that prints the descriptions,
+    # and the comparison (st_registers/compare.py).
+    add_executable(st_registers_dump ${CMAKE_CURRENT_SOURCE_DIR}/st_registers/dump.cpp)
+    target_include_directories(st_registers_dump PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../brio)
+    target_compile_options(st_registers_dump PRIVATE -std=gnu++23 -Wall -Wextra -Werror)
+    add_test(NAME st_registers
+        COMMAND ${BRIO_PYTHON3} -B ${CMAKE_CURRENT_SOURCE_DIR}/st_registers/compare.py $<TARGET_FILE:st_registers_dump>)
 endif()
 
 # A suite's refusals: every test_*/neg/*.cpp is a TU that must FAIL to

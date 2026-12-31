@@ -85,12 +85,11 @@ pins, the data sheet DS13560 ([../stm32g0/vendor/README.md](../stm32g0/vendor/RE
   releases it, which every pin verb that configures one of them does
   first ([../stm32g0/port.md](../stm32g0/port.md)).
 - Where a suite's pad on the Nucleo-64s is not bonded on the LQFP48, or
-  carries the board's LED, the suite takes another pad the data sheet
-  gives the same signal, keyed on the package the build names, and where
-  the LQFP48 offers none that part of the test prints a SKIP line with its
-  reason: the SPI suite's client on PB14 and PB11, the LPUART legs on
-  PB10/PB11 and PB6/PB7, LPTIM2 on PB1, PA5 and PA4, the FDCAN suite on
-  PD0/PD1, the EXTI suite's port-D letter on PD1.
+  carries the board's LED, the suite takes another pad the data sheet gives
+  the same signal, keyed on the package the build names, and where the LQFP48
+  offers none that part of the test prints a SKIP line with its reason: the
+  LPUART legs on PB10/PB11 and PB6/PB7, LPTIM2 on PB1, PA5 and PA4, the FDCAN
+  suite on PD0/PD1, the EXTI suite's port-D letter on PD1.
 - The board's partner in the stratum's two-board letters is the
   STM32H523CE, over PA8 (MCO), PA9/PA10 (USART1), PA15/PB3/PB4/PB5 (SPI1)
   and PB8/PB9 (I2C1). A letter is one test of a suite, run by its key on

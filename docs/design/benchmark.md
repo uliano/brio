@@ -332,7 +332,7 @@ What the rows say:
 - The engined transaction's fixed cost is the host's `start()`, its
   vector and the platform's wake more than the engines': on the
   STM32G0 `start()` and the vector, not the channels' few stores, are
-  most of it ([the STM32G0 SPI page](../stm32g0/spi.md)), and the
+  most of it ([the page of ST's SPI, version 3](../st/spi_v3.md)), and the
   CH32V203's idle path takes one turn per wake, so no stale event costs a
   completion a second one.
 - The two spi columns were measured before each host ran a request on the

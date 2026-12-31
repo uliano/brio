@@ -47,7 +47,7 @@
 // pull-up holds up cannot be pulled dominant by its own 40 k, and this
 // suite's error machine needs exactly that, so a pad carrying a wired
 // bus with its own pull-ups will not serve (the I2C suite's self-link
-// occupies PB8/PB9, the SPI suite's PB3/PB4/PB5/PA15 and SPI2's four).
+// occupies PB8/PB9, a board pair's SPI link PB3/PB4/PB5/PA15).
 // FDCAN2 is exercised WITHOUT A PAD
 // throughout.
 // PA2/PA3 are the console, PA5 is LD4, PA13/PA14 the SWD, PC13 the

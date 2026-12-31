@@ -184,7 +184,7 @@ for a pad the host or client does not drive. Bench:
 the display controller the board carries on SPI5, and on the
 Nucleo-F446RE's SPI2 against an STM32G0B1RE (that board's
 `spi_peer`); the stm32f4 `spi_peer` on the same SPI2
-is the G0B1RE suite's client; on the Nucleo-F446RE's SPI1 with MISO
+is the client of an STM32G0B1RE host; on the Nucleo-F446RE's SPI1 with MISO
 floating, the engined request's cost (letter d of `bench_stm32f4`) and
 the host's own loops against the wire and against the vendor's (letter
 e). A letter is one command key of a suite's console (or of the
@@ -770,21 +770,19 @@ calls `HAL_GetTick()` on every pass. The runs are always inline and the
 program places their caller: here the flash, which the ART accelerator
 serves at zero wait states.
 
-MEASURED against the STM32G0B1RE host (`test_stm32_spi` letter p, eight
-frames back to back, the peer's DMA serve and its polled run side by
-side): exact both ways at every code to PCLK/4 = 16 MHz on both serves. The top rung, 32 MHz,
-is outside this client's specification - DS10693 table 63 gives the
-slave 22.5 MHz on SPI1..4, and its note 2 the reason, tv(SO) plus the
-host's setup inside half a clock - and there the answer path fails on
-both serves (the DMA serve still receives every frame exact, the run
-loses one); it is a figure, never a fault to fix. As the client of the
-G0's `host_burst` (letter r of this stratum's suite, twelve frames at 2
-MHz) the exchange run is exact both ways. The same host's extended
-letters judge the rest of the surface at every code to 16 MHz:
-`exchange()` over `uint16_t` frames (letter `u`), and `receive()` with
-the answer line dark at 7 and 33 frames in both widths (letter `v`) -
-which holds at 32 MHz too, printed: a client that only listens is not
-bound by its answer path.
+MEASURED against the STM32G0B1RE host (eight frames back to back, the peer's
+DMA serve and its polled run side by side): exact both ways at every code to
+PCLK/4 = 16 MHz on both serves. The top rung, 32 MHz, is outside this client's
+specification - DS10693 table 63 gives the slave 22.5 MHz on SPI1..4, and its
+note 2 the reason, tv(SO) plus the host's setup inside half a clock - and
+there the answer path fails on both serves (the DMA serve still receives every
+frame exact, the run loses one); it is a figure, never a fault to fix. As the
+client of the G0's `host_burst` (letter r of this stratum's suite, twelve
+frames at 2 MHz) the exchange run is exact both ways. Against the same host
+the rest of the surface is exact at every code to 16 MHz: `exchange()` over
+`uint16_t` frames, and `receive()` with the answer line dark at 7 and 33
+frames in both widths - which holds at 32 MHz too, printed: a client that only
+listens is not bound by its answer path.
 
 ## The pads
 
@@ -1441,7 +1439,7 @@ ladder, are judged at PCLK1/2 too:
   - and from PCLK1/4 to PCLK1/256 every level is clean.
 - **THE CRCNEXT WINDOW** (letter `t`, outside `z`): one frame in flight,
   the CRCNEXT store walked away from the last data store, the same
-  hazard as the STM32G0's (docs/stm32g0/spi.md): a store landing from 33
+  hazard as the STM32G0's (docs/st/spi_v3.md): a store landing from 33
   to some 60 core cycles before the last data frame's RXNE (as a poll
   first sees it), a window under half a bit wide that widens with the
   bit, corrupts both calculators and the far check (TXCRCR 0x0D where the
@@ -1575,54 +1573,48 @@ stream and 683 on the receive, `status()` is
   rungs in all - is exact both ways: zero lost frames, against the bound of
   zero. The engines, a two-frame request on them included, hold the same way.
 
-**`SpiClient` against the STM32G0B1RE host** (the stm32f4 `spi_peer` on
-this board, firmware 0x0402, `test_stm32_spi` on the G0B1RE, 74 of 74):
-a dark client that drives MISO only inside an answer window; every
-window ONE CALL of the run - `answer()` for the protocol's answer windows,
-`exchange()` (or the DMA1 serve, its default) for an exchange - the four
-transfer modes and both bit orders byte-exact both ways, four arbitrated
-transactions in one select window read back exact. ES0298 2.14.6's BSY
-is never looked at - the NSS pad is the window. THE ANSWER LINE'S SLEW
-CLASS IS A CORRECTNESS PARAMETER here too, walked against the host's
-slip statistics: 12 of 40 slip at `very_high`, 7 at `high` and 12 at
-`medium` (the falling-edge modes), 0 at `low`, the class the app keeps -
-and the ladder is exact to 16 MHz at low ("The client run"). AS THE BUS
-HOST (`host_burst`, twelve frames at PCLK1/32 = 1.406 MHz to the G0's
-client) the peer drives MOSI at very-high and SCK
-at MEDIUM: at very-high the G0's client sees an SCK edge twice and its
-stream slips one bit, both ends wrong from that frame on (letter r wrong
-in 5 runs of 5, letter y in 3 of 3), at high in 1 run of 3, and at
-medium letters r and y are exact in 10 runs of 10 each. Medium stays
-inside ES0298 2.14.5's table 5 for APB1's 45 MHz (75 MHz of APB), and
-DS10693 table 58's 25 MHz at 50 pF for medium is above the fastest
-burst this instance can clock (PCLK1/2 = 22.5 MHz; the suites ask for a
-division of 32 or more). THE SELECT WIRE RUNS APART FROM SCK AND MOSI.
-The peer holds PB12 low from GPIO for the whole burst, and a select run
-in the bundle beside the burst's lines picks up their edges: the G0's
-select pad sees 4 to 19 edges a burst where 2 are sent (an EXTI line on
-the pad, both edges; its pull-up changes nothing - the line is driven,
-and coupled), and a client that takes NSS from the pad is deselected
-mid-frame and its bit count starts again - a frame lost or a bit
+**`SpiClient` against the STM32G0B1RE host** (the stm32f4 `spi_peer` on this
+board, firmware 0x0402): a dark client that drives MISO only inside an answer
+window; every window ONE CALL of the run - `answer()` for the protocol's
+answer windows, `exchange()` (or the DMA1 serve, its default) for an
+exchange - the four transfer modes and both bit orders byte-exact both ways,
+four arbitrated transactions in one select window read back exact. ES0298
+2.14.6's BSY is never looked at - the NSS pad is the window. THE ANSWER LINE'S
+SLEW CLASS IS A CORRECTNESS PARAMETER here too, walked against the host's slip
+statistics: 12 of 40 slip at `very_high`, 7 at `high` and 12 at `medium` (the
+falling-edge modes), 0 at `low`, the class the app keeps - and the ladder is
+exact to 16 MHz at low ("The client run"). AS THE BUS HOST (`host_burst`,
+twelve frames at PCLK1/32 = 1.406 MHz to the G0's client) the peer drives MOSI
+at very-high and SCK at MEDIUM: at very-high the G0's client sees an SCK edge
+twice and its stream slips one bit, both ends wrong from that frame on (the
+bursts wrong in 5 runs of 5, the single line's in 3 of 3), at high in 1 run of
+3, and at medium both are exact in 10 runs of 10 each. Medium stays inside
+ES0298 2.14.5's table 5 for APB1's 45 MHz (75 MHz of APB), and DS10693 table
+58's 25 MHz at 50 pF for medium is above the fastest burst this instance can
+clock (PCLK1/2 = 22.5 MHz; the suites ask for a division of 32 or more). THE
+SELECT WIRE RUNS APART FROM SCK AND MOSI. The peer holds PB12 low from GPIO
+for the whole burst, and a select run in the bundle beside the burst's lines
+picks up their edges: the G0's select pad sees 4 to 19 edges a burst where 2
+are sent (an EXTI line on the pad, both edges; its pull-up changes nothing -
+the line is driven, and coupled), and a client that takes NSS from the pad is
+deselected mid-frame and its bit count starts again - a frame lost or a bit
 slipped, both ends wrong from one frame on, in 65 to 79 bursts of 100,
-whatever its direction - while a client under SSM, which reads the pad
-only to see the select fall, is exact through the same glitches. With
-the select routed apart, SCK and MOSI moved together through the debug
-port at every class and both select levels raise no edge on the G0's
-pad in 19200 steps, and the bursts above count exactly 2. A larger
-division keeps the same edges: the rate is not the remedy.
-THE EXTENDED EXCHANGE FROM THAT SIDE (its letters `u`, `v`, `w`, every
-code to 16 MHz judged, 32 MHz printed): the peer's streams in half-word
-beats and its 16-bit `exchange()` run exact both ways, the answers at 32
-MHz all wrong while every frame is heard (the 8-bit signature); its
-receive stream (33 frames) and its `receive()` run (7 and 33) hearing
-every frame of the G0's transmit-only shapes in both widths, to 32 MHz;
-the CRC
-through 26.4.2's "CRC transfer managed by DMA" (both streams counting
-the data frames, the CRC frame read from DR) and through the peer's CRC
-run both clean in both widths - and THIS UNIT CATCHES A CORRUPTED WORD:
-the G0's CRC frame sent as data with its last bit flipped raises CRCERR
-here (`report_crcerr`) on both serves, both widths, at PCLK/256 and
-PCLK/4, every data frame exact.
+whatever its direction - while a client under SSM, which reads the pad only to
+see the select fall, is exact through the same glitches. With the select
+routed apart, SCK and MOSI moved together through the debug port at every
+class and both select levels raise no edge on the G0's pad in 19200 steps, and
+the bursts above count exactly 2. A larger division keeps the same edges: the
+rate is not the remedy. THE EXTENDED EXCHANGE FROM THAT SIDE (every code to 16
+MHz, and 32 MHz beside them): the peer's streams in half-word beats and its
+16-bit `exchange()` run exact both ways, the answers at 32 MHz all wrong while
+every frame is heard (the 8-bit signature); its receive stream (33 frames) and
+its `receive()` run (7 and 33) hearing every frame of the G0's transmit-only
+shapes in both widths, to 32 MHz; the CRC through 26.4.2's "CRC transfer
+managed by DMA" (both streams counting the data frames, the CRC frame read
+from DR) and through the peer's CRC run both clean in both widths - and THIS
+UNIT CATCHES A CORRUPTED WORD: the G0's CRC frame sent as data with its last
+bit flipped raises CRCERR here (`report_crcerr`) on both serves, both widths,
+at PCLK/256 and PCLK/4, every data frame exact.
 
 On the STM32F411CE, `test_stm32f4_spi` letter `o`, SPI1 on PB3, PB4 and PB5 with
 nothing on the pads (the MISO pad's pull-up reads every frame 0xFF, so the frames a

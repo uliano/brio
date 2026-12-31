@@ -163,7 +163,7 @@ in pwr.md; 2.2.3 (a flash double word holding all ones cannot be
 re-programmed to all zeros) in nvm.md; 2.2.6 (PC13 disturbs LSE),
 2.2.11 (the RTC domain reset) and 2.9.1 (RTC) in rtc.md; 2.4.1 and
 2.5.1..2.5.4 (DMA/DMAMUX) in dma.md; 2.6.x (ADC) in adc.md; 2.7.x (TIM)
-in tim.md; 2.10.x (I2C) in i2c.md; 2.12.x (SPI) in spi.md. Revision A
+in tim.md; 2.10.x (I2C) in i2c.md; 2.12.x (SPI) in ../st/spi_v3.md. Revision A
 only, absent on Z: 2.2.5, 2.2.7, 2.2.9, 2.3.1 (GPIO after a Standby
 wake-up), 2.6.5.
 
@@ -204,7 +204,7 @@ partial, "-" = absent.
 | **2.12.5** NE set with ONEBIT on a noisy START bit (N) | letter `f`'s ONEBIT rows | not exercised: those rows run on a clean start bit, the suite's bit-banger putting its glitch in the stop bit |
 | **2.12.1** USART SPI-slave TC anticipated (A) | - | not staged: there is no synchronous slave on this desk |
 | **2.13.1** LPUART transmitter jitter, kernel/baud a non-integer in 3..4 (P) | `test_stm32_serial` letter `v`, whose LSE-kernel leg at 9600 baud is the sheet's own 32768 / 9600 = 3.41 | the band is a stated caveat in [../lpuart.md](../lpuart.md); letter `n`'s own rungs (ratios 555.6 and 6666.7) are outside it |
-| **2.14.1 / 2.14.2** SPI BSY on disable, slave BSY (A) | `test_stm32_spi` letter `h`, a SELF-LINK letter | NOT STAGED on this board: the self-link is not wired here, so the letter skips. Both are the G0B1's 2.12.1 and 2.12.2 and are measured there |
+| **2.14.1 / 2.14.2** SPI BSY on disable, slave BSY (A) | the driver's disable procedure and its client ([../../st/spi_v3.md](../../st/spi_v3.md)) | NOT STAGED on this board, whose SPI2 is wired to nothing. Both are the G0B1's 2.12.1 and 2.12.2 and are measured there |
 | **2.8.6** TIM16/TIM17 clocked by SYSCLK rather than TIMPCLK (N) | - | UNOBSERVABLE by construction: this stratum pins HPRE and PPRE at 1, so the two clocks are one |
 | **2.8.4 / 2.8.5** bidirectional break with short pulses, sync trigger missed with a faster master clock (N) | - | not reached: no letter sets BKBID, and one clock feeds every timer |
 | **2.2.5** a flash location of all ones cannot be re-programmed to all zeros (N) | `test_stm32_nvm`, which stays the G0B1RE's | not staged here (no storage geometry on a single-bank part) |
@@ -256,7 +256,7 @@ were written, the sheet arrived after), and the verdict is here.
 | **2.9.2** spurious BERR in master mode - A/A | 2.10.2 | `test_stm32_i2c` letter `m` | not seen: BERR swept 0 times; the driver counts it and never reports it - the workaround |
 | **2.9.3** spurious master transfer upon own slave address match - P/P | none | - | not staged: it wants one node that is master and slave at once while a second master addresses it |
 | **2.10.1** data corruption from a glitch in the stop bit's second half - **A/A here, N/N on the G0B1** | 2.11.1 | `test_stm32_serial` letter `f`, with its control | REPRODUCES on this die: the glitch in the second half reaches the byte, the one in the first half does not |
-| **2.11.1, 2.11.2** SPI BSY high after a disable / at the end of a slave transfer - A/A | 2.12.1, 2.12.2 | `test_stm32_spi` letter `h` | NOT REACHED: that letter's instrument is the self-link, which the LQFP32 cannot carry (SPI2's pads reach no pin) |
+| **2.11.1, 2.11.2** SPI BSY high after a disable / at the end of a slave transfer - A/A | 2.12.1, 2.12.2 | the driver's disable procedure and its client ([../../st/spi_v3.md](../../st/spi_v3.md)) | NOT STAGED on this board, whose SPI2 is wired to nothing |
 | documentation errata **2.2.10**, **2.5.5**, **2.10.2** | - | - | 2.5.5 corrects the ADC trigger latency to 6.5/12.5/3.5 PCLK cycles; 2.10.2 says PRESC is absent on some instances, which is the fact the serial suite measured on USART2 |
 | ES0548 2.13.x (FDCAN), 2.14.x (UCPD) | - | - | no counterpart: this part has neither |
 
