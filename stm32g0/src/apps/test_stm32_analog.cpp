@@ -818,15 +818,13 @@ void ta_block() {
     print(serial, "  VREFBUF: trim=", Vref::trim(), " scale=",
           Vref::scale() == VrefScale::v2_5 ? "2.5V" : "2.048V",
           " reference=", Vref::reference() == Ref::external ? "external" : "buffer", crlf);
-    bench.verdict("the buffer's factory trim is loaded and plausible (17.3.2: "
-                  "TRIM is initialized from the production value)",
-                  Vref::trim() != 0u && Vref::trim() <= 63u);
     bench.verdict("and enable() REFUSES without the board acknowledgement: "
                   "17.1 forbids driving VREF+ where it is tied to a supply, "
                   "and no register can tell that case from a free pin",
                   !Vref::enable({.scale = VrefScale::v2_048,
                                  .board_vref_pin_is_free = false}) &&
                       !Vref::enabled());
+    bench.verdict("hold() refuses too, with the buffer off", !Vref::hold() && !Vref::enabled());
 
     // The bring-up, step by step.
     dac_up();

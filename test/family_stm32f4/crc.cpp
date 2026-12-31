@@ -1,5 +1,5 @@
 // CRC calculation unit family smoke TU (RM0090 ch. 4, RM0390 ch. 4,
-// RM0383 ch. 3). This block is the same on all twenty-three parts - one
+// RM0383 ch. 4). This block is the same on all twenty-three parts - one
 // polynomial, three registers, no options - so what this TU really checks
 // is the SOFTWARE MODEL beside it: that `crc32_ethernet` is the function
 // the silicon computes, pinned to the published check value of

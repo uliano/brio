@@ -241,7 +241,7 @@ void use() {
     (void)Vref::reference();
     (void)Vref::trim();
     (void)Vref::enable({.scale = VrefScale::v2_5, .board_vref_pin_is_free = false});
-    Vref::hold();
+    (void)Vref::hold();
     Vref::disable();
     Vref::release();
 #endif

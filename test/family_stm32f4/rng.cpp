@@ -38,7 +38,7 @@ static_assert(!rng_present() || rng_clock_mask() == (rng_clock_on_ahb1() ? (1u <
 #if defined(RNG_BASE)
 
 static_assert(rng_present());
-static_assert(Rng::clock_on_ahb1 == rng_clock_on_ahb1());
+static_assert(!Rng::Chip::conditions, "24.2: a word at a time, no conditioning stage");
 static_assert(Rng::irq() != NonMaskableInt_IRQn, "the block has a vector wherever it exists");
 
 // ---- every verb, once ---------------------------------------------------------------

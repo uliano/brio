@@ -100,9 +100,9 @@ void exercise_crc() {
     (void)Crc::initial();
 
     Crc::feed(0x1A2B3C4Du);
-    Crc::feed16(0x1234);
-    Crc::feed8(0x5A);
-    Crc::feed(std::span<const uint8_t>{payload});
+    (void)Crc::feed16(0x1234);
+    (void)Crc::feed8(0x5A);
+    (void)Crc::feed(std::span<const uint8_t>{payload});
     Crc::feed(std::span<const uint32_t>{words});
 
     (void)Crc::value();

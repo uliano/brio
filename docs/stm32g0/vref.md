@@ -12,6 +12,12 @@ the reference is `brio::Ref::external`, and `Adc::vdda_mv()` gives its
 value in millivolts from the internal bandgap ([adc.md](adc.md)). That
 is what every bench board of this stratum runs.
 
+The buffer is version 1 of ST's design, and its driver and its document are the
+version's: [../st/vrefbuf_v1.md](../st/vrefbuf_v1.md) has the verbs, the four
+modes and what the block does. This page holds what the STM32G0 decides around
+it. The levels are 2.048 and 2.5 V (`VrefScale::v2_048`, `v2_5`); the block has no
+clock gate of its own, but SYSCFG's.
+
 What decides correctness, and it is a board fact and not a register
 one: on a board that ties VREF+ to VDDA the buffer must never drive the
 pin, and nothing inside the chip can tell such a board from one whose
@@ -25,7 +31,7 @@ behind that gate and answers a wrong value through it (a finding below).
 RM0444 Rev 6 ch. 17; DS13560 Rev 5 section 4
 (the LQFP64 pinout, where VREF+ is pin 7 in its own right), section 3.16
 and table 67 (the buffer's electrical characteristics); errata ES0548
-Rev 3, which has **no item touching VREFBUF**. Driver:
+Rev 3, which has **no item touching VREFBUF**. Header:
 `stm32g0/vref.hpp`, which also carries this target's `brio::Ref` and
 `ref_mv()`. Bench suite: `test_stm32_analog` letter a (a letter is one command key of the suite's console and the group of verdicts it runs).
 Family coverage is in `test/family_stm32g0/adc.cpp`.
@@ -69,12 +75,12 @@ by name, that the board leaves the pin free
 What the suite does instead is read the block, which is a real
 measurement of the safe default.
 
-The one mode this driver does not offer at all is table 91's ENVR = 0 +
-HIZ = 0, "VREF+ pin pulled-down to VSSA": on a board that ties VREF+ to
-VDDA that is a path from the supply to ground, and it buys nothing a
-disabled buffer does not already give. `disable()` therefore always
-leaves HIZ set. Hold mode (ENVR = 1, HIZ = 1) is reachable, because it
-drives nothing.
+The mode that pulls VREF+ down to VSSA has no verb. Hold mode drives nothing,
+but it keeps the buffer on (ENVR), which 17.1 forbids where VREF+ is bonded to
+VDDA: `Vref::hold()` answers false and writes nothing unless `enable()` left
+the buffer on ([the version's page](../st/vrefbuf_v1.md)). A program
+that wants the other level calls `disable()` first: `enable()` is refused while
+the buffer is on at another one.
 
 ## Bench findings
 
@@ -125,13 +131,8 @@ two of that rail's users ([dac.md](dac.md), [comp.md](comp.md)).
 
 ## Not covered yet
 
-Driver gaps, both declined with the reason:
-
-- A setter for VREFBUF_CCR.TRIM. 17.3.2's own note makes a user trim an
-  ascending sweep from zero, which is a calibration procedure and not a
-  setter, and nothing here has a reason to want it.
-- Table 91's ENVR = 0 + HIZ = 0 mode, for the reason above: on a board
-  that ties VREF+ to VDDA it is a path from the supply to ground.
+Driver gaps: none of this family's own; the driver's are on
+[the version's page](../st/vrefbuf_v1.md).
 
 Implemented but not bench-verified - the buffer itself, and on purpose
 (above, "Why the buffer is never enabled here"):

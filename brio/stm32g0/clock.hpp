@@ -291,6 +291,34 @@ struct Rcc {
         }
         return false;
     }
+    // ---- HSI48 --------------------------------------------------------------
+    /// The 48 MHz RC oscillator of the G0B1 and the G0C1 (RM0444 5.2.3): the
+    /// USB's and the RNG's, and what the CRS trims. Its users start it; the
+    /// clock task does not touch it. On the other parts, which have none,
+    /// enabling it writes nothing and it is never ready.
+    static void hsi48_enable(bool on) {
+        if constexpr (rcc_hsi48_on != 0u) {
+            RCC->CR = on ? (RCC->CR | rcc_hsi48_on) : (RCC->CR & ~rcc_hsi48_on);
+        }
+    }
+    static bool hsi48_ready() {
+        if constexpr (rcc_hsi48_rdy != 0u) {
+            return (RCC->CR & rcc_hsi48_rdy) != 0u;
+        } else {
+            return false;
+        }
+    }
+    static bool hsi48_wait_ready() {
+        if constexpr (rcc_hsi48_rdy != 0u) {
+            for (uint32_t spins = 0; spins < ready_spins; ++spins) {
+                if (hsi48_ready()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /// HSIDIV code 0..7 (divide by 2^code). Legal while running from
     /// HSISYS: the divider output is glitch-free by the chapter's
     /// silence, and ST's own drivers change it under a running core.

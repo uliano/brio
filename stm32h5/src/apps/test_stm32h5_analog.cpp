@@ -1,9 +1,9 @@
 // test_stm32h5_analog - the reference bench suite for the STM32H5's DAC
-// (stm32h5/dac.hpp, RM0481 ch. 30) and VREFBUF (stm32h5/vref.hpp, ch. 31),
-// with the converters (stm32h5/adc.hpp) reading the DAC's output back and
-// the GPDMA's ring and player under them (stm32h5/dma.hpp). The converters
-// have a suite of their own, test_st_adc_v3; what stays here of them is the
-// clock they share with the DAC and the stream under a loaded DMA.
+// (stm32h5/dac.hpp, RM0481 ch. 30), with the converters (stm32h5/adc.hpp)
+// reading the DAC's output back and the GPDMA's ring and player under them
+// (stm32h5/dma.hpp). The converters have a suite of their own,
+// test_st_adc_v3; what stays here of them is the clock they share with the
+// DAC and the stream under a loaded DMA.
 //
 // A test_<target>_<subject> suite is a menu of single-letter tests over
 // the console, judged by brio's "ALL: N pass, M fail" grammar
@@ -20,9 +20,8 @@
 // loads the loop.
 //
 // VREF+ is VDDA on both boards (the LQFP64 bonds them, the 100-pin board
-// feeds VREF+ from VDDA through 47 Ohm): VREFBUF is never enabled here;
-// letter l tests what is safe - the reset state, the scale's selection
-// with the buffer off, the factory trims it loads.
+// feeds VREF+ from VDDA through 47 Ohm): VREFBUF is never enabled here,
+// and what is safe of it is test_st_vrefbuf_v1's.
 //
 // What is exercised, letter by letter:
 //   a  the kernel clock the converters and the DAC share: the HSI refused to
@@ -40,8 +39,6 @@
 //   k  the DAC's own: the triangle and the noise, the signed format, the
 //      other holding registers (12-bit left, 8-bit, the dual write) read
 //      back in DOR, the user trimming, sample and hold on the LSE
-//   l  VREFBUF, what is safe: the reset state, the three scales selected
-//      with the buffer off and the factory trims they load
 //   u  THE DAC'S UNDERRUN INTERRUPT: the player alone with DMAUDRIE1, its
 //      channel suspended 100 us - DAC1's vector entered once a trigger but
 //      the first, DMAUDR1 handed back and cleared, DOR holding old data -
@@ -69,7 +66,6 @@
 #include "stm32h5/ticker.hpp"
 #include "stm32h5/tim.hpp"
 #include "stm32h5/usart.hpp"
-#include "stm32h5/vref.hpp"
 #include "util/analog.hpp"
 #include "util/print.hpp"
 #include "util/ring.hpp"
@@ -895,43 +891,9 @@ void tk_dac() {
     (void)A1::disable();
 }
 
-// =============================================================================
-// l - VREFBUF, what is safe
-// =============================================================================
-void tl_vrefbuf() {
-    Vref::init();
-    const uint32_t csr = Vref::regs().CSR;
-    const uint8_t t0 = Vref::trim();
-    print(serial, "  VREFBUF_CSR=", hex(csr), " TRIM=", t0, crlf);
-    bench.verdict("the reset state: external mode (CSR 0x00000002: ENVR 0, HIZ 1), VRR 0, reference external",
-                  csr == VREFBUF_CSR_HIZ && Vref::external() && !Vref::ready() && Vref::reference() == Ref::external);
-    // The scales with the buffer off: each loads its factory trim (31.4),
-    // HIZ kept, the pad untouched.
-    const bool s1 = Vref::select_scale(VrefScale::v2_048);
-    const uint8_t t1 = Vref::trim();
-    const bool r1 = Vref::scale() == VrefScale::v2_048 && Vref::high_impedance();
-    const bool s2 = Vref::select_scale(VrefScale::v1_8);
-    const uint8_t t2 = Vref::trim();
-    const bool r2 = Vref::scale() == VrefScale::v1_8 && Vref::high_impedance();
-    const bool s0 = Vref::select_scale(VrefScale::v2_5);
-    const uint8_t t3 = Vref::trim();
-    const uint32_t after = Vref::regs().CSR;
-    print(serial, "  factory trims: 2.5 V ", t0, ", 2.048 V ", t1, ", 1.8 V ", t2, "; 2.5 V again ", t3, "; CSR ",
-          hex(after), crlf);
-    // Each scale is accepted and read back with HIZ still set; TRIM is
-    // whatever the factory stored for it (31.4) - printed, and judged only
-    // to come back to the reset value with the reset scale.
-    bench.verdict("each scale selected with the buffer off reads back, HIZ kept, and 2.5 V's trim comes back",
-                  s1 && s2 && s0 && r1 && r2 && t3 == t0);
-    bench.verdict("through it all the block stayed external (ENVR 0, HIZ 1)",
-                  after == VREFBUF_CSR_HIZ && Vref::external());
-    bench.verdict("the board says VREF+ is tied to VDDA (its board file): no buffer mode compiles here",
-                  board::vref_plus == VrefPlus::tied_to_vdda);
-}
-
 void banner() {
     print(serial, crlf,
-          "test_stm32h5_analog - the DAC and VREFBUF: the loop through PA4/PA5, the stream under contention",
+          "test_stm32h5_analog - the DAC: the loop through PA4/PA5, the stream under contention",
           crlf);
     bench.menu();
 }
@@ -990,7 +952,6 @@ int main() {
     bench.letter('i', "the stream: DAC ramp to ADC ring", ti_stream);
     bench.letter('j', "the stream under fourteen copies (7b)", tj_contention);
     bench.letter('k', "the DAC's own: waves, signed format, trimming, sample and hold", tk_dac);
-    bench.letter('l', "VREFBUF, what is safe", tl_vrefbuf);
     bench.letter('u', "the DAC's underrun interrupt, staged, and the program's recovery", tu_underrun);
 
     if (serial_ok) {

@@ -116,6 +116,7 @@ namespace brio {
 // ---- the facts -------------------------------------------------------------------------
 
 inline constexpr uint32_t hsi_hz = 16'000'000u;
+inline constexpr uint32_t hsi48_hz = 48'000'000u;               // nominal, RM0440 7.2.3
 inline constexpr uint32_t lse_hz = 32'768u;
 inline constexpr uint32_t hse_crystal_min_hz = 4'000'000u;     // DS12288 table 41
 inline constexpr uint32_t hse_max_hz = 48'000'000u;            // tables 39 and 41, range 1
@@ -237,6 +238,7 @@ struct Rcc {
      *    stagings, whatever the ratio: the longest, doubled;
      *  - hsi_start_us, 10 us: tsu(HSI16), 1.2 us at most (table 43), eight
      *    times over;
+     *  - hsi48_start_us, 12 us: tSU(HSI48), 6 us at most (table 44), doubled;
      *  - switch_us, 10 us: SWS following SW, which RM0440 does not time
      *    (7.2.7: a switch occurs once the target is ready, in a few cycles
      *    of the two clocks);
@@ -253,6 +255,7 @@ struct Rcc {
     static constexpr uint32_t pll_lock_us = 80u;
     static constexpr uint32_t pll_dead_stop_us = 13'000u;
     static constexpr uint32_t hsi_start_us = 10u;
+    static constexpr uint32_t hsi48_start_us = 12u;
     static constexpr uint32_t switch_us = 10u;
     static constexpr uint32_t readback_polls = 16u;
     /// The fewest cycles one poll of wait() takes, from its loop in the
@@ -287,6 +290,22 @@ struct Rcc {
 
     static void hsi_enable() { RCC->CR |= RCC_CR_HSION; }
     static bool hsi_ready() { return (RCC->CR & RCC_CR_HSIRDY) != 0u; }
+
+    /// The HSI48 (7.4.29), the 48 MHz domain's clock at reset
+    /// (RCC_CCIPR.CLK48SEL = 00): the RNG's and the USB's, and what the CRS
+    /// trims. Its users start it; the clock task does not touch it. The wait
+    /// is counted at the fastest rate the family reaches.
+    static void hsi48_enable(bool on) {
+        if (on) {
+            RCC->CRRCR |= RCC_CRRCR_HSI48ON;
+        } else {
+            RCC->CRRCR &= ~RCC_CRRCR_HSI48ON;
+        }
+    }
+    static bool hsi48_ready() { return (RCC->CRRCR & RCC_CRRCR_HSI48RDY) != 0u; }
+    static bool hsi48_wait_ready() {
+        return wait(RCC->CRRCR, RCC_CRRCR_HSI48RDY, true, ready_polls(hsi48_start_us, 170'000'000u, poll_cycles));
+    }
 
     /// HSE on (crystal or bypass) or off. HSEBYP is written only with HSE
     /// off (7.4.1).

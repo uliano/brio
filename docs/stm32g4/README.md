@@ -202,8 +202,8 @@ This stratum holds the platform, the clock, the pins and, for each
 peripheral with a document below, this chip's table; every other chapter
 of RM0440 is born with its first user - EXTI, the HRTIM, the DACs,
 comparators and op-amps, I2C, USB, UCPD, the RTC, the CORDIC and
-FMAC, the RNG, the CRC, the flash's write and erase, the sleep modes, the
-tickless timebase. The order they come in is a decision for the project's
+FMAC, the flash's write and erase, the sleep modes, the tickless
+timebase. The order they come in is a decision for the project's
 plan, not this page.
 
 ## Not covered yet
@@ -227,6 +227,9 @@ Implemented but not bench-verified:
   ([tim.md](tim.md)).
 - **The low-power timer**: compiled on every header, run on no board
   ([lptim.md](lptim.md)).
+- **The CRC unit, the random number generator, the clock recovery system and
+  the voltage reference buffer**: compiled on every header, run on no board
+  ([crc.md](crc.md), [rng.md](rng.md), [crs.md](crs.md), [vref.md](vref.md)).
 - **The two watchdogs**: compiled on every header, run on no board
   ([reset.md](reset.md)).
 - **The `<app>-upload` target**, and the ST-LINK, J-Link and Black Magic
@@ -256,5 +259,9 @@ the driver.
 | [tim.md](tim.md) | The timers: this family's facts for version 2 of ST's block, whose driver and document are [../st/timer_v1.md](../st/timer_v1.md): which part has TIM5 and TIM20, the three vectors TIM1 shares with TIM15, TIM16 and TIM17, what is behind the internal triggers and the input codes, the DMAMUX requests; compiled on every header, NOT RUN ON SILICON |
 | [lptim.md](lptim.md) | The low-power timer: this family's facts for version 1b of ST's block, whose driver and document are [../st/lptim_v1b.md](../st/lptim_v1b.md): the one instance, its four kernel clocks, thirteen triggers, the inputs' sources in the option register, the wake line, the pads; compiled on every header, NOT RUN ON SILICON |
 | [fdcan.md](fdcan.md) | FDCAN: this family's facts for version 1 of ST's block, whose driver and document are [../st/fdcan_v1.md](../st/fdcan_v1.md): one, two or three modules by the part, one enable, reset and kernel clock selector for all, which a reset leaves on the HSE, the vectors, the pads of the UFQFPN48; compiled on every header, NOT RUN ON SILICON |
+| [crc.md](crc.md) | The CRC unit: this family's facts for version 3 of ST's block, whose driver and document are [../st/crc_v3.md](../st/crc_v3.md); compiled on every header, NOT RUN ON SILICON |
+| [rng.md](rng.md) | The random number generator on the HSI48: this family's facts for version 1 of ST's block, whose driver and document are [../st/rng_v1.md](../st/rng_v1.md); compiled on every header, NOT RUN ON SILICON |
+| [crs.md](crs.md) | The clock recovery system: this family's facts for version 1 of ST's block, whose driver and document are [../st/crs_v1.md](../st/crs_v1.md); compiled on every header, NOT RUN ON SILICON |
+| [vref.md](vref.md) | VREF+: `Ref`, `ref_mv()` and this family's facts for version 2b of ST's reference buffer, whose driver and document are [../st/vrefbuf_v1.md](../st/vrefbuf_v1.md); compiled on every header, NOT RUN ON SILICON |
 | [reset.md](reset.md) | The two watchdogs: this family's facts for version 2 of ST's IWDG and WWDG, whose drivers and documents are [../st/iwdg_v1.md](../st/iwdg_v1.md) and [../st/wwdg_v1.md](../st/wwdg_v1.md); no driver of the reset flags, of the faults or of a reporter; compiled on every header, NOT RUN ON SILICON |
 | [vendor/README.md](vendor/README.md) | The reference manual, the data sheet, the errata and the core manuals by revision, the vendored cmsis-device-g4 headers and the SVD |

@@ -3056,6 +3056,22 @@ inline volatile uint32_t* rcc_ccipr2() {
 #endif
 }
 
+/// RCC_CR's enable and ready bits of the HSI48, which only the G0B1 and
+/// the G0C1 have (RM0444 5.2.3, 5.4.1). 0 elsewhere: clock.hpp's verbs
+/// then write nothing and never answer ready.
+inline constexpr uint32_t rcc_hsi48_on =
+#if defined(RCC_CR_HSI48ON)
+    RCC_CR_HSI48ON;
+#else
+    0u;
+#endif
+inline constexpr uint32_t rcc_hsi48_rdy =
+#if defined(RCC_CR_HSI48RDY)
+    RCC_CR_HSI48RDY;
+#else
+    0u;
+#endif
+
 /// The NVIC lines of the FDCAN's two interrupt outputs. Table 61 puts
 /// fdcan1_intr0_it AND fdcan2_intr0_it on TIM16's vector and both
 /// intr1_it on TIM17's - so ONE line serves two peripherals and two

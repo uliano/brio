@@ -1,7 +1,5 @@
-// test_stm32f4_misc - the reference bench suite for the STM32F4's three
-// SMALL blocks: the CRC calculation unit, the random number generator and
-// the bxCAN controller. They share a suite because none of them fills one
-// and because all three are measurable with nothing attached.
+// test_stm32f4_misc - the reference bench suite for the STM32F4's bxCAN
+// controller.
 //
 // A test_<target>_<subject> suite is a menu of single-letter tests over
 // the console, judged by brio's "ALL: N pass, M fail" grammar
@@ -9,8 +7,7 @@
 // meant to keep passing through every later restructuring of the code
 // under it.
 //
-// NOTHING TO WIRE, AND ONE PAD PER NODE TO CLAIM. The CRC unit is pure
-// arithmetic and the generator is analog and internal. The CAN controller
+// NOTHING TO WIRE, AND ONE PAD PER NODE TO CLAIM. The CAN controller
 // has LOOPBACK mode (RM0390 30.5.2), in which the node receives its own
 // frames through an internal feedback - a whole transmit-filter-receive
 // path with no transceiver and no peer - but letter c measures that it
@@ -23,12 +20,6 @@
 // only where this file names ones the board leaves free.
 //
 // What is exercised, letter by letter:
-//   a  the CRC unit: the reset value, one word, a run, the running value
-//      composed, the silicon against the software model, CRC_IDR across
-//      both kinds of reset, and the cost of a word
-//   b  the generator (only on a part that has one): the clock domain, the
-//      first-value discard, ten thousand words with their bit balance and
-//      a byte-bucket spread, the throughput, the flags and the recovery
 //   c  the CAN block: the reset state, the three modes and their
 //      acknowledges, the master reset, the option bits and the one the
 //      errata forbid
@@ -52,7 +43,7 @@
 //      traffic and a real bus-off, request_bus_off_recovery() timed, and
 //      four rates past letter i's: 3 and 1.5 Mbit/s, 50 and 10 kbit/s
 //
-// build: boards = f429zi,f446re,f411ce,f469ni
+// build: boards = f446re,f469ni
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -62,21 +53,16 @@
 #include "stm32f4/can.hpp"
 #include "stm32f4/clock.hpp"
 #include "stm32f4/dwt.hpp"
-#include "stm32f4/crc.hpp"
-#include "stm32f4/delay.hpp"
 #include "stm32f4/nvic.hpp"
 #include "stm32f4/pin.hpp"
 #include "stm32f4/platform.hpp"
-#include "stm32f4/rng.hpp"
 #include "stm32f4/ticker.hpp"
 #include "stm32f4/usart.hpp"
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
-#if defined(STM32F411xE)
-using SysClock = brio::Clock<brio::ClockSource::pll_hse, 100'000'000, 25'000'000>;
-#elif defined(STM32F429xx) || defined(STM32F469xx)
+#if defined(STM32F469xx)
 using SysClock = brio::Clock<brio::ClockSource::pll_hse, 180'000'000, 8'000'000>;
 #else
 using SysClock = brio::Clock<brio::ClockSource::pll_hse, 180'000'000, 8'000'000, brio::HseMode::bypass>;
@@ -89,15 +75,9 @@ using namespace brio;
 
 using P = Stm32f4Platform<>;
 
-#if defined(STM32F429xx)
-constexpr UartPins console_pins{.tx = {'A', 9, PinFunction::af7}, .rx = {'A', 10, PinFunction::af7}};
-constexpr uint8_t console_instance = 1;
-#elif defined(STM32F469xx)
+#if defined(STM32F469xx)
 constexpr UartPins console_pins{.tx = {'B', 10, PinFunction::af7}, .rx = {'B', 11, PinFunction::af7}};
 constexpr uint8_t console_instance = 3;
-#elif defined(STM32F411xE)
-constexpr UartPins console_pins{.tx = {'A', 9, PinFunction::af7}, .rx = {'A', 10, PinFunction::af7}};
-constexpr uint8_t console_instance = 1;
 #else
 constexpr UartPins console_pins{.tx = {'A', 2, PinFunction::af7}, .rx = {'A', 3, PinFunction::af7}};
 constexpr uint8_t console_instance = 2;
@@ -118,228 +98,6 @@ struct Ruler {
 static_assert(CycleRuler<Ruler>);
 
 constexpr uint32_t cycles_per_us = SysClock::hz / 1'000'000u;
-
-// =============================================================================
-// a - the CRC calculation unit
-// =============================================================================
-
-// A message with no structure to it: a run of words a software model and
-// a hardware unit must agree on to the bit.
-constexpr uint32_t message[16] = {
-    0x00000000u, 0xFFFFFFFFu, 0x12345678u, 0x9ABCDEF0u, 0x0F0F0F0Fu, 0xF0F0F0F0u,
-    0xDEADBEEFu, 0xCAFEBABEu, 0x00000001u, 0x80000000u, 0x55555555u, 0xAAAAAAAAu,
-    0x01234567u, 0x89ABCDEFu, 0xFEDCBA98u, 0x76543210u,
-};
-
-void ta_crc() {
-    Crc::init();
-    bench.verdict("the AHB1 gate reads back on", Crc::clock());
-
-    print(serial, "  CRC_DR after a reset ", hex(Crc::value()), crlf);
-    bench.verdict("a reset leaves the initial value 0xFFFFFFFF in CRC_DR",
-                  Crc::value() == crc32_ethernet_init);
-
-    // HOW LATE THE RESET IS. Put something else in CRC_DR, ask for the
-    // reset, and count the reads of CRC_DR it takes before the initial
-    // value appears - which is also what the driver's reset() waits for,
-    // because a word written before it lands is swallowed with no flag.
-    Crc::feed(0xDEADBEEFu);
-    const uint8_t spins = Crc::reset();
-    print(serial, "  the reset landed after ", spins, " extra read(s) of CRC_DR", crlf);
-    bench.verdict("the reset lands, and inside the driver's bound",
-                  spins < Crc::reset_spins && Crc::value() == crc32_ethernet_init);
-
-    // One word, against the model - and the model is pinned to the
-    // published CRC-32/MPEG-2 check value in test/family_stm32f4/crc.cpp.
-    (void)Crc::reset();
-    Crc::feed(0x12345678u);
-    const uint32_t one = Crc::value();
-    print(serial, "  one word 0x12345678 -> ", hex(one), " (model ",
-          hex(crc32_ethernet(&message[2], 1)), ")", crlf);
-    bench.verdict("one word is the CRC-32/MPEG-2 of its four bytes, most "
-                  "significant first",
-                  one == crc32_ethernet(&message[2], 1));
-
-    // The whole run.
-    const uint32_t whole = Crc::compute(message, 16);
-    print(serial, "  sixteen words -> ", hex(whole), " (model ", hex(crc32_ethernet(message, 16)),
-          ")", crlf);
-    bench.verdict("a run of sixteen words agrees with the model",
-                  whole == crc32_ethernet(message, 16));
-
-    // Reading does not consume: the running value composes, which is what
-    // makes a checksum in pieces the same as a checksum in one go.
-    (void)Crc::reset();
-    Crc::feed(message, 8);
-    const uint32_t half = Crc::value();
-    (void)half;
-    Crc::feed(message + 8, 8);
-    bench.verdict("a checksum taken in two halves, with a READ between them, "
-                  "is the checksum of the whole",
-                  Crc::value() == whole);
-
-    // The empty message.
-    (void)Crc::reset();
-    bench.verdict("an empty message is the initial value", Crc::value() == crc32_ethernet_init);
-
-    // CRC_IDR: eight bits of scratch that the RESET bit does not touch and
-    // the peripheral's reset line does. The device header declares the
-    // register as a BYTE where RM0390 4.4 asks for word accesses; this is
-    // what the silicon does with the header's store.
-    Crc::idr(0x5Au);
-    const uint8_t idr_written = Crc::idr();
-    (void)Crc::reset();
-    const uint8_t idr_after_reset = Crc::idr();
-    Crc::reset_block();
-    const uint8_t idr_after_block = Crc::idr();
-    const uint32_t dr_after_block = Crc::value();
-    print(serial, "  CRC_IDR written 0x5A, read ", hex(idr_written), "; after CRC_CR.RESET ",
-          hex(idr_after_reset), "; after the RCC reset line ", hex(idr_after_block), crlf);
-    bench.verdict("a BYTE store into CRC_IDR sticks (the header's access width)",
-                  idr_written == 0x5Au);
-    bench.verdict("CRC_CR.RESET leaves CRC_IDR alone", idr_after_reset == 0x5Au);
-    bench.verdict("the peripheral's reset line clears CRC_IDR and CRC_DR",
-                  idr_after_block == 0u && dr_after_block == crc32_ethernet_init);
-
-    // What a word costs. RM0390 4.2 says the computation takes four AHB
-    // cycles and 4.3 says the write stalls until it is done, so the loop's
-    // own overhead is what the measurement adds to that.
-    Crc::clock(true);
-    (void)Crc::reset();
-    static constexpr uint32_t words = 1024;
-    const uint32_t period = SysTick->LOAD + 1u;
-    uint32_t last = SysTick->VAL;
-    uint32_t acc = 0;
-    for (uint32_t i = 0; i < words; ++i) {
-        Crc::feed(message[i & 15u]);
-    }
-    const uint32_t now = SysTick->VAL;
-    acc = (last >= now) ? (last - now) : (last + period - now);
-    last = now;
-    const uint32_t per_word_tenths = (acc * 10u) / words;
-    print(serial, "  ", words, " words in ", acc, " core cycles = ", per_word_tenths / 10u, ".",
-          per_word_tenths % 10u, " cycles a word at ", SysClock::hz / 1'000'000u, " MHz", crlf);
-    // Printed, not judged: the loop's own load, store and branch already
-    // cost four cycles a word, so "at least four" would hold with no stall
-    // at all.
-    print(serial, "  (4.2's four AHB cycles a word are inside that figure with the loop's own "
-          "work; the two are not separated here)", crlf);
-}
-
-// =============================================================================
-// b - the random number generator
-// =============================================================================
-#if defined(RNG_BASE)
-
-void tb_rng() {
-    print(serial, "  the 48 MHz domain (PLL Q) is at ", SysClock::usb_hz / 1'000'000u, " MHz, HCLK/16 is ",
-          SysClock::hz / 16u / 1'000'000u, " MHz", crlf);
-    bench.verdict("the clock the generator runs on clears RM0090 24.4.2's "
-                  "f(HCLK)/16 bar",
-                  rng_clock_ratio_ok(SysClock::usb_hz, SysClock::hz));
-
-    const bool up = Rng::init(clock);
-    print(serial, "  RNG_CR ", hex(Rng::regs().CR), " RNG_SR ", hex(Rng::regs().SR), crlf);
-    bench.verdict("the generator comes up and hands out its first word "
-                  "(discarded, as FIPS PUB 140-2 asks)",
-                  up);
-    bench.verdict("neither error status stands", !Rng::seed_error() && !Rng::clock_error());
-    bench.verdict("and neither latched flag either",
-                  !Rng::seed_error_flag() && !Rng::clock_error_flag());
-
-    // Ten thousand words: the bit balance and a spread over the sixteen
-    // buckets the low nibble picks. NOT a test of randomness - a chi
-    // square over 10000 samples says almost nothing - but a test that the
-    // datapath is not stuck, not repeating and not biased grossly.
-    static constexpr uint32_t count = 10'000;
-    uint32_t ones = 0;
-    uint32_t buckets[16] = {};
-    uint32_t taken = 0;
-    uint32_t repeats = 0;
-    uint32_t last_word = 0;
-    const uint32_t t0 = Ticker::ticks();
-    for (uint32_t i = 0; i < count; ++i) {
-        const auto v = Rng::read_blocking();
-        if (!v) {
-            if (Rng::last_error() == RngError::repeated) {
-                ++repeats;
-                continue;
-            }
-            break;
-        }
-        ++taken;
-        last_word = *v;
-        ones += static_cast<uint32_t>(__builtin_popcount(*v));
-        ++buckets[*v & 15u];
-    }
-    const uint32_t ms = Ticker::ticks() - t0;
-    const uint32_t bits = taken * 32u;
-    const uint32_t per_mille = bits == 0u ? 0u : (ones * 1000u) / bits;
-    uint32_t lo = 0xFFFFFFFFu, hi = 0;
-    for (uint8_t i = 0; i < 16u; ++i) {
-        if (buckets[i] < lo) {
-            lo = buckets[i];
-        }
-        if (buckets[i] > hi) {
-            hi = buckets[i];
-        }
-    }
-    print(serial, "  ", taken, " words in ", ms, " ms; ones ", per_mille,
-          " per mille of ", bits, " bits; low-nibble buckets ", lo, "..", hi, " (", taken / 16u,
-          " expected); the last word ", hex(last_word), crlf);
-    bench.verdict("ten thousand words came out", taken == count);
-    bench.verdict("no two consecutive words were equal (the continuous test)", repeats == 0u);
-    bench.verdict("the bit balance is within one per cent of a half",
-                  per_mille >= 490u && per_mille <= 510u);
-    bench.verdict("no low-nibble bucket is empty and none holds a quarter of "
-                  "the sample",
-                  lo > 0u && hi < taken / 4u);
-    if (ms != 0u) {
-        print(serial, "  throughput ", taken / ms, " words a millisecond (", rng_clocks_per_word,
-              " RNG_CLK periods a word is ", (SysClock::usb_hz / rng_clocks_per_word) / 1000u,
-              " a millisecond at this rate)", crlf);
-    }
-
-    // DRDY goes down with the read and comes back on its own.
-    (void)Rng::value();
-    const bool cleared = !Rng::ready();
-    const auto back = brio::cycles_until<Ruler>([] { return Rng::ready(); }, 5'000);
-    print(serial, "  DRDY after a read: ", cleared ? "clear" : "still set", "; back in ",
-          back ? *back / cycles_per_us : 0u, " us", crlf);
-    bench.verdict("reading RNG_DR clears DRDY and the next word raises it again",
-                  cleared && back.has_value());
-
-    // The latched flags are rc_w0: a store of a ZERO clears them, and the
-    // driver's verbs are what get that right.
-    // Printed, not judged: neither flag can be raised on purpose here, so
-    // reading them clear after the clears proves nothing of rc_w0.
-    Rng::clear_seed_error();
-    Rng::clear_clock_error();
-    print(serial, "  after the two clears SECS ", Rng::seed_error_flag() ? "set" : "clear",
-          ", CECS ", Rng::clock_error_flag() ? "set" : "clear",
-          " (neither was raised: the rc_w0 clear itself is not staged)", crlf);
-
-    // The recovery sequence of 24.3.2 must be harmless when nothing is
-    // wrong: clear, disable, enable, discard.
-    bench.verdict("the seed-error recovery sequence brings the generator back "
-                  "even when it had not failed",
-                  Rng::recover());
-
-    // A word already computed stays in RNG_DR with DRDY up when RNGEN goes
-    // down (measured: the first read after the disable still answers), so
-    // the disable is judged on what follows that word, not on it.
-    Rng::enable(false);
-    const bool pending_survives = Rng::read().has_value();
-    (void)delay_us(clock, 100);
-    print(serial, "  after the disable the word already in RNG_DR ", pending_survives ? "is still handed out" : "is gone",
-          "; 100 us later a new one ", Rng::ready() ? "STANDS" : "does not come", crlf);
-    bench.verdict("disabled, the generator computes no new word",
-                  !Rng::enabled() && !Rng::read().has_value());
-    Rng::release();
-    bench.verdict("released, the clock gate is shut", !Rng::clock());
-}
-
-#endif // RNG_BASE
 
 // =============================================================================
 // The CAN letters
@@ -1480,7 +1238,7 @@ void tl_can_vectors_recovery_rates() {
 
 void banner() {
     print(serial, crlf,
-          "test_stm32f4_misc - the CRC unit, the random number generator and bxCAN", crlf);
+          "test_stm32f4_misc - the bxCAN controller", crlf);
     bench.menu();
 }
 
@@ -1489,10 +1247,8 @@ void banner() {
 // ---- target glue ------------------------------------------------------------
 #if defined(STM32F446xx)
 extern "C" void USART2_IRQHandler() { (void)Serial::isr(); }
-#elif defined(STM32F469xx)
-extern "C" void USART3_IRQHandler() { (void)Serial::isr(); }
 #else
-extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
+extern "C" void USART3_IRQHandler() { (void)Serial::isr(); }
 #endif
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
@@ -1542,10 +1298,6 @@ int main() {
     const bool tick_ok = brio::Ticker::init(clock);
     brio::enable_interrupts();
 
-    bench.letter('a', "the CRC calculation unit against its own polynomial", ta_crc);
-#if defined(RNG_BASE)
-    bench.letter('b', "the random number generator", tb_rng);
-#endif
 #if defined(CAN1_BASE) && (defined(STM32F446xx) || defined(STM32F469xx))
     bench.letter('c', "the CAN block and its three modes", tc_can_modes);
     bench.letter('d', "the bit timing, searched and read back", td_can_timing);

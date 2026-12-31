@@ -50,8 +50,8 @@ where the family has a driver for them (its `README.md` says).
 | ADC | v1 | v2 | **[v3](adc_v3.md)** | **[v3](adc_v3.md)** |
 | CAN | bxCAN | **[FDCAN v1](fdcan_v1.md)** | **[FDCAN v1](fdcan_v1.md)** | **[FDCAN v1](fdcan_v1.md)** |
 | comparator | - | v1 | v2 | - |
-| CRC | v1 | v3 | v3 | v3 |
-| CRS | - | v1 | v1 | v1 |
+| CRC | **[v1](crc_v1.md)** | **[v3](crc_v3.md)** | **[v3](crc_v3.md)** | **[v3](crc_v3.md)** |
+| CRS | - | **[v1](crs_v1.md)** | **[v1](crs_v1.md)** | **[v1](crs_v1.md)** |
 | DAC | v2 | v4 | v7 | v6 |
 | DMA | v2 | **[BDMA v1](bdma_v1.md)**, **[DMAMUX v1](dmamux_v1.md)** | **[BDMA v1](bdma_v1.md)**, **[DMAMUX v1](dmamux_v1.md)** | **[GPDMA v1](gpdma_v1.md)** |
 | GPIO | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** |
@@ -60,14 +60,14 @@ where the family has a driver for them (its `README.md` says).
 | LPTIM | - | **[v1b](lptim_v1b.md)** | **[v1b_g4](lptim_v1b.md)** | **[v2a](lptim_v2a.md)** |
 | LPUART | - | **[v4](lpuart_v4.md)** | **[v4](lpuart_v4.md)** | **[v4](lpuart_v4.md)** |
 | QUADSPI | v1 | - | v1 | - |
-| RNG | v1 | - | v1 | v3 |
+| RNG | **[v1](rng_v1.md)** | **[v1](rng_v1.md)**, on the G041, G061, G081 and G0C1 | **[v1](rng_v1.md)** | **[v3](rng_v3.md)** |
 | RTC | v2 | v3_g0 | v3_g0 | v3_h5 |
 | SPI / I2S | v2 | **[v3](spi_v3.md)** | **[v3](spi_v3.md)** | **[v5](spi_v5.md)** |
 | TAMP | - | g0 | g4 | h5 |
 | timers | **[v1](timer_v1.md)** | **[v3](timer_v1.md)** | **[v2](timer_v1.md)** | **[v2](timer_v1.md)** |
 | USART | v2 | **[v4](usart_v4.md)** | **[v4](usart_v4.md)** | **[v4](usart_v4.md)** |
 | USB | OTG v1 | v4 | v3 | v4 |
-| VREFBUF | - | v1 | v2b | v2a2 |
+| VREFBUF | - | **[v1](vrefbuf_v1.md)** | **[v2b](vrefbuf_v1.md)** | **[v2a2](vrefbuf_v1.md)** |
 | WWDG | **[v1](wwdg_v1.md)** | **[v2](wwdg_v1.md)** | **[v2](wwdg_v1.md)** | **[v2](wwdg_v1.md)** |
 
 The STM32F4 alone has the DMA2D, DSI, LTDC and FMC blocks brio drives,
