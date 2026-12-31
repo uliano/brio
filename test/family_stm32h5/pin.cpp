@@ -2,6 +2,8 @@
 // where the build names a package. Ports A..D and H exist on every H5;
 // the pads used here (PA9, PB2, PC13, PH0) are bonded in every package the
 // reserve has read.
+#include <stddef.h>
+
 #include "stm32h5/device_tables.hpp"
 #include "stm32h5/pin.hpp"
 
@@ -71,6 +73,20 @@ static_assert((ucpd_dead_battery_register != 0u) == part_has_ucpd);
 static_assert(Pin<'B', 13>::dead_battery == part_has_ucpd && Pin<'B', 14>::dead_battery == part_has_ucpd);
 static_assert(!Pin<'B', 12>::dead_battery && !Pin<'B', 15>::dead_battery && !Pin<'A', 9>::dead_battery);
 static_assert(Port<'A'>::dead_battery_pads == 0u && Port<'C'>::dead_battery_pads == 0u);
+
+// THE GPIO DRIVER'S TABLE, the reset values written from RM0481 13.4.1,
+// 13.4.3 and 13.4.4 as numbers. Port B's mode is not the same on every part.
+static_assert(Stm32h5Gpio::has_brr && Stm32h5Gpio::has_hslvr);
+static_assert(Stm32h5Gpio::reset_state('A').moder == 0xABFFFFFFu && Stm32h5Gpio::reset_state('A').ospeedr == 0x0C000000u &&
+              Stm32h5Gpio::reset_state('A').pupdr == 0x64000000u);
+#if defined(STM32H523xx) || defined(STM32H533xx)
+static_assert(Stm32h5Gpio::reset_state('B').moder == 0xFF3FFEBFu);
+#else
+static_assert(Stm32h5Gpio::reset_state('B').moder == 0xFFFFFEBFu);
+#endif
+static_assert(Stm32h5Gpio::reset_state('B').ospeedr == 0x000000C0u && Stm32h5Gpio::reset_state('B').pupdr == 0x00000100u);
+static_assert(Stm32h5Gpio::reset_state('C').moder == 0xFFFFFFFFu && Stm32h5Gpio::reset_state('C').pupdr == 0u);
+static_assert(offsetof(GPIO_TypeDef, BRR) == GpioV2Regs::Brr::reg.offset);
 
 void pin_verbs() {
     Led::output();

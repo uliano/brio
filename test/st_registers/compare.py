@@ -100,6 +100,12 @@ def header(path):
     return structs, fields
 
 
+def number(text):
+    """An SVD's number. A few reset values (the STM32F4's SPI_I2SPR) are the
+    manual's eight hexadecimal digits without their prefix."""
+    return int(text, 16 if len(text) == 8 and text.isdigit() else 0)
+
+
 @functools.lru_cache(maxsize=None)
 def svd(path):
     """An SVD's peripherals, derived ones resolved: {peripheral: [Reg]}."""
@@ -112,7 +118,7 @@ def svd(path):
         for r in source.iter("register"):
             reset = r.findtext("resetValue") or source.findtext("resetValue")
             reg = Reg(r.findtext("name"), int(r.findtext("addressOffset"), 0),
-                      int(reset, 0) if reset else None)
+                      number(reset) if reset else None)
             for x in r.iter("field"):
                 span = x.findtext("bitRange")
                 if span:
@@ -225,7 +231,8 @@ def main():
             def say(register, field, what, detail):
                 for i, k in enumerate(where.known):
                     if (fnmatch.fnmatch(source, k.source) and fnmatch.fnmatch(register, k.register)
-                            and fnmatch.fnmatch(field, k.field) and what == k.what):
+                            and fnmatch.fnmatch(field, k.field) and what == k.what
+                            and (k.value is None or detail.startswith(f"0x{k.value:x},"))):
                         used.add(i)
                         return
                 unknown.setdefault((register, field, what, detail), []).append(source)

@@ -1,11 +1,11 @@
 # GPIO - the ports and pins (STM32G4)
 
-This document is for a programmer who drives an STM32G4's pins: which
-pins a build may name, what each pin type does, which pads are not plain
-GPIOs out of reset, and what the stratum does about each. A pin is a
-type, `Pin<'C', 6>`, whose verbs are one store each; whether the pad
-exists on the package the build names is decided when the program
-compiles.
+The STM32G4's GPIO is version 2 of ST's block, and its driver and its document
+are the version's: **read [../st/gpio_v2.md](../st/gpio_v2.md) first**, for the
+types and verbs, which context may call what, the examples and the costs. This
+page holds what the STM32G4 decides around the block: which pads a build may
+name, which are not plain GPIOs out of reset, and the USB Type-C pull-downs on
+PB4 and PB6.
 
 ```cpp
 #include "stm32g4/pin.hpp"
@@ -29,24 +29,21 @@ void led_on() {
   output speeds).
 - ES0430 Rev 10: 2.2.8 (transitions on PC13 disturb the LSE).
 
-## What the silicon does
+Code: `stm32g4/pin.hpp`, the chip's table (`Stm32g4Gpio`), the names, and
+`ucpd_dead_battery()`, over `stm32g4/device_tables.hpp`, the one file that reads
+the device header's macros and states what each part and package has. Family
+fixture: `test/family_stm32g4/pin.cpp` and the units that must not compile: a
+port the header does not declare, a pad the named package does not bond (PC0 on
+either 48-pin package, PC6 on the LQFP48, port E on the LQFP64), a package of a
+part whose data sheet was not read, a 48-pin build that does not say which
+pinout, a pin count no package has. Test suite: the version's,
+`test_st_gpio_v2`, which no STM32G4 has run; for the pull-downs below,
+`test_stm32g4_port`.
+
+## The ports and the pads
 
 - **Ports A to G** on every G4 header (`port_exists()`), each with its
-  clock gate in RCC_AHB2ENR, off at reset: the first verb that
-  configures a pin turns it on (`Port::clock()`), with a read-back.
-- **Set and clear without a read**: BSRR and BRR (9.4.7, 9.4.11), so
-  `set()`, `clear()` and an output's level touch nothing else of the
-  port and need no critical section. `toggle()` is a read of ODR and one
-  BSRR store.
-- **Four modes, four speeds, three pulls, sixteen alternate functions**
-  (9.4.1 to 9.4.10), each a field of its own register; a mode change is
-  a read-modify-write of MODER (and of OTYPER, OSPEEDR, PUPDR and AFR as
-  the change needs) with NO mask around it, since none of those registers
-  has set and clear twins. Two contexts configuring pins of one port at
-  once can lose a field, so a program configures pins from its setup and
-  from an active object's handler (a component of a brio program with
-  its own event queue, served one event at a time by the kernel), never
-  from an interrupt handler that may interrupt another configuring call.
+  clock gate in RCC_AHB2ENR (7.4.15), off at reset.
 - **The packages** (DS12288 table 12, the totals of its table 2): the
   UFQFPN48 bonds 42 GPIO pads (ports A and B whole, PC4, PC6, PC10, PC11,
   PC13 to PC15, PF0, PF1, PG10), the LQFP48 38 (no PC4, PC6, PC10 or
@@ -156,24 +153,11 @@ yet"). The WeAct STM32G474CEU6 board is not exposed: its
 receptacle's CC lines go to 5.1 kOhm resistors of their own, not to the
 chip ([../boards/weact-g474ce.md](../boards/weact-g474ce.md)).
 
-## Types and verbs
+`ucpd_dead_battery(on)` releases the two pull-downs with `false` and gives them
+back with `true`, without configuring either pad. `Pin<L, n>::dead_battery` and
+`Port<L>::dead_battery_pads` say which pads have one.
 
-| name | what it is |
-|---|---|
-| `Port<L>` | the port's clock gate and its whole-mask stores, `configure_mask()`, `dead_battery_pads` (the port's pads that carry the Type-C pull-down on this part and package) |
-| `Pin<L, n>` | `output()`, `output(level)`, `input(pull)`, `analog()`, `function(fn, config)`, `pull()`, `release()`, `set()`, `clear()`, `toggle()`, `read()`; `dead_battery` (whether its configuring verbs release the pull-down) |
-| `PinMode`, `PinPull`, `PinSpeed`, `PinFunction`, `PinConfig` | the vocabulary of 9.4 |
-| `PinSel` | a pad named by value (port, pin, function), what a driver takes |
-| `ucpd_dead_battery(on)` | the dead-battery pull-downs on PB4 and PB6, released with `false` and given back with `true`, without configuring either pad |
-| `port_exists()`, `pad_bonded()`, `package_port_pads()` | the reserve: `stm32g4/device_tables.hpp`, the one file that reads the device header's macros and states what each part and package has, as constants the drivers ask |
-
-Refused at compile time, each with a negative: a port the header does
-not declare, a pad the named package does not bond (PC0 on either 48-pin
-package, PC6 on the LQFP48, port E on the LQFP64), a package of a part
-whose data sheet was not read, a 48-pin build that does not say which
-pinout, a pin count no package has.
-
-## How to use it
+## On a board
 
 Name pads in the board file (`boards/g474ce/board.hpp`) and take them
 from there. A program that uses PB4 or PB6 configures them as any other
@@ -184,8 +168,8 @@ LSE as a reference leaves PC13 alone while it measures.
 
 On the WeAct STM32G474CEU6 board: `blink` drives PC6, read back over the
 debug port with the core halted between samples (MODER bit 13:12 = 01,
-ODR bit 6 alternating across samples taken 150 ms apart.
-`test_stm32g4_port` is this chapter's suite (a menu of single-letter
+ODR bit 6 alternating across samples taken 150 ms apart).
+`test_stm32g4_port` judges the pull-downs (a menu of single-letter
 tests over the console). Its letter `t`, 20 runs of 20 on the
 STM32G474CEU6: with PA9 driven high, PB6 under its pull-up fell LOW
 within a microsecond each time `ucpd_dead_battery(true)` gave the
@@ -202,6 +186,9 @@ documents.
 
 ## Not covered yet
 
+The driver's own gaps are on the version's page
+([../st/gpio_v2.md](../st/gpio_v2.md), "Not covered yet"). This family's:
+
 Driver gaps:
 
 - **A UCPD driver.** No brio program can use USB Power Delivery on this
@@ -216,8 +203,6 @@ Driver gaps:
   resets in a loop").
 - **An EXTI driver**, and the SYSCFG multiplexer it needs: born with its
   first user.
-- **The pads' alternate-function table**: a function number is the
-  program's, unchecked by the build, as no header symbol carries it.
 - **The pads of every package but the STM32G474's**: a build for
   another part is checked by port alone, until a board carries one.
 
@@ -226,6 +211,5 @@ Implemented but not bench-verified:
 - **PB4's pull-down, staged**: its arming pad PA10 is the far board's
   TX on the pair, which this board does not drive, so letter `t` stages
   PB6 alone; PB4's release is judged by the register.
-- **Every pad but PC6 and PB6, the four speeds, the pulls**:
-  `test_stm32g4_port` has the one letter `t`; a letter with a jumper
-  between two pads would measure them.
+- **Every pad but PC6 and PB6, and the version's suite**: one jumper, PB5 to
+  PB15, runs it on the WeAct board.

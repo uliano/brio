@@ -140,6 +140,17 @@ constexpr uint32_t gpio_port_base(char letter) {
 /// Whether this device bonds GPIO port `letter` at all.
 constexpr bool gpio_port_present(char letter) { return gpio_port_base(letter) != 0u; }
 
+/// What GPIOA_OSPEEDR holds after a reset: PA13 at very high speed on the
+/// parts of RM0090, RM0368 and RM0383 (8.4.3) and of RM0386 (7.4.3), and
+/// nothing on the STM32F446, whose RM0390 7.4.3 gives port A no value of its
+/// own. The manuals of the STM32F410, STM32F412, STM32F413 and STM32F423 were
+/// not read: they take the first value.
+#if defined(STM32F446xx)
+inline constexpr uint32_t gpio_port_a_ospeedr_reset = 0u;
+#else
+inline constexpr uint32_t gpio_port_a_ospeedr_reset = 0x0C000000u;
+#endif
+
 /// The RCC_AHB1ENR bit that clocks port `letter`; 0 when absent. The
 /// header spells one macro per port, so each is probed by name.
 constexpr uint32_t gpio_port_clock_mask(char letter) {

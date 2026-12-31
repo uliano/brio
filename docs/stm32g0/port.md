@@ -1,66 +1,46 @@
 # GPIO (STM32G0)
 
-This document is for a programmer who needs a pin: an LED, a button, a
-pad handed to a peripheral. `Pin<'A', 5>` names pin PA5 as a type (the
-letter and the number are template arguments, fixed when the program
-is compiled), and its functions configure the pin and drive or read it;
-`Port<'A'>` works on a whole port at once, and `PinRef` is a small
-run-time handle for a request that must travel by value.
+The STM32G0's GPIO is version 2 of ST's block, and its driver and its document
+are the version's: **read [../st/gpio_v2.md](../st/gpio_v2.md) first**, for the
+types and verbs, which context may call what, the examples and the costs. This
+page holds what the STM32G0 decides around the block: which ports and pads a
+part has, their clocks, the USB Type-C pull-downs on four pads, and what each
+bench board showed.
 
-The smallest use, the LED of the Nucleo-64 boards:
+The smallest use, the LED and the button of the Nucleo-64 boards:
 
 ```cpp
+#include "stm32g0/pin.hpp"
+
 using Led = brio::Pin<'A', 5>;          // LD4
 Led::output();                          // opens GPIOA's clock, push-pull, low speed
 Led::toggle();
+using Button = brio::Pin<'C', 13>;      // B1, held high by the board, low when pressed
+Button::input();
 ```
-
-Two facts decide correctness even there. A port has a clock and it is
-off at reset: a store into an unclocked port is dropped in silence, so
-every configuring function opens the port's clock before any store it
-makes, the level store included, and the value functions (`set`,
-`clear`, `toggle`, `read`) rely on that and do not. And the configuring
-functions are read-modify-write sequences on registers the whole port
-shares: call them from setup or from an active object's handler (an
-active object is a component of a brio program with its own event
-queue, served one event at a time by the kernel,
-[docs/learn/introduction.md](../learn/introduction.md)), never from two
-contexts at once, while `set`, `clear` and `toggle` are single atomic
-stores usable from any context. A pad handed to a peripheral is handed
-with its alternate-function number, which is the datasheet's and which
-nothing in the code can check: the bench is the check. A pad never
-handed over at all and left as a plain output is read by the peripheral
-as low whatever its level ("Bench findings" below); a pad at the wrong
-number is not caught either, and what the peripheral reads then was
-not measured.
 
 ## Documents of record
 
-RM0444 Rev 6, GPIO ch. 7 (the EXTI is ch. 13 and
-has its own driver and document; the AF-number-to-signal tables are the
-DATASHEET's,
-DS13560 tables 13..24), errata ES0548 Rev 3 item 2.3.1 (GPIO after a
-Standby wake-up - revision A only, so not this silicon's; the Standby
-itself is [pwr.md](pwr.md)'s); 7.3.16 and 8.1.1 with DS13560 table 12's
-note 4 for the Type-C dead-battery pull-downs. Driver:
-`stm32g0/pin.hpp`; the port-presence facts come from
-`stm32g0/device_tables.hpp`, and so do the packages' bonded pads, from
-the data sheets' pin tables: DS13560 table 12 (the G0B1), DS12232
-table 12 (the G071) and DS12992 table 12 (the G031). The family fixture
-is `test/family_stm32g0/pin.cpp` plus the negatives under
-`brio check stm32g0`.
+RM0444 Rev 6, GPIO ch. 7: 7.3.1 (the reset state), 7.3.16 (the dead-battery
+pads), 7.5 (the registers); 5.2.17 (the port clocks), 8.1.1 (SYSCFG_CFGR1, the
+strobes). The EXTI is ch. 13 and has its own driver and document. DS13560
+tables 13 to 24, the alternate functions, and table 12's note 4, the
+dead-battery pull-downs. Errata ES0548 Rev 3 item 2.3.1 (GPIO after a Standby
+wake-up: revision A only, so not this silicon's; the Standby itself is
+[pwr.md](pwr.md)'s).
 
-## What the silicon does
+Code: `stm32g0/pin.hpp`, the chip's table (`Stm32g0Gpio`), the names, and
+`ucpd_dead_battery()`, over `stm32g0/device_tables.hpp`, which reads the ports
+off the device header and holds the packages' bonded pads, from the data sheets'
+pin tables: DS13560 table 12 (the G0B1), DS12232 table 12 (the G071) and
+DS12992 table 12 (the G031). The family fixture is
+`test/family_stm32g0/pin.cpp` plus the negatives under `brio check stm32g0`.
+Test suite: the version's, `test_st_gpio_v2`, which no STM32G0 has run.
 
-**The port has a clock, and it is off at reset.** RCC_IOPENR.GPIOxEN
-gates the whole block (5.2.17): with it clear every register of the
-port reads as zero and ignores writes, in silence. So every
-CONFIGURING verb opens the port's clock first (an idempotent RCC
-read-modify-write plus the readback that covers the two-cycle enable
-delay), the VALUE verbs do not (a configured pin has a clocked port by
-construction), and nothing ever closes a port clock behind another
-pin's back - `Port<L>::clock(false)` exists for the program-wide
-decision. Neither the AVR's PORT nor the SAM's has such a gate.
+## What the chip decides
+
+**The port's clock** is RCC_IOPENR's GPIOxEN, off at reset (5.2.17): with it
+clear every register of the port reads as zero and ignores writes, in silence.
 
 **Five ports everywhere, six on the G0B1/G0C1.** Ports A, B, C, D and
 F exist on every STM32G0 (the device header's GPIOx_BASE, read by the
@@ -99,31 +79,12 @@ data) is checked at port level, so an optional pad of a driver's pin set
 on an unbonded pad is refused where the driver forms its `Pin`, not
 taken as absent.
 
-**Reset state is ANALOG** - mode 11, input buffer off, no pull, the
-lowest-power state - for every pin except PA13/PA14 (SWD, AF0 with
-their pulls: MODER 0xEBFFFFFF, PUPDR 0x24000000, OSPEEDR 0x0C000000
-for port A). A pin handed back is put there.
+**After a reset every pad is analog** - input buffer off, no pull - except
+PA13 and PA14, the SWD's, at AF0 with their pulls (port A: MODER 0xEBFFFFFF,
+PUPDR 0x24000000, OSPEEDR 0x0C000000).
 
-**The input buffer follows the mode**: on in input, output and
-alternate modes, off in analog (7.3.1) - no INEN to remember (the
-SAM's trap), `read()` means the same thing on every target.
-
-**Alternate functions are a per-pin 4-bit NUMBER** (AFRL/AFRH), and
-which peripheral signal AFn is on a given pad is the datasheet's table
-(PA2 AF1 = USART2_TX, PA3 AF1 = USART2_RX; AF0 on the same pads is
-SPI1/SPI2). The device header carries no pin table, so unlike the SAM
-DFP's MUX_* macros nothing here can static_assert a driver's AF claim:
-the bench is the check. The AF nibble is written BEFORE the mode
-switches (7.4.9's note), so a pad never spends a cycle on the wrong
-function.
-
-**Set and reset are atomic, the rest is not.** BSRR/BRR set and clear
-ODR bits in one store, from any context - `PinRef` and the value verbs
-use them, and a mask toggle is one BSRR store carrying both halves.
-MODER/OTYPER/OSPEEDR/PUPDR/AFR are read-modify-write fields with no
-set/clear twins: configuring two pins of one port from two contexts
-can lose a field, which is why the configuring verbs are for setup and
-for an active object's handler.
+**The pads of the two consoles**: PA2 AF1 is USART2_TX, PA3 AF1 USART2_RX; AF0
+on the same pads is SPI1 and SPI2.
 
 **There is no pin interrupt in GPIO** - edges are the EXTI's
 ([exti.md](exti.md)), reached through THE EXTI'S OWN port multiplexer
@@ -242,48 +203,12 @@ keep the pull-down while it uses that pad ("Not covered yet"). The WeAct STM32G0
 not exposed: its receptacle's CC lines go to 5.1 kOhm resistors of their
 own, not to the chip ([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md)).
 
-## Types and verbs
-
-- `Pin<'A', 5>` - `output()` / `output(level)` (the level written
-  before the mode switches, so no glitch through the old ODR),
-  `input(PinPull)`, `analog()`, `function(PinFunction, PinConfig)`,
-  `release()` (= analog), `pull()`; `set`/`clear`/`toggle`/`read`/
-  `read_out`/`is_output`/`has_function`; `ref()` (a `PinRef`);
-  `PwmChannel` with `max` 1; `dead_battery` (whether the pad carries the
-  Type-C pull-down its configuring verbs release).
-- `Port<'A'>` - `clock(on)`/`clock()`, `in`/`out`, `out_set`/
-  `out_clear`/`out_toggle(mask)`, `configure_mask(pins, PinMode,
-  PinConfig, PinFunction)`, `dead_battery_pads` (the port's pads that
-  carry the Type-C pull-down on this part and package).
-- `PinRef {port, mask}` - `set`/`clear` (BSRR/BRR; a null ref is a
-  no-op), `valid()`.
-- `PinMode` (input/output/alternate/analog), `PinPull` (none/up/down),
-  `PinSpeed` (low/medium/high/very_high = OSPEEDR), `PinFunction`
-  (af0..af15), `PinConfig {pull, open_drain, speed}`, `PinSel {port,
-  pin, function}` (a driver's pin claim, `valid()` = port present and
-  pin < 16), `PinSet<Pins...>::configure`, `port_exists(letter)`.
-
 `ucpd_dead_battery(instance, on)` - release the Type-C dead-battery
 pull-downs of UCPD1 or UCPD2 without configuring their pads (`on` false;
 the strobe cannot connect them again, so true is refused, and so is an
 instance the part has not got). It opens SYSCFG's clock gate, which is
 where the register lives. `ucpd_present(n)` in the reserve says whether
 the part has UCPDn.
-
-## How to use it
-
-```cpp
-using Led = brio::Pin<'A', 5>;          // LD4
-Led::output();                          // opens GPIOA's clock, push-pull, low speed
-Led::toggle();
-
-using Button = brio::Pin<'C', 13>;      // B1 (the Nucleo has its own pull-down)
-Button::input();
-if (Button::read()) { ... }
-
-using Sda = brio::Pin<'B', 9>;          // an open-drain AF line, fast
-Sda::function(brio::PinFunction::af6, {.open_drain = true, .speed = brio::PinSpeed::high});
-```
 
 ## Bench findings
 
@@ -351,17 +276,9 @@ and port F only on 0 and 1.
   several resets, it found PD0 low and PA8 and PB15 high: the block not
   released keeps its Rd through a reset, the released one stays released.
 
-**A PAD THAT IS NOT IN ALTERNATE-FUNCTION MODE READS LOW AT ITS
-PERIPHERAL'S INPUT, whatever the pad's own level is.** The GPIO input
-path is live in every mode but analog - which is why an EXTI line can
-watch a pad its owner drives (see above) - but a PERIPHERAL'S alternate
-FUNCTION input is a different route, and it is connected only when
-MODER says alternate. Measured on SPI1: an SPI master whose NSS pin is an ordinary
-GPIO output sitting HIGH raises MODF the instant SSM is cleared, because
-what the peripheral's NSS input sees is not the pad's high level but the
-disconnected function input's low one. The consequence for a driver is
-that handing a peripheral a hardware input means handing it the PAD, at
-the right AF, and not merely leaving the pin at the right level.
+**A pad that is not in alternate function mode reads low at its peripheral's
+input**, whatever its own level is: measured here, and told on the version's
+page ([../st/gpio_v2.md](../st/gpio_v2.md), "Bench findings").
 
 **Open-drain outputs are measured**, and by two users at once: an
 I2C bus IS an open-drain pair (both ends of `test_stm32_i2c`'s self-link
@@ -417,7 +334,7 @@ spent by the pin verb that claims PD0. The suites that measure this
 chapter on the Nucleos pass on that board too, the EXTI suite's pad walk
 and the RTC suite's PB15 among them ([README.md](README.md), "The WeAct
 STM32G0B1CB"); those runs do not tell the pin verbs' release from an
-earlier one in the same power cycle (below, "Bench findings").
+earlier one in the same power cycle ("Bench findings").
 
 ## On the STM32G031K8
 
@@ -457,6 +374,9 @@ answers yes to the first and no to the second.
 
 ## Not covered yet
 
+The driver's own gaps are on the version's page
+([../st/gpio_v2.md](../st/gpio_v2.md), "Not covered yet"). This family's:
+
 Driver gaps (not built):
 
 - **A UCPD driver.** No brio program can use USB Power Delivery on this
@@ -470,8 +390,6 @@ Driver gaps (not built):
   configures the other pad of the same block has no way to say so: the
   verb releases the whole block (above, "A board powered from its
   Type-C port resets in a loop").
-- **The port lock, GPIOx_LCKR.** Nothing in this stratum has a reason
-  to lock a pad's configuration; born with its first user.
 - **Package tables for the packages no bench board carries** (the SO8,
   the WLCSPs, the TSSOP20, the UFQFPN28, the LQFP80 and LQFP100, and the
   LQFP32, LQFP48 and LQFP64 of the classes not on the desk, and the
@@ -483,20 +401,14 @@ Driver gaps (not built):
   and asks the part, not the package: WKUP3 (PE6) is bonded by none of
   the desk's packages and WKUP5 (PC5) not by the LQFP48, and the verb
   arms either without refusing.
-- **The alternate-function tables as data** (a per-package pin table,
-  the device-tables shape). The AF numbers are the DATASHEET's and no
-  device header carries a table to check a copy against, so a copy would
-  add a second source of the same numbers with nothing to judge it by;
-  each driver states its pads' AF beside their claim instead.
 - **The 5 V-tolerance map** (DS13560's FT pins). A datasheet fact this
   driver does not encode: read the table before a mixed-voltage bench,
   never assume. Born with its first mixed-voltage user.
 
 Implemented but not bench-verified:
 
-- **`PinSet`** and **`Port::out_toggle` on several pins at once** - no
-  suite claims a set or toggles more than one pin per store; a letter
-  doing either on two pads read back through IDR would measure them.
+- **The version's suite, on any STM32G0.** One jumper, PB1 to PB2, runs it on
+  the STM32G0B1CB.
 - **The pin verbs' release of a pad whose pull-down stands** (a pad
   that reads low under its own pull-up): `test_stm32_exti`'s letter `t`,
   part 1, judges it on the first run after a power-on only, and has not

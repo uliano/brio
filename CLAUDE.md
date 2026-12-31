@@ -151,7 +151,7 @@ here is the roster alone.
 | `devices/` | what sits OFF the chip over a link the chip provides (DCS panels, 24Cxx EEPROM); never includes a family |
 | `cortexm/`, `qingke/` | the CORE strata a Cortex-M or QingKe family includes after its device header |
 | `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/`, `st_wwdg/` | the IP STRATA: a peripheral design written once over a traits type the family supplies; born at the SECOND family whose register description is IDENTICAL |
-| `st/` | ST's peripherals BY VERSION of the block, one driver each over a table every family writes (docs/st/README.md); the SPI / I2S v3 of the STM32G0 and the STM32G4 so far |
+| `st/` | ST's peripherals BY VERSION of the block, one driver each over a table every family writes; which blocks are here is the table of docs/st/README.md |
 | `avrxt/` | AVR DA, DB and EA over the AVRxt core; bench chips AVR128DB48, AVR128DB64, AVR128DA48, AVR64EA48 |
 | `samc21/` | SAM C21, Cortex-M0+; bench chip ATSAMC21J18A |
 | `stm32g0/` | STM32G0, Cortex-M0+; bench chips STM32G0B1RE and STM32G0B1CBT6; compiles on all twelve G0 headers |

@@ -4,6 +4,8 @@
 // neg/pin_port_e_off_the_g0b1.cpp's business.
 #include <type_traits>
 
+#include <stddef.h>
+
 #include "stm32g0/pin.hpp"
 
 using namespace brio;
@@ -84,6 +86,15 @@ static_assert(ucpd_strobe_bit(ucpd_dead_battery_instance('B')) == (part_has_ucpd
 static_assert(ucpd_strobe_bit(ucpd_dead_battery_instance('D')) == (part_has_ucpd ? (1u << 10) : 0u));
 static_assert(ucpd_dead_battery_instance('C') == 0u && ucpd_dead_battery_instance('E') == 0u &&
               ucpd_dead_battery_instance('F') == 0u);
+
+// THE GPIO DRIVER'S TABLE, the reset values written from RM0444 7.5.1,
+// 7.5.3 and 7.5.4 as numbers.
+static_assert(Stm32g0Gpio::has_brr && !Stm32g0Gpio::has_hslvr);
+static_assert(Stm32g0Gpio::reset_state('A').moder == 0xEBFFFFFFu && Stm32g0Gpio::reset_state('A').ospeedr == 0x0C000000u &&
+              Stm32g0Gpio::reset_state('A').pupdr == 0x24000000u);
+static_assert(Stm32g0Gpio::reset_state('B').moder == 0xFFFFFFFFu && Stm32g0Gpio::reset_state('B').ospeedr == 0u &&
+              Stm32g0Gpio::reset_state('B').pupdr == 0u);
+static_assert(offsetof(GPIO_TypeDef, BRR) == GpioV2Regs::Brr::reg.offset);
 
 void pin_verbs() {
     Led::output();

@@ -1331,7 +1331,7 @@ template <class Pad, uint32_t Pull = 0x1u>
 bool raw_reads_high() {
     using Pt = typename Pad::P;
     Pt::clock(true);
-    GPIO_TypeDef& g = Pt::regs();
+    auto& g = Pt::regs();
     constexpr uint32_t shift = 2u * Pad::pin_number;
     g.PUPDR = (g.PUPDR & ~(0x3UL << shift)) | (Pull << shift);
     g.MODER = g.MODER & ~(0x3UL << shift);

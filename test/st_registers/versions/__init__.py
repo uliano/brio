@@ -17,10 +17,13 @@ class Known:
     and its peripheral, `*` allowed), on which register and field (a field
     of "" is the register itself), of which kind - "absent" (described, not
     in the source), "extra" (in the source, not described), "position",
-    "reset", "access" - and why the description is right."""
+    "reset", "access" - and why the description is right. `value`, for a
+    "reset", is the one the source gives: another there is then a new
+    disagreement."""
 
-    def __init__(self, source, register, field, what, why):
+    def __init__(self, source, register, field, what, why, value=None):
         self.source, self.register, self.field, self.what, self.why = source, register, field, what, why
+        self.value = value
 
 
 class Version:

@@ -54,7 +54,7 @@ where the family has a driver for them (its `README.md` says).
 | CRS | - | v1 | v1 | v1 |
 | DAC | v2 | v4 | v7 | v6 |
 | DMA | v2 | BDMA v1, DMAMUX v1 | BDMA v1, DMAMUX v1 | GPDMA v1 |
-| GPIO | v2 | v2 | v2 | v2 |
+| GPIO | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** |
 | I2C | v1; the FMPI2C is v2 | v2 | v2 | v3 |
 | IWDG | v1 | v2 | v2 | v3 |
 | LPTIM | - | v1b | v1b_g4 | v2a |
@@ -102,6 +102,10 @@ adds, for each instance, the address, the clock gate, the reset, the
 interrupt line and the DMA requests. A family's special case stays in its
 table: the STM32G0B1's SPI2 and SPI3 share an interrupt line and the
 STM32G4's do not, and the driver does not know.
+
+The GPIO's table stands apart, in the family's `pin.hpp`, with a small
+concept of its own (`GpioV2Chip`): the chip's table takes the pads' types
+from there, so the pads cannot ask anything of it.
 
 A file of `brio/st/` includes `kernel/`, `util/` and `brio/st/`, and never
 a family's header. The model proves it: the same driver compiles for a

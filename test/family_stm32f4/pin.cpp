@@ -3,6 +3,8 @@
 // instantiates one pin of each; D, E, F, G, I, J and K are the bigger
 // bondings' and are asked of the header before being touched (the
 // negatives hold the refusals).
+#include <stddef.h>
+
 #include "stm32f4/pin.hpp"
 
 using namespace brio;
@@ -23,6 +25,21 @@ static_assert(Led::max == 1);
 static_assert(PinSel{'A', 9, PinFunction::af7}.valid());
 static_assert(!PinSel{'A', 16, PinFunction::af7}.valid());
 static_assert(!PinSel{'L', 0, PinFunction::af7}.valid());
+
+// THE GPIO DRIVER'S TABLE, the reset values written from RM0090 8.4.1,
+// 8.4.3 and 8.4.4 as numbers, and port A's OSPEEDR on the STM32F446 from RM0390
+// 7.4.3; the port ends at AFRH, with no BRR.
+#if defined(STM32F446xx)
+static_assert(Stm32f4Gpio::reset_state('A').ospeedr == 0u);
+#else
+static_assert(Stm32f4Gpio::reset_state('A').ospeedr == 0x0C000000u);
+#endif
+static_assert(!Stm32f4Gpio::has_brr && !Stm32f4Gpio::has_hslvr);
+static_assert(Stm32f4Gpio::reset_state('A').moder == 0xA8000000u && Stm32f4Gpio::reset_state('A').pupdr == 0x64000000u);
+static_assert(Stm32f4Gpio::reset_state('B').moder == 0x00000280u && Stm32f4Gpio::reset_state('B').ospeedr == 0x000000C0u &&
+              Stm32f4Gpio::reset_state('B').pupdr == 0x00000100u);
+static_assert(Stm32f4Gpio::reset_state('C').moder == 0u && Stm32f4Gpio::reset_state('C').pupdr == 0u);
+static_assert(sizeof(GPIO_TypeDef) == GpioV2Regs::Brr::reg.offset);
 
 void pin_verbs() {
     Led::output();

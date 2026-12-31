@@ -2,6 +2,8 @@
 // where the build names a package. Ports A..G exist on every G4 header;
 // the pads used here (PA2, PA3, PB8, PC13, PF0) are bonded in every
 // package the reserve has read.
+#include <stddef.h>
+
 #include "stm32g4/device_tables.hpp"
 #include "stm32g4/pin.hpp"
 
@@ -72,6 +74,16 @@ static_assert(Pin<'B', 6>::dead_battery == part_has_ucpd && Pin<'B', 4>::dead_ba
 static_assert(!Pin<'B', 5>::dead_battery && !Pin<'B', 7>::dead_battery && !Pin<'A', 9>::dead_battery &&
               !Pin<'A', 10>::dead_battery);
 static_assert(Port<'A'>::dead_battery_pads == 0u && Port<'C'>::dead_battery_pads == 0u);
+
+// THE GPIO DRIVER'S TABLE, the reset values written from RM0440 9.4.1,
+// 9.4.3 and 9.4.4 as numbers.
+static_assert(Stm32g4Gpio::has_brr && !Stm32g4Gpio::has_hslvr);
+static_assert(Stm32g4Gpio::reset_state('A').moder == 0xABFFFFFFu && Stm32g4Gpio::reset_state('A').ospeedr == 0x0C000000u &&
+              Stm32g4Gpio::reset_state('A').pupdr == 0x64000000u);
+static_assert(Stm32g4Gpio::reset_state('B').moder == 0xFFFFFEBFu && Stm32g4Gpio::reset_state('B').ospeedr == 0u &&
+              Stm32g4Gpio::reset_state('B').pupdr == 0x00000100u);
+static_assert(Stm32g4Gpio::reset_state('C').moder == 0xFFFFFFFFu && Stm32g4Gpio::reset_state('C').pupdr == 0u);
+static_assert(offsetof(GPIO_TypeDef, BRR) == GpioV2Regs::Brr::reg.offset);
 
 void pin_verbs() {
     using Pa2 = Pin<'A', 2>;

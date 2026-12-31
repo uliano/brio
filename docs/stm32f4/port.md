@@ -1,58 +1,25 @@
 # GPIO - the ports and pins (STM32F4)
 
-This document is for a programmer who needs a pin: an LED, a button, a
-pad handed to a peripheral. `Pin<'G', 13>` names pin PG13 as a type (the
-letter and the number are template arguments, fixed when the program is
-compiled), and its functions configure the pin and drive or read it;
-`Port<'G'>` works on a whole port at once, and `PinRef` is a small
-run-time handle for a pin that must travel by value inside a request.
+The STM32F4's GPIO is version 2 of ST's block, and its driver and its document
+are the version's: **read [../st/gpio_v2.md](../st/gpio_v2.md) first**, for the
+types and verbs, which context may call what, the examples and the costs. This
+page holds what the STM32F4 decides around the block: which ports a part has,
+their clocks, and what a pad is out of a reset.
 
-The smallest use, the "How to use it" block below: the LED, the user
-button and the console's transmit pad of the STM32F429I-DISC1:
+The smallest use, the LED, the user button and the console's transmit pad of
+the STM32F429I-DISC1:
 
 ```cpp
-using Led = brio::Pin<'G', 13>;              // LD3 on the STM32F429I-DISC1
+#include "stm32f4/pin.hpp"
+
+using Led = brio::Pin<'G', 13>;              // LD3
 Led::output();                               // push-pull, low speed, no pull
 Led::toggle();
 using Button = brio::Pin<'A', 0>;            // B1
-Button::input(brio::PinPull::down);          // the DISC1's button pulls up when pressed
+Button::input(brio::PinPull::down);          // the board pulls it up when pressed
 using Tx = brio::Pin<'A', 9>;                // USART1_TX
 Tx::function(brio::PinFunction::af7, {.speed = brio::PinSpeed::high});
 ```
-
-Line by line: `Led` is a name for the type of PG13, and naming it
-configures nothing; `output()` opens GPIOG's clock and makes the pad a
-push-pull output at the default options (`PinConfig{}`: no pull, push-pull,
-the `low` slew class); `toggle()` flips its level. `Button` is PA0 as an
-input with the internal pull-down, so it reads low until the button
-drives it high. `Tx` is PA9 handed to USART1 with alternate function 7,
-the number the datasheet gives that signal on that pad, at the `high`
-slew class (the braces build a `PinConfig` with only `speed` named,
-every other field at its default).
-
-What decides correctness even there. A port has a clock and it is off
-at reset: with it clear a store into the port is dropped in silence, so
-every configuring function (`output`, `input`, `analog`, `function`,
-`release`, and `Port<L>::configure_mask` under them) opens the port's
-clock before any store it makes (`pull()` is the exception: it rewrites
-one field and opens nothing, so it comes after one of them), and the
-value functions (`set`, `clear`, `toggle`, `read`) rely on that and do
-not: a value function
-used on a port nothing has configured yet writes nothing. `output(level)`
-opens the clock before it stores the level, so a pad that must start
-high is spelled that way. The configuring functions are
-read-modify-write sequences on registers the whole port shares: call
-them from setup or from an active object's handler (an active object is
-a component of a brio program with its own event queue, served one
-event at a time by the kernel,
-[docs/learn/introduction.md](../learn/introduction.md)), never from two
-contexts at once, while `set`, `clear` and `toggle` are single BSRR
-stores usable from any context. A pad handed to a peripheral is handed
-with its alternate-function number, which is the datasheet's and which
-nothing in the code can check: the bench is the check. And a pad
-nothing configures is an input with no pull, floating, because that is
-this family's reset state; `release()` parks a pad in analog mode
-instead, which is not the state it came up in.
 
 ## Documents of record
 
@@ -62,56 +29,37 @@ Rev 4 ch. 8 are its twins), the datasheets' alternate-function tables
 the F446, DS10314 Rev 8 table 9 for the F411) for what AFn means on a
 pad, and the errata's 2.2.7 for the enable readback; ES0287 2.2.13 and
 2.2.14 (PB5's and PA0's input-voltage limits in Standby) are pad facts
-of the F411 no verb here can guard. Driver: `stm32f4/pin.hpp` (`Port<L>`,
-`Pin<L, n>`, `PinRef`, `PinSet`, the vocabulary `PinMode`, `PinPull`,
-`PinSpeed`, `PinFunction`, `PinConfig`, `PinSel`), over the reserve's
-`gpio_port_base`/`gpio_port_present`/`gpio_port_clock_mask`
-(`stm32f4/device_tables.hpp`, the table of what each part has, read off
-the device header). The family fixture is
-`test/family_stm32f4/pin.cpp` with the negatives that refuse a port the
-header has not got and a seventeenth pin. Bench: the LED and console
-pads of the four boards under the blink, console and platform apps.
+of the F411 no verb here can guard.
 
-## What the silicon does
+Code: `stm32f4/pin.hpp`, the chip's table (`Stm32f4Gpio`) and the names, over
+`gpio_port_base`, `gpio_port_present` and `gpio_port_clock_mask` of
+`stm32f4/device_tables.hpp`. The family fixture is `test/family_stm32f4/pin.cpp`
+with the negatives that refuse a port the header has not got and a seventeenth
+pin. Test suite: the version's, `test_st_gpio_v2`, which no STM32F4 has run.
 
-**The STM32G0's register block, without a BRR.** MODER, OTYPER,
-OSPEEDR, PUPDR, IDR, ODR, BSRR, LCKR, AFRL/AFRH - the same fields at
-the same offsets as the G0's. Bitwise reset goes through BSRR's upper
-half (8.4.7: bits 31:16 reset, bits 15:0 set, set wins when both are
-written), so `clear()` stores `mask << 16` - still one store, still
-atomic against a handler touching other pins of the port; a toggle is
-one BSRR store with both halves filled from ODR.
+## What this family has of its own
 
-**The port has a clock, and it is off at reset.** RCC_AHB1ENR.GPIOxEN
-(7.3.10) gates the whole block: with it clear every register of the
-port reads as zero and ignores writes, silently. Every configuring verb
-but `pull()` switches the port's clock on first (an idempotent read-modify-write of
-one RCC bit plus the readback the errata's 2.2.7 asks for); the value
-verbs do not, because a pin one has configured has a clocked port by
-construction. Nothing turns a port clock OFF - a second pin of the
-same port would lose its block; `Port<L>::clock(false)` exists for a
-program-wide decision.
+**No BRR.** A pin is cleared through BSRR's upper half (RM0090 8.4.7): still one
+store, still atomic against a handler that drives another pin of the port.
 
-**The reset state is input floating, not analog** (8.4.1: MODER resets
-to 0 on every pin but PA13/PA14/PA15 and PB3/PB4, the debug port's,
-which come up in their alternate function with pulls). The input
-buffer is on in input, output and AF modes and off in analog mode
-(8.3.12), which is also the lowest-power parking state - `release()`
-parks a pad in analog, as on the STM32G0, and that is not this family's
-reset state.
+**The port's clock** is RCC_AHB1ENR's GPIOxEN (7.3.10), off at reset: with it
+clear every register of the port reads as zero and ignores writes, silently. The
+read-back that follows the enable is what the errata's 2.2.7 asks for.
 
-**Alternate functions are a per-pin 4-bit number**, and which
-peripheral signal AFn means on a given pad is the datasheet's table,
-not the reference manual's - a peripheral driver's pin claim names the
-AF and no header symbol can check it. Two rows of those tables every
-console needs: USART1..3 are AF7, UART4/5/7/8 and USART6 are AF8. The
-configuring verb writes the AF nibble before the mode (8.3.2's
-procedure), so the pad never spends a cycle on the wrong function.
+**A pad comes out of a reset as a floating input, not analog** (8.4.1: MODER
+resets to 0 on every pin but PA13, PA14, PA15, PB3 and PB4, the debug port's,
+which come up in their alternate function with pulls). So a pad nothing
+configures floats, and `release()`, which parks a pad in analog, the
+lowest-power state (8.3.12), does not give back the state it came up in.
 
-**The output driver has four slew classes** (OSPEEDR: about 2, 25, 50
-and 100 MHz per the datasheets' I/O characteristics, load and supply
-dependent); `low` is the reset value of every pin but the debug
-port's, and the console's TX runs at it.
+**No Type-C pull-down.** No part of the family has a UCPD.
+
+**Two rows of the alternate function tables every console needs**: USART1 to
+USART3 are AF7, UART4, UART5, UART7, UART8 and USART6 are AF8.
+
+**The output driver's four slew classes** are about 2, 25, 50 and 100 MHz per
+the data sheets' I/O characteristics, load and supply dependent; `low` is the
+reset value of every pin but the debug port's, and the console's TX runs at it.
 
 **Which ports exist is a bonding fact the header states**: A, B, C and
 H on every part; D from the 64-pin F412 up and on every F401/F411; E
@@ -121,48 +69,8 @@ class and the big packages; J and K on the F42x/F43x and F469/F479
 alone. Which pins of a present port a package bonds is finer than that
 and stays open.
 
-**There is no pin interrupt in GPIO**: edge and level senses are the
-EXTI's (RM0090 ch. 12), through SYSCFG's multiplexer - the EXTI
-chapter's ([exti.md](exti.md)).
-
-## Types and verbs
-
-- `port_exists(letter)` (the reserve's presence), `PinRef{port, mask}`
-  (a null one whose set/clear are no-ops; `Pin<...>::ref()` builds it),
-  `PinMode::input | output | alternate | analog`, `PinPull::none | up |
-  down`, `PinSpeed::low | medium | high | very_high`,
-  `PinFunction::af0..af15`, `PinConfig{pull, open_drain, speed}`,
-  `PinSel{port, pin, function}` with `valid()`.
-- `Port<L>` - `regs()`, `clock(on)`/`clock()`, `in()`, `out()`,
-  `out_set(mask)`, `out_clear(mask)` (BSRR's upper half),
-  `out_toggle(mask)` (one BSRR store), `write_field2(reg, pins, code)`,
-  `configure_mask(pins, mode, cfg, fn)` (clock on, AF nibbles, type,
-  speed, pull, mode last). Refused at compile time on a letter the
-  header has not got.
-- `Pin<L, n>` - `mask`, `port_letter`, `pin_number`, `ref()`, the
-  PwmChannel pair `max` (1) and `duty(v)`; `set`, `clear`, `toggle`,
-  `read`, `read_out`, `is_output`, `has_function`; `output(cfg)`,
-  `output(level, cfg)` (the clock opened before the level store),
-  `input(pull)`, `analog()`, `function(fn, cfg)`, `release()`
-  (analog), `pull(p)`. Refused above pin 15.
-- `PinSet<Pins...>::configure(mode, cfg)` - one configure per port for
-  a set of pins of several ports.
-
-## How to use it
-
-```cpp
-using Led = brio::Pin<'G', 13>;              // LD3 on the STM32F429I-DISC1
-Led::output();                               // push-pull, low speed, no pull
-Led::toggle();
-using Button = brio::Pin<'A', 0>;            // B1
-Button::input(brio::PinPull::down);          // the DISC1's button pulls up when pressed
-using Tx = brio::Pin<'A', 9>;                // USART1_TX
-Tx::function(brio::PinFunction::af7, {.speed = brio::PinSpeed::high});
-```
-
-A pin travelling in a bus request: `PinRef cs = Pin<'B', 6>::ref();`
-then `cs.clear()` / `cs.set()` from the bus AO - BSRR stores, legal
-from any context.
+**There is no pin interrupt in GPIO**: edge and level senses are the EXTI's
+(RM0090 ch. 12), through SYSCFG's multiplexer ([exti.md](exti.md)).
 
 ## Bench findings
 
@@ -177,34 +85,31 @@ from any context.
   datasheets give are the ones the silicon takes.
 - The RX pad's pull-up: an unconnected RX (the black pill before its
   wires were crossed right) read idle, no framing noise, zero received.
-- **The port's own options** (`test_stm32f4_exti` letter `q`, PC0 and PC1
-  of the Nucleo-F446RE, each read back through its own input buffer):
-  the pad follows its pull up AND its pull DOWN; in OPEN DRAIN a 1 is
-  released to the pull (it reads 0 over the pull-down and 1 over the
-  pull-up) and a 0 is driven, where push-pull drives the 1 over the
-  pull-down; `PinSet` configures both pads in one call and one
-  `Port<'C'>::out_toggle()` over both flips each; and `release()` parks a
-  pad in analog mode, where a pull-up no longer reaches IDR - it reads 0.
-  Ten runs of ten.
+- The pulls, open drain, analog mode, `PinSet` and a toggle of two pins at once
+  are measured on the STM32F446RE: [../st/gpio_v2.md](../st/gpio_v2.md), "Bench
+  findings".
 - `PinRef` from a bus event: the SPI host's Request carries its select
   and its D/C line as `PinRef`s, and `test_stm32f4_spi` drives the select
   through one ([spi.md](spi.md)).
 
 ## Not covered yet
 
+The driver's own gaps are on the version's page
+([../st/gpio_v2.md](../st/gpio_v2.md), "Not covered yet"). This family's:
+
 Driver gaps:
-- Pin interrupts: the EXTI chapter's (`exti.hpp` on this family),
-  through SYSCFG_EXTICRx.
-- The configuration lock (GPIOx_LCKR's 16-bit key sequence): nothing
-  in brio locks a pad; born with its first user.
-- A per-package pin-bonding table: the header states ports, not pins,
-  and the datasheet's pin table is not carried as data - a Pin on an
-  unbonded pad configures a register nobody wired, stated rather than
-  refused (the same position as the other STM32 stratum's).
+
+- A per-package table of bonded pads: the header states ports, not pins, and the
+  data sheets' pin tables are not carried as data. A Pin on an unbonded pad
+  compiles, and configures a register nobody wired.
 - The compensation cell (SYSCFG_CMPCR, for I/Os toggling at 50 MHz and
   above at 3.3 V - RM0090 9.2.6): nothing here toggles that fast yet.
 
-Implemented, not bench-verified: `PinSpeed` above `low` - the SPI's and
-the USART's pads run at `high` and `very_high` on the desk's link
-([spi.md](spi.md)), and what a class changes is the edge's slope, which
-nothing here can see (a scope on a pad would).
+Implemented but not bench-verified:
+
+- The version's suite, on any STM32F4. One jumper runs it on the black pill
+  (PB5 to PB7) and on the Nucleo-F446RE (PC10 to PC12); the free pads of the
+  two discovery boards are not chosen.
+- `PinSpeed` above `low` - the SPI's and the USART's pads run at `high` and
+  `very_high` on the desk's link ([spi.md](spi.md)), and what a class changes is
+  the edge's slope, which nothing here can see (a scope on a pad would).

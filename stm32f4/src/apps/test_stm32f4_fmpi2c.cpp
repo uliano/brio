@@ -768,7 +768,7 @@ SclReading count_scl() {
     // once this file calls it often enough: a call in the loop takes a turn from
     // 26 cycles to 46, past SCL's high phase at Fm+ on this wire, and an edge
     // goes uncounted.
-    GPIO_TypeDef& pads = Pad::port();
+    auto& pads = Pad::port();
     bool prev = (pads.IDR & Pad::mask) != 0u;
     for (uint32_t spins = 40'000'000u; spins != 0u; --spins) {
         const bool done = xfer_done;
