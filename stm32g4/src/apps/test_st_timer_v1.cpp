@@ -5,8 +5,8 @@
 // test/st/timer_v1_suite.hpp; the driver under test is brio/st/timer_v1.hpp
 // through this family's table (brio/stm32g4/tim.hpp). This file states the
 // timers' roles, the pads and the vectors; the clock, the counter and the
-// console are the family's desk (test/st/desk_stm32g4.hpp). The
-// family has no DMA driver, so the letter that asks for one skips itself.
+// console are the family's desk (test/st/desk_stm32g4.hpp). DMA1's channel 1
+// plays the burst.
 //
 // THE WIRES, three jumpers, of two, three and four pads:
 //
@@ -28,6 +28,7 @@
 
 #include "../../../test/st/desk_stm32g4.hpp"
 #include "../../../test/st/timer_v1_suite.hpp"
+#include "stm32g4/dma.hpp"
 #include "stm32g4/tim.hpp"
 
 namespace {
@@ -71,7 +72,7 @@ struct Desk : Stm32g4Desk {
     static constexpr uint8_t inner_source = 0;
     static constexpr PinSel inner_pad = source_1;
 
-    using Burst = NoDmaEngine;
+    using Burst = DmaTxEngine<1, 1, uint16_t>;
     static constexpr uint8_t burst_request = Tim<meter>::dma_update_request();
     static constexpr bool may_write_reserved = true;
 
@@ -96,6 +97,7 @@ extern "C" void TIM1_CC_IRQHandler() { Suite::isr(TIM1_CC_IRQn); }
 extern "C" void TIM1_TRG_COM_TIM17_IRQHandler() { Suite::isr(TIM1_TRG_COM_TIM17_IRQn); }
 extern "C" void TIM1_BRK_TIM15_IRQHandler() { Suite::isr(TIM1_BRK_TIM15_IRQn); }
 extern "C" void TIM6_DAC_IRQHandler() { Suite::isr(TIM6_DAC_IRQn); }
+extern "C" void DMA1_Channel1_IRQHandler() { Suite::dma_isr(); }
 extern "C" void USART2_IRQHandler() { (void)Desk::Console::isr(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 

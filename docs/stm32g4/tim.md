@@ -112,9 +112,8 @@ two does not use that timer for anything else meanwhile.
 `dma_update_request()`, `dma_compare_request(ch)`, `dma_trigger_request()` and
 `dma_commutation_request()` give the DMAMUX input numbers of table 93, 0 for a
 request the timer has not got. No device header declares them, and the G411, the
-G414 and the GBK1CB are not in RM0440, so there they are unchecked. This
-stratum has no DMA driver: they are for a program that programs a channel
-itself.
+G414 and the GBK1CB are not in RM0440, so there they are unchecked. An engine
+of `stm32g4/dma.hpp` is armed with one ([dma.md](dma.md)).
 
 ## The errata
 
@@ -132,7 +131,6 @@ The driver's own gaps are on the version's page
 
 Driver gaps:
 
-- **An engine over the requests**: this stratum has no DMA driver.
 - **The high-resolution timer**, another block.
 
 Implemented, not bench-verified:

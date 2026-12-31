@@ -256,8 +256,8 @@ public:
         reinterpret_cast<TIM_TypeDef*>(tim_base(n))->OR = on ? TIM_OR_HSE32EN : 0u;
     }
 
-    // The DMAMUX inputs of this timer (table 93); 0 for a request it has not
-    // got. This stratum has no DMA driver: they are for a program's own.
+    // The DMAMUX inputs of this timer (table 93), what an engine of
+    // stm32g4/dma.hpp is armed with; 0 for a request it has not got.
     static constexpr uint8_t dma_update_request() {
         switch (n) {
             case 1: return 46;
