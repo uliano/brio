@@ -1,0 +1,187 @@
+// The suite of ST's general timer, versions 1, 2 and 3
+// (test/st/timer_v1_suite.hpp), on the block's model
+// (brio/host/sim_timer_v1.hpp): the letters a board runs, on a chip of each
+// version, under cores from one that reaches a register in a cycle to one
+// that takes two hundred. A letter must pass on all of them, and the driver
+// must break no rule of the manual on the way: the model lists each one
+// broken (SimBus::breaches()).
+
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <doctest.h>
+
+#include <stdint.h>
+
+#include <span>
+#include <string>
+#include <utility>
+
+#include "host/sim_timer_v1.hpp"
+#include "../st/sim_bench.hpp"
+#include "../st/timer_v1_suite.hpp"
+
+using namespace brio;
+
+namespace {
+
+/// One chip of a version, its timers in their roles and the three wires. Where
+/// `shared`, the counter is the meter, as on a chip with fewer timers.
+template <typename Regs, bool shared>
+struct SimDesk {
+    using Chip = SimTimers<Regs>;
+    using Clock = SimClock<64'000'000>;
+    static constexpr Clock clock{};
+    using Af = SimPinFunction;
+
+    static constexpr uint8_t source = 2;
+    static constexpr uint8_t meter = 3;
+    static constexpr uint8_t counter = shared ? 3 : 8;
+    static constexpr uint8_t pair = Chip::version1 ? 1 : 15;
+    static constexpr uint8_t advanced = 1;
+    static constexpr uint8_t basic = 6;
+    static constexpr uint8_t twin_a = 6;
+    static constexpr uint8_t twin_b = 14;
+    static constexpr uint8_t watcher = shared ? 1 : 3;
+    static constexpr uint8_t ruler = 0;
+
+    static constexpr uint8_t wave = 3;
+    static constexpr uint8_t gate = 1;
+    static constexpr SimPinSel source_wave{'A', 3, Af::af1};
+    static constexpr SimPinSel source_wave2{'A', 2, Af::af1};
+    static constexpr SimPinSel source_gate{'A', 1, Af::af1};
+    static constexpr SimPinSel source_1{'A', 0, Af::af1};
+    static constexpr SimPinSel meter_1{'C', 6, Af::af2};
+    static constexpr SimPinSel meter_2{'C', 7, Af::af2};
+    static constexpr SimPinSel counter_1{'C', 6, shared ? Af::af2 : Af::af3};
+    static constexpr SimPinSel counter_2{'C', 7, shared ? Af::af2 : Af::af3};
+    static constexpr SimPinSel counter_etr{'A', 0, Af::af3};
+    static constexpr SimPinSel pair_out{'A', 2, Af::af4};
+    static constexpr SimPinSel pair_out_n{'A', 1, Af::af4};
+    static constexpr SimPinSel pair_break{'A', 0, Af::af4};
+    static constexpr SimPinSel break_drive{'A', 1};
+    static constexpr SimPinSpeed speed = SimPinSpeed::very_high;
+
+    static constexpr uint8_t inner_reader = Chip::version1 ? 0 : 15;
+    static constexpr uint8_t inner_code = 1;
+    static constexpr uint8_t inner_source = 0;
+    static constexpr SimPinSel inner_pad = source_1;
+
+    using Burst = SimDmaTx<1, uint16_t>;
+    static constexpr uint8_t burst_request = Chip::template dma_request<meter>(SimTimerV1<Regs>::update_request);
+    static constexpr bool may_write_reserved = false;
+
+    static constexpr TimTrigger link(uint8_t slave, uint8_t master) {
+        for (uint8_t k = 0; k < 16u; ++k) {
+            if (Chip::master_of(slave, k) == master) {
+                return tim_itr(k);
+            }
+        }
+        return TimTrigger::ti1_edge;
+    }
+    static constexpr uint32_t timer_hz(uint8_t) { return Clock::hz; }
+
+    static uint32_t cycles() { return static_cast<uint32_t>(SimBus::now()); }
+    static void idle() { SimBus::idle(); }
+
+    using Console = SimConsole;
+    static inline SimBench bench{};
+
+    using Suite = TimerV1Suite<SimDesk>;
+
+    static void power(const SimPace& pace, const SimDmaPace& dma) {
+        Chip::reset(pace, dma);
+        auto& s = Chip::template model<source>();
+        auto& m = Chip::template model<meter>();
+        auto& c = Chip::template model<counter>();
+        auto& p = Chip::template model<pair>();
+        route(source_wave, s.ch[wave]);
+        route(source_wave2, s.ch[wave ^ 1u]);
+        route(source_gate, s.ch[gate]);
+        route(source_1, s.ch[0]);
+        route(meter_1, m.ch[0]);
+        route(meter_2, m.ch[1]);
+        if constexpr (!shared) {
+            route(counter_1, c.ch[0]);
+            route(counter_2, c.ch[1]);
+        }
+        route(counter_etr, c.etr);
+        route(pair_out, p.ch[0]);
+        route(pair_out_n, p.chn[0]);
+        route(pair_break, p.bkin[0]);
+        SimPads::join({'A', 3}, {'C', 6});
+        SimPads::join({'A', 2}, {'C', 7});
+        SimPads::join({'A', 1}, {'A', 0});
+        if constexpr (inner_reader != 0u) {
+            s.feeds(inner_source, Chip::template model<inner_reader>(), 0, inner_code);
+        }
+        [&]<size_t... line>(std::index_sequence<line...>) {
+            (SimBus::handler(static_cast<uint8_t>(40u + line), [] { Suite::isr(static_cast<uint8_t>(40u + line)); }), ...);
+        }(std::make_index_sequence<40>{});
+        SimDma::wire(1, 9);
+        SimBus::handler(9, &Suite::dma_isr);
+    }
+
+private:
+    static void route(const SimPinSel& at, SimSignal& signal) {
+        SimPads::route(at.name(), static_cast<uint8_t>(at.function), signal);
+    }
+};
+
+struct Core {
+    const char* name;
+    SimPace pace;
+    SimDmaPace dma;
+};
+constexpr Core cores[] = {
+    {"a register a cycle", {.access = 1}, {.beat = 2}},
+    {"a Cortex-M's pace", {.access = 8, .jitter = 3, .latency = 6, .seed = 11}, {.beat = 2}},
+    {"the same, another seed", {.access = 8, .jitter = 3, .latency = 6, .seed = 1234567}, {.beat = 4}},
+    {"slow", {.access = 24, .jitter = 12, .latency = 40, .seed = 5}, {.beat = 2}},
+    {"slower", {.access = 48, .seed = 9}, {.beat = 9, .jitter = 5}},
+    {"slower than any of these chips", {.access = 200, .jitter = 50, .seed = 3}, {.beat = 2}},
+};
+
+std::string joined(const std::vector<std::string>& lines) {
+    std::string all;
+    for (const std::string& l : lines) {
+        all += "  " + l + "\n";
+    }
+    return all;
+}
+
+template <typename Regs, bool shared = false>
+void run_suite(std::span<const Core> on = cores) {
+    using Desk = SimDesk<Regs, shared>;
+    if (Desk::bench.letters().empty()) {
+        Desk::Suite::letters();
+    }
+    for (const SimLetter& l : Desk::bench.letters()) {
+        for (const Core& core : on) {
+            const std::string name = std::string("[") + l.key + "] " + l.title + ", on a core: " + core.name;
+            SUBCASE(name.c_str()) {
+                Desk::power(core.pace, core.dma);
+                const SimScore s = Desk::bench.run(l);
+                INFO(s.text);
+                CHECK(s.fail == 0u);
+                CHECK(s.pass + s.skipped > 0u);
+                const auto broken = SimBus::take_breaches();
+                INFO("breaches:\n" << joined(broken));
+                CHECK(broken.empty());
+            }
+        }
+    }
+}
+
+} // namespace
+
+TEST_CASE("the suite of the timer, version 1, on the model") { run_suite<TimerV1Regs>(); }
+TEST_CASE("the suite of the timer, version 2, on the model") { run_suite<TimerV2Regs>(); }
+TEST_CASE("the suite of the timer, version 3, on the model") { run_suite<TimerV3Regs>(); }
+TEST_CASE("the same, version 1, where the counter is the meter") {
+    run_suite<TimerV1Regs, true>(std::span{cores}.subspan(1, 1));
+}
+TEST_CASE("the same, version 2, where the counter is the meter") {
+    run_suite<TimerV2Regs, true>(std::span{cores}.subspan(1, 1));
+}
+TEST_CASE("the same, version 3, where the counter is the meter") {
+    run_suite<TimerV3Regs, true>(std::span{cores}.subspan(1, 1));
+}

@@ -774,7 +774,7 @@ bool play(uint8_t ch, uint32_t lead) {
     // several times over.
     const bool judge_count = shortest >= 256u;
 
-    TIM_TypeDef& t = Engine::regs();
+    auto& t = Engine::regs();
     const uint32_t mask = Pad::mask;
     volatile uint32_t& idr = GPIOA->IDR;
     // Everything the run's bound needs is computed BEFORE the counter

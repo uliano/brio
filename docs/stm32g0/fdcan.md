@@ -583,11 +583,8 @@ register-facing half is gated.
 ## On the STM32G031K8
 
 There is no FDCAN on the G031 either (`fdcan_present(1)` is false), so
-`test_stm32_fdcan` stays the G0B1RE's alone. What the absence is worth
-elsewhere is the reserve's own derivation: `test_stm32_tim`'s letter `a`
-claims TIM16's line is shared with an FDCAN's first interrupt exactly
-where there IS an FDCAN and is TIM16's own where there is none, and this
-part is the second witness for the second half.
+`test_stm32_fdcan` stays the G0B1RE's alone. TIM16's line, shared with an
+FDCAN's first interrupt where there is one, is TIM16's own here.
 
 ## Not covered yet
 

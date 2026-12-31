@@ -4353,7 +4353,7 @@ struct Paced {
         if constexpr (cc == 0u) {
             T::interrupts(T::update_dma, true);
         } else {
-            (&T::regs().CCR1)[cc - 1u] = period / 2u;
+            T::regs().CCR[cc - 1u] = period / 2u;
             T::regs().DIER = T::regs().DIER | (TIM_DIER_CC1DE << (cc - 1u));
         }
         T::enable(true);

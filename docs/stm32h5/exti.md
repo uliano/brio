@@ -255,9 +255,8 @@ skip on the LQFP64, which bonds no port E, 42 on the LQFP100).
   documents of record prints), the store's trip to AHB2, the GPIO input's
   sampling on the AHB clock (13.3.8), the EXTI's clocked stage and the
   NVIC; the parts were not measured apart. A handler whose code is not in
-  the instruction cache enters later: `test_stm32h5_tim` measured up to 8
-  cycles more on a first edge after a letter that evicted the handler's
-  lines, so a timing that matters to the cycle warms its handler first.
+  the instruction cache enters later: up to 8 cycles more were measured on a
+  first edge after code that had evicted the handler's lines, so a timing that matters to the cycle warms its handler first.
 - A `WFE` with EMR set and interrupts masked ended 25035 cycles after a
   one-pulse timer was started for an edge 25000 counts away, in every run;
   the event left no pending bit.

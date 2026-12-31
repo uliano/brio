@@ -312,12 +312,11 @@ IS MISSING: `gpio_port_present('E')` is false, which also takes PWR's
 PUCRE and PDCRE with it (see [pwr.md](pwr.md)); no suite of this stratum
 drives a port-E pad, the LQFP64 bonding none of them.
 
-**A PAD WITH AN EXTERNAL PULL-UP IS NOT A PAD A SUITE CAN PULL-WALK**,
-and two suites of this stratum rest on that. `test_stm32_tim`'s letter
-`l` states the rule for PB8 and PB9 - held up by the desk's 2.2 kOhm I2C
-pull-ups, sinking when a push-pull output drives them low - and
-`test_stm32_serial`'s letter `o`, whose IR_OUT pad is PB9 (PA13 being
-SWDIO, so there is no other), uses the same criterion: the precondition
+**A PAD WITH AN EXTERNAL PULL-UP IS NOT A PAD A SUITE CAN PULL-WALK**:
+PB8 and PB9, held up by the desk's 2.2 kOhm I2C pull-ups, sink when a
+push-pull output drives them low. `test_stm32_serial`'s letter `o`, whose
+IR_OUT pad is PB9 (PA13 being SWDIO, so there is no other), rests on that:
+the precondition
 is DRIVABILITY and not the internal pull's authority, because
 drivability is the electrical question an alternate-function output
 actually asks.
@@ -359,8 +358,6 @@ measurable: its user LED is on PORT C, which nothing else opens, so
 `output(true)` followed by `read()` on PC6 is a test the two Nucleo-64s
 (LED on port A, whose clock the console opens before any letter runs)
 cannot fail; it reads HIGH here, and low when driven low.
-`test_stm32_tim`'s letter `a` runs that check on whatever pad the
-board's LED is on.
 
 **THE USER LED'S PAD IS A PAD LIKE ANY OTHER ONCE ITS PORT IS CLOCKED.**
 LD3 and its series resistor to ground load PC6, and the load is enough

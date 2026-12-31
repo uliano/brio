@@ -570,7 +570,7 @@ bool play(uint8_t ch, uint32_t lead) {
     // and a SysTick entry inside it several times over.
     const bool judge_count = shortest >= 720u;   // 4 us
 
-    TIM_TypeDef& t = Engine::regs();
+    auto& t = Engine::regs();
     const uint32_t mask = Pad::mask;
     volatile uint32_t& idr = GPIOA->IDR;
     // Everything the run's bound needs is computed BEFORE the counter

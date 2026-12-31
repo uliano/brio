@@ -376,7 +376,6 @@ board (I2C1 to I2C2), and a peer is a second board on the other end of a link.
 | `test_stm32_lptim` | 85 | **82** | nothing |
 | `test_stm32_tickless` | 47 | **45** | letter `i`'s awake-time meter needs TIM2's ETR taking MCO, which this part's ETRSEL has not got |
 | `test_stm32_clock` | 49, counted on the G0B1CB | **40** | letter `h` (`delay_us` at 20 us) needs that same 4 us wall; the rest runs on an LSE wall instead |
-| `test_stm32_tim` | 125 | **114** | TIM4: its counter, its four channels on PB6..PB9, and TIM3's shared vector |
 | `test_stm32_dma` | 83 (+ `p` 4, `q` 5, `u` 3) | **76**, counted on the one image it was before it split into three | DMA2's five channels, and letter `m`'s peripheral-to-peripheral destination ([dma.md](dma.md)) |
 | `test_stm32_analog` | 133 | **136** | COMP3's register block and its whole signal path |
 | `test_stm32_serial` | 121 (+ y/w/v/x; + `t` 172, the STM32F446RE as peer) | **112** (+ y/w/v) | LPUART2 (two verdicts), and four to ES0418 2.2.4 ([usart.md](usart.md)) |
@@ -444,7 +443,6 @@ the G071RB:
 | `test_stm32_lptim` | 85 | 82 | **78** | the two comparator routes, the comparator trigger row and the two-owner vector (no COMP, no TIM7); the LSE rows are measured |
 | `test_stm32_tickless` | 47 | 45 | **45** (+ `u` 1) | the awake-time meter, which needs TIM2's ETR taking MCO |
 | `test_stm32_clock` | 49, counted on the G0B1CB | 40 | **40** | letter `h`: the 4 us wall needs TIM2's ETR taking MCO, a G0B1 code; the LSE code is the wall here, as on the G071 ([clock.md](clock.md)) |
-| `test_stm32_tim` | 125 | 114 | **108** | TIM4, TIM6, TIM7 and TIM15 - four instances the part has not got - and PB13..PB15, which the package does not bond |
 | `test_stm32_dma` | 83 | 76 | **62** (+ `u` 3, `w` 0), counted on the one image it was before it split into three | DMA2, the console's DMA-fed rate (five channels, and the letters own all five) and the peripheral-to-peripheral leg; letters `o` (6) and `r` (4) are built and not run here, nor letter `h`'s rate verdict on the interrupt console, and `p` and `q` skip by name (no console engines) |
 | `test_stm32_analog` | 133 | 136 | **67** | the DAC's letters and the comparators' - this part has neither block, so eight of the eighteen letters are compiled out ([adc.md](adc.md)) |
 | `test_stm32_serial` | 121 (+ y/w/v) | 112 | **79** (+ `y` 1, `v` 2, `w` 0), counted on the one image it was before it outgrew the part and before its letters timed the wire | USART2 is a basic instance here (no kernel-clock multiplexer, no wake), LPUART1's only bonded pads are the console's, and there is no LPUART2 |
@@ -507,7 +505,6 @@ the leg is compiled out and prints a SKIP line with its reason:
 | `test_stm32_exti` | the port-D letter to PD1, line 1 and EXTI0_1; the user key read as pressed-high | the Nucleo's B1 verdict (a board pull-up), replaced by the key's own |
 | `test_stm32_analog` | the ADC pad walk's twelve rows to PA0, PA1, PA4..PA7, PB0..PB2 and PB10..PB12 (PC4/PC5 are not bonded) | COMP3's INPSEL 1 (PC1, unbonded); EXTI line 9 as the DAC trigger (PC9 unbonded, PA9 and PB9 the pair's wires); letter `e`, the LED dimmer, and letter `a`'s LD4 verdict (the LED is on PC6, no DAC output) |
 | `test_stm32_rtc` | the tamper letter's level from the precharge, as on the LQFP32 | the two legs that prove a board pull-up on PC13 (the key leaves it floating) |
-| `test_stm32_tim` | the PWM letter's LED to PC6, TIM2_CH3 | nothing |
 
 THE PAIR. The board's partner on the desk is the STM32H523CE
 ([../stm32h5/README.md](../stm32h5/README.md)), over the Nucleo-64s' link
@@ -520,7 +517,7 @@ keyed on the board type, which gives every board with no board file the
 STM32F446RE's peers. All four sets are judged against it, twenty runs of
 twenty ([i2c.md](i2c.md) and [usart.md](usart.md), "On the STM32G0B1CB"; the
 Rubato suites' sets the same way). The single-board letters that drive one of
-those pads - in `test_stm32_tim`, `test_stm32_analog`, `test_stm32_lptim`,
+those pads - in `test_stm32_analog`, `test_stm32_lptim`,
 `test_stm32_serial` and `test_stm32_exti`, and the I2C self-link probe - drive
 the pair's wires as they do on the Nucleos, and run with the far board dark
 (held in reset, its pads analog); each suite's header names its pads.
@@ -568,7 +565,7 @@ in the document.
 | [port.md](port.md) | GPIO: this family's facts for version 2 of ST's block ([../st/gpio_v2.md](../st/gpio_v2.md)): a port has a clock and it is off at reset, analog is the reset state, the package the build names decides which pads are pins and a `Pin` on any other does not compile, and four pads (PA8/PB15, PD0/PD2) come out of a power-on holding a UCPD dead-battery pull-down, which every verb that configures one of them releases first |
 | [exti.md](exti.md) | Where this family keeps its pin interrupts: sixteen lines whose number is the pin number and whose port is the one choice (PA3 and PB3 cannot both be armed), edges only, rising and falling in separate pending registers, three shared vectors; a pending bit is set only for an unmasked interrupt, so a line cannot be polled without arming it |
 | [nvm.md](nvm.md) | The flash program/erase engine (page 2048, row 256, double word 8), the option bytes as a read-only decode, the ECC status; the storage design that gives bank 2 to the NV heap and journal while the image stays in bank 1, refused at compile time on a part of another size (the 128 KB STM32G0B1CB has one bank); a malformed program found to wedge CFGBSY until the next reset |
-| [tim.md](tim.md) | Ten timers behind one register struct, so what a timer is comes from the documents' table and every verb naming a feature an instance lacks refuses; the `rc_w0` status register (the one register of this stratum where the write-one-to-clear reflex is wrong); the input multiplexer that makes a capture measurable with no pad; PWM, complementary pairs with dead time, the util contracts `PwmChannel` and `MeterSampler`, the DMA requests and the burst engine |
+| [tim.md](tim.md) | Ten timers, this family's facts for version 3 of ST's block, whose driver and document are [../st/timer_v1.md](../st/timer_v1.md): which part has which timer, the vectors they share, what is behind the triggers and the input multiplexer that makes a capture measurable with no pad, the DMA requests; and what was measured on three chips with the family's earlier driver |
 | [dma.md](dma.md) | DMA and DMAMUX: two controllers behind one request multiplexer, three vectors for twelve channels, the request vocabulary each peripheral publishes; a request is a level served on enable, not an edge; the engines' two moments (`arm()` once, five stores per block) and the circular receive ring; the priority rule measured; what a Stop does to a running channel; one owner a channel, claimed at compile time - a transport for its request, a copy for its own tag, a program for what it arms by hand - and the count the one conflict the free map leaves; a request a release left raised, withdrawn by the reset that starts every `init()` |
 | [usart.md](usart.md) | RM0444 chapter 33 whole, almost all of it measured on one board with no wires through the single-wire loop-back; full and basic instances compared on three authorities; the FIFO as the transport's default (a 4096-byte print in 515 interrupts where the one-register transport took 4098); every frame format, both oversamplings, the prescaler, auto-baud, LIN, smartcard, IrDA, RS-485, the wake from Stop; the receive FIFO's wedge behind a starved DMA channel and the kick that cures it; every rate timed against the wire; the errata reproduced with their controls; the far-board measurements |
 | [lpuart.md](lpuart.md) | Chapter 34, which is chapter 33 minus several modes plus a baud generator of its own; `LpUart` is the USART's own task over the other resource; a whole console moved onto LPUART1 at 9600 on the 32768 Hz crystal, and an LPUART on the crystal bringing the part out of Stop 1 on a start bit |

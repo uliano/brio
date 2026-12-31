@@ -6288,7 +6288,7 @@ void td_dma1_arbitration() {
     bool none_short = true;
     bool low_first_whole = true;
     for (const HogCase& c : hog_cases) {
-        Hog::arm(&HogTimer::regs().CCR1, c.level, DmaInterrupts::none);
+        Hog::arm(HogTimer::ccr_address(0), c.level, DmaInterrupts::none);
         HogTally t{};
         for (uint8_t i = 0; i < c.runs; ++i) {
             hog_run(c, t);

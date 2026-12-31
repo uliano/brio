@@ -4404,7 +4404,7 @@ Handover tim3_handover(Release how) {
             break;
     }
     Handover h{};
-    incoming_arm(T3::dma_update_request(), &T3::regs().CCR1);
+    incoming_arm(T3::dma_update_request(), T3::ccr_address(0));
     h.moved = incoming_moved();
     if (how == Release::enable_cleared_gated || how == Release::enable_set_gated) {
         T3::bus_clock(true);

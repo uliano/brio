@@ -44,6 +44,9 @@
  *  - SPI instances: SPI1 and SPI2 on every header, SPI3 on every header
  *    but the G411s, SPI4 on category 3 alone; the I2S's clock selector on
  *    every header but the G414.
+ *  - Timers: TIM1 to TIM4, 6, 7, 8, 15, 16 and 17 on every header, TIM5 on
+ *    the G473, G474, G483 and G484, TIM20 on those, the G411xC, the G471
+ *    and category 4.
  *  - The package: the data sheet of the build's part. DS12288 Rev 6 (the
  *    STM32G474's) is the one read; a package named on any other header is
  *    REFUSED (package_pads_read below), never checked at the port level
@@ -633,5 +636,127 @@ constexpr uint16_t ucpd_dead_battery_pads(char letter) {
 constexpr bool ucpd_dead_battery_pad(char letter, uint8_t pin) {
     return pin < 16u && (ucpd_dead_battery_pads(letter) & (1u << pin)) != 0u;
 }
+
+// ---- the timers ------------------------------------------------------------------
+//
+// Which instances a part has is the device header's to say, and so are the
+// addresses, the gates and the vectors. What an instance is - channels, break
+// inputs, the slave controller - is one row per kind in stm32g4/tim.hpp. The
+// high-resolution timer (HRTIM, ch. 28) is another block and is not here.
+
+/// The base address of TIMn, 0 for an instance the part does not have.
+constexpr uint32_t tim_base(uint8_t n) {
+    switch (n) {
+        case 1: return TIM1_BASE;
+        case 2: return TIM2_BASE;
+        case 3: return TIM3_BASE;
+        case 4: return TIM4_BASE;
+#if defined(TIM5_BASE)
+        case 5: return TIM5_BASE;
+#endif
+        case 6: return TIM6_BASE;
+        case 7: return TIM7_BASE;
+        case 8: return TIM8_BASE;
+        case 15: return TIM15_BASE;
+        case 16: return TIM16_BASE;
+        case 17: return TIM17_BASE;
+#if defined(TIM20_BASE)
+        case 20: return TIM20_BASE;
+#endif
+        default: return 0;
+    }
+}
+constexpr bool tim_present(uint8_t n) { return tim_base(n) != 0u; }
+
+/// The timer's bus gate: TIM1, 8, 15, 16, 17 and 20 on APB2 (RCC_APB2ENR,
+/// 7.4.19), the others on APB1's first register (RCC_APB1ENR1, 7.4.17). The
+/// reset bits sit at the same positions (7.4.13, 7.4.11), so one mask
+/// serves both.
+struct TimBusClock {
+    bool apb2 = false;
+    uint32_t mask = 0;
+};
+
+constexpr TimBusClock tim_bus_clock(uint8_t n) {
+    switch (n) {
+        case 1: return {true, RCC_APB2ENR_TIM1EN};
+        case 2: return {false, RCC_APB1ENR1_TIM2EN};
+        case 3: return {false, RCC_APB1ENR1_TIM3EN};
+        case 4: return {false, RCC_APB1ENR1_TIM4EN};
+#if defined(TIM5_BASE)
+        case 5: return {false, RCC_APB1ENR1_TIM5EN};
+#endif
+        case 6: return {false, RCC_APB1ENR1_TIM6EN};
+        case 7: return {false, RCC_APB1ENR1_TIM7EN};
+        case 8: return {true, RCC_APB2ENR_TIM8EN};
+        case 15: return {true, RCC_APB2ENR_TIM15EN};
+        case 16: return {true, RCC_APB2ENR_TIM16EN};
+        case 17: return {true, RCC_APB2ENR_TIM17EN};
+#if defined(TIM20_BASE)
+        case 20: return {true, RCC_APB2ENR_TIM20EN};
+#endif
+        default: return {};
+    }
+}
+
+/// The four vectors of TIM1, TIM8 and TIM20; every other timer answers its
+/// one vector for all four.
+enum class TimVector : uint8_t { brk, up, trg_com, cc };
+
+/// The vector TIMn raises for `v`. TIM1 shares three of its four: the break's
+/// with TIM15, the update's with TIM16, the trigger and commutation's with
+/// TIM17; TIM6 and TIM7 share theirs with the DACs' underrun.
+constexpr IRQn_Type tim_vector_irq(uint8_t n, TimVector v) {
+    switch (n) {
+        case 1:
+            return v == TimVector::brk ? TIM1_BRK_TIM15_IRQn : v == TimVector::up ? TIM1_UP_TIM16_IRQn
+                 : v == TimVector::trg_com ? TIM1_TRG_COM_TIM17_IRQn : TIM1_CC_IRQn;
+        case 2: return TIM2_IRQn;
+        case 3: return TIM3_IRQn;
+        case 4: return TIM4_IRQn;
+#if defined(TIM5_BASE)
+        case 5: return TIM5_IRQn;
+#endif
+        case 6: return TIM6_DAC_IRQn;
+        // Where the part has no DAC on this line the header calls it
+        // TIM7_IRQn and gives this name as an alias of it.
+        case 7: return TIM7_DAC_IRQn;
+        case 8:
+            return v == TimVector::brk ? TIM8_BRK_IRQn : v == TimVector::up ? TIM8_UP_IRQn
+                 : v == TimVector::trg_com ? TIM8_TRG_COM_IRQn : TIM8_CC_IRQn;
+        case 15: return TIM1_BRK_TIM15_IRQn;
+        case 16: return TIM1_UP_TIM16_IRQn;
+        case 17: return TIM1_TRG_COM_TIM17_IRQn;
+#if defined(TIM20_BASE)
+        case 20:
+            return v == TimVector::brk ? TIM20_BRK_IRQn : v == TimVector::up ? TIM20_UP_IRQn
+                 : v == TimVector::trg_com ? TIM20_TRG_COM_IRQn : TIM20_CC_IRQn;
+#endif
+        default: return NonMaskableInt_IRQn;
+    }
+}
+
+/// How many comparators the part has: COMP1 to COMPn are what a break input
+/// of a timer can take (tables 269, 270 and 308 list seven).
+#if defined(COMP5_BASE)
+inline constexpr uint8_t tim_break_comparator_inputs = 7;
+#elif defined(COMP4_BASE)
+inline constexpr uint8_t tim_break_comparator_inputs = 4;
+#else
+inline constexpr uint8_t tim_break_comparator_inputs = 3;
+#endif
+
+/// Whether the part has a high-resolution timer and a USB device, the two
+/// sources of an internal trigger that are no TIM.
+#if defined(HRTIM1_BASE)
+inline constexpr bool tim_hrtim_link = true;
+#else
+inline constexpr bool tim_hrtim_link = false;
+#endif
+#if defined(USB_BASE)
+inline constexpr bool tim_usb_sof_link = true;
+#else
+inline constexpr bool tim_usb_sof_link = false;
+#endif
 
 } // namespace brio

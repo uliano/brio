@@ -98,6 +98,7 @@ struct SimDma {
         pace_ = pace;
         channel_ = {};
         requests_.clear();
+        taken_.clear();
         due_ = SimBus::never;
         SimBus::attach(controller_);
     }
@@ -105,6 +106,10 @@ struct SimDma {
 
     /// The peripheral behind a request number.
     static void request(uint8_t id, Level level, const void* self) { requests_[id] = {level, self}; }
+    /// For a peripheral whose request falls because a beat was made and not
+    /// because its data register was reached: told after each beat, with
+    /// the `self` of request().
+    static void taken(uint8_t id, void (*told)(const void*)) { taken_[id] = told; }
     /// The interrupt line a channel reports on.
     static void wire(uint8_t channel, uint8_t line) {
         channel_[channel].line = line;
@@ -189,6 +194,9 @@ private:
         }
         --c.left;
         ++c.beats;
+        if (const auto t = taken_.find(c.id); t != taken_.end()) {
+            t->second(requests_[c.id].self);
+        }
         if (last) {
             c.flags |= flag_complete;
         }
@@ -241,6 +249,7 @@ private:
     static inline SimDmaPace pace_{};
     static inline std::array<Channel, channels> channel_{};
     static inline std::map<uint8_t, sim_detail::Source> requests_{};
+    static inline std::map<uint8_t, void (*)(const void*)> taken_{};
     static inline uint64_t due_ = SimBus::never;
     static inline Controller controller_{};
 };
