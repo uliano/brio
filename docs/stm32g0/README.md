@@ -372,7 +372,7 @@ board (I2C1 to I2C2), and a peer is a second board on the other end of a link.
 | `test_stm32_sleep` | 50, before letters `i` and `j` joined it | **50** | nothing in `z`; letter `u` measures a different Shutdown wake ([pwr.md](pwr.md)) |
 | `test_stm32_irtim` | not run yet | not run yet | nothing: USART4 is the second envelope's source on both ([irtim.md](irtim.md)) |
 | `test_stm32_exti` | 94 | **89** | nothing; IMR1's reset value differs ([exti.md](exti.md)) |
-| `test_stm32_rtc` | 124 | **125** | nothing in `z`; two tamper inputs instead of three, and arming one does not take its pad ([rtc.md](rtc.md)) |
+| `test_stm32_rtc` | not counted | not counted | the suite is the domain's (its lock, its two oscillators, LSCO, letter `v` by name), smaller than when these boards last reported; no letter needs what the part lacks ([rtc.md](rtc.md)) |
 | `test_stm32_tickless` | 47 | **45** | letter `i`'s awake-time meter needs TIM2's ETR taking MCO, which this part's ETRSEL has not got |
 | `test_stm32_clock` | 49, counted on the G0B1CB | **40** | letter `h` (`delay_us` at 20 us) needs that same 4 us wall; the rest runs on an LSE wall instead |
 | `test_stm32_analog` | 133 | **136** | COMP3's register block and its whole signal path |
@@ -434,7 +434,7 @@ The same suites build for it as for the G071RB:
 | `test_stm32_sleep` | 50 (+ `s` 4, `u` 4), before letters `i` and `j` joined it | 50 (+ `s` 4, `u` 4) | **50** (+ `s` 4, `u` 4) | nothing; a Shutdown wake is a literal power-on reset here as on the G071 ([pwr.md](pwr.md)) |
 | `test_stm32_irtim` | not run yet | not run yet | not run yet | nothing: USART2 takes USART4's place as the second envelope ([irtim.md](irtim.md)) |
 | `test_stm32_exti` | 94 | 89 | **85** | IMR2's reset value (no second register group at all) and the user button (PC13 is not bonded) |
-| `test_stm32_rtc` | 124 (+ `w` 10, `v` 4) | 125 | **109** (+ `w` 11, `v` 4) | RTC_REFIN (PB15 unbonded), two tamper legs whose level is a board's, and the TAMPPUDIS contrast (a free pad that leans high) ([rtc.md](rtc.md)) |
+| `test_stm32_rtc` | not counted | not counted | not counted | as above ([rtc.md](rtc.md)) |
 | `test_stm32_tickless` | 47 | 45 | **45** (+ `u` 1) | the awake-time meter, which needs TIM2's ETR taking MCO |
 | `test_stm32_clock` | 49, counted on the G0B1CB | 40 | **40** | letter `h`: the 4 us wall needs TIM2's ETR taking MCO, a G0B1 code; the LSE code is the wall here, as on the G071 ([clock.md](clock.md)) |
 | `test_stm32_analog` | 133 | 136 | **67** | the DAC's letters and the comparators' - this part has neither block, so eight of the eighteen letters are compiled out ([adc.md](adc.md)) |
@@ -483,7 +483,6 @@ the leg is compiled out and prints a SKIP line with its reason:
 |---|---|---|
 | `test_stm32_exti` | the port-D letter to PD1, line 1 and EXTI0_1; the user key read as pressed-high | the Nucleo's B1 verdict (a board pull-up), replaced by the key's own |
 | `test_stm32_analog` | the ADC pad walk's twelve rows to PA0, PA1, PA4..PA7, PB0..PB2 and PB10..PB12 (PC4/PC5 are not bonded) | COMP3's INPSEL 1 (PC1, unbonded); EXTI line 9 as the DAC trigger (PC9 unbonded, PA9 and PB9 the pair's wires); letter `e`, the LED dimmer, and letter `a`'s LD4 verdict (the LED is on PC6, no DAC output) |
-| `test_stm32_rtc` | the tamper letter's level from the precharge, as on the LQFP32 | the two legs that prove a board pull-up on PC13 (the key leaves it floating) |
 
 THE PAIR. The board's partner on the desk is the STM32H523CE
 ([../stm32h5/README.md](../stm32h5/README.md)), over the Nucleo-64s' link
@@ -550,7 +549,7 @@ in the document.
 | [dac.md](dac.md) | The two 12-bit channels, absent on the G031/G041; the DAC reaches the ADC through the pad and nothing else, so PA4 is a zero-length wire and the shape of every wireless analog experiment; DHR is not DOR, a trigger is an edge, the buffer cannot reach the rails, the DMA underrun caught |
 | [vref.md](vref.md) | The voltage reference: `Ref` and `ref_mv()`, why the buffer is never enabled on a board that ties VREF+ to VDDA, SYSCFG's clock gate in front of it, the trim read; the buffer's driver and document are [../st/vrefbuf_v1.md](../st/vrefbuf_v1.md) |
 | [comp.md](comp.md) | The comparators (three on the G0B1 class, two on the G071, none on the G031), each living inside SYSCFG's block; the inverting input reaches internal references with no pad while the non-inverting one is a pad and nothing else; the precharged pad as the wireless stimulus; the blanking window and the window mode measured |
-| [rtc.md](rtc.md) | The clock that outlives everything else: its own power domain behind two independent locks with different reach, RTCSEL one-way until a domain reset; the Nucleo's crystal fitted and running; the calendar, alarms, wake-up timer, smooth calibration, RTC_REFIN, the shift register and tamper detection measured, with the findings no chapter carries |
+| [rtc.md](rtc.md) | The RTC's domain and this family's facts for version 3 of ST's block and its TAMP, whose drivers and document are [../st/rtc_v2.md](../st/rtc_v2.md): the domain behind DBP, RTCSEL one-way until a domain reset, the Nucleo's crystal fitted and running, LSCO and the LSE's clock-security system, the direct EXTI lines, the pads of three dies; measured: RTC_REFIN, the shift, the tampers, with the findings no chapter carries |
 | [pwr.md](pwr.md) | The stopping half of the platform: chapter 4 and `util/power.hpp`'s depth ladder realized here unchanged; the sleep mode as two registers in two places; Standby and Shutdown off the ladder on purpose; a Stop's length on a bare board and under a debugger, the timed sleep site's resync from the RTC, the tickless platform's plain site through a Stop 1 |
 | [lptim.md](lptim.md) | The two low-power timers: this family's facts for version 1b of ST's block, whose driver and document are [../st/lptim_v1b.md](../st/lptim_v1b.md): what each instance has and lacks, the four kernel clocks and which run through a Stop, the triggers and inputs, the shared vectors, the wake lines, the pads by package |
 | [crc.md](crc.md) | The CRC unit: this family's facts for version 3 of ST's block, whose driver and document are [../st/crc_v3.md](../st/crc_v3.md) |

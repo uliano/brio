@@ -16,7 +16,15 @@
  *     }
  *
  * What a letter prints goes to SimConsole, a sink of util/print.hpp that
- * keeps the text.
+ * keeps the text. It takes no time unless a program asks for a board's:
+ *
+ *     SimConsole::take_time(8'000'000);        // the core's hertz; after the machine's reset
+ *     ...                                      // letters one after the other, no reset between
+ *     SimConsole::take_no_time();
+ *
+ * Then a character leaves in ten bits at 115200 baud, a ring of 256 bytes
+ * stands before the wire, and a print that finds it full waits, as on the
+ * boards. A letter that prints between two instants it compares fails there.
  */
 
 #pragma once
@@ -27,6 +35,7 @@
 #include <utility>
 #include <vector>
 
+#include "host/sim_bus.hpp"
 #include "util/print.hpp"
 
 namespace brio {
@@ -34,9 +43,30 @@ namespace brio {
 struct SimConsole {
     static inline std::string text{};
     static bool write_byte(uint8_t b) {
+        if (byte_cycles_ != 0u) {
+            const uint64_t now = SimBus::now();
+            const uint64_t room = (ring - 1u) * byte_cycles_;
+            empty_at_ = empty_at_ < now ? now : empty_at_;
+            if (empty_at_ - now > room) {
+                SimBus::advance(empty_at_ - now - room);
+            }
+            empty_at_ += byte_cycles_;
+        }
         text += static_cast<char>(b);
         return true;
     }
+
+    static void take_time(uint32_t core_hz) {
+        byte_cycles_ = core_hz / (115200u / 10u);
+        empty_at_ = 0;
+    }
+    static void take_no_time() { byte_cycles_ = 0; }
+    static bool takes_time() { return byte_cycles_ != 0u; }
+
+private:
+    static constexpr uint64_t ring = 256;
+    static inline uint64_t byte_cycles_ = 0;
+    static inline uint64_t empty_at_ = 0;   ///< when the last byte printed has left
 };
 
 struct SimLetter {
@@ -64,6 +94,10 @@ public:
     SimScore run(const SimLetter& l) {
         score_ = {};
         SimConsole::text.clear();
+        if (SimConsole::takes_time()) {
+            // What a board's bench prints around a letter fills the ring too.
+            print(SimConsole{}, crlf, "[", l.key, "] ", l.title, crlf);
+        }
         l.fn();
         score_.text = std::exchange(SimConsole::text, {});
         return score_;

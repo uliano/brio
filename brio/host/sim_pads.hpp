@@ -171,6 +171,18 @@ struct SimPads {
     static bool output_level(SimPadName at) { return pad_[at.index()].out; }
     static SimPadMode mode(SimPadName at) { return pad_[at.index()].mode; }
     static bool level(SimPadName at) { return net_[pad_[at.index()].net].level; }
+    /// What the pad would read under a pull-up of the peripheral's own (a
+    /// tamper input's precharge): high, unless something drives it low.
+    static bool pulled_up_level(SimPadName at) {
+        for (const uint8_t i : net_[pad_[at.index()].net].pads) {
+            const Pad& p = pad_[i];
+            if ((p.held && !p.held_level) || (p.mode == SimPadMode::output && !p.out) ||
+                (p.mode == SimPadMode::function && p.signal != nullptr && p.signal->drives && !p.signal->level)) {
+                return false;
+            }
+        }
+        return true;
+    }
 
     // ---- what the test does to a wire ---------------------------------------
 

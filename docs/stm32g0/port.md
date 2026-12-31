@@ -330,8 +330,7 @@ the G0B1RE's - PA8 and PB15 for UCPD1, PD0 and PD2 for UCPD2 - and the
 FDCAN suite, whose CAN pads move to PD0/PD1 there, has UCPD2's strobe
 spent by the pin verb that claims PD0. The suites that measure this
 chapter on the Nucleos pass on that board too, the EXTI suite's pad walk
-and the RTC suite's PB15 among them ([README.md](README.md), "The WeAct
-STM32G0B1CB"); those runs do not tell the pin verbs' release from an
+among them ([README.md](README.md), "The WeAct STM32G0B1CB"); those runs do not tell the pin verbs' release from an
 earlier one in the same power cycle ("Bench findings").
 
 ## On the STM32G031K8

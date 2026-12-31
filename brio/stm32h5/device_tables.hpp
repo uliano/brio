@@ -1711,12 +1711,13 @@ constexpr uint32_t tamp_internal_tampers() {
 }
 
 /// Whether a calendar read through the shadow registers (BYPSHAD = 0) is
-/// sound. ES0621 2.12.2 (the STM32H523/H533, revision A, no fix): with
-/// BYPSHAD clear, RTC_SSR, RTC_TR and RTC_DR "may seldom produce incorrect
-/// values", one RTCCLK cycle long; the workaround is BYPSHAD = 1 and the
-/// registers read twice and compared. ES0565 has no such item. Where false,
-/// stm32h5/rtc.hpp sets BYPSHAD in init() and refuses to clear it.
-#if defined(STM32H523xx) || defined(STM32H533xx)
+/// sound. ES0621 2.12.2 (the STM32H523/H533, revision A, no fix) and
+/// ES0683 2.10.2 (the STM32H543/H553): with BYPSHAD clear, RTC_SSR, RTC_TR
+/// and RTC_DR "may seldom produce incorrect values", one RTCCLK cycle long;
+/// the workaround is BYPSHAD = 1 and the registers read twice and compared.
+/// ES0565 has no such item. Where false, stm32h5/rtc.hpp sets BYPSHAD in
+/// init() and refuses to clear it.
+#if defined(STM32H523xx) || defined(STM32H533xx) || defined(STM32H543xx) || defined(STM32H553xx)
 inline constexpr bool rtc_shadow_read_sound = false;
 #else
 inline constexpr bool rtc_shadow_read_sound = true;

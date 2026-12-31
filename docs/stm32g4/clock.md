@@ -838,9 +838,9 @@ Driver gaps:
   its reset state). The erratum's workaround erases the backup domain at
   a power-on boot (BORRSTF set); applied by `Clock::init()` it would also
   erase a running LSE on every later reset, since no reset driver here
-  clears the flags, so it is born with the driver that owns the backup
-  domain (the RTC). Until then the remedy is the erratum's first one:
-  leave the board unpowered for 200 ms before powering it again.
+  clears the flags. So no init applies it: the erase is the program's call,
+  `RtcDomain::reset()` ([rtc.md](rtc.md)), and the erratum's other remedy is
+  to leave the board unpowered for 200 ms before powering it again.
 - **The PLL's P and Q outputs, the HSI48 and the CRS, the MCO outputs,
   the LSI as a root**: no driver of the stratum takes them; each born
   with its first user (a P or Q output under a dynamic clock: "A dynamic

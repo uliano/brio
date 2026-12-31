@@ -114,16 +114,16 @@ asks and what is done:
 | 2.2.1 4-wire JTAG with PB4 used | the JTAG connection lost if NJTRST's pad is reused | the bench debugs over SWD; [port.md](port.md) states PB4's jobs |
 | 2.2.2 D-cache and read-while-write | dual bank: a read from one bank while the other is written can corrupt the D-cache | no flash write on this stratum ([clock.md](clock.md), "Not covered yet") |
 | 2.2.3 FLASH_ECCR after a reset during a write | erase the page | no flash write on this stratum |
-| 2.2.4 unstable LSI | when the LSI clocks the RTC or the LSE's CSS | neither is used |
-| 2.2.5 missed backup-domain reset | the backup domain unpredictable, LSCO perhaps driven on PA2 | declared in [clock.md](clock.md), "Not covered yet", with its remedy |
+| 2.2.4 unstable LSI | when the LSI clocks the RTC or the LSE's CSS | neither is used: no verb of the stratum starts the LSI ([rtc.md](rtc.md)) |
+| 2.2.5 missed backup-domain reset | the backup domain unpredictable, LSCO perhaps driven on PA2 | declared in [clock.md](clock.md), "Not covered yet", with its remedy, `RtcDomain::reset()` |
 | 2.2.6 SRAM write error | a write right after a reset may be lost: two stores and three reads, one per SRAM, first | the crt's first instructions |
 | 2.2.7 wrong fetch after WFI | with DBG_SLEEP or DBG_STOP set and the WFI masked: an ISB after the WFI | `idle()`'s ISB |
 | 2.2.8 PC13 disturbs the LSE | no workaround | no test drives PC13; the board page says so |
 | 2.2.9 no Standby on the HSE in bypass | switch to the HSI16 first | no Standby on this stratum |
 
 The DMA's and the DMAMUX's items have not been read
-([dma.md](dma.md)). The other blocks' (FMC, QUADSPI, ADC, VREFBUF, COMP,
-OPAMP, HRTIM, LPTIM, RTC, I2C, SPI, FDCAN, USB, UCPD) are their drivers' to
+([dma.md](dma.md)), nor the RTC's and the TAMP's ([rtc.md](rtc.md)). The other blocks' (FMC, QUADSPI, ADC, VREFBUF, COMP,
+OPAMP, HRTIM, LPTIM, I2C, SPI, FDCAN, USB, UCPD) are their drivers' to
 answer, each on its own page as it is written; the timers' (2.12.x) are read in
 [clock.md](clock.md), the USART's and LPUART's (2.16.x, 2.17.1) in
 [usart.md](usart.md).
