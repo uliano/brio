@@ -300,11 +300,19 @@ struct SpiHost {
         Sm::pin_levels(pad_of(Net::nss), 1, !format_.select_high);
         return true;
     }
+    static uint32_t received() { return wanted_ - (Place::taken() ? DmaIn::left() : 0u); }
     static uint32_t frame(uint32_t i) { return format_.in(in_[i]); }
+    /// How long, in cycles, a level of `after`'s net must stand to be seen;
+    /// nothing for a rate arm() refuses.
+    static constexpr std::optional<uint32_t> stays(const SpiHostSettings& s) {
+        const auto half = spi_half(C::sys_hz, s.hz, s.format.cpha());
+        return half ? std::optional<uint32_t>{half->divider} : std::nullopt;
+    }
     /// The clock it makes, in hertz.
     static uint32_t hz() { return C::sys_hz / (2u * half_.whole()); }
     static void release() {
         if (Place::taken()) {
+            wanted_ = received();
             DmaOut::stop();
             DmaIn::stop();
             Place::release();

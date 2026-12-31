@@ -69,6 +69,7 @@
 
 #include <array>
 #include <optional>
+#include <utility>
 
 #include "kernel/borrowed.hpp"
 #include "st/i2c_v2.hpp"
@@ -76,6 +77,7 @@
 #include "util/print.hpp"
 #include "util/register.hpp"
 
+#include "partner_link.hpp"
 #include "suite_tools.hpp"
 
 namespace brio {
@@ -139,6 +141,7 @@ public:
         }
         b.letter('q', "a DMA channel that fails on the bus, in a write and in a read", channel_faults);
         b.letter('r', "the engines beside other channels' copies", beside_others);
+        b.letter('s', "the harness's partner as the target: a refusal, a read, a stretched clock", partnered);
     }
 
     // ---- what the vectors run ------------------------------------------------------
@@ -2680,6 +2683,99 @@ private:
             say("last bytes read by hand: ", late, late == 0u ? ", so no read here was late" : "");
             DmaHost::release();
         }
+        quiet();
+    }
+
+    // =============================================================================
+    // s - the harness's partner
+    // =============================================================================
+
+    /// What the partner's ear must have heard of a tenure, in its report's
+    /// words.
+    static void expect_byte(partner::Answer& a, uint8_t v, bool acked) { a.put(",").put(v, 16, 2).put(acked ? "+" : "-"); }
+    static bool heard_by_partner(const partner::Answer& want) {
+        const bool ok = PartnerLink<Desk>::ask("report role=i2c-ear") && PartnerLink<Desk>::text("story") == want.text();
+        if (!ok) {
+            say("the ear: ", PartnerLink<Desk>::answer(), " for ", want.text());
+        }
+        return ok;
+    }
+    static void partnered() {
+        using Link = PartnerLink<Desk>;
+        auto& bench = Desk::bench;
+        quiet();
+        if (!Link::there(bench)) {
+            return;
+        }
+        static constexpr uint8_t seed = 9;
+        constexpr uint8_t write_here = here << 1;
+        const bool up = open_host<Host>();
+        const auto target = [](uint32_t take) {
+            return Link::ask("i2c-ear") && Link::ask("i2c-target address=", here, " take=", take, " pattern=", seed, " n=4");
+        };
+        if (!up || !target(3)) {
+            say(Link::answer());
+            bench.verdict("the host comes up and the partner arms its target", false);
+            (void)Link::ask("release");
+            quiet();
+            return;
+        }
+        partner::Answer want{};
+
+        const Outcome five = does<Host>(request<Host>(here, 5, 0));
+        bench.verdict("five bytes to a target that takes three: i2c_nack_data", five.later(i2c_nack_data));
+        want.put("S");
+        expect_byte(want, write_here, true);
+        for (uint8_t i = 0; i < 4u; ++i) {
+            expect_byte(want, byte(End::host, i), i < 3u);
+        }
+        want.put(",P");
+        settle();
+        bench.verdict("on the wires four bytes, the last refused, and a STOP", heard_by_partner(want));
+
+        bool armed = target(100);
+        const Outcome both = does<Host>(request<Host>(here, 2, 4));
+        bool exact = both.later(i2c_ok);
+        for (uint8_t i = 0; i < 4u; ++i) {
+            exact = exact && in_[i] == partner::pattern(seed, i, 8);
+        }
+        bench.verdict("two bytes written and four read after a repeated START: every byte exact", armed && exact);
+        want.clear();
+        want.put("S");
+        expect_byte(want, write_here, true);
+        expect_byte(want, byte(End::host, 0), true);
+        expect_byte(want, byte(End::host, 1), true);
+        want.put(",S");
+        expect_byte(want, write_here | 1u, true);
+        for (uint8_t i = 0; i < 4u; ++i) {
+            expect_byte(want, static_cast<uint8_t>(partner::pattern(seed, i, 8)), i < 3u);
+        }
+        want.put(",P");
+        settle();
+        bench.verdict("the wires say the same", heard_by_partner(want));
+
+        // The same write twice, the second with SCL held for a millisecond from
+        // the fifth bit of its first byte on. The hold begins with a low half
+        // and takes its place: it adds the millisecond less that half, at most
+        // the 10 us of a bit, and SCL's rise once more, 3 us at most: 990 to
+        // 1003 us. The millisecond is a crystal's, the counter that reads it may
+        // run from the chip's own oscillator: an HSI16 is within 15.88 and
+        // 16.08 MHz at 30 C and drifts by 1 % at most from 0 to 85 C (DS13560
+        // 5.3.8), so near room temperature 1 % of the millisecond, 10 us, goes
+        // on each side.
+        const auto timed = [] {
+            const uint32_t begun = Desk::cycles();
+            const Outcome o = does<Host>(request<Host>(here, 2, 0));
+            return std::pair{o.later(i2c_ok), Desk::cycles() - begun};
+        };
+        armed = target(100);
+        const auto plain = timed();
+        armed = armed && Link::ask("stretch frame=1 bit=4 time=1000000");
+        const auto held = timed();
+        bench.verdict("a write with SCL held in the middle of a byte ends i2c_ok", armed && plain.first && held.first);
+        bench.within("the time the hold adds", (held.second - plain.second) / us(1), 990 - 10, 1003 + 10, "us");
+
+        bench.verdict("the partner lets go of everything", Link::ask("release"));
         quiet();
     }
 

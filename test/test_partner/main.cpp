@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+#include "host/sim_i2c_v2.hpp"
 #include "host/sim_spi_v3.hpp"
 #include "host/sim_timer_v1.hpp"
 #include "host/sim_usart_v4.hpp"
@@ -31,13 +32,29 @@
 #include "partner/sim_chip.hpp"
 #include "partner/spi.hpp"
 #include "partner/uart.hpp"
+#include "partner/partner.hpp"
 #include "partner/vcd.hpp"
 #include "partner/wave.hpp"
 
+#include "../st/i2c_v2_suite.hpp"
+#include "../st/sim_bench.hpp"
 #include "bench.hpp"
+#include "house.hpp"
 
 using namespace brio;
 using namespace partner;
+
+namespace {
+std::string vcd(const Samples& s, uint32_t sys_hz) {
+    std::string t;
+    Answer line;
+    for (VcdLines v{s, sys_hz}; v.next(line);) {
+        CHECK(line.whole());
+        t += std::string(line.text()) + "\n";
+    }
+    return t;
+}
+} // namespace
 
 // =============================================================================
 // The nets, the blocks
@@ -282,9 +299,15 @@ TEST_CASE("the readings: edges, periods, widths, delays, on samples written by h
     // Two falls of sck (3, 8) and one rise of miso after both: the later counts.
     CHECK(delays(s, {Net::miso, true}, {Net::sck, false}).least == 2u);   // 5 to 8 is 3, 9 to 11 is 2
     CHECK(delays(s, {Net::sck, true}, {Net::miso, false}).count == 2u);
+    // Nothing asked, nothing told; nothing recorded, nothing found.
+    CHECK(figures(s.words, {}).rises == 0u);
+    CHECK(figures(s.words, {.from = Edge{Net::sck, true}}).delays.count == 0u);
+    CHECK(figures(std::span<const uint32_t>{}, {.net = Net::sck}).rises == 0u);
 
     const std::string t = vcd(s, 150'000'000);
     CHECK(t.find("$var wire 1 a sck $end\n$var wire 1 b miso $end\n") != std::string::npos);
+    CHECK(t.starts_with("$timescale 1ps $end\n$scope module harness $end\n$var wire 1 a sck $end\n"));
+    CHECK(t.find("$var wire 1 j cts_rts $end\n$upscope $end\n$enddefinitions $end\n#0\n") != std::string::npos);
     CHECK(t.find("#0\n0a\n0b\n") != std::string::npos);
     CHECK(t.find("#20000\n1a\n#60000\n0a\n#100000\n1a\n1b\n#140000\n0b\n") != std::string::npos);   // one sample is 20 ns
 
@@ -295,6 +318,52 @@ TEST_CASE("the readings: edges, periods, widths, delays, on samples written by h
     const std::string far = vcd({whole, 65'535}, 150'000'000);
     const uint64_t last = whole.size() * 3u - 1u;
     CHECK(far.ends_with("#" + std::to_string(last * 65'535u * 20'000u / 3u) + "\n1a\n"));   // 20/3 ns a cycle
+}
+
+TEST_CASE("the figures of one pass are those of the functions that look at a sample at a time") {
+    uint32_t x = 1;
+    const auto random = [&x] {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        return x;
+    };
+    const auto same = [](const Spread& a, const Spread& b) {
+        return a.count == b.count && a.sum == b.sum && a.least == b.least && a.greatest == b.greatest;
+    };
+    const auto edge = [&random] { return Edge{static_cast<Net>(random() % net_count), random() % 2u == 0u}; };
+    for (uint32_t round = 0; round < 600u; ++round) {
+        CAPTURE(round);
+        // Nets that move at every sample, and nets that seldom do.
+        const uint32_t quiet = round % 5u;
+        std::vector<uint32_t> words(random() % 40u);
+        uint32_t level = random() % 1024u;
+        for (uint32_t& w : words) {
+            w = random() % 4u;                                            // two bits that are no sample's
+            for (uint32_t i = 0; i < samples_per_word; ++i) {
+                uint32_t moves = random();
+                for (uint32_t k = 0; k < quiet; ++k) {
+                    moves &= random();
+                }
+                level = (level ^ moves) & 1023u;
+                w |= level << (2u + net_count * i);
+            }
+        }
+        const Samples s{words, 1};
+        const Net net = static_cast<Net>(random() % net_count);
+        const Edge from = edge();
+        const Edge to = round % 3u == 0u ? Edge{from.net, random() % 2u == 0u} : edge();
+        const Figures f = figures(s.words, {.net = net, .from = from, .to = to});
+        CHECK(f.rises == edges(s, {net, true}));
+        CHECK(f.falls == edges(s, {net, false}));
+        CHECK(same(f.periods, periods(s, net)));
+        CHECK(same(f.highs, widths(s, net, true)));
+        CHECK(same(f.delays, delays(s, from, to)));
+        const Figures alone = figures(s.words, {.net = net});
+        CHECK((alone.rises == f.rises && same(alone.highs, f.highs) && alone.delays.count == 0u));
+        const Figures way = figures(s.words, {.from = from, .to = to});
+        CHECK((same(way.delays, f.delays) && way.rises + way.falls == 0u));
+    }
 }
 
 // =============================================================================
@@ -2284,4 +2353,161 @@ TEST_CASE("the quadrature after an edge: the first step 3 to 4 cycles later") {
         CHECK(when(Net::scl, true, 20) - first == 6u * 16u);
         clean();
     }
+}
+
+// =============================================================================
+// The whole chain: a suite's letter, its lines, the engine, the PIO's model,
+// ST's model
+// =============================================================================
+
+namespace {
+
+using Engine = partner::Partner<Board, SimHouse, 1024>;
+
+/// The board's console with the partner behind it. An answer comes back at the
+/// pace of 115200 baud, two milliseconds after its question; a partner that is
+/// `silent` never answers, and one that is `shut` is a PC's `@no` in its place.
+struct PartnerConsole {
+    static inline std::string text{};
+    static inline bool silent = false;
+    static inline bool shut = false;
+
+    static bool write_byte(uint8_t b) {
+        text += static_cast<char>(b);
+        if (Answer a{}; !silent && Engine::take(keeper_, b, a, true)) {
+            if (shut) {
+                a.no("the partner's port does not open");
+            }
+            back_ = "the board's own echo\r\n" + std::string(a.text()) + "\r\n";
+            text += "      " + std::string(a.text()) + "\n";
+            taken_ = 0;
+            from_ = SimBus::now() + 128'000u;
+        }
+        return true;
+    }
+    static bool read_byte(uint8_t& b) {
+        if (taken_ == back_.size() || SimBus::now() < from_ + taken_ * 5'555u) {
+            return false;
+        }
+        b = static_cast<uint8_t>(back_[taken_++]);
+        return true;
+    }
+    static void reset() {
+        text.clear();
+        back_.clear();
+        taken_ = 0;
+        silent = shut = false;
+        keeper_ = {};
+    }
+
+private:
+    static inline LineKeeper keeper_{};
+    static inline std::string back_{};
+    static inline size_t taken_ = 0;
+    static inline uint64_t from_ = 0;
+};
+
+/// A board with two instances of the I2C on the harness's two nets.
+template <typename R>
+struct HarnessDesk {
+    using Chip = SimI2c<R>;
+    using Clock = SimClock<Chip::core_hz>;
+    static constexpr Clock clock{};
+    static constexpr uint8_t host = 1;
+    static constexpr uint8_t client = 2;
+    static constexpr StI2cPins<SimPinSel, SimPinSpeed> host_pins{.scl = {'B', 6, SimPinFunction::af4},
+                                                                 .sda = {'B', 7, SimPinFunction::af4}};
+    static constexpr StI2cPins<SimPinSel, SimPinSpeed> client_pins{.scl = {'B', 10, SimPinFunction::af4},
+                                                                   .sda = {'B', 12, SimPinFunction::af4}};
+    static constexpr StI2cSetup<Chip> setup{.kernel = SimI2cClock::core, .internal_pull_up = true};
+    static constexpr StI2cSpeed fastest = StI2cSpeed::fast_plus_1m;
+    using HostTx = SimNoEngine;
+    using HostRx = SimNoEngine;
+
+    static inline uint32_t slept = 0;
+    static uint32_t cycles() { return static_cast<uint32_t>(SimBus::now()) + slept; }
+    static void idle() {
+        Engine::poll();
+        SimBus::advance(16);
+        slept += PartnerConsole::silent ? 64'000u : 0u;               // a second in which nothing happens is not simulated
+    }
+    using Console = PartnerConsole;
+    static inline SimBench bench{};
+};
+
+/// The suite's letter `key` on that board, the partner beside it.
+template <typename R>
+SimScore letter_with_partner(char key, uint32_t phase, uint32_t rise_ns, bool silent, bool shut = false) {
+    using Desk = HarnessDesk<R>;
+    using Suite = I2cV2Suite<Desk>;
+    using Chip = typename Desk::Chip;
+    power_with({.bus_hz = Chip::core_hz, .off_ppm = phase % 2u == 0u ? 3'000 : -3'000, .phase = phase,
+                .pads_ps = pads_times[phase % 3u]},
+               [&] {
+                   Chip::reset({.access = 4, .latency = 6}, {.beat = 2});
+                   SimPads::join({'B', 6}, {'B', 10});
+                   SimPads::join({'B', 7}, {'B', 12});
+                   SimPads::join({'B', 6}, SimPio::pad(pad_of(Net::scl)));
+                   SimPads::join({'B', 7}, SimPio::pad(pad_of(Net::sda)));
+                   SimPads::slow({'B', 6}, rise_ns * 64u / 1'000u);
+                   SimPads::slow({'B', 7}, rise_ns * 64u / 1'000u);
+                   SimBus::handler(I2cV2<Chip, 1>::event_irq, &Suite::host_isr);
+                   SimBus::handler(I2cV2<Chip, 2>::event_irq, &Suite::client_isr);
+                   if (!I2cV2<Chip, 1>::one_line) {
+                       SimBus::handler(I2cV2<Chip, 1>::error_irq, &Suite::host_error_isr);
+                       SimBus::handler(I2cV2<Chip, 2>::error_irq, &Suite::client_error_isr);
+                   }
+               });
+    SimHouse::reset();
+    Engine::begin();
+    PartnerConsole::reset();
+    PartnerConsole::silent = silent;
+    PartnerConsole::shut = shut;
+    if (Desk::bench.letters().empty()) {
+        Suite::letters();
+    }
+    for (const SimLetter& l : Desk::bench.letters()) {
+        if (l.key == key) {
+            const SimScore s = Desk::bench.run(l);
+            INFO(PartnerConsole::text);
+            CHECK(s.fail == (shut ? 1u : 0u));
+            CHECK_FALSE(Engine::armed());
+            clean();
+            return s;
+        }
+    }
+    FAIL("no such letter");
+    return {};
+}
+
+} // namespace
+
+TEST_CASE("a suite's letter with the partner at the other end, from its lines to the wires and back") {
+    uint32_t phase = 0;
+    for (const uint32_t rise_ns : {0u, 300u, 1'000u}) {
+        for (uint32_t k = 0; k < 3u; ++k) {
+            phase += 43u;
+            CAPTURE(rise_ns);
+            CAPTURE(phase);
+            CHECK(letter_with_partner<I2cV2Regs>('s', phase, rise_ns, false).pass == 7u);
+            CHECK(letter_with_partner<I2cV3Regs>('s', phase, rise_ns, false).pass == 7u);
+        }
+    }
+}
+
+TEST_CASE("the same letter where nobody answers: skipped after a second, nothing on the wires") {
+    const SimScore s = letter_with_partner<I2cV2Regs>('s', 0, 0, true);
+    CHECK(s.skipped == 1u);
+    CHECK(s.pass == 0u);
+    CHECK(PartnerConsole::text == "\r\n@ping\r\n");
+    CHECK(SimPads::falls({'B', 6}) == 0u);
+}
+
+TEST_CASE("the same letter where the partner should be and is not: failed, and the answer on the console") {
+    const SimScore s = letter_with_partner<I2cV2Regs>('s', 0, 0, false, true);
+    CHECK(s.skipped == 0u);
+    CHECK(s.pass == 0u);
+    CHECK(s.fail == 1u);
+    CHECK(PartnerConsole::text.ends_with("\n    @no the partner's port does not open\r\n"));
+    CHECK(SimPads::falls({'B', 6}) == 0u);
 }

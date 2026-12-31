@@ -42,40 +42,10 @@
 #include <concepts>
 #include <optional>
 
+#include "net_names.hpp"
 #include "rp2350/pio_program.hpp"
 
 namespace partner {
-
-/// The nets in the order of the partner's pads, so that one IN of ten pins
-/// reads them all: an SPI's five wires, an I2C's two (pulled up on the
-/// harness), a USART's three. `tx_rx` runs from the first instance's
-/// transmitter to the second's receiver, `rx_tx` back.
-enum class Net : uint8_t { sck, miso, mosi, nss, rdy, scl, sda, tx_rx, rx_tx, cts_rts };
-
-inline constexpr uint8_t net_count = 10;
-/// GP2 is the first of the ten.
-inline constexpr uint8_t first_pad = 2;
-/// Kept for the board under test, and touched by nothing here: its console
-/// (UART0 on GP12 and GP13), its reset line, its supply on an input of the
-/// converter.
-inline constexpr uint8_t console_tx_pad = 12;
-inline constexpr uint8_t console_rx_pad = 13;
-inline constexpr uint8_t nrst_pad = 14;
-inline constexpr uint8_t supply_pad = 40;
-
-constexpr uint8_t number(Net n) { return static_cast<uint8_t>(n); }
-constexpr uint8_t pad_of(Net n) { return static_cast<uint8_t>(first_pad + number(n)); }
-constexpr uint16_t bit_of(Net n) { return static_cast<uint16_t>(1u << number(n)); }
-constexpr const char* name_of(Net n) {
-    constexpr std::array<const char*, net_count> names{"sck", "miso", "mosi", "nss",   "rdy",
-                                                       "scl", "sda",  "tx_rx", "rx_tx", "cts_rts"};
-    return names[number(n)];
-}
-
-struct Edge {
-    Net net = Net::sck;
-    bool rising = true;
-};
 
 enum class Pull : uint8_t { none, up, down };
 
@@ -107,6 +77,7 @@ concept Block = requires(brio::PioProgram<1> program, uint8_t at) {
 template <typename D, typename S>
 concept Channel = requires(const uint32_t* from, uint32_t* to, uint32_t words) {
     D::template feed<S>(from, words);
+    D::template repeat<S>(from, words);   // the one word, so many times
     D::template collect<S>(to, words);
     { D::left() } -> std::same_as<uint32_t>;
     D::stop();
@@ -324,6 +295,12 @@ constexpr std::optional<Pace> pace_of(uint64_t x256, uint8_t least = 1, uint8_t 
     }
     const uint32_t integer = static_cast<uint32_t>(each / 256u);
     return Pace{cycles, {static_cast<uint16_t>(integer == 65536u ? 0u : integer), static_cast<uint8_t>(each % 256u)}};
+}
+
+/// How long, in cycles of clk_sys, a level must stand to be surely seen by a
+/// WAIT of a machine at this pace: one cycle of its own.
+constexpr uint32_t seen_after(const Pace& p) {
+    return (p.divider.x256() + 255u) / 256u;
 }
 
 /// How many cycles of clk_sys, in 1/256, `count` periods of a rate last, the

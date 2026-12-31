@@ -159,6 +159,12 @@ under its enable bit. The suite runs at several core speeds, from a core
 that reads a register in a cycle to one that takes two hundred. A driver
 that is right at one speed only fails there.
 
+**The letters of the harness.** A suite may have letters for the harness's
+partner ([../boards/harness.md](../boards/harness.md)), an RP2350B at the other
+end of the wires, asked through `test/st/partner_link.hpp`. Where nobody
+answers they skip; where the partner answers `@no` to the first question they
+fail.
+
 **The suite on silicon.** The same letters, the same text, on one chip
 that carries the block: the app `test_st_<name>` of the family's project,
 which holds nothing but the desk. A chip answers what a model cannot:

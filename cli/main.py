@@ -6,6 +6,7 @@
     brio run <board> <letter>      drive a suite's console, judge "ALL: N pass, M fail"
     brio console <board>           the console device path and speed
     brio duo <dut>:<cmd> <peer>:<script>
+    brio partner [line ...]        ask the harness's partner, and --record its samples
     brio fuses <board> [name=value ...]
     brio stress ...                the host end of the UART suites
     brio check [stratum|all] [filter]   the family compile fixtures, then the link guard
@@ -17,13 +18,13 @@
     brio gate [--against REF] [--preset P]...   images byte-identical to REF? (movers named)
     brio gate --tokens [--strings] FILE...      sources token-identical to REF?
 
-The first six need a board on the desk and live in cli/bench/; the
+The first seven need a board on the desk and live in cli/bench/; the
 others need none. Put bin/ on the PATH, or call bin/brio from
 anywhere in the tree."""
 
 import sys
 
-BENCH_VERBS = ("list", "flash", "run", "console", "duo", "fuses")
+BENCH_VERBS = ("list", "flash", "run", "console", "duo", "partner", "fuses")
 
 
 def main(argv):

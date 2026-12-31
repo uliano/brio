@@ -13,8 +13,9 @@
 #  needed).
 #
 #  One executable + one ctest entry per test/test_*/main.cpp,
-#  auto-discovered the same way the AVR side discovers apps; and six
+#  auto-discovered the same way the AVR side discovers apps; and seven
 #  entries for Python host cases: test_bench_judge, the bench judge's,
+#  test_bench_partner, the PC's side of the harness's partner's,
 #  test_vector_needs, the vector needs guard's matching,
 #  test_vector_names, the vector names guard's, test_clock_lint, the
 #  clock lint's, test_noinit_guard, the noinit guard's, and
@@ -89,6 +90,10 @@ find_program(BRIO_PYTHON3 python3)
 if(BRIO_PYTHON3)
     add_test(NAME test_bench_judge
         COMMAND ${BRIO_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/test_bench_judge/judge_cases.py)
+    # The PC's side of the harness's partner (cli/bench/partner.py): its host
+    # cases, over ports made of text.
+    add_test(NAME test_bench_partner
+        COMMAND ${BRIO_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/test_bench_partner/partner_cases.py)
     # The vector needs guard's matching of a link map's inputs to their own
     # compile units (cli/vector_needs.py): its host cases.
     add_test(NAME test_vector_needs

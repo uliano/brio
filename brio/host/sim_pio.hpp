@@ -202,6 +202,7 @@ struct PioDrive {
 struct PioChannel {
     bool active = false;
     bool feeds = false;              ///< memory to a transmit FIFO; else a receive FIFO to memory
+    bool stands = false;             ///< it reads one word over and over
     uint8_t block = 0;
     uint8_t sm = 0;
     const uint32_t* from = nullptr;
@@ -867,7 +868,8 @@ private:
                 if (m.tx.words.size() + ch.flying.size() >= m.tx.depth) {
                     continue;
                 }
-                ch.flying.emplace_back(edges_ + dma_latency, *ch.from++);
+                ch.flying.emplace_back(edges_ + dma_latency, *ch.from);
+                ch.from += ch.stands ? 0 : 1;
             } else {
                 if (m.rx.empty() || edges_ < m.rx.since.front() + dma_latency) {
                     continue;
@@ -1397,6 +1399,13 @@ struct SimPioDma {
     static void feed(const uint32_t* from, uint32_t words) {
         begin<Sm>(true, words);
         me().from = from;
+    }
+    /// The one word at `from`, `words` times: a read address that does not
+    /// step (12.6.2.1).
+    template <typename Sm>
+    static void repeat(const uint32_t* from, uint32_t words) {
+        feed<Sm>(from, words);
+        me().stands = true;
     }
     template <typename Sm>
     static void collect(uint32_t* to, uint32_t words) {

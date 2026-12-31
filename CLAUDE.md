@@ -482,6 +482,7 @@ brio run r2350.rv.u a      # a VIEW: the same board built for Hazard3, its USB c
 brio console adb.1         # device path + speed, for your own monitor
 brio duo adb.1:a adb.2:script.txt  # instrument peer scripted, then the DUT
 brio stress --letters ...  # the host end of the UART suites
+brio partner "supply"      # a line for the harness's partner, by hand (docs/boards/harness.md)
 brio fuses adb.1 bootsize=128  # read/write fuses over UPDI (provisioning: survive reflash)
 # A board's NAME is <family><board>[.<n>][.<view>]: the family one letter
 # (a AVR, s SAM, g STM32G0, f STM32F4, w WCH QingKe, r Raspberry Pi), the
@@ -542,7 +543,7 @@ IS THE COMPILER (two toolchain files, two configures of the same sources).
 | `boards/` | the board files `boards/<type>/board.hpp`: the assembly's facts as constants in namespace `board`; above the target strata, never included from `brio/`; an application outside the tree names its type with `BRIO_BOARD` |
 | `cmake/` | `brio.cmake`, the entry point of an application kept OUTSIDE the tree (docs/learn/own-application.md); `probe.cmake`, the probe an `-upload` target programs through |
 | `host/` | the host's own programs, which RUN rather than run and exit (first: `supply_panel`) |
-| `test/` | the host test project (native g++, non-recovering UBSan): one ctest entry per `test_*/main.cpp`, Python cases, the family fixtures `family_<stratum>/` with `neg/` TUs, `external_app/` and `vector_needs/`; `st/` the one suite of each version of an ST peripheral, run by `test_st_<version>/` on the model and by the app `test_st_<version>` on a chip; `partner/` the roles of the harness's fixed board, an RP2350B, judged on its PIO's model by `test_partner/`; `st_registers/` the descriptions held against ST's headers and SVD files; `wch/` and `wch_registers/` the same two things for the CH32, WCH's headers read from `$BRIO_WCH_HEADERS`, outside the tree |
+| `test/` | the host test project (native g++, non-recovering UBSan): one ctest entry per `test_*/main.cpp`, Python cases, the family fixtures `family_<stratum>/` with `neg/` TUs, `external_app/` and `vector_needs/`; `st/` the one suite of each version of an ST peripheral, run by `test_st_<version>/` on the model and by the app `test_st_<version>` on a chip; `partner/` the roles of the harness's fixed board, an RP2350B, judged on its PIO's model by `test_partner/`, `test_partner_i2c/` and `test_partner_engine/` (its lines, its engine, its watch), its program `rp2350/src/apps/partner.cpp`; `st_registers/` the descriptions held against ST's headers and SVD files; `wch/` and `wch_registers/` the same two things for the CH32, WCH's headers read from `$BRIO_WCH_HEADERS`, outside the tree |
 | `third_party/` | vendored, licensed: doctest, the SAM C21 DFP, ST's cmsis-device-g0 and -f4, ARM's CMSIS-Core, the pico-sdk's device descriptions - never the SDK runtime |
 | `bin/brio`, `cli/` | THE ONE COMMAND of the bench and the repository; `cli/bench/` the verbs that need a board |
 | `experiments/` | one self-contained directory per cross-cutting bench experiment; `docs/` never references one |

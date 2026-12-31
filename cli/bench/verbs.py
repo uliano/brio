@@ -10,6 +10,7 @@
 #      brio run adb.1 a
 #      brio console adb.1
 #      brio duo adb.1:a adb.2:scripts/peer.txt
+#      brio partner "supply" "record after=nss-" --record frame.vcd
 #      brio fuses adb.1
 #      brio fuses adb.1 bootsize=128 codesize=0
 #      brio fuses sc21.1
@@ -54,6 +55,7 @@ from cli.bench.common import *            # noqa: F401,F403
 from cli.bench.flash import cmd_flash     # noqa: E402
 from cli.bench.fuses import cmd_fuses     # noqa: E402
 from cli.bench.console import cmd_run, cmd_console, cmd_duo   # noqa: E402
+from cli.bench import partner             # noqa: E402
 
 
 def cmd_list(args):
@@ -199,6 +201,8 @@ def main():
     p.add_argument("--json", metavar="PATH",
                    help="write the DUT run's result there (as brio run --json)")
     p.set_defaults(func=cmd_duo)
+
+    partner.add_parser(sub)
 
     args = ap.parse_args()
     return args.func(args)

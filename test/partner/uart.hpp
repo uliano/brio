@@ -168,6 +168,12 @@ struct UartTx {
         words_[used - 1u] = whole & ~((1u << (2u * length % halves)) - 1u);
         return send(s, used);
     }
+    /// How long, in cycles, a level of `after`'s net must stand to be seen;
+    /// nothing for a rate arm() refuses.
+    static constexpr std::optional<uint32_t> stays(const UartSettings& s) {
+        const auto pace = pace_of(cycles_x256(C::sys_hz, s.baud, s.off_ppm, 1));
+        return pace ? std::optional<uint32_t>{seen_after(*pace)} : std::nullopt;
+    }
     /// The last stop bit is over.
     static bool done() { return Place::taken() && Dma::left() == 0u && Sm::tx_stalled(); }
     static void release() {

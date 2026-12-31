@@ -116,6 +116,12 @@
 #                       port, which is the CH32 board's console when its
 #                       USART is wired to the probe's TX/RX pins
 #
+#  THE HARNESS'S PARTNER. A board that sits on the harness
+#  (docs/boards/harness.md) names the RP2350B that plays the far end of its
+#  wires: "partner": "r2350.u", that board's name here, whose console is
+#  its own USB. `brio run` then passes on the lines a suite has for it, and
+#  `brio partner` speaks to it. No board of this example has one.
+#
 #  IDENTITY IN THE CHIP. An "id" is the label an AVR board carries in its
 #  USERROW (avrxt/userrow.hpp: written once over UPDI, printed by every
 #  suite's banner); a SAM board is told by its factory die serial and an

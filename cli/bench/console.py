@@ -20,6 +20,7 @@ import sys
 import time
 
 from cli.bench.common import *   # noqa: F401,F403
+from cli.bench.partner import beside
 
 # ---------------------------------------------------------------------------
 #  console protocol (the bench suites: single-char commands, "> " prompt)
@@ -722,7 +723,7 @@ def cmd_run(args):
     speed = speed_for(name, args.app)
     print("bench: board %s console %s @ %d, command '%s'"
           % (name, console_path(name), speed, command))
-    with open_console_at(name, speed) as ser:
+    with beside(open_console_at(name, speed), name) as ser:
         woken(args, ser, name, command)
         send(ser, command)
         text, complete = capture(ser, marker, args.timeout, command=command)

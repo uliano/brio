@@ -228,6 +228,12 @@ struct Quadrature {
         Place::start();
         return true;
     }
+    /// How long, in cycles, a level of `after`'s net must stand to be seen;
+    /// nothing for settings arm() refuses.
+    static constexpr std::optional<uint32_t> stays(const QuadratureSettings& s) {
+        const auto pace = pace_of(static_cast<uint64_t>(s.step) * 256u);
+        return pace ? std::optional<uint32_t>{seen_after(*pace)} : std::nullopt;
+    }
     /// Every step made and its time over. The steps go out sixteen to a word
     /// and the last word is played whole, so it says so up to fifteen steps'
     /// time after the last of them.

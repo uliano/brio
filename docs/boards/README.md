@@ -49,6 +49,7 @@ architectural layer, and a target's stratum is its family's driver set
 | a WeAct STM32H5 100-pin core board V1.1 | STM32H562VGT6 | `h562vg` | [weact-h562vg.md](weact-h562vg.md) |
 | a WeAct STM32H5x3Cx core board V1.0 | STM32H523CET6 | `h523ce` | [weact-h523ce.md](weact-h523ce.md) |
 | a WeAct STM32G4xx Core Board Long V1.0 | STM32G474CEU6 | `g474ce` | [weact-g474ce.md](weact-g474ce.md) |
+| the harness: a board under test and an RP2350B that plays the far end of its wires (no board has run it) | RP2350 (QFN-80) | `weact2350b` | [harness.md](harness.md) |
 
 ## How a board joins the bench
 

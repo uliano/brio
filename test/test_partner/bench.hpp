@@ -14,6 +14,7 @@
 #include "host/sim_bus.hpp"
 #include "host/sim_pads.hpp"
 #include "partner/fault.hpp"
+#include "partner/i2c.hpp"
 #include "partner/level.hpp"
 #include "partner/recorder.hpp"
 #include "partner/sim_chip.hpp"
@@ -24,7 +25,8 @@
 using Board = partner::SimBoard;
 
 // The roles where the partner puts them: PIO0 the instruments, PIO1 the ends
-// of the links, PIO2 free.
+// of the links, PIO2 the I2C's. The ear has the quadrature's place, and the
+// I2C's target the whole block the controller has a part of.
 using R = partner::Recorder<Board, 0, 0, 0>;
 using F = partner::Fault<Board, 0, 1>;
 using W = partner::Wave<Board, 0, 2>;
@@ -33,6 +35,9 @@ using UT = partner::UartTx<Board, 1, 0, 2>;
 using UR = partner::UartRx<Board, 1, 1, 3>;
 using SC = partner::SpiClient<Board, 1, 2, 4, 5>;
 using SH = partner::SpiHost<Board, 1, 3, 6, 7>;
+using IE = partner::I2cEar<Board, 0, 3, 1>;
+using IT = partner::I2cTarget<Board, 2, 8, 9>;
+using IH = partner::I2cHost<Board, 2, 3, 10, 11>;
 using L = partner::Level<Board>;
 
 inline void release_all() {
@@ -44,6 +49,9 @@ inline void release_all() {
     UR::release();
     SC::release();
     SH::release();
+    IE::release();
+    IT::release();
+    IH::release();
     L::release();
 }
 

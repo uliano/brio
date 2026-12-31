@@ -140,7 +140,10 @@ private:
 
 // ---- readings ---------------------------------------------------------------
 //
-// Every one counts in samples; `every` turns them into cycles of clk_sys.
+// Every one counts in samples; `every` turns them into cycles of clk_sys. The
+// plain functions each go over the samples anew, with a division a sample:
+// for short recordings and for a PC. figures() has all of it from one pass and
+// is what a loop with a watch to keep asks for.
 
 /// The least, the greatest and the sum of `count` lengths.
 struct Spread {
@@ -223,6 +226,81 @@ constexpr Spread delays(const Samples& s, Edge from, Edge to) {
         a = again;
     }
     return p;
+}
+
+/// What figures() is asked for: one net's edges, and the way from one edge to
+/// another. Either may be left out; `from` and `to` go together.
+struct Asked {
+    std::optional<Net> net{};
+    std::optional<Edge> from{};
+    std::optional<Edge> to{};
+};
+/// The same numbers as edges(), periods(), widths(net, true) and delays().
+struct Figures {
+    uint32_t rises = 0;
+    uint32_t falls = 0;
+    Spread periods{};
+    Spread highs{};
+    Spread delays{};
+};
+
+/// All that is asked, from one pass over the recording's words: each word is
+/// read once and compared with itself one sample earlier, so three samples
+/// without an edge of the nets asked for cost one test, and nothing divides.
+/// `words` is anything that yields the words in order.
+template <typename Words>
+constexpr Figures figures(const Words& words, const Asked& asked) {
+    constexpr uint32_t thrice = 1u | (1u << net_count) | (1u << (2u * net_count));
+    const uint32_t net = asked.net ? bit_of(*asked.net) : 0u;
+    const bool both = asked.from && asked.to;
+    const uint32_t from = both ? bit_of(asked.from->net) : 0u;
+    const uint32_t to = both ? bit_of(asked.to->net) : 0u;
+    const uint32_t from_level = both && asked.from->rising ? from : 0u;
+    const uint32_t to_level = both && asked.to->rising ? to : 0u;
+    const uint32_t looked = (net | from | to) * thrice;
+
+    Figures f{};
+    uint32_t rose = 0;             // the net's last rise, when f.rises says there was one
+    uint32_t left = 0;             // the last edge `from` still without its `to`
+    bool under_way = false;
+    uint32_t at = 0;
+    uint32_t last = 0;             // the ten nets one sample before the word's first
+    bool first = true;
+    for (const uint32_t word : words) {
+        uint32_t now = word >> 2u;                 // three times ten nets, the earliest lowest
+        if (first) {
+            last = now & ((1u << net_count) - 1u);
+            first = false;
+        }
+        uint32_t moved = (now ^ ((now << net_count) | last)) & looked;
+        last = now >> (2u * net_count);
+        for (uint32_t i = at; moved != 0u; ++i, moved >>= net_count, now >>= net_count) {
+            if ((moved & net) != 0u) {
+                if ((now & net) != 0u) {
+                    if (f.rises != 0u) {
+                        f.periods.add(i - rose);
+                    }
+                    ++f.rises;
+                    rose = i;
+                } else {
+                    if (f.rises != 0u) {
+                        f.highs.add(i - rose);
+                    }
+                    ++f.falls;
+                }
+            }
+            if ((moved & from) != 0u && (now & from) == from_level) {
+                left = i;
+                under_way = true;
+            }
+            if (under_way && (moved & to) != 0u && (now & to) == to_level) {
+                f.delays.add(i - left);
+                under_way = false;
+            }
+        }
+        at += samples_per_word;
+    }
+    return f;
 }
 
 } // namespace partner

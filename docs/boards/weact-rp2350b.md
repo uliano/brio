@@ -1,7 +1,7 @@
 # A WeAct RP2350B board
 
 WeAct Studio's RP2350B core board: an RP2350 in the QFN-80 package (48
-GPIO, eight ADC inputs; stepping A2 on the one at the bench) behind a
+GPIO, eight ADC inputs; stepping A4 on the one at the bench) behind a
 16 MB Winbond W25Q128 quad-SPI flash, a 12 MHz crystal, USB-C, and every
 user GPIO on its header rows. The flash's JEDEC id reads EF 40 18, and
 the bootrom finds it in quad-I/O mode, EBh at clock divisor 3, the first

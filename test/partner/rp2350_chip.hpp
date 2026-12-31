@@ -32,10 +32,19 @@ struct Rp2350 {
 
         template <typename S>
         static void feed(const uint32_t* from, uint32_t words) {
+            send<S>(from, words, brio::DmaStep::forward);
+        }
+        template <typename S>
+        static void repeat(const uint32_t* from, uint32_t words) {
+            send<S>(from, words, brio::DmaStep::fixed);
+        }
+        template <typename S>
+        static void send(const uint32_t* from, uint32_t words, brio::DmaStep step) {
             start({.read = from,
                    .write = S::tx_address(),
                    .count = words,
                    .config = {.size = brio::DmaSize::word,
+                              .read_step = step,
                               .write_step = brio::DmaStep::fixed,
                               .treq = S::dreq_tx,
                               .high_priority = true}});
