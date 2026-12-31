@@ -75,10 +75,19 @@
 #include "util/print.hpp"
 #include "util/register.hpp"
 
+#include "suite_tools.hpp"
+
 namespace brio {
 
 template <typename Desk>
-class SpiV3Suite {
+class SpiV3Suite : SuiteTools<Desk> {
+    using Tools = SuiteTools<Desk>;
+    using Tools::pause;
+    using Tools::say;
+    using Tools::settle;
+    using Tools::us;
+    using Tools::wait;
+
     using C = typename Desk::Chip;
     using Regs = SpiV3Regs;
     using Cr1 = Regs::Cr1;
@@ -102,6 +111,9 @@ class SpiV3Suite {
     using ClientMosi = typename C::template Pad<Desk::client_pins.mosi>;
     using ClientNss = typename C::template Pad<Desk::client_pins.nss>;
     using DcPad = typename C::template Pad<Desk::dc>;
+    /// Who holds each instance's interrupt line, and how many do.
+    using HostLine = StLine<typename C::Chip, H::irq()>;
+    using ClientLine = StLine<typename C::Chip, P::irq()>;
 
     static constexpr bool engines = Desk::HostTx::present;
     static_assert(engines == Desk::HostRx::present && engines == Desk::ClientTx::present &&
@@ -129,7 +141,10 @@ public:
         b.letter('j', "the host task: every shape of a request, a refusal, a stall", host_task);
         b.letter('k', "the client task: its three runs and how each ends", client_task);
         b.letter('l', "one-way links: receive only, and the single line", one_way);
+        b.letter('m', "the host task between requests: the ceiling, the bit order, a second init", host_life);
         b.letter('n', "the interrupt line, source by source", interrupts);
+        b.letter('s', "a block on the engines cut short, and the request after it", cut_short);
+        b.letter('t', "the client task's verbs, frame by frame, and its answer line", client_verbs);
     }
 
     // ---- what the vectors run ------------------------------------------------------
@@ -187,46 +202,19 @@ private:
     static constexpr std::array<const char*, 8> rate_name{"PCLK/2",  "PCLK/4",  "PCLK/8",   "PCLK/16",
                                                           "PCLK/32", "PCLK/64", "PCLK/128", "PCLK/256"};
 
-    /// Frame `i` of what an end sends. Every bit moves from one frame to
+    /// Frame `i` of what an end sends. Half of the bits move from one frame to
     /// another and the two ends' streams differ, so a frame repeated, lost,
     /// reversed, or read one bit out of place is a different number.
     static constexpr uint16_t word(End from, uint32_t i, SpiDataSize d) {
-        uint32_t x = (i + 1u) * 0x9E37'79B9UL + (from == End::client ? 0x7F4A'7C15UL : 0u);
-        x ^= x >> 15;
-        x *= 0x85EB'CA6BUL;
-        x ^= x >> 13;
-        return static_cast<uint16_t>(x & spi_frame_mask(d));
+        return static_cast<uint16_t>(Tools::word(i + (from == End::client ? 0x0001'0000UL : 0u)) & spi_frame_mask(d));
     }
 
-    template <typename... A>
-    static void say(const A&... args) {
-        print(typename Desk::Console{}, "    ", args..., crlf);
-    }
     /// A frame that is not what it should be, in the words a reader wants.
     static void differs(const char* where, uint32_t i, SpiDataSize d, uint16_t got, uint16_t due) {
         say(where, " frame ", i, " of ", width(d), " bits: ", hex(got), " for ", hex(due));
     }
 
     // ---- time -----------------------------------------------------------------------
-
-    /// Wait for `cond`, at most `cycles` of the block's clock.
-    template <typename Cond>
-    static bool wait(Cond cond, uint32_t cycles) {
-        const uint32_t t0 = Desk::cycles();
-        while (!cond()) {
-            if (Desk::cycles() - t0 > cycles) {
-                return cond();
-            }
-            Desk::idle();
-        }
-        return true;
-    }
-    static void pause(uint32_t us) {
-        (void)wait([] { return false; }, us * (Desk::Clock::hz / 1'000'000UL));
-    }
-    /// A pad's pull moves a wire: 55 kOhm at most against two pads and a
-    /// jumper, some 40 pF, is a time constant of 2.2 us; nine of them.
-    static void settle() { pause(20); }
 
     /// What one turn of the driver's polling loop costs this core, in the
     /// block's clock and rounded up: the resolution of every time below. The
@@ -557,6 +545,66 @@ private:
         }
         bench.verdict("with SPE down each verb sets the bits the manual gives it, and no other", wrote);
 
+        // And the way back: every other bit of the two registers up - SPE,
+        // CRCNEXT and the three interrupt enables stay down - and each verb
+        // takes its own field down and no other.
+        constexpr uint16_t up_cr1 = 0xEFBF;
+        constexpr uint16_t up_cr2 = 0x7F1F;
+        static constexpr Row back[] = {
+            {"role(client)", [] { return H::role(SpiRole::client); }, 0xEFBB, up_cr2},
+            {"mode(mode0)", [] { return H::mode(SpiMode::mode0); }, 0xEFBC, up_cr2},
+            {"mode(mode1)", [] { return H::mode(SpiMode::mode1); }, 0xEFBD, up_cr2},
+            {"clock(div2)", [] { return H::clock(SpiClock::div2); }, 0xEF87, up_cr2},
+            {"bit_order(msb first)", [] { return H::bit_order(false); }, 0xEF3F, up_cr2},
+            {"nss(hardware_input)", [] { return H::nss(SpiNss::hardware_input); }, 0xEDBF, 0x7F13},
+            {"nss(hardware_output)", [] { return H::nss(SpiNss::hardware_output); }, 0xEDBF, 0x7F17},
+            {"nss(software)", [] { return H::nss(SpiNss::software); }, up_cr1, 0x7F13},
+            {"software_select(selected)", [] { H::software_select(true); return true; }, 0xEEBF, up_cr2},
+            {"direction(full_duplex)", [] { return H::direction(SpiDirection::full_duplex); }, 0x2BBF, up_cr2},
+            {"direction(receive_only)", [] { return H::direction(SpiDirection::receive_only); }, 0x2FBF, up_cr2},
+            {"bidi_output(in)", [] { H::bidi_output(false); return true; }, 0xAFBF, up_cr2},
+            {"crc(off)", [] { return H::crc(false); }, 0xC7BF, up_cr2},
+            {"crc(8 bits)", [] { return H::crc(true); }, 0xE7BF, up_cr2},
+            {"data_size(8 bits)", [] { return H::data_size(SpiDataSize::bits8); }, up_cr1, 0x771F},
+            {"data_size(16 bits)", [] { return H::data_size(SpiDataSize::bits16); }, up_cr1, 0x6F1F},
+            {"rx_threshold(half)", [] { H::rx_threshold(SpiRxThreshold::half); return true; }, up_cr1, 0x6F1F},
+            {"frame_format(motorola)", [] { return H::frame_format(SpiFrameFormat::motorola); }, up_cr1, 0x7F0F},
+            {"dma_transmit(off)", [] { return H::dma_transmit(false); }, up_cr1, 0x7F1D},
+            {"dma_receive(off)", [] { return H::dma_receive(false); }, up_cr1, 0x7F1E},
+            {"last_dma_transmit_odd(even)", [] { return H::last_dma_transmit_odd(false); }, up_cr1, 0x3F1F},
+            {"last_dma_receive_odd(even)", [] { return H::last_dma_receive_odd(false); }, up_cr1, 0x5F1F},
+        };
+        bool cleared = true;
+        for (const Row& r : back) {
+            H::reset();
+            H::regs().CR2 = up_cr2;
+            H::regs().CR1 = up_cr1;
+            const bool took = r.verb();
+            const uint32_t cr1 = H::regs().CR1;
+            const uint32_t cr2 = H::regs().CR2;
+            if (!took || cr1 != r.cr1 || cr2 != r.cr2) {
+                say(r.name, " answered ", took, ", CR1 ", hex(cr1), " for ", hex(r.cr1), ", CR2 ", hex(cr2), " for ",
+                    hex(r.cr2));
+                cleared = false;
+            }
+        }
+        bench.verdict("and from every bit up each takes down its own field, and no other", cleared);
+
+        H::reset();
+        bool told = true;
+        for (const SpiNss a : {SpiNss::software, SpiNss::hardware_pulse, SpiNss::hardware_output, SpiNss::hardware_input}) {
+            told = H::nss(a) && H::nss() == a && told;
+        }
+        for (const SpiDirection d : {SpiDirection::bidi_transmit, SpiDirection::bidi_receive, SpiDirection::receive_only,
+                                     SpiDirection::full_duplex}) {
+            told = H::direction(d) && H::direction() == d && told;
+        }
+        for (const SpiMode m : modes) {
+            told = H::mode(m) && H::mode() == m && told;
+        }
+        told = H::frame_format(SpiFrameFormat::ti) && H::frame_format() == SpiFrameFormat::ti && told;
+        bench.verdict("every arrangement of the select, the lines, the clock and the protocol reads back", told);
+
         // configure() is the same writes in one, read back by the getters.
         H::reset();
         const SpiConfig whole{.role = SpiRole::host,
@@ -578,13 +626,27 @@ private:
                           H::crc_length() == SpiCrcLength::crc16 && H::crc_polynomial() == 0x1021u &&
                           H::dma_transmit() && !H::dma_receive() && !H::enabled());
 
+        // The two LDMA bits are each one direction's (35.9.2).
+        H::reset();
+        const bool out_odd = H::configure({.dma_transmit = true, .last_dma_transmit_odd = true});
+        const uint32_t cr2_out = H::regs().CR2;
+        const bool in_odd = H::configure({.dma_receive = true, .last_dma_receive_odd = true});
+        const uint32_t cr2_in = H::regs().CR2;
+        bench.verdict("configure() with an odd count one way sets that way's LDMA bit alone",
+                      out_odd && cr2_out == 0x5702u && in_odd && cr2_in == 0x3701u);
+        (void)H::configure(whole);
+
         // What 35.5.7 and its neighbours forbid is refused before a store.
         const uint32_t held1 = H::regs().CR1;
         const uint32_t held2 = H::regs().CR2;
         const bool refused = !H::configure({.bits = SpiDataSize::bits12, .crc = true}) &&
                              !H::configure({.crc = true, .crc_polynomial = 0x0006}) &&
                              !H::configure({.mode = SpiMode::mode1, .nss = SpiNss::hardware_pulse}) &&
-                             !H::configure({.last_dma_receive_odd = true}) && !H::crc_polynomial(0x8004) &&
+                             !H::configure({.role = SpiRole::client, .nss = SpiNss::hardware_pulse}) &&
+                             !H::configure({.last_dma_receive_odd = true}) &&
+                             !H::configure({.bits = SpiDataSize::bits16, .dma_transmit = true,
+                                            .last_dma_transmit_odd = true}) &&
+                             !H::crc_polynomial(0x8004) &&
                              !H::data_size(static_cast<SpiDataSize>(2));
         bench.verdict("a configuration the chapter forbids is refused, and nothing is written",
                       refused && H::regs().CR1 == held1 && H::regs().CR2 == held2 && H::crc_polynomial() == 0x1021u);
@@ -797,6 +859,18 @@ private:
         H::software_select(true);
         settle();   // the flag follows the store by some tens of cycles (measured)
         faulted("SSI low under a master", [] { H::software_select(false); });
+
+        // The sequence is the verb's own, both steps of it: here nothing has
+        // read SR since the fault.
+        quiet();
+        (void)H::configure(c);
+        H::enable();
+        H::software_select(true);
+        H::software_select(false);
+        const bool alone = H::clear_mode_fault();
+        (void)H::role(SpiRole::host);
+        bench.verdict("clear_mode_fault() with SR never read before it: MODF down, and MSTR takes again",
+                      alone && H::role() == SpiRole::host);
 
         // The two hardware outputs, seen at the far end of the wire. A pull-up
         // holds it while the host is disabled and drives nothing.
@@ -1071,6 +1145,39 @@ private:
                                         : "16-bit",
                           " frames: one alone and a run without pause, exact at every rate, no FRE", ok);
         }
+
+        // A pulse inside a frame (35.5.11): the host's frames are of eight bits
+        // and the client's of sixteen, so the pulse over the host's eighth bit
+        // is in the middle of the client's frame. A read of SR clears the flag,
+        // so each look at it is the only one of its round.
+        C::Interrupts::disable(P::irq());
+        const SpiConfig c{.clock = SpiClock::div64, .format = SpiFrameFormat::ti};
+        SpiConfig longer = answering(c);
+        longer.bits = SpiDataSize::bits16;
+        const auto misplaced = [&] {
+            wires(c);
+            const bool taken = H::configure(c) && P::configure(longer);
+            P::enable();
+            P::error_interrupt(true);
+            Desk::clear_pending(P::irq());
+            load<H>(End::host, c.bits, 2);
+            H::enable();
+            return at_rest() && taken;
+        };
+        bool raised = misplaced() && Desk::pending(P::irq());
+        raised = P::isr() == Sr::fre && raised;
+        const bool read_away = !P::frame_error();
+        done();
+        const bool ran = misplaced();
+        P::clear_frame_error();
+        const bool cleared = !P::frame_error();
+        P::error_interrupt(false);
+        done();
+        Desk::clear_pending(P::irq());
+        bench.verdict("a pulse in the middle of the client's frame: FRE, on the line under ERRIE", raised);
+        bench.verdict("a read of SR clears it, clear_frame_error()'s too", ran && read_away && cleared);
+        bench.verdict("and the link is exact when both ends are enabled again", exact(burst(c, 3), c.bits, 3));
+        done();
         quiet();
     }
 
@@ -1098,6 +1205,8 @@ private:
                 full_first = full_first || (i + 1u == room && P::rx_level() == 3u && !P::overrun());
             }
             const bool raised = P::overrun() && H::overrun();
+            H::clear_overrun();   // the sequence alone, on a FIFO still full
+            const bool by_itself = !H::overrun();
             std::array<uint16_t, 8> kept{};
             const uint8_t n = unload<P>(d, kept);
             bool first_kept = n == room;
@@ -1106,8 +1215,7 @@ private:
             }
             H::flush_rx();
             P::clear_overrun();
-            H::clear_overrun();
-            const bool cleared = !P::overrun() && !H::overrun();
+            const bool cleared = by_itself && !P::overrun() && !H::overrun();
             const bool goes_on = in_step(d, d, 3, 20);
             done();
             const char* const name = spi_frame_is_halfword(d) ? "16-bit frames" : "8-bit frames";
@@ -1135,6 +1243,29 @@ private:
         (void)P::disable();
         bench.verdict("disable() with four frames in the FIFO: all four reach the client, both FIFOs empty after",
                       ok && empty && n == 4u && in[3] == word(End::host, 3, c.bits));
+
+        // One byte under the half threshold raises no RXNE (35.5.10): what
+        // drains the FIFO goes by its level.
+        const SpiConfig by_two{.clock = Desk::fastest, .rx_threshold = SpiRxThreshold::half};
+        wires(by_two);
+        (void)H::configure(by_two);
+        (void)P::configure(answering(by_two));
+        P::enable();
+        H::enable();
+        H::data_byte(0x5A);
+        (void)at_rest();
+        const bool hidden = !P::rxne() && P::rx_level() == 1u;
+        P::flush_rx();
+        bench.verdict("flush_rx() empties a FIFO that holds less than its threshold", hidden && P::rx_level() == 0u);
+        done();
+
+        // A client's transmit FIFO empties at its host's clock alone: with no
+        // host the wait runs out, and the answer says so.
+        (void)P::configure(answering(c));
+        P::enable();
+        load<P>(End::client, c.bits, 3);
+        const bool drained = P::disable();
+        bench.verdict("disable() on a client whose answers nobody clocks: false, and SPE down", !drained && !P::enabled());
         quiet();
     }
 
@@ -1311,9 +1442,10 @@ private:
             heard = static_cast<uint16_t>(at + 1u);
         }
     };
-    static bool listen(SpiMode mode, SpiDataSize bits) {
+    static bool listen(SpiMode mode, SpiDataSize bits, bool lsb_first = false) {
         ear_ = {};
-        const bool ok = Client::init(Desk::clock, {.mode = mode, .bits = bits, .miso_speed = Desk::speed});
+        const bool ok = Client::init(Desk::clock, {.mode = mode, .bits = bits, .lsb_first = lsb_first,
+                                                   .miso_speed = Desk::speed});
         ear_.live = true;
         Client::rxne_interrupt(true);
         Client::enable(word(End::client, 0, bits), word(End::client, 1, bits));
@@ -1332,8 +1464,11 @@ private:
                                                   {"neither buffer", 0, false, false},
                                                   {"a command, then a read", 3, false, true}}};
 
+    static constexpr Shape command_alone{"a command alone", 3, false, false};
+
     /// One request, whole: the answer of start(), both ends' frames, the D/C
-    /// under each, and three wires at rest when it ends.
+    /// under each, three wires at rest when it ends and none of the block's
+    /// interrupts left up. The D/C stands at the wrong level when it starts.
     template <typename Task>
     static bool transact(const Shape& s, SpiMode mode, SpiDataSize d, uint16_t len, SpiClock clock, SpiEngine engine) {
         alignas(2) static std::array<uint8_t, 2u * longest> cmd, out, in;
@@ -1346,8 +1481,13 @@ private:
             put(out, i, d, static_cast<uint16_t>(word(End::host, s.cmd + i, d) | above));
         }
         in.fill(0xEE);
-        if (!listen(mode, d)) {
+        if (!listen(mode, d, Task::lsb_first())) {
             return false;
+        }
+        if (s.cmd != 0u) {
+            DcPad::set();
+        } else {
+            DcPad::clear();
         }
         typename Task::Request r{};
         r.cs = HostNss::ref();
@@ -1366,12 +1506,13 @@ private:
         const uint32_t patience = 4u * (len + s.cmd + 4u) * frame_cycles(d, clock) + 400u * turn();
         const bool over = answer.ended ? engine == SpiEngine::polled : wait([] { return ended_ != false; }, patience);
         const bool rested = HostNss::read() && DcPad::read() && HostSck::read() == spi_cpol(mode);
+        const bool silent = H::interrupts() == 0u;
         const uint16_t frames_due = static_cast<uint16_t>(s.cmd + len);
         const bool all = wait([&] { return ear_.heard >= frames_due; }, patience) && ear_.heard == frames_due;
-        bool ok = over && Task::status() == spi_ok && rested && all;
+        bool ok = over && Task::status() == spi_ok && rested && silent && all;
         if (!ok) {
             say(s.name, ", ", len, " of ", width(d), " bits: over ", over, ", status ", Task::status(), ", wires at rest ",
-                rested, ", heard ", static_cast<uint16_t>(ear_.heard), " of ", frames_due);
+                rested, ", interrupts down ", silent, ", heard ", static_cast<uint16_t>(ear_.heard), " of ", frames_due);
         }
         for (uint16_t i = 0; ok && i < frames_due; ++i) {
             const bool command = i < s.cmd;
@@ -1400,14 +1541,15 @@ private:
 
     /// Every shape, in every mode, at the lengths where a loop turns: one
     /// frame, the three a FIFO keeps ahead, the six from which byte frames go
-    /// packed, odd and even.
+    /// packed, odd and even, and a single frame right after a packed even run,
+    /// which leaves it the threshold.
     template <typename Task>
     static void requests(const char* engine_name, SpiEngine engine, SpiClock clock) {
         auto& bench = Desk::bench;
         for (const Shape& s : shapes) {
             bool ok = true;
             for (const SpiMode m : modes) {
-                for (const uint16_t len : {1, 2, 3, 4, 5, 6, 7, 16, 33}) {
+                for (const uint16_t len : {1, 2, 3, 4, 5, 6, 1, 7, 16, 33}) {
                     ok = ok && transact<Task>(s, m, SpiDataSize::bits8, len, clock, engine);
                 }
                 for (const uint16_t len : {1, 2, 3, 9}) {
@@ -1418,6 +1560,22 @@ private:
                  transact<Task>(s, SpiMode::mode3, SpiDataSize::bits8, 0u + 8u, clock, engine);
             bench.verdict(engine_name, s.name, ok);
         }
+        bench.verdict(engine_name, command_alone.name,
+                      transact<Task>(command_alone, SpiMode::mode0, SpiDataSize::bits8, 0, clock, engine) &&
+                          transact<Task>(command_alone, SpiMode::mode1, SpiDataSize::bits16, 0, clock, engine));
+    }
+
+    /// A request whose command meets a block that does not clock: it ends
+    /// there, its data never tried, both lines high.
+    template <typename Task>
+    static bool dies_in_command(typename Task::Request r) {
+        r.dc = DcPad::ref();
+        r.cmd = r.tx;
+        r.cmd_len = 3;
+        r.len = 4;
+        H::regs().CR1 = H::regs().CR1 & ~Cr1::spe;
+        const SpiStart s = Task::start(r);
+        return s.ended && s.status == spi_stalled && HostNss::read() && DcPad::read();
     }
 
     static void host_task() {
@@ -1433,6 +1591,24 @@ private:
         DcPad::output(true);
         const typename Host::Config cfg{.sck_speed = Desk::speed, .mosi_speed = Desk::speed};
         bench.verdict("init() brings the host up", Host::init(Desk::clock, cfg));
+
+        // In the CPHA = 0 modes the last RXNE comes half a bit before the last
+        // edge (docs/st/spi_v3.md), 128 cycles at PCLK/256: a request that ended
+        // on it would leave SCK at its active level. Nobody is selected.
+        alignas(2) static std::array<uint8_t, 4> heard;
+        bool rested = true;
+        for (const SpiMode m : {SpiMode::mode0, SpiMode::mode2}) {
+            typename Host::Request last{};
+            last.rx = lend<Lease::reply>(heard.data());
+            last.len = 2;
+            last.clock = SpiClock::div256;
+            last.mode = m;
+            last.bits = SpiDataSize::bits16;
+            const SpiStart ended = Host::start(last);
+            const bool sck = HostSck::read();
+            rested = rested && ended.ended && ended.status == spi_ok && sck == spi_cpol(m);
+        }
+        bench.verdict("a read at PCLK/256 ends with SCK at rest", rested);
         requests<Host>("polled: ", SpiEngine::polled, *clock);
 
         // A host with no engines refuses a request that names them; an empty
@@ -1449,7 +1625,7 @@ private:
         r.engine = SpiEngine::polled;
         r.len = 0;
         const SpiStart empty = Host::start(r);
-        pause(20);
+        pause(us(20));
         bench.verdict("no engines: a request naming them is refused, an empty one is done, the wire untouched",
                       refused.ended && refused.status == spi_rejected && empty.ended && empty.status == spi_ok &&
                           ear_.heard == 0u);
@@ -1482,6 +1658,9 @@ private:
         ear_.live = false;
         bench.verdict("the request after it is exact, nothing called in between",
                       transact<Host>(shapes[0], SpiMode::mode0, SpiDataSize::bits8, 7, *clock, SpiEngine::polled));
+        bench.verdict("dead under a command: spi_stalled, the select and the D/C high, and the next one exact",
+                      dies_in_command<Host>(r) &&
+                          transact<Host>(shapes[4], SpiMode::mode0, SpiDataSize::bits8, 7, *clock, SpiEngine::polled));
         Client::release();
         Host::release();
 
@@ -1497,7 +1676,7 @@ private:
 
             // One request on the engines, another posted under it.
             (void)listen(SpiMode::mode0, SpiDataSize::bits8);
-            static std::array<uint8_t, 16> block;
+            alignas(2) static std::array<uint8_t, 16> block;
             for (uint8_t i = 0; i < block.size(); ++i) {
                 block[i] = static_cast<uint8_t>(word(End::host, i, SpiDataSize::bits8));
             }
@@ -1510,6 +1689,7 @@ private:
             ended_ = false;
             const SpiStart first = DmaHost::start(q);
             const SpiStart second = DmaHost::start(q);
+            const bool own_word = DmaHost::status() != spi_rejected;   // status() is the first one's
             const uint32_t patience = 100u * frame_cycles(SpiDataSize::bits8, *clock) + 400u * turn();
             const bool over = wait([] { return ended_ != false; }, patience);
             (void)wait([] { return ear_.heard >= 16u; }, patience);
@@ -1519,7 +1699,28 @@ private:
             }
             ear_.live = false;
             bench.verdict("a request under one in flight is refused, and the first is whole",
-                          !first.ended && second.ended && second.status == spi_rejected && ok);
+                          !first.ended && second.ended && second.status == spi_rejected && own_word && ok);
+
+            // A half-word beat takes no odd address (RM0444 10.4.3): refused
+            // before anything moves, whichever buffer it is.
+            (void)listen(SpiMode::mode0, SpiDataSize::bits16);
+            q.bits = SpiDataSize::bits16;
+            q.len = 2;
+            q.tx = lend<Lease::reply>(static_cast<const uint8_t*>(block.data() + 1));
+            const SpiStart odd_out = DmaHost::start(q);
+            q.tx = lend<Lease::reply>(static_cast<const uint8_t*>(block.data()));
+            q.rx = lend<Lease::reply>(block.data() + 1);
+            const SpiStart odd_in = DmaHost::start(q);
+            pause(us(20));
+            bench.verdict("wide frames at an odd address: refused, the wire untouched",
+                          odd_out.ended && odd_out.status == spi_rejected && odd_in.ended &&
+                              odd_in.status == spi_rejected && ear_.heard == 0u && HostNss::read());
+            ear_.live = false;
+            q.bits = SpiDataSize::bits8;
+            q.rx = {};
+            bench.verdict("a command dead before its block: spi_stalled, both lines high, and the next one exact",
+                          dies_in_command<DmaHost>(q) &&
+                              transact<DmaHost>(shapes[4], SpiMode::mode0, SpiDataSize::bits8, 7, *clock, SpiEngine::dma));
             Client::release();
             DmaHost::release();
         }
@@ -1587,10 +1788,13 @@ private:
 
     enum class Verb : uint8_t { exchange, answer, receive };
 
-    /// One run of `len` frames against a window of `clocked`.
+    /// One run of `len` frames against a window of `clocked`. `kept` is the
+    /// length of exchange()'s other span where it is not `len`; `unread` puts a
+    /// window nobody reads ahead of the run's, which leaves the receive FIFO
+    /// full and OVR up.
     template <typename T>
     static bool run(Verb verb, SpiMode mode, SpiDataSize d, uint16_t len, uint16_t clocked,
-                    typename Client::RunEnd due_end, uint16_t due_count) {
+                    typename Client::RunEnd due_end, uint16_t due_count, uint16_t kept = 0, bool unread = false) {
         static std::array<T, longest> out, in;
         for (uint16_t i = 0; i < longest; ++i) {
             out[i] = static_cast<T>(word(End::client, i, d));
@@ -1609,10 +1813,15 @@ private:
         // A count of the run's budget is a register access at the least: the
         // window's whole time in cycles is never too short a budget.
         const uint32_t budget = 4u * (clocked + 8u) * (frame_cycles(d, c.clock) + 60u * turn());
+        if (unread) {
+            open_window(c, 5);
+            (void)wait([] { return !pump_.live; }, budget);
+        }
+        const uint16_t room = kept != 0u ? kept : len;
         open_window(c, clocked);
         const typename Client::Run r =
             verb == Verb::exchange
-                ? Client::exchange(std::span<const T>(out.data(), len), std::span<T>(in.data(), len), budget)
+                ? Client::exchange(std::span<const T>(out.data(), len), std::span<T>(in.data(), room), budget)
             : verb == Verb::answer ? Client::answer(std::span<const T>(out.data(), len), budget)
                                    : Client::receive(std::span<T>(in.data(), len), budget);
         const bool over = wait([] { return !pump_.live; }, budget);
@@ -1621,7 +1830,15 @@ private:
             say("a run of ", len, " in a window of ", clocked, ": count ", r.count, ", end ",
                 static_cast<uint8_t>(r.end), ", window over ", over);
         }
-        const uint16_t crossed = std::min(len, clocked);
+        // What a run leaves for the next: RXNE where the frame size wants it
+        // (35.5.7 step 3e), and after answer(), which reads nothing, an empty
+        // FIFO and no OVR.
+        if (P::rx_threshold() != (spi_frame_is_halfword(d) ? SpiRxThreshold::half : SpiRxThreshold::quarter) ||
+            (verb == Verb::answer && (P::rx_level() != 0u || P::overrun()))) {
+            say("a run of ", len, " left the threshold, the receive FIFO or OVR behind");
+            ok = false;
+        }
+        const uint16_t crossed = std::min(std::min(len, room), clocked);
         for (uint16_t i = 0; ok && i < crossed; ++i) {
             if (verb != Verb::answer && in[i] != static_cast<T>(word(End::host, i, d))) {
                 differs("the run's", i, d, in[i], word(End::host, i, d));
@@ -1670,6 +1887,32 @@ private:
                           run<uint8_t>(Verb::answer, SpiMode::mode3, SpiDataSize::bits8, 7, 7, RunEnd::closed, 7) &&
                           run<uint16_t>(Verb::answer, SpiMode::mode0, SpiDataSize::bits16, 6, 6, RunEnd::closed, 6));
 
+        bench.verdict("exchange(): as long as the shorter of its two spans",
+                      run<uint8_t>(Verb::exchange, SpiMode::mode0, SpiDataSize::bits8, 3, 5, RunEnd::complete, 3, 5) &&
+                          run<uint8_t>(Verb::exchange, SpiMode::mode0, SpiDataSize::bits8, 5, 5, RunEnd::complete, 3, 3));
+        bench.verdict("exchange(): what an earlier window left unread is none of it",
+                      run<uint8_t>(Verb::exchange, SpiMode::mode0, SpiDataSize::bits8, 6, 6, RunEnd::complete, 6, 0, true) &&
+                          run<uint16_t>(Verb::exchange, SpiMode::mode0, SpiDataSize::bits16, 3, 3, RunEnd::complete, 3, 0,
+                                        true));
+
+        // receive() begins with what stands in the FIFO, the window over.
+        const SpiConfig slow{.clock = rate_of(SpiDataSize::bits8, 16).value_or(SpiClock::div256)};
+        wires(slow);
+        (void)H::disable();
+        (void)H::configure(slow);
+        H::enable();
+        (void)Client::init(Desk::clock, {.miso_speed = Desk::speed});
+        Client::enable();
+        open_window(slow, 4);
+        const bool shut = wait([] { return !pump_.live; }, 100u * (frame_cycles(slow.bits, slow.clock) + 60u * turn()));
+        static std::array<uint8_t, 4> stood{};
+        const auto late = Client::receive(std::span<uint8_t>(stood), 50);
+        bool all = shut && late.end == RunEnd::complete && late.count == 4u;
+        for (uint8_t i = 0; i < 4u; ++i) {
+            all = all && stood[i] == word(End::host, i, slow.bits);
+        }
+        bench.verdict("receive(): four frames that stand in the FIFO, the select high again", all);
+
         // Nobody selects: each run gives up on its budget, a zero one at once.
         (void)Client::init(Desk::clock, {});
         Client::enable();
@@ -1677,9 +1920,10 @@ private:
         const auto a = Client::exchange(std::span<const uint8_t>(some), std::span<uint8_t>(some), 50);
         const auto b = Client::receive(std::span<uint8_t>(some), 50);
         const auto c = Client::receive(std::span<uint8_t>(some), 0);
+        const auto d = Client::answer(std::span<const uint8_t>(some), 50);
         bench.verdict("no window: a run ends stalled on its budget, with no frame",
                       a.end == RunEnd::stalled && a.count == 0u && b.end == RunEnd::stalled && b.count == 0u &&
-                          c.end == RunEnd::stalled && c.count == 0u);
+                          c.end == RunEnd::stalled && c.count == 0u && d.end == RunEnd::stalled);
         C::Interrupts::disable(H::irq());
         Client::release();
         quiet();
@@ -1698,7 +1942,7 @@ private:
         }
         // A receive-only host clocks from its enable on (35.5.8) and stops only
         // when SPE falls inside a frame, which then ends (35.5.9): three frames
-        // read, the disable in the fourth.
+        // read, the disable in the fourth, and that one read from the FIFO.
         const SpiConfig listening{.clock = SpiClock::div256, .direction = SpiDirection::receive_only};
         SpiConfig talking = answering(listening);
         talking.direction = SpiDirection::full_duplex;
@@ -1720,16 +1964,19 @@ private:
         const bool level = HostSck::read();
         bool moved = false;
         while (Desk::cycles() - t0 < 2u * 256u) {
-            moved = moved || HostSck::read() != level;
+            moved = HostSck::read() != level || moved;   // a read every turn: a model's time passes at accesses
         }
+        std::array<uint16_t, 8> at_host{};
         std::array<uint16_t, 8> at_client{};
+        const uint8_t left = unload<H>(listening.bits, at_host);
         const uint8_t clocked = unload<P>(listening.bits, at_client);
         (void)P::disable();
         bench.verdict("a receive-only host clocks by itself, and reads three frames exact",
                       came && in[0] == word(End::client, 0, listening.bits) &&
                           in[1] == word(End::client, 1, listening.bits) && in[2] == word(End::client, 2, listening.bits));
-        bench.verdict("disable_receive_only() stops it at the end of the fourth",
-                      stopped && !H::enabled() && !H::busy() && H::rx_level() == 0u && clocked == 4u && !moved);
+        bench.verdict("disable_receive_only() stops it at the end of the fourth, which stays to be read",
+                      stopped && !H::enabled() && !H::busy() && clocked == 4u && !moved && left == 1u &&
+                          at_host[0] == word(End::client, 3, listening.bits));
 
         // The other three one-way ends. What does not receive keeps nothing;
         // what does not send leaves the wire to somebody else.
@@ -1755,6 +2002,74 @@ private:
         bench.verdict("a receive-only client hears all three frames",
                       b.ran && b.heard == 3u && b.at_client[0] == word(End::host, 0, both.bits) &&
                           b.at_client[2] == word(End::host, 2, both.bits));
+        quiet();
+    }
+
+    // =============================================================================
+    // m - the host task between requests
+    // =============================================================================
+    // What holds for every request until it is changed: the ceiling, the bit
+    // order, the block's own state. The client of letter j listens.
+
+    static void host_life() {
+        auto& bench = Desk::bench;
+        quiet();
+        const auto clock = tempo();
+        if (!clock) {
+            bench.skip_rest("this core is too slow for a client in its interrupt, even at PCLK/256");
+            return;
+        }
+        HostNss::output(true);
+        DcPad::output(true);
+        constexpr uint32_t pclk = Desk::Clock::hz;
+        typename Host::Config cfg{.max_sck_hz = pclk / 256u - 1u, .sck_speed = Desk::speed, .mosi_speed = Desk::speed};
+        bench.verdict("a ceiling under PCLK/256: init() answers false", !Host::init(Desk::clock, cfg));
+
+        // The rate CR1 holds after a request, under a ceiling of PCLK/64.
+        cfg.max_sck_hz = pclk / 64u;
+        const bool up = Host::init(Desk::clock, cfg);
+        const SpiClock boot = H::clock();
+        static std::array<uint8_t, 1> one{0x5A};
+        const auto runs_at = [](SpiClock asked) {
+            typename Host::Request r{};
+            r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(one.data()));
+            r.len = 1;
+            r.clock = asked;
+            const SpiStart s = Host::start(r);
+            return s.status == spi_ok ? H::clock() : SpiClock::div2;
+        };
+        const bool held = runs_at(SpiClock::div2) == SpiClock::div64 && runs_at(SpiClock::div128) == SpiClock::div128;
+        bench.verdict("a ceiling of PCLK/64: a faster request is held to it, a slower one keeps its rate",
+                      up && boot == SpiClock::div64 && held);
+        Host::prime(SpiMode::mode3, SpiClock::div2, SpiDataSize::bits12);
+        bench.verdict("prime() puts the block at a mode, a size and a rate, the ceiling kept",
+                      H::enabled() && H::mode() == SpiMode::mode3 && H::data_size() == SpiDataSize::bits12 &&
+                          H::clock() == SpiClock::div64);
+        // The same hertz are a division half as long under half the clock.
+        Host::commit(pclk / 2u);
+        const bool halved = Host::reference_hz() == pclk / 2u && runs_at(SpiClock::div2) == SpiClock::div32;
+        Host::commit(pclk);
+        bench.verdict("commit() resolves the ceiling again on the new clock, and on the old one's return",
+                      halved && runs_at(SpiClock::div2) == SpiClock::div64);
+
+        // A second init() with no release() between, over a block that runs.
+        cfg.max_sck_hz = 0;
+        bench.verdict("init() over a running block starts it again, and a request is exact",
+                      Host::init(Desk::clock, cfg) &&
+                          transact<Host>(shapes[0], SpiMode::mode0, SpiDataSize::bits8, 7, *clock, SpiEngine::polled));
+
+        // The bit order is the bus's: it outlives a request's own changes.
+        const bool turned = Host::bit_order(true) && Host::lsb_first() &&
+                            transact<Host>(shapes[0], SpiMode::mode0, SpiDataSize::bits8, 5, *clock, SpiEngine::polled) &&
+                            transact<Host>(shapes[0], SpiMode::mode1, SpiDataSize::bits16, 3, *clock, SpiEngine::polled);
+        const bool back = Host::bit_order(false) && !Host::lsb_first() &&
+                          transact<Host>(shapes[0], SpiMode::mode1, SpiDataSize::bits16, 3, *clock, SpiEngine::polled);
+        bench.verdict("bit_order(): LSB first at both ends, exact across a change of mode, and back", turned && back);
+
+        Client::release();
+        Host::release();
+        bench.verdict("release() closes the clock gate at both ends, and lets the client's line go",
+                      !H::bus_clock() && !P::bus_clock() && ClientLine::users() == 0u);
         quiet();
     }
 
@@ -1787,6 +2102,12 @@ private:
         quiet();
         C::Interrupts::disable(H::irq());
         C::Interrupts::disable(P::irq());
+        H::interrupts(SpiInterrupt::all, true);
+        H::interrupts(SpiInterrupt::rxne, false);
+        const uint32_t left = H::interrupts();
+        H::interrupts(SpiInterrupt::all, false);
+        bench.verdict("an enable dropped leaves the other two up",
+                      left == (SpiInterrupt::txe | SpiInterrupt::error) && H::interrupts() == 0u);
         bench.verdict("TXE under TXEIE, both instances",
                       raises<H>(SpiInterrupt::txe, SpiFlag::txe) && raises<P>(SpiInterrupt::txe, SpiFlag::txe));
 
@@ -1827,6 +2148,215 @@ private:
                           raises<H>(SpiInterrupt::error, Sr::crcerr) && raises<P>(SpiInterrupt::error, Sr::crcerr));
             done();
         }
+        quiet();
+    }
+
+    // =============================================================================
+    // s - a block on the engines cut short
+    // =============================================================================
+    // A block in flight ended by something else than its last frame. Each time
+    // the select and the D/C go high, the block's interrupts go down, whoever
+    // waits is told once or not at all, and the next request finds a clean
+    // block. The request cut is a command alone, for its D/C is low.
+
+    /// A block of `longest` frames started and seen on the wire.
+    static bool in_flight(SpiClock clock) {
+        static std::array<uint8_t, longest> command{};
+        if (!listen(SpiMode::mode0, SpiDataSize::bits8)) {
+            return false;
+        }
+        typename DmaHost::Request r{};
+        r.cs = HostNss::ref();
+        r.dc = DcPad::ref();
+        r.cmd = lend<Lease::reply>(static_cast<const uint8_t*>(command.data()));
+        r.cmd_len = static_cast<uint8_t>(longest);
+        r.clock = clock;
+        r.engine = SpiEngine::dma;
+        ended_ = false;
+        const SpiStart s = DmaHost::start(r);
+        const bool heard = wait([] { return ear_.heard >= 2u; }, 8u * frame_cycles(r.bits, clock) + 400u * turn());
+        return !s.ended && heard && !ended_ && !HostNss::read() && !DcPad::read();
+    }
+    static bool let_go() { return HostNss::read() && DcPad::read() && H::interrupts() == 0u; }
+    /// The block in flight ended by itself, with a fault.
+    static bool faults(SpiClock clock) {
+        const uint32_t patience = longest * frame_cycles(SpiDataSize::bits8, clock) + 400u * turn();
+        return wait([] { return ended_ != false; }, patience) && DmaHost::status() == spi_dma_fault && let_go();
+    }
+
+    static void cut_short() {
+        auto& bench = Desk::bench;
+        if constexpr (!engines) {
+            bench.skip_rest("this desk names no DMA engines");
+        } else {
+            quiet();
+            const auto tempo_now = tempo();
+            if (!tempo_now) {
+                bench.skip_rest("this core is too slow for a client in its interrupt, even at PCLK/256");
+                return;
+            }
+            const SpiClock clock = *tempo_now;
+            constexpr uint32_t pclk = Desk::Clock::hz;
+            HostNss::output(true);
+            DcPad::output(true);
+            const typename DmaHost::Config cfg{.sck_speed = Desk::speed, .mosi_speed = Desk::speed};
+            (void)DmaHost::init(Desk::clock, cfg);
+            const auto next = [&](SpiEngine engine, SpiMode mode = SpiMode::mode0) {
+                return transact<DmaHost>(shapes[0], mode, SpiDataSize::bits8, 7, clock, engine);
+            };
+
+            // The receive channel stops and the transmit one goes on: the
+            // receive FIFO fills, and the frame after that raises OVR (35.5.11).
+            bool ok = in_flight(clock);
+            Desk::HostRx::stop();
+            ok = faults(clock) && ok;
+            bench.verdict("a receive channel that stops: the overrun ends the request spi_dma_fault", ok);
+            bench.verdict("and the next one, on the engines, is exact", next(SpiEngine::dma));
+            ok = in_flight(clock);
+            Desk::HostRx::stop();
+            ok = faults(clock) && ok;
+            const bool left_behind = H::rx_level() != 0u;
+            DmaHost::prime(SpiMode::mode0, clock);
+            bench.verdict("prime() after a fault finds the frames it left, and puts the block right",
+                          ok && left_behind && H::rx_level() == 0u && !H::overrun() && H::enabled());
+            bench.verdict("and the next one, polled, is exact", next(SpiEngine::polled));
+
+            // SPE and MSTR taken away under it (35.5.11).
+            ok = in_flight(clock);
+            H::software_select(true);
+            bench.verdict("a mode fault ends the request spi_dma_fault", faults(clock) && ok);
+            bench.verdict("and the next one is exact", next(SpiEngine::dma));
+
+            ok = in_flight(clock);
+            const bool back = DmaHost::recover();
+            bench.verdict("recover() under a block: the lines let go, no end told", ok && back && let_go() && !ended_);
+            bench.verdict("and the next one is exact", next(SpiEngine::dma));
+
+            // A clock's forced change: the program is told of the loss by
+            // clock_lost(), once, and not by the vector.
+            ok = DmaHost::prepare(pclk) == ClockReady::ready && in_flight(clock);
+            ok = DmaHost::prepare(pclk) == ClockReady::busy && ok;
+            ok = DmaHost::fail_over(pclk / 2u) && ok;
+            const bool lost = DmaHost::clock_lost();
+            bench.verdict("fail_over() under a block: cut, told once by clock_lost(), the new clock taken",
+                          ok && let_go() && !ended_ && lost && !DmaHost::clock_lost() &&
+                              DmaHost::reference_hz() == pclk / 2u);
+            (void)DmaHost::fail_over(pclk);
+            bench.verdict("with nothing in flight it loses nothing, and the next one is exact",
+                          !DmaHost::clock_lost() && next(SpiEngine::dma));
+
+            ok = in_flight(clock);
+            ok = DmaHost::init(Desk::clock, cfg) && ok;
+            HostNss::set();   // the select of a request init() knows nothing about
+            bench.verdict("init() under a block: the next one is taken, and exact", ok && next(SpiEngine::dma));
+
+            // ERRIE left up by a program, and an error under it with no block in
+            // flight: the vector drops the enable and tells no end.
+            ended_ = false;
+            H::error_interrupt(true);
+            H::software_select(true);
+            settle();
+            const bool dropped = H::mode_fault() && H::interrupts() == 0u && !ended_;
+            bench.verdict("an error with no block in flight: ERRIE dropped, no end told", dropped && DmaHost::recover());
+
+            // CRCERR is no error of a block without a checksum. The mode is
+            // another one, so that the request configures the block again.
+            if (6u * turn() > frame_cycles(SpiDataSize::bits8, SpiClock::div256)) {
+                bench.skip("a CRCERR left standing: this core cannot set CRCNEXT within a frame of 2048 cycles");
+            } else {
+                (void)next(SpiEngine::dma);
+                ear_.live = false;
+                (void)summed({.clock = SpiClock::div256, .crc = true}, 0x0009, 2);
+                done();
+                const bool standing = H::crc_error();
+                bench.verdict("a CRCERR left standing by a program: the block after it is exact, the flag cleared",
+                              standing && next(SpiEngine::dma, SpiMode::mode1) && !H::crc_error());
+            }
+
+            ok = in_flight(clock);
+            DmaHost::release();
+            const bool high = HostNss::read() && DcPad::read();
+            Client::release();
+            bench.verdict("release() under a block: the lines let go, the clock gate closed, no line held",
+                          ok && high && !ended_ && !H::bus_clock() && HostLine::users() == 0u);
+            ok = DmaHost::init(Desk::clock, cfg) && next(SpiEngine::dma);
+            bench.verdict("and an init() after it brings the host back", ok);
+            Client::release();
+            DmaHost::release();
+            quiet();
+        }
+    }
+
+    // =============================================================================
+    // t - the client task's verbs
+    // =============================================================================
+    // SpiClient frame by frame, the host's end written by hand.
+
+    static void client_verbs() {
+        auto& bench = Desk::bench;
+        quiet();
+        HostNss::output(true);
+        bench.verdict("init() with a configuration the chapter forbids answers false",
+                      !Client::init(Desk::clock, {.bits = SpiDataSize::bits12, .crc = true}));
+        bool told = Client::init(Desk::clock, {.mode = SpiMode::mode3, .bits = SpiDataSize::bits16, .lsb_first = true,
+                                               .nss = SpiNss::software, .direction = SpiDirection::receive_only,
+                                               .crc = true, .crc_length = SpiCrcLength::crc16, .crc_polynomial = 0x1021});
+        told = told && P::role() == SpiRole::client && P::mode() == SpiMode::mode3 &&
+               P::data_size() == SpiDataSize::bits16 && P::lsb_first() && P::nss() == SpiNss::software &&
+               P::direction() == SpiDirection::receive_only && P::crc() && P::crc_length() == SpiCrcLength::crc16 &&
+               P::crc_polynomial() == 0x1021u && !P::enabled();
+        told = Client::init(Desk::clock, {.format = SpiFrameFormat::ti, .clock = SpiClock::div64}) && told;
+        bench.verdict("init() writes the whole of a client's configuration",
+                      told && P::frame_format() == SpiFrameFormat::ti && P::clock() == SpiClock::div64 &&
+                          P::nss() == SpiNss::hardware_input);
+
+        const SpiConfig c{.clock = Desk::fastest};
+        wires(c);
+        (void)H::configure(c);
+        H::enable();
+        (void)Client::init(Desk::clock, {.miso_speed = Desk::speed});
+        Client::enable(word(End::client, 0, c.bits), word(End::client, 1, c.bits));
+        const bool nothing = !Client::selected() && !Client::poll();
+        HostNss::clear();
+        settle();
+        bool ok = Client::selected();
+        for (uint8_t i = 0; i < 4u; ++i) {
+            H::data_byte(static_cast<uint8_t>(word(End::host, i, c.bits)));
+            ok = at_rest() && ok;
+            const auto in = Client::poll();
+            Client::write(word(End::client, i + 2u, c.bits));
+            ok = ok && in && *in == word(End::host, i, c.bits) && H::data_byte() == word(End::client, i, c.bits) &&
+                 !Client::poll();
+        }
+        HostNss::set();
+        settle();
+        bench.verdict("selected() follows the pad, poll() gives each frame once and nothing before it",
+                      nothing && ok && !Client::selected());
+
+        // A listener whose answer line is its own to open: the host's pull-up
+        // says ones wherever the client, which answers zeros, does not drive.
+        HostMiso::function(Desk::host_pins.miso.function, {.pull = Desk::pull_up});
+        (void)Client::init(Desk::clock, {.drive_output = false, .miso_speed = Desk::speed});
+        Client::enable(0, 0);
+        HostNss::clear();
+        const auto line_says = [] {
+            settle();
+            H::data_byte(0);
+            (void)at_rest();
+            Client::write(0);
+            (void)Client::poll();
+            return H::data_byte();
+        };
+        const uint8_t dark = line_says();
+        Client::drive_output(true);
+        const uint8_t open = line_says();
+        Client::drive_output(false);
+        const uint8_t dark_again = line_says();
+        HostNss::set();
+        bench.verdict("a dark listener drives nothing until drive_output() opens its line, and after it closes it",
+                      dark == 0xFFu && open == 0x00u && dark_again == 0xFFu);
+        done();
+        Client::release();
         quiet();
     }
 

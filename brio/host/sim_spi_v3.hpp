@@ -39,7 +39,11 @@
  * driver: a slave takes its next frame from the transmit FIFO at the last
  * sample of the one before, so an answer written after that is a frame
  * late; a slave with nothing to send repeats what it sent; a select lost
- * inside a frame throws the frame away.
+ * inside a frame throws the frame away; an idle master takes its first
+ * frame from the transmit FIFO half an SCK period after the store, so the
+ * FIFO is no emptier in the meantime; MODF stays up while the select is
+ * low, which "must be pulled high during the MODF bit clearing sequence"
+ * (35.5.11).
  *
  * THE I2S. While I2SCFGR.I2SMOD is set the data register, the status
  * register and the pads are SimI2sV3's (brio/host/sim_i2s_v3.hpp).
@@ -212,7 +216,7 @@ public:
                 overrun_ = overrun_read_ = false;
             }
             frame_error_ = false;
-            mode_fault_seen_ = mode_fault_;
+            mode_fault_seen_ = mode_fault_ && !select_low();
             return sr;
         }
         if (offset == Regs::Rxcrcr::reg.offset) {
@@ -244,16 +248,17 @@ public:
             // "Hardware does not allow the SPE and MSTR bits to be set while
             // the MODF bit is set", the clearing write included.
             value &= ~(Cr1::spe | Cr1::mstr);
-            if (mode_fault_seen_) {
-                mode_fault_ = mode_fault_seen_ = false;
-            }
         }
         regs_.software_write(offset, value, bytes);
+        if (offset == Cr1::reg.offset && mode_fault_seen_) {
+            mode_fault_ = select_low();
+            mode_fault_seen_ = false;
+        }
         if (offset == Cr2::reg.offset && regs_.get(Cr2::reg, Cr2::ds) < 3u) {
             regs_.set(Cr2::reg, Cr2::ds, 7);   // "Not used" codes are forced to 8 bits (35.9.2)
         }
         if (offset == Sr::reg.offset) {
-            mode_fault_seen_ = mode_fault_;
+            mode_fault_seen_ = mode_fault_ && !select_low();
             crc_error_ = crc_error_ && regs_.has(Sr::reg, Sr::crcerr);
         }
         if (offset == Cr1::reg.offset) {
@@ -622,8 +627,8 @@ private:
 
     // ---- the master's engine ------------------------------------------------------------------------
 
-    /// Cycles from the store that gives an idle master something to do to
-    /// its first half period.
+    /// The least cycles from the store that gives an idle master something to
+    /// do to its first half period; a slower clock's half period is longer.
     static constexpr uint32_t start_cycles = 2;
 
     void kick() {
@@ -632,7 +637,7 @@ private:
         }
         if (sends() ? has_frame() : true) {
             begin_frame(true);
-            due_ = SimBus::now() + start_cycles;
+            due_ = SimBus::now() + std::max(start_cycles, half());
         }
     }
     void begin_frame(bool from_rest) {

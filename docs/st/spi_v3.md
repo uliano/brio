@@ -193,8 +193,10 @@ and the address an engine is armed on), `i2s_kernel_clock()`, `has_i2s_mode`
 
 `enable()` and `disable()` are not a pair: the first is a store, the
 second is 35.5.9's procedure and returns false when a bounded wait ran
-out. `disable_receive_only()` is the chapter's other procedure and
-`flush_rx()` its last step alone.
+out. `disable_receive_only()` is the chapter's other procedure, for a host
+that clocks as long as it is enabled: the frame it is called in ends on the
+wire and stays in the RXFIFO for the program to read. `flush_rx()` throws
+away what the RXFIFO holds.
 
 Configuration is `configure(SpiConfig)` - CR1, CR2 and CRCPR in three stores -
 or the individual verbs `role`, `mode`, `clock`, `bit_order`, `data_size`,
@@ -709,33 +711,43 @@ command key of the console:
 | Letter | What it judges |
 |---|---|
 | `a` | every instance, no wire: the reset values, every writable bit at one and at zero, the unused codes of DS, the clock gate |
-| `b` | the bits each verb writes, `configure()` read back by the getters, what the chapter forbids refused, every configuring verb refused while SPE is set, the four that stay open |
+| `b` | the bits each verb writes and takes back, `configure()` read back by the getters, what the chapter forbids refused, every configuring verb refused while SPE is set, the four that stay open |
 | `c` | the four modes and both bit orders at every frame size from 4 to 16 bits, both ways; ends that disagree on the order; the bits above a short frame |
 | `d` | the eight rates, a burst timed against its bit times and its frames exact |
 | `e` | the client's select input, the mode fault from the pad and from SSI and the way back, NSS as an output, NSS pulse mode |
 | `f` | the checksum driven by the core: 8 and 16 bits, both registers at both ends and the frame on the wire against a software reference, CRCERR with two polynomials, `restart_crc()` |
-| `g` | TI mode: five frame sizes, one frame and a run without pause, at every rate |
-| `h` | the overrun at both ends, what the FIFO keeps and the clearing sequence; `disable()` with four frames in the FIFO |
+| `g` | TI mode: five frame sizes, one frame and a run without pause, at every rate; the frame error, its interrupt and its clearing |
+| `h` | the overrun at both ends, what the FIFO keeps and the clearing sequence; `flush_rx()`; `disable()` with four frames in the FIFO, and on a client nobody clocks |
 | `i` | the four DMA requests: blocks of 33 frames in both widths, packed frames with LDMA_TX and LDMA_RX, the checksum on the engines |
 | `j` | `SpiHost`: a write, a read, both, neither and a command ahead of a read, in every mode, polled and on the engines, with the select, the D/C line and SCK at rest when each ends; the refusals; the select's setup; a stall and the request after it |
-| `k` | `SpiClient`: `exchange()`, `receive()` and `answer()`, and the three ways a run ends |
+| `k` | `SpiClient`: `exchange()`, `receive()` and `answer()`, the three ways a run ends, and what a run leaves for the next |
 | `l` | the receive-only host and `disable_receive_only()`, the single line out at either end, the receive-only client |
+| `m` | `SpiHost` between requests: the ceiling, a clock that changes, the bit order, a second `init()`, `release()` |
 | `n` | the interrupt line under each of the three enables, for TXE, RXNE, OVR, MODF and CRCERR |
 | `o` | the I2S's registers: eight configurations against the two registers' codes, `i2s_configure()` read back, what is refused, an instance that has no I2S |
 | `p` | the I2S's samples: the five standards, the four data and channel lengths and both CKPOL levels, a transmitter at either end, every half-word on its channel; the last sample whole after `i2s_stop_transmit()` |
 | `q` | the sampling rate, timed against 35.7.4's formulas, an even and an odd divider, with and without the master clock |
 | `r` | TXE, UDR, RXNE, OVR and FRE one by one, the master being the program itself, moving CK and WS by hand: what raises each, what clears it, its interrupt; the two ways a slave starts; both ends in their interrupts |
+| `s` | a block on the engines cut short, by an overrun, a mode fault, `recover()`, `fail_over()`, `init()` and `release()`, and the request after each |
+| `t` | `SpiClient`'s verbs frame by frame, and its answer line |
 
-The last four are there where both instances have an I2S; elsewhere the
-console says they are not.
+The letters `o` to `r` are there where both instances have an I2S; elsewhere
+the console says they are not.
 
 **On a PC** the wires, the DMA and the interrupts are simulated too, and the
 model of the block (`brio/host/sim_spi_v3.hpp`) shifts every frame bit by bit
 over the pads. It is written from the manual, and from the findings below
 where the manual is silent. The suite runs on it at six core speeds, from a
 register access a cycle to one every two hundred, and the model lists each
-rule of the manual the driver breaks on the way: one is a failure. What this
-proves is the driver against the description, not the silicon.
+rule of the manual the driver breaks on the way: one is a failure. Beside the
+letters the program stages what no board can: an engine's channel that fails
+or is starved, a closed clock gate, an interrupt at every instant of a race.
+What this proves is the driver against the description, not the silicon.
+
+The suite's own strength was measured by breaking the driver on purpose: of 160
+changes to its SPI half, each in a place a person gets wrong, the suite and
+those cases tell 154, and the other six make no difference on a chip whose APB
+runs at the core's clock.
 
 ```bash
 (cd test && cmake --preset host && cmake --build --preset host --target test_st_spi_v3)

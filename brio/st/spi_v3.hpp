@@ -1004,20 +1004,21 @@ struct SpiV3 {
 
     /**
      * 35.5.9's OTHER disable procedure, for the receive-only modes whose
-     * clock only stops when SPE does: clear SPE first, then wait BSY,
-     * then drain. The caller owns the timing - the chapter's "within the
-     * specific time window ... between the sampling time of its first
-     * bit and before its last bit transfer starts" is a decision only a
-     * program that knows the frame boundaries can make.
+     * clock only stops when SPE does: clear SPE first, then wait BSY. The
+     * caller owns the timing - the chapter's "within the specific time
+     * window ... between the sampling time of its first bit and before its
+     * last bit transfer starts" is a decision only a program that knows the
+     * frame boundaries can make - and it owns the last step, "Read data
+     * until FRLVL[1:0] = 00 (read all the received data)": the frame SPE
+     * fell in ends on the wire and stands in the RXFIFO, the last of the
+     * run. A program with no use for it calls flush_rx().
      *
      * The first BSY erratum's second case says BSY is unreliable HERE, so the
      * wait is bounded and its result is reported rather than trusted.
      */
     static bool disable_receive_only() {
         regs().CR1 = regs().CR1 & ~Cr1::spe;
-        const bool ok = wait_sr(Sr::bsy, false, bsy_spins);   // the frame in flight, at most
-        flush_rx();
-        return ok;
+        return wait_sr(Sr::bsy, false, bsy_spins);   // the frame in flight, at most
     }
 
     /// Read DR until FRLVL says the RXFIFO is empty (step 4 on its own,

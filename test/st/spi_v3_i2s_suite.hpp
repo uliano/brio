@@ -55,10 +55,19 @@
 #include "st/spi_v3.hpp"
 #include "util/print.hpp"
 
+#include "suite_tools.hpp"
+
 namespace brio {
 
 template <typename Desk>
-class SpiV3I2sSuite {
+class SpiV3I2sSuite : SuiteTools<Desk> {
+    using Tools = SuiteTools<Desk>;
+    using Tools::pause;
+    using Tools::say;
+    using Tools::settle;
+    using Tools::us;
+    using Tools::wait;
+
     using C = typename Desk::Chip;
     using Regs = SpiV3Regs;
     using Sr = Regs::Sr;
@@ -99,40 +108,9 @@ private:
     // The instruments
     // =============================================================================
 
-    template <typename... A>
-    static void say(const A&... args) {
-        print(typename Desk::Console{}, "    ", args..., crlf);
-    }
-
-    /// Half-word `i` of a stream: every bit moves from one to the next, and
-    /// both bytes tell.
-    static constexpr uint16_t word(uint32_t i) {
-        uint32_t x = (i + 1u) * 0x9E37'79B9UL;
-        x ^= x >> 15;
-        x *= 0x85EB'CA6BUL;
-        x ^= x >> 13;
-        return static_cast<uint16_t>(x);
-    }
-
-    /// Wait for `cond`, at most `cycles` of the block's clock.
-    template <typename Cond>
-    static bool wait(Cond cond, uint32_t cycles) {
-        const uint32_t t0 = Desk::cycles();
-        while (!cond()) {
-            if (Desk::cycles() - t0 > cycles) {
-                return cond();
-            }
-            Desk::idle();
-        }
-        return true;
-    }
-    static void pause(uint32_t cycles) {
-        (void)wait([] { return false; }, cycles);
-    }
-    static constexpr uint32_t us(uint32_t n) { return n * (Desk::Clock::hz / 1'000'000UL); }
-    /// A pull moves a wire: 55 kOhm at most against some 40 pF is 2.2 us;
-    /// nine of them.
-    static void settle() { pause(us(20)); }
+    /// Half-word `i` of a stream: about half of its bits move from one to the
+    /// next, and both bytes tell.
+    static constexpr uint16_t word(uint32_t i) { return static_cast<uint16_t>(Tools::word(i)); }
 
     /// What one turn of the driver's polling loop costs this core, in the
     /// block's clock and rounded up.
