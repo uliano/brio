@@ -1,10 +1,15 @@
 """Where each version's registers are in ST's device headers and SVD files,
-and where one of those files is known to be wrong or to use another name.
+and where one of those files is known to be wrong or to use another name:
+one file a version, named as its description in brio/st/regs/, that sets
+`version` to a Version.
 
 The manual decides. A record of a disagreement carries the section that
 does, so that a reader can check it, and compare.py fails on a record that
 no longer matches anything.
 """
+
+import glob
+import os
 
 
 class Known:
@@ -36,30 +41,18 @@ class Version:
         self.registers, self.names, self.known = registers or {}, names or {}, list(known)
 
 
-VERSIONS = {
-    "spi_v3": Version(
-        families=["stm32g0", "stm32g4"],
-        instances=r"SPI\d",
-        prefixes=["SPI"],
-        structs=[("SPI_TypeDef", 0x00, 1, 0, 0)],
-        names={
-            "CR1.DFF": "CRCL",         # the older SPI's name for bit 11; 35.9.1 calls it CRCL
-            "SR.TIFRFE": "FRE",        # 35.9.3
-            "I2SCFGR.SE2": "I2SE",     # 35.9.8
-        },
-        known=[
-            Known("STM32G474.svd:SPI[234]", "CR1", "", "reset", "0x0000: 42.9.1 (the file has CR1's and CR2's swapped)"),
-            Known("STM32G474.svd:SPI[234]", "CR2", "", "reset", "0x0700: 42.9.2"),
-            Known("STM32G0[37]1.svd:*", "CR2", "", "reset", "0x0700: 35.9.2"),
-            Known("STM32G0[37]1.svd:*", "I2SPR", "", "reset", "0x0002: 35.9.9"),
-            Known("STM32G474.svd:*", "SR", "UDR", "absent", "bit 3: 42.9.3"),
-            Known("STM32G474.svd:*", "SR", "CHSIDE", "absent", "bit 2: 42.9.3"),
-            Known("STM32G474.svd:*", "I2SCFGR", "ASTRTEN", "absent", "bit 12: 42.9.8"),
-            Known("STM32G0[37]1.svd:*", "I2SCFGR", "ASTRTEN", "absent", "bit 12: 35.9.8"),
-            Known("STM32G071.svd:*", "HWCFGR", "", "extra", "an identification register no manual documents"),
-            Known("STM32G071.svd:*", "VERR", "", "extra", "the same"),
-            Known("STM32G071.svd:*", "IPIDR", "", "extra", "the same"),
-            Known("STM32G071.svd:*", "SIDR", "", "extra", "the same"),
-        ],
-    ),
-}
+def load():
+    """Every version stated beside this file, by name."""
+    out = {}
+    for path in sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), "*.py"))):
+        name = os.path.splitext(os.path.basename(path))[0]
+        if name == "__init__":
+            continue
+        words = {"Known": Known, "Version": Version}
+        with open(path, encoding="ascii") as f:
+            exec(compile(f.read(), path, "exec"), words)
+        out[name] = words["version"]
+    return out
+
+
+VERSIONS = load()

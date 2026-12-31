@@ -2985,9 +2985,10 @@ private:
     /// channel that waits only stops the clock between two frames, which
     /// the host owns.
     static void arm_engines() {
-        TxEngine::arm(S::data_address(), S::dma_tx_request(), C::DmaPriority::high,
-                      C::DmaIrq::error_only);
-        RxEngine::arm(S::data_address(), S::dma_rx_request(), C::DmaPriority::very_high);
+        C::template arm_engine<TxEngine>(S::data_address(), S::dma_tx_request(), C::dma_level_waits,
+                                         C::dma_irq_error);
+        C::template arm_engine<RxEngine>(S::data_address(), S::dma_rx_request(), C::dma_level_loses,
+                                         C::dma_irq_end);
     }
 
     /// Whether the engines can carry a block of frames of this size out of

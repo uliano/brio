@@ -154,6 +154,17 @@ struct SimChip {
         return reinterpret_cast<uintptr_t>(at) % bytes == 0u;
     }
 
+    /// The levels and the interrupts by meaning (host/sim_dma.hpp).
+    static constexpr DmaPriority dma_level_loses = DmaPriority::very_high;
+    static constexpr DmaPriority dma_level_waits = DmaPriority::high;
+    static constexpr DmaPriority dma_level_copy = DmaPriority::low;
+    static constexpr DmaIrq dma_irq_end = DmaIrq::complete_and_error;
+    static constexpr DmaIrq dma_irq_error = DmaIrq::error_only;
+    template <typename Engine>
+    static void arm_engine(volatile void* data, uint8_t request, DmaPriority level, DmaIrq irq) {
+        Engine::arm(data, request, level, irq);
+    }
+
     /// The busy wait of a clock whose core never stops: it lets the time
     /// pass on the bus. `refuse_waits` makes it the wait of a clock that
     /// cannot serve one.

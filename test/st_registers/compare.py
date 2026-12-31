@@ -9,11 +9,11 @@ header and every SVD of the families that carry the version:
 
     compare.py <the dump program> [version ...]
 
-The dump program (dump.cpp) prints the descriptions. versions.py says, for
-each version, where its registers are in the other two sources and which
+The dump program (dump.cpp) prints the descriptions. versions/<version>.py
+says where the version's registers are in the other two sources and which
 disagreements are known, each with the manual's section that settles it.
 
-It fails on a disagreement versions.py does not record, and on a record
+It fails on a disagreement that file does not record, and on a record
 that matches nothing any more. What it compares: a register's offset and
 reset value (the SVD's; a header carries none), a field's name, position,
 width and, against an SVD, whether software may write it. A field one side
@@ -215,7 +215,7 @@ def main():
     wanted = sys.argv[2:] or sorted(descriptions)
     failed = False
     for version in sorted(set(descriptions) ^ set(VERSIONS)):
-        print(f"{version}: in {'versions.py' if version in VERSIONS else 'dump.cpp'} alone")
+        print(f"{version}: {'no description in brio/st/regs/' if version in VERSIONS else 'no file in versions/'}")
         failed = True
     for version in wanted:
         where, regs = VERSIONS[version], descriptions[version]
@@ -252,7 +252,7 @@ def main():
                 print(f"  recorded but not found: {k.source} {k.register}.{k.field} {k.what}")
                 failed = True
         if sources == 0:
-            print("  no source found: is versions.py right?")
+            print(f"  no source found: is versions/{version}.py right?")
             failed = True
     return 1 if failed else 0
 

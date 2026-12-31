@@ -52,6 +52,17 @@ struct Stm32g0Chip {
     }
     static bool beat_aligned(const volatile void* at, uint8_t bytes) { return dma_beat_aligned(at, bytes); }
 
+    /// The levels and the interrupts by meaning (stm32g0/dma_engine.hpp).
+    static constexpr DmaPriority dma_level_loses = DmaPriority::very_high;
+    static constexpr DmaPriority dma_level_waits = DmaPriority::high;
+    static constexpr DmaPriority dma_level_copy = DmaPriority::low;
+    static constexpr DmaIrq dma_irq_end = DmaIrq::complete_and_error;
+    static constexpr DmaIrq dma_irq_error = DmaIrq::error_only;
+    template <typename Engine>
+    static void arm_engine(volatile void* data, uint8_t request, DmaPriority level, DmaIrq irq) {
+        Engine::arm(data, request, level, irq);
+    }
+
     template <typename Clock>
     static constexpr DelayBound delay_bound = &brio::delay_bound<Clock>;
 

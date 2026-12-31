@@ -1,7 +1,8 @@
 // dump - prints every register description of brio/st/regs/ as text, one
 // line per block, register and field, for compare.py to hold against ST's
-// device headers and SVD files. A new description is included here and
-// added to the list in main().
+// device headers and SVD files. The list of descriptions is the build's
+// (test/CMakeLists.txt): every file of that directory, spi_v3.hpp holding
+// brio::SpiV3Regs and so on for the others.
 //
 //     block <version> <size>
 //     reg <name> <offset> <reset> <count> <stride> <first> <view or ->
@@ -9,7 +10,9 @@
 
 #include <stdio.h>
 
-#include "st/regs/spi_v3.hpp"
+#include "util/register.hpp"
+
+#include "st_registers_list.hpp"   // the includes, and ST_REGISTER_BLOCKS(X)
 
 namespace {
 
@@ -45,6 +48,8 @@ void print_block(const RegisterBlock& b) {
 } // namespace
 
 int main() {
-    print_block(SpiV3Regs::block);
+#define PRINT(regs) print_block(regs::block);
+    ST_REGISTER_BLOCKS(PRINT)
+#undef PRINT
     return 0;
 }

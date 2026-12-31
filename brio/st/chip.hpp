@@ -70,11 +70,23 @@ concept StChip =
         typename C::PinSpeed;
         typename C::PinRef;
         /// The DMA's words: the empty engine slot, a channel's level, which
-        /// of a channel's events interrupt.
+        /// of a channel's events interrupt. Each controller has names of its
+        /// own for the last two, so a driver takes them by meaning.
         typename C::NoEngine;
         typename C::DmaPriority;
         typename C::DmaIrq;
         { C::NoEngine::present } -> std::convertible_to<bool>;
+        /// The level of an engine whose peripheral LOSES data while it waits
+        /// (a receiver that overruns), of one whose peripheral only waits with
+        /// it (a transmitter, a stretched clock), and of a copy
+        /// (docs/design/dma.md).
+        { C::dma_level_loses } -> std::convertible_to<typename C::DmaPriority>;
+        { C::dma_level_waits } -> std::convertible_to<typename C::DmaPriority>;
+        { C::dma_level_copy } -> std::convertible_to<typename C::DmaPriority>;
+        /// An interrupt at the end of a block and at an error, or at an error
+        /// alone, for a block whose end another edge proves.
+        { C::dma_irq_end } -> std::convertible_to<typename C::DmaIrq>;
+        { C::dma_irq_error } -> std::convertible_to<typename C::DmaIrq>;
         /// The least core cycles one turn of a polling loop costs - a load
         /// from the peripheral, a test, a counter down, a branch back - which
         /// turns a time into a count of turns that is never too short.
@@ -95,6 +107,11 @@ concept StChip =
         pad.clear();
         /// Whether an address is aligned for a DMA beat of `bytes`.
         { C::beat_aligned(at, bytes) } -> std::same_as<bool>;
+        /// One more, checked where a driver names an engine and not here, for
+        /// an empty slot has nothing to arm:
+        ///     C::template arm_engine<Engine>(data, request, level, irq)
+        /// binds the engine to a data register and to the request that paces
+        /// it, whatever its controller calls the operation.
         /// Keep a block's base in a register for as long as the pointer is
         /// used, so that a tight loop reaches every register as an offset from
         /// it: one empty instruction to the compiler, none to the chip.

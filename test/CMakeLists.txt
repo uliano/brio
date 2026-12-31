@@ -105,9 +105,29 @@ if(BRIO_PYTHON3)
         COMMAND ${BRIO_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/test_noinit_guard/guard_cases.py)
     # brio's descriptions of ST's registers (brio/st/regs/) held against ST's
     # device headers and SVD files: a program that prints the descriptions,
-    # and the comparison (st_registers/compare.py).
+    # and the comparison (st_registers/compare.py). A description is found by
+    # its file: spi_v3.hpp holds brio::SpiV3Regs.
+    file(GLOB _descriptions CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../brio/st/regs/*.hpp")
+    set(_includes "")
+    set(_blocks "")
+    foreach(_description IN LISTS _descriptions)
+        get_filename_component(_version "${_description}" NAME_WE)
+        string(REPLACE "_" ";" _words "${_version}")
+        set(_type "")
+        foreach(_word IN LISTS _words)
+            string(SUBSTRING "${_word}" 0 1 _first)
+            string(SUBSTRING "${_word}" 1 -1 _rest)
+            string(TOUPPER "${_first}" _first)
+            string(APPEND _type "${_first}${_rest}")
+        endforeach()
+        string(APPEND _includes "#include \"st/regs/${_version}.hpp\"\n")
+        string(APPEND _blocks " X(brio::${_type}Regs)")
+    endforeach()
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/st_registers/st_registers_list.hpp"
+        CONTENT "${_includes}#define ST_REGISTER_BLOCKS(X)${_blocks}\n" @ONLY)
     add_executable(st_registers_dump ${CMAKE_CURRENT_SOURCE_DIR}/st_registers/dump.cpp)
-    target_include_directories(st_registers_dump PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../brio)
+    target_include_directories(st_registers_dump PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../brio
+        ${CMAKE_CURRENT_BINARY_DIR}/st_registers)
     target_compile_options(st_registers_dump PRIVATE -std=gnu++23 -Wall -Wextra -Werror)
     add_test(NAME st_registers
         COMMAND ${BRIO_PYTHON3} -B ${CMAKE_CURRENT_SOURCE_DIR}/st_registers/compare.py $<TARGET_FILE:st_registers_dump>)

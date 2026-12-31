@@ -4,8 +4,9 @@
 // The letters, what each judges and why no verdict depends on this chip are
 // test/st/spi_v3_suite.hpp and, for the I2S, test/st/spi_v3_i2s_suite.hpp; the
 // driver under test is brio/st/spi_v3.hpp through this family's table
-// (brio/stm32g0/spi.hpp). This file is the desk alone: the clock, the counter,
-// the pads, the four DMA channels, the vectors and the console.
+// (brio/stm32g0/spi.hpp). This file states the pads, the four DMA channels and
+// the vectors; the clock, the counter and the console are the family's desk
+// (test/st/desk_stm32g0.hpp).
 //
 // THE WIRES. SPI1 is the host and SPI2 the client, on four jumpers that
 // carry 32 MHz, so short ones:
@@ -29,36 +30,18 @@
 
 #include <stdint.h>
 
+#include "../../../test/st/desk_stm32g0.hpp"
 #include "../../../test/st/spi_v3_i2s_suite.hpp"
 #include "../../../test/st/spi_v3_suite.hpp"
-#include "stm32g0/clock.hpp"
 #include "stm32g0/dma.hpp"
-#include "stm32g0/nvic.hpp"
-#include "stm32g0/pin.hpp"
-#include "stm32g0/platform.hpp"
 #include "stm32g0/spi.hpp"
-#include "stm32g0/ticker.hpp"
-#include "stm32g0/tim.hpp"
-#include "stm32g0/usart.hpp"
-#include "util/print.hpp"
-#include "util/testbench.hpp"
 
 namespace {
 
 using namespace brio;
 
-/// The PLL from the HSI16 at the part's ceiling; PCLK, the block's clock,
-/// is the same 64 MHz.
-using SysClock = Clock<ClockSource::pll, 64'000'000>;
-
-constexpr UartPins console_pins{.tx = {'A', 2, PinFunction::af1}, .rx = {'A', 3, PinFunction::af1}};
-using Serial = Uart<2, console_pins>;
-constexpr Serial serial;
-
-struct Desk {
+struct Desk : Stm32g0Desk {
     using Chip = Stm32g0Spi;
-    using Clock = SysClock;
-    static constexpr Clock clock{};
 
     static constexpr uint8_t host = 1;
     static constexpr uint8_t client = 2;
@@ -85,36 +68,10 @@ struct Desk {
     /// At PCLK / 2 a frame of 8 bits lasts 16 cycles, and four channels on
     /// one bus matrix were measured to fall behind it; at PCLK / 4 they keep up.
     static constexpr SpiClock dma_fastest = SpiClock::div4;
-
-    /// TIM2, the family's one counter of 32 bits, at PCLK. The tick's cycle
-    /// count would not do: it loses a millisecond when interrupts are masked
-    /// for longer than one, and the I2S letters mask them for tens of
-    /// half-words at the divider's slowest.
-    using Counter = Tim<2>;
-    static uint32_t cycles() { return Counter::count(); }
-    static bool count() {
-        Counter::init();
-        const bool ok = Counter::configure({.prescaler = 0, .period = Counter::max_period}) && Counter::clock_ok();
-        Counter::enable(true);
-        return ok;
-    }
-    static void idle() {}
-    static bool pending(IRQn_Type line) { return Nvic::pending(line); }
-    static void clear_pending(IRQn_Type line) { Nvic::clear_pending(line); }
-
-    using Console = Serial;
-    static inline TestBench<Serial> bench{};
 };
-
-static_assert(Desk::Counter::counter_bits == 32u, "a counter that wraps within a letter measures nothing");
 
 using Suite = SpiV3Suite<Desk>;
 using I2sSuite = SpiV3I2sSuite<Desk>;
-
-void banner() {
-    print(serial, crlf, "test_st_spi_v3 - ST's SPI / I2S, version 3, on an STM32G0", crlf);
-    Desk::bench.menu();
-}
 
 } // namespace
 
@@ -133,37 +90,12 @@ extern "C" void BRIO_STM32G0_SPI2_HANDLER() {
 extern "C" void DMA1_Channel1_IRQHandler() { Suite::dma_isr(); }
 extern "C" void DMA1_Channel2_3_IRQHandler() { Suite::dma_isr(); }
 extern "C" void BRIO_STM32G0_DMA1_CH4_UP_HANDLER() { Suite::dma_isr(); }
-extern "C" void BRIO_STM32G0_USART2_HANDLER() { (void)Serial::isr(); }
+extern "C" void BRIO_STM32G0_USART2_HANDLER() { (void)Desk::Console::isr(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
-    const bool clock_ok = SysClock::init();
-    const bool serial_ok = Serial::init(Desk::clock, 115200);
-    const bool tick_ok = brio::Ticker::init(Desk::clock);
-    const bool count_ok = Desk::count();
-    brio::enable_interrupts();
-
-    if (serial_ok) {
-        brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL 64 MHz" : "FAILED", " tick=",
-                    tick_ok ? "SysTick" : "FAILED", " count=", count_ok ? "TIM2" : "FAILED", brio::crlf);
-    }
+    Desk::begin("test_st_spi_v3 - ST's SPI / I2S, version 3, on an STM32G0");
     Suite::letters();
     I2sSuite::letters();
-    if (serial_ok) {
-        banner();
-        Desk::bench.prompt();
-    }
-    for (;;) {
-        uint8_t c = 0;
-        if (!Serial::read_byte(c) || c == '\r' || c == '\n') {
-            continue;
-        }
-        brio::print(serial, static_cast<char>(c), brio::crlf);
-        if (c == '?') {
-            banner();
-        } else {
-            Desk::bench.handle(static_cast<char>(c));
-        }
-        Desk::bench.prompt();
-    }
+    Desk::serve();
 }

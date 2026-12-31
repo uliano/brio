@@ -89,7 +89,8 @@ For the version `<name>`, `spi_v3` for example:
 | the driver | `brio/st/<name>.hpp` | the resource, the tasks above it, and the concept that says what it asks of a chip |
 | a chip's table | `brio/<family>/<peripheral>.hpp`, over `brio/<family>/chip.hpp` | the instances and what is around them, and the names a program uses |
 | the model | `brio/host/sim_<name>.hpp` | the block made of RAM, written from the manual, that a PC runs the driver against |
-| the suite | `test/st/<name>_suite.hpp` | one set of tests for every chip and for the model |
+| the suite | `test/st/<name>_suite.hpp`, over `test/st/suite_tools.hpp` | one set of tests for every chip and for the model |
+| the desk | `test/test_st_<name>/main.cpp` and `<family>/src/apps/test_st_<name>.cpp`, over `test/st/desk_<family>.hpp` | what the suite runs on: the model on a PC, or a board with its clock, its console, the block's pads and its vectors |
 | the page | `docs/st/<name>.md` | how it is used, what the silicon does, what it costs, what is missing |
 
 The chip's table has two layers. `brio/<family>/chip.hpp` is the same for
@@ -116,10 +117,10 @@ for the version and not once for each chip.
 compares every description, field by field, with the device header of
 every part of the families that carry the version and with their SVD
 files: name, position, width, access, reset value. ST's files have
-mistakes of their own, so a difference is allowed when
-`test/st_registers/versions.py` lists it with the manual's section that
-settles it; any other difference fails, and so does a listed one that is
-no longer there.
+mistakes of their own, so a difference is allowed when the version's own
+file, `test/st_registers/versions/<name>.py`, lists it with the manual's
+section that settles it; any other difference fails, and so does a listed
+one that is no longer there.
 
 **The driver on the model.** `ctest -R test_st_` runs the suite on a PC.
 The model (`brio/host/sim_bus.hpp` is where to start reading) has a bus
@@ -133,8 +134,8 @@ that is right at one speed only fails there.
 
 **The suite on silicon.** The same letters, the same text, on one chip
 that carries the block: the app `test_st_<name>` of the family's project,
-which holds nothing but the desk, the clock, the pads and the vectors. A
-chip answers what a model cannot: whether the manual tells the truth.
+which holds nothing but the desk. A chip answers what a model cannot:
+whether the manual tells the truth.
 
 **The chip's table.** `brio check <family>` compiles the driver over the
 table for every part of the family, and refuses what the part has not
@@ -158,7 +159,7 @@ code is the linker's work.
 ## Adding a chip to a version
 
 1. Compare the family's registers with the description: add the family to
-   the version in `test/st_registers/versions.py` and run
+   the version's file in `test/st_registers/versions/` and run
    `ctest -R st_registers`. If the registers differ in more than names,
    it is another version.
 2. Read the block's chapter in the family's manual beside the one the
@@ -170,7 +171,7 @@ code is the linker's work.
 4. Compile it for every part: a unit in `test/family_<family>/`, and one
    in its `neg/` for each thing that must be refused.
 5. Write the desk of the suite, `<family>/src/apps/test_st_<name>.cpp`,
-   and run it once on a board.
+   over `test/st/desk_<family>.hpp`, and run it once on a board.
 
 ## Adding a version
 
