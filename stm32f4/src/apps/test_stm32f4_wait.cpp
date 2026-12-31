@@ -796,8 +796,10 @@ extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
 extern "C" void USART2_IRQHandler() { (void)Serial::isr(); }
 #endif
 extern "C" void SysTick_Handler() { on_tick(); }
+/// Each I2C host enables both of its lines at init().
+extern "C" void I2C1_EV_IRQHandler() { (void)Wire::isr(); }
+extern "C" void I2C1_ER_IRQHandler() { (void)Wire::error_isr(); }
 #if defined(STM32F446xx)
-/// The FMPI2C host enables both of its lines at init().
 extern "C" void FMPI2C1_EV_IRQHandler() { (void)Fmp::isr(); }
 extern "C" void FMPI2C1_ER_IRQHandler() { (void)Fmp::error_isr(); }
 #endif

@@ -2137,16 +2137,17 @@ private:
                 released_at = pulses;
             }
         }
-        // A STOP: SCL low, SDA low, SCL released, then SDA released.
-        SclPin::clear();
-        const bool clock_low = half_bit();
+        // The STOP, with SCL high throughout: SDA pulled low, then let go. No
+        // clock is given for it. The pulses end at the first high SDA, which may
+        // be a one inside the byte the target was left in, and one more fall of
+        // SCL would have it drive its next bit: a zero there holds SDA low where
+        // the STOP should rise. To the target this is a START and a STOP out of
+        // place, at which it lets both lines go.
         SdaPin::clear();
         const bool data_low = half_bit();
-        SclPin::set();
-        const bool clock_high = half_bit();
         const bool held = !SclPin::read();   // held under the STOP: no STOP was made
         SdaPin::set();
-        if (!clock_low || !data_low || !clock_high) {
+        if (!data_low) {
             return i2c_unstick_untimed;
         }
         if (held) {

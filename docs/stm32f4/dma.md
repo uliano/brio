@@ -352,13 +352,14 @@ differ. All on the STM32F446RE, each row a count of stops of the kind the second
 | FMPI2C1's receive, DMA1 stream 2 (its enable let up and EN cleared in the next store) | ahead of the DMA request | 1500 of 1500 | 0 of 1500 |
 | the same, under a load past what APB1 takes | over a DMA request not yet granted | 300 of 300, seen as the next read wrong under `i2c_ok`, the host's order changed for a control | 0 of 1500 |
 | USART6's receive, DMA2 stream 1 | any time before the frame's end | 98839 of 98839, a frame left in DR each | 0 of 98559 |
-| I2C1's receive, DMA1 stream 0 (`test_stm32f4_i2c` letter `p`) | ahead of the DMA request | 0 of 1500 | 0 of 1500 |
+| I2C1's receive, DMA1 stream 0 ([i2c.md](i2c.md)) | ahead of the DMA request | 0 of 1500 | 0 of 1500 |
 
 A transfer under way does finish before EN falls, and a DMA request being served is one
 ([fmpi2c.md](fmpi2c.md)). A program that stops a stream by hand and then reads the peripheral's
 data register takes the peripheral's DMA enable down first; that is the order every zero above
-ran. The FMPI2C host takes its enable down at EN low; neither the USART's transport nor the classic
-I2C host reads a data register over a stream it stopped ([usart.md](usart.md), [i2c.md](i2c.md)).
+ran. The FMPI2C host takes its enable down at EN low; the USART's transport never reads a data
+register over a stream it stopped, and the classic I2C host does behind a transfer error alone, its
+enable down first ([usart.md](usart.md), [i2c.md](i2c.md)).
 The SPI host takes both its enables down ahead of any stream's stop, on every end of a request
 ([spi.md](spi.md)), and no letter stages the stray beat on it (the second list below).
 
@@ -537,9 +538,8 @@ Implemented but not bench-verified, each with what would measure it:
   counter, sampled through DWT_PCSR, stood on a load from the RCC. These are
   observations with no log kept. They read as the core's System-bus access
   waiting behind a store to APB1, which nothing here establishes. Fifteen runs
-  over FMPI2C1 and fifteen of `test_stm32f4_i2c` letter `r`, some 3000 starts
-  of such a load, did not repeat it, so that letter runs by its own key and not
-  under `z`. What load a program may keep under is not established beyond this:
+  over FMPI2C1 and fifteen over I2C1, some 3000 starts of such a load, did not
+  repeat it. What load a program may keep under is not established beyond this:
   these two stands were at or near 2250 beats, and every row a suite runs under
   `z` stops at 2120. That load repeated under the independent watchdog, with
   the probe reading what stands at its reset, would measure it.

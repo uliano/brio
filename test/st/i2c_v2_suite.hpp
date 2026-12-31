@@ -77,6 +77,7 @@
 #include "util/print.hpp"
 #include "util/register.hpp"
 
+#include "i2c_hand.hpp"
 #include "partner_link.hpp"
 #include "suite_tools.hpp"
 
@@ -248,141 +249,8 @@ private:
 
     // ---- a hand ---------------------------------------------------------------------------
 
-    /**
-     * Two pads as a party of the bus. `half` is half a bit. A controller's
-     * frame waits for SCL to rise, as every controller must; `stuck` tells
-     * that it did not within a hundred bits.
-     */
     template <Pins pins>
-    struct Hand {
-        using Clock = Scl<pins>;
-        using Data = Sda<pins>;
-        static constexpr uint32_t half = us(5);
-        static inline bool stuck = false;
-
-        static void take() {
-            Clock::output(true, {.pull = pull, .open_drain = true, .speed = pins.speed});
-            Data::output(true, {.pull = pull, .open_drain = true, .speed = pins.speed});
-            stuck = false;
-            settle();
-        }
-        static void let_go() {
-            Clock::release();
-            Data::release();
-        }
-        static void scl(bool high) { high ? Clock::set() : Clock::clear(); }
-        static void sda(bool high) { high ? Data::set() : Data::clear(); }
-        /// SCL's pad push-pull, or open drain again: for a pulse whose rising
-        /// edge is the pad's and not the pull-up's, where nobody else holds SCL.
-        static void strong_clock(bool on) {
-            Clock::output(true, {.pull = pull, .open_drain = !on, .speed = pins.speed});
-        }
-        static bool clock_high() { return Clock::read(); }
-        static bool data_high() { return Data::read(); }
-        static bool free() { return clock_high() && data_high(); }
-
-        static void raise() {
-            scl(true);
-            if (!wait([] { return clock_high(); }, 200u * half)) {
-                stuck = true;
-            }
-        }
-        /// Also a repeated one, from SCL low.
-        static void start() {
-            sda(true);
-            pause(half);
-            raise();
-            pause(half);
-            sda(false);
-            pause(half);
-            scl(false);
-            pause(half);
-        }
-        static void stop() {
-            sda(false);
-            pause(half);
-            raise();
-            pause(half);
-            sda(true);
-            pause(half);
-        }
-        static bool bit(bool out) {
-            sda(out);
-            pause(half);
-            raise();
-            pause(half);
-            const bool in = data_high();
-            scl(false);
-            pause(half);
-            return in;
-        }
-        /// A byte sent: whether it was acknowledged.
-        static bool send(uint8_t v) {
-            for (uint8_t i = 0; i < 8u; ++i) {
-                (void)bit((v & (0x80u >> i)) != 0u);
-            }
-            return !bit(true);
-        }
-        static uint8_t receive(bool ack) {
-            uint8_t v = 0;
-            for (uint8_t i = 0; i < 8u; ++i) {
-                v = static_cast<uint8_t>((v << 1) | (bit(true) ? 1u : 0u));
-            }
-            (void)bit(!ack);
-            return v;
-        }
-        static bool address(uint8_t seven, bool read) {
-            return send(static_cast<uint8_t>((seven << 1) | (read ? 1u : 0u)));
-        }
-        /// An address alone.
-        static bool probe(uint8_t seven) {
-            start();
-            const bool there = address(seven, false);
-            stop();
-            return there;
-        }
-
-        // As a target of a host at the slowest clock: SCL seen to fall.
-        static bool falls() {
-            return wait([] { return clock_high(); }, for_ever) && wait([] { return !clock_high(); }, for_ever);
-        }
-        /// The host's START seen, and its byte taken and acknowledged: the byte.
-        static std::optional<uint8_t> hear(bool ack) {
-            uint8_t v = 0;
-            for (uint8_t i = 0; i < 8u; ++i) {
-                if (!wait([] { return clock_high(); }, for_ever)) {
-                    return {};
-                }
-                v = static_cast<uint8_t>((v << 1) | (data_high() ? 1u : 0u));
-                if (!wait([] { return !clock_high(); }, for_ever)) {
-                    return {};
-                }
-            }
-            sda(!ack);
-            const bool over = falls();
-            sda(true);
-            return over ? std::optional<uint8_t>{v} : std::nullopt;
-        }
-        /// A byte given to a host that reads, from SCL low: whether the host
-        /// asks for another.
-        static std::optional<bool> serve(uint8_t v) {
-            for (uint8_t i = 0; i < 8u; ++i) {
-                sda((v & (0x80u >> i)) != 0u);
-                if (!falls()) {
-                    return {};
-                }
-            }
-            sda(true);
-            if (!wait([] { return clock_high(); }, for_ever)) {
-                return {};
-            }
-            const bool more = !data_high();
-            return wait([] { return !clock_high(); }, for_ever) ? std::optional<bool>{more} : std::nullopt;
-        }
-        static bool sees_start() {
-            return wait([] { return !data_high(); }, for_ever) && wait([] { return !clock_high(); }, for_ever);
-        }
-    };
+    using Hand = I2cHand<Tools, C, pins, pull>;
     static constexpr Pins far_pins = [] {
         if constexpr (pair) {
             return Desk::client_pins;
@@ -1946,17 +1814,28 @@ private:
         HostHand::let_go();
 
         if constexpr (pair) {
-            // A client left in the middle of a zero holds SDA: the pulses are
-            // the bits it still has to give, and the ninth.
+            // A client left in a zero holds SDA: the pulses are the bits up to
+            // its next one, or up to the ninth. 0x05 has ones inside: the STOP
+            // comes there with a zero behind it, which no clock may bring out.
+            // What the client is told of a START and a STOP out of place is
+            // printed.
             bool ok = true;
-            for (uint8_t clocked = 1; clocked <= 8u; ++clocked) {
+            uint8_t refusals = 0;
+            uint8_t errors = 0;
+            uint8_t stops = 0;
+            for (uint8_t round = 0; round < 16u; ++round) {
+                const uint8_t v = round < 8u ? 0x00 : 0x05;
+                const auto clocked = static_cast<uint8_t>(round % 8u + 1u);
+                if (((v >> (8u - clocked)) & 1u) != 0u) {
+                    continue;   // a one: nothing is held
+                }
                 quiet();
                 ClientHand::take();
                 (void)raise_client(standard(), {.own = here});
                 ClientHand::start();
                 (void)ClientHand::address(here, true);
                 P::clear(StI2cClear::addr);
-                P::data(0x00);
+                P::data(v);
                 for (uint8_t i = 1; i < clocked; ++i) {
                     (void)ClientHand::bit(true);
                 }
@@ -1966,15 +1845,18 @@ private:
                 const bool low = !ClientHand::data_high();
                 (void)open_host<Host>();
                 const uint8_t pulses = Host::unstick();
-                const bool ended = P::flag(StI2cFlag::stop);   // the client heard the STOP behind them
+                const bool freed = Host::lines_high();   // before recover(), which mends no wire
+                refusals = static_cast<uint8_t>(refusals + (P::flag(StI2cFlag::nack) ? 1u : 0u));
+                errors = static_cast<uint8_t>(errors + (P::flag(StI2cFlag::bus_error) ? 1u : 0u));
+                stops = static_cast<uint8_t>(stops + (P::flag(StI2cFlag::stop) ? 1u : 0u));
                 (void)Host::recover();
-                const bool freed = Host::lines_high();
-                if (!low || pulses != 9u - clocked || !ended || !freed || !goes()) {
-                    say("abandoned in bit ", clocked, ": low ", low, ", pulses ", pulses, ", STOPF ", ended, ", free ", freed);
+                if (!low || pulses != i2c_clocks_to_free(v, clocked) || !freed || !goes()) {
+                    say("byte ", v, " abandoned in bit ", clocked, ": low ", low, ", pulses ", pulses, ", free ", freed);
                     ok = false;
                 }
             }
-            bench.verdict("a client abandoned in each bit of a zero lets SDA go after the bits it had left, and hears a STOP", ok);
+            say("fourteen clients abandoned: ", refusals, " told a refusal, ", errors, " a bus error, ", stops, " a STOP");
+            bench.verdict("a client abandoned in each zero of 0x00 and of 0x05 lets SDA go at its next one or the ninth", ok);
         } else {
             bench.skip("one instance: no client to leave in the middle of a byte");
         }

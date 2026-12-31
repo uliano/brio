@@ -5,8 +5,7 @@
 // instrument (stm32g0/src/apps/twi_peer.cpp) while an object of the highest
 // priority preempts it at moments the traffic does not choose. Every
 // verdict is the traffic judged byte-exact and every status the one the
-// wire produced, as the Tenuto suite's partner letter (test_stm32f4_i2c,
-// key t) judges them; nothing here changes a driver or a service. ITS TWIN,
+// wire produced; nothing here changes a driver or a service. ITS TWIN,
 // test_stm32f4_rubato_fmpi2c, is this source whole over the chip's second
 // I2C design, FMPI2C1 (stm32f4/fmpi2c.hpp) - the host, its pads, its
 // engines and its four vectors chosen by the one macro the twin defines
@@ -23,7 +22,7 @@
 //
 //   I2C1 (this image). I2cHost<1> on PB8 (SCL) and PB9 (SDA) at AF4, its
 //   DMA engines on DMA1 stream 6 (transmit) and stream 0 (receive), both on
-//   channel 1 (RM0390 table 28) - test_stm32f4_i2c's engined host - its
+//   channel 1 (RM0390 table 28), its
 //   reference clock APB1 at 45 MHz under the static 180 MHz. Its engine,
 //   from the chapter (stm32f4/i2c.hpp's class comment, docs/stm32f4/i2c.md):
 //   the F1 lineage's event machine (RM0390 24.3.3), SB, ADDR and BTF each holding
@@ -102,7 +101,7 @@
 // already ended - and re-inits its block there (its run_serve), which is why
 // every counted serve of the shared body ends on a plain write.
 //
-// THE WIRES, fixed on the desk (test_stm32f4_i2c's key t): this board's PB8
+// THE WIRES, fixed on the desk: this board's PB8
 // (SCL) to the G0's PB8, PB9 (SDA) to its PB9 - on both Nucleo-64s the Arduino
 // header's D15 and D14 (UM1724 Rev 17, UM2324 Rev 5 table 12) - and a ground;
 // this board's PC6 and PC7 (FMPI2C1) and the G0's PA11 and PA12 (its I2C2) tap
@@ -296,8 +295,8 @@ struct PeerTraits {
     /// 8: its RXDR and shifter take two bytes before SCL stretches, so the
     /// hold before taking byte k delays byte k + 1's acknowledge, and the
     /// tenure ends once the eighth is acknowledged - after the seventh
-    /// hold, so the address and seven, eight holds (test_stm32f4_i2c's
-    /// letter n measures the same eight at 2 ms: 16 ms). The wire adds
+    /// hold, so the address and seven, eight holds (the same
+    /// eight at 2 ms measure 16 ms, docs/stm32f4/i2c.md). The wire adds
     /// nine byte times (810 us at 100 kHz), and this end's crystal-derived
     /// ruler takes nothing off, so the bound is the holds alone. A write
     /// that follows a read at once meets most of one hold more: the peer

@@ -190,11 +190,11 @@ the STM32G0B1RE's stands through the same write
 `i2c_bus_error`.
 
 **The target half answers a real controller.** As the peer of
-`test_stm32f4_i2c` on the same wires, `FmpI2cClient<1>` served from its
+the chip's own I2C1 on the same wires, `FmpI2cClient<1>` served from its
 own two vectors is a register file at 0x2C - the address match, each
 byte received and wanted, the controller's closing NACK (its byte asked
 for ahead dropped by 23.7.7's TXE flush) all reported by `service()` -
-through that suite's 73 verdicts, and CR2's NACK bit set as the byte
+through 73 verdicts of that controller's, and CR2's NACK bit set as the byte
 before is taken refuses a chosen written byte (23.7.2: "a NACK is sent
 after current received byte"), 192 refusals of 192 on time with the core
 at 180, 48 and 16 MHz ([i2c.md](i2c.md)).
@@ -416,8 +416,8 @@ itself not timed. The chapter states no bound on a stream's lag, and the load
 table above has tenures that had a running stream at STOPF, so the entry's read
 of SxCR is what a read on a stream rests on.
 
-**The target follows a clock round, never brought up again** (letter `u` of
-`test_stm32f4_i2c` on the self-link, I2C1 the controller, ten runs). Brought up once
+**The target follows a clock round, never brought up again** (on the
+self-link, I2C1 the controller, ten runs). Brought up once
 under the `DynamicClock` at the boot rate, the target answered its identity and kept
 its scratch register at 100 and 400 kHz after a round to 48 MHz (kernel 24 MHz,
 TIMINGR 0xA50F27) and one to 16 MHz (kernel 16 MHz, TIMINGR 0x620919), each the
@@ -429,8 +429,8 @@ Solved for Fast-mode Plus at the boot rate, the target answered `cannot` for 16 
 the round was refused and TIMINGR (0x830E19) and the core stayed. On the HSI it was
 ready with STOPF unread, and the round to 16 MHz cycled nothing: STOPF still standing
 after it, TIMINGR and the kernel's 16 MHz unchanged. The controller's write ends with
-its STOP requested and not yet on the wire ([i2c.md](i2c.md)), so the letter waits
-for STOPF, at most 100 us, before it reads it.
+its STOP requested and not yet on the wire ([i2c.md](i2c.md)), so STOPF
+is read after a wait of at most 100 us.
 
 **Against a partner board.** The partner is an STM32G0 on the same two nodes,
 running `twi_peer`, the suites' scriptable target, commanded in band over the
@@ -656,6 +656,8 @@ Implemented, not bench-verified:
   a target that answers skip.
 - `unstick()` with SysTick stopped: `test_stm32f4_wait` letter d on the
   STM32F446RE would measure it.
+- **A real clock change under this driver**, host or client: no suite makes
+  one, and the round measured above was made under the family's own driver.
 - **The clock round** with the kernel on SYSCLK, `fail_over()`, and a byte waiting
   in TXDR under NOSTRETCH answered busy.
 - `fmpi2c_dma_fault`: a buffer at a reserved address under `dma` would stage it.

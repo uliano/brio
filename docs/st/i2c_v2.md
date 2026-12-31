@@ -566,9 +566,9 @@ request in the middle of another controller's tenure. What this proves is the
 driver against the description, not the silicon.
 
 The suite's own strength was measured by breaking the driver on purpose: of
-127 changes, each in a place a person gets wrong, six are refused by the
+137 changes, each in a place a person gets wrong, six are refused by the
 checks the driver's header makes of itself, the suite and those cases tell
-113, and the other eight make no difference there. Seven change nothing a
+123, and the other eight make no difference there. Seven change nothing a
 program meets: a STOP asked for beside AUTOEND's own; an interrupt enabled for
 a byte, or for an end, the block never reports; a STOP served one entry later;
 either of the two ways RXDR is emptied after a channel's error, where the

@@ -120,7 +120,16 @@ public:
         gate_ = false;
         pace_ = pace;
         wire_ = {};
+        fails_in_ = {};
         reset();
+    }
+    /// Test support: the access of stream `s`'s memory port that comes after
+    /// `good` more is a bus error, whatever its address. In direct mode SxNDTR
+    /// falls after the store in memory (10.3.2); whether it does after one that
+    /// failed the manual does not say, and `counted` is the answer.
+    void fail_after(uint8_t s, uint32_t good, bool counted = false) {
+        fails_in_[s] = good + 1u;
+        fail_counted_[s] = counted;
     }
     void pace(const SimDmaPace& pace) { pace_ = pace; }
     /// RCC's reset bit.
@@ -155,6 +164,10 @@ public:
     /// Items a stream's peripheral port has moved since power_on().
     uint64_t items(uint8_t s) const { return stream_[s].items; }
     bool running(uint8_t s) const { return regs_.has(Cr::reg, Cr::en, s); }
+    /// Items a stream's peripheral port has still to move: what the wires that
+    /// tell a peripheral of its block's last beat, and of the one before it,
+    /// are worked out from (RM0090 27.3.8's EOT and EOT_1).
+    uint16_t left(uint8_t s) const { return stream_[s].to_ask; }
     /// The single accesses and the bursts of each port, since the stream was
     /// last enabled.
     struct Accesses {
@@ -780,7 +793,7 @@ private:
                     }
                     value |= static_cast<uint32_t>(one) << (8u * b);
                 }
-                if (!store(s.memory_at, bytes, false, value)) {
+                if (fails_now(i) || !store(s.memory_at, bytes, false, value)) {
                     fail(i);
                     return;
                 }
@@ -790,7 +803,7 @@ private:
                 advance_memory(i, bytes);
                 deliver(i, good);
             } else {
-                if (!load(s.memory_at, bytes, false, value)) {
+                if (fails_now(i) || !load(s.memory_at, bytes, false, value)) {
                     fail(i);
                     return;
                 }
@@ -808,6 +821,15 @@ private:
         } else if (s.to_move == 0u || room(i) < memory_beats(i) * bytes) {
             s.filling = false;
         }
+    }
+    bool fails_now(uint8_t i) {
+        if (fails_in_[i] == 0u || --fails_in_[i] != 0u) {
+            return false;
+        }
+        if (fail_counted_[i] && to_memory(i) && direct(i)) {
+            soon(i, What::count);
+        }
+        return true;
     }
     void advance_memory(uint8_t i, uint8_t bytes) {
         if ((cr(i) & Cr::minc) != 0u) {
@@ -874,6 +896,8 @@ private:
     std::array<Stream, R::stream_count> stream_{};
     std::array<std::array<Wire, 8>, R::stream_count> wire_{};
     mutable std::array<Port, 2> port_{};
+    std::array<uint32_t, R::stream_count> fails_in_{};   ///< fail_after(): accesses to the bad one, 0 for none
+    std::array<bool, R::stream_count> fail_counted_{};
     uint64_t enabled_at_ = none_access;     ///< the last enable: the access, the instant and the stream
     uint64_t enabled_when_ = 0;
     uint8_t enabled_stream_ = 0;

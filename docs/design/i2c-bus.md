@@ -208,7 +208,7 @@ not bench-verified.
 | samc21 | `I2cHost<n, pads, generator, TxEngine>` over `I2cm<n>` (`samc21/i2c.hpp`; `I2cs<n>` is the client's resource, two over one SERCOM) | a transmit engine alone, inside the DMA controller's budget of two channels an image; a read is always the pump's |
 | stm32g0 | `I2cHost<n, pins, TxEngine, RxEngine>` over `I2c<n>` (`stm32g0/i2c.hpp`, over `st/i2c_v2.hpp`; one TIMINGR word) | a byte counter and AUTOEND, no FIFO; two optional engines |
 | stm32g4 | `I2cHost<n, pins, TxEngine, RxEngine>` over `I2c<n>` (`stm32g4/i2c.hpp`, over `st/i2c_v2.hpp`) | the STM32G0's, with an event line and an error line an instance |
-| stm32f4 | `I2cHost<n, pins, TxEngine, RxEngine>` over `I2c<n>` (`stm32f4/i2c.hpp`, the F1's event machine with the rise-time register the CH32V00x's has not) | `start()` waits for the last STOP; two speeds; a bus error never ends a tenure |
+| stm32f4 | `I2cHost<n, pins, TxEngine, RxEngine>` over `I2c<n>` (`stm32f4/i2c.hpp`, over `st/i2c_v1.hpp`: the F1's event machine with the rise-time register the CH32V00x's has not) | `start()` waits for the last STOP; two speeds; a bus error never ends a tenure |
 | stm32f4 (2) | `FmpI2cHost<n, pins, TxEngine, RxEngine>` over `FmpI2c<n>` (`stm32f4/fmpi2c.hpp`, over `st/i2c_v2.hpp`: the second I2C design of this family, the STM32G0's block under the name FMPI2C1, on the F410, F412, F413/F423 and F446) | three speeds under `FmpI2cSpeed`; `start()` does not wait for the last STOP |
 | stm32h5 | `I2cHost<n, pins, TxEngine, RxEngine>` over `I2c<n>` (`stm32h5/i2c.hpp`, over `st/i2c_v2.hpp`: the STM32G0's block plus STOPFACLR, ADDRACLR and FMP in I2C_CR1) | an event line and an error line an instance; a byte counter and AUTOEND, no FIFO; two optional engines on any GPDMA channels |
 | ch32v00x | `I2cHost<1, pins, TxEngine, RxEngine>` over `I2c<1>` (`ch32v00x/i2c.hpp`, the F1's event machine with no rise-time register) | `start()` waits for the last STOP; two speeds; the channels fixed |
@@ -321,7 +321,7 @@ which, per request:
 as at 255. The lengths that stay off them are the silicon's, listed
 below. A family's chapter can give one length a shape of its own: the STM32F4's
 classic host reads two bytes on the event vector under `dma`, its LAST being late
-for them ([the STM32F4 I2C page](../stm32f4/i2c.md)). The host could count only its own core cycles; the program knows
+for them ([the I2C version 1 page](../st/i2c_v1.md)). The host could count only its own core cycles; the program knows
 what else must run, and whether the core should sleep during the tenure.
 A wrong choice costs core cycles, a sleep, or wire time when a pump
 stretches the clock (below).
@@ -668,7 +668,7 @@ answer - so the program calls the host's `recover()` itself, from main
 context between requests, which makes the next answer `i2c_line_held` where
 the peripheral took the held line for a START. On `i2c_line_held`, freeing the wire is the application's (on a bus with
 another controller, after the retry the limit above asks): the host's
-`unstick()` (nine clocks and a STOP for a held SDA,
+`unstick()` (up to nine clocks and a STOP for a held SDA,
 `i2c_unstick_clock_held` for a held clock), a power cycle of the client,
 re-probing the bus - the recovery ladder ("Not built, noted"). The next
 request after the wire is free runs as any other.
@@ -691,7 +691,10 @@ multi-host backoff remain on demand.
 
 - **The recovery ladder.** The mechanical functions exist at host
   level (`unstick()` clocks SCL up to nine times until a stuck client
-  releases SDA, [the AVR TWI page](../avrxt/twi.md); it reads SCL first
+  releases SDA, [the AVR TWI page](../avrxt/twi.md), and makes a STOP; on
+  ST's blocks that STOP is made with no further clock, because the high SDA
+  may be a one inside the byte the client was left in, with a zero behind it;
+  it reads SCL first
   and at every release, and a clock held low is no pulse's to move: every
   host answers it `i2c_unstick_clock_held`, the pulses stopped and no STOP
   made, `util/i2c_bus.hpp`) and the timeout
@@ -816,7 +819,8 @@ These four share an event machine and its consequences:
   a START behind a STOP and nothing in its chapters signals the STOP's
   leaving, so `start()` waits for it: about one bit period when a tenure
   is started at the last one's completion, bounded at 5 ms, and then for
-  BUSY to clear, bounded at 100 us (`bus_free_us`). A clock held past the first is answered there: `start()` returns true with
+  BUSY to clear, bounded at 100 us (`bus_free_us`). On the STM32F4 the two
+  bounds are counts of polls and read "at least". A clock held past the first is answered there: `start()` returns true with
 `i2c_timeout` in `status()`, no START and no vector, no `recover()` under the hold,
 and the arbiter goes on to its next request. Each WCH host's paragraph below has
 what it does about a BUSY left standing after the second.

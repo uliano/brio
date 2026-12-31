@@ -583,6 +583,77 @@ TEST_CASE("a flag nobody armed for: the host's vector takes it down and ends not
     no_breach();
 }
 
+/// Something that happens once, at an instant between two accesses.
+struct Moment {
+    uint64_t due = SimBus::never;
+    void (*what)() = nullptr;
+
+    uint32_t read(uint32_t, uint8_t) { return 0; }
+    void write(uint32_t, uint32_t, uint8_t) {}
+    uint64_t next() const { return due; }
+    void run() {
+        due = SimBus::never;
+        what();
+    }
+};
+
+TEST_CASE("unstick()'s STOP: the listeners hear it, and a clock held or a wait refused inside it is told") {
+    enum class Inside : uint8_t { nothing, clock_held, stop_refused, rest_refused };
+    static Inside inside;
+    static uint8_t step;
+    static uint32_t third;
+    static Moment moment;
+    // Watched at every cycle: SDA let go in the low half of the third pulse,
+    // then what the case wants in the STOP behind it.
+    moment.what = [] {
+        const bool scl = SimPads::level({'B', 6});
+        const bool sda = SimPads::level({'B', 7});
+        if (step == 0u && SimPads::falls({'B', 6}) == third) {
+            SimPads::let_go({'A', 0});
+            step = 1;
+        } else if (step == 1u && scl) {
+            SimChip::refuse_waits = inside == Inside::stop_refused;
+            step = 2;
+        } else if (step == 2u && !sda) {
+            SimChip::refuse_waits = inside == Inside::rest_refused;   // one wait alone is refused
+            if (inside == Inside::clock_held) {
+                SimPads::drive({'A', 1}, false);
+            }
+            step = 3;
+            return;
+        }
+        moment.due = SimBus::now() + 1u;
+    };
+    for (const Inside i : {Inside::nothing, Inside::clock_held, Inside::stop_refused, Inside::rest_refused}) {
+        CAPTURE(static_cast<int>(i));
+        link<Host>({.access = 4});
+        SimBus::attach(moment);
+        SimPads::join({'A', 0}, {'B', 12});
+        SimPads::join({'A', 1}, {'B', 10});
+        SimPads::drive({'A', 0}, false);   // with SCL high: a START to whoever listens
+        SimBus::advance(2'000);
+        CHECK(P::busy());
+        inside = i;
+        step = 0;
+        third = SimPads::falls({'B', 6}) + 3u;
+        moment.due = SimBus::now() + 1u;
+        const uint8_t answer = Host::unstick();
+        moment.due = SimBus::never;
+        SimChip::refuse_waits = false;
+        SimPads::let_go({'A', 1});
+        CHECK(answer == (i == Inside::nothing      ? 3u
+                         : i == Inside::clock_held ? i2c_unstick_clock_held
+                                                   : i2c_unstick_untimed));
+        CHECK(step == 3u);
+        if (i == Inside::nothing) {
+            CHECK_FALSE(P::busy());
+            CHECK(Host::recover());
+            CHECK(crosses<Host>(2, 2, I2cEngine::interrupt));
+        }
+        no_breach();
+    }
+}
+
 TEST_CASE("unstick(): no pad moves without its wait, and nine pulses are the most it makes") {
     link<Host>({.access = 4});
     // A probe by the resource, for a STOPF that stands: a refusal touches no
@@ -600,16 +671,60 @@ TEST_CASE("unstick(): no pad moves without its wait, and nine pulses are the mos
     CHECK(SimPads::falls({'B', 6}) == falls);
     CHECK_FALSE(H::flag(StI2cFlag::stop));
     CHECK(H::interrupts() == StI2cInterrupt::error);
-    // A data line nobody lets go of: nine pulses and the STOP's clock, no more.
+    // A data line nobody lets go of: nine pulses and no clock for the STOP.
     SimPads::join({'A', 0}, {'B', 12});
     SimPads::drive({'A', 0}, false);
     CHECK(Host::unstick() == i2c_unstick_short);
-    CHECK(SimPads::falls({'B', 6}) == falls + 10u);
+    CHECK(SimPads::falls({'B', 6}) == falls + 9u);
     SimPads::let_go({'A', 0});
     CHECK(Host::recover());
     CHECK(P::cycle());
     CHECK(crosses<Host>(2, 2, I2cEngine::interrupt));
     no_breach();
+}
+
+/// A target transmitter abandoned in bit `clocked` of `v`, a zero, SCL high;
+/// then the host brought up over that wire, and its unstick().
+struct Freed {
+    uint8_t pulses;
+    bool high;   ///< SDA, read before anything else touches the wire
+};
+Freed abandoned(uint8_t v, uint8_t clocked) {
+    using Hand = I2cHand<SuiteTools<V2>, Chip, first_pins, SimPull::up>;
+    link<Host>({.access = 4});
+    Host::release();
+    Hand::take();
+    SimBus::disable(P::event_irq);
+    Hand::start();
+    (void)Hand::address(at, true);
+    P::clear(StI2cClear::addr);
+    P::data(v);
+    for (uint8_t i = 1; i < clocked; ++i) {
+        (void)Hand::bit(true);
+    }
+    Hand::sda(true);
+    Hand::raise();
+    SimBus::advance(1'000);
+    REQUIRE_FALSE(Hand::data_high());
+    REQUIRE(Host::init(V2::clock, V2::setup));
+    const uint8_t pulses = Host::unstick();
+    return {pulses, SimPads::level({'B', 7})};
+}
+
+TEST_CASE("unstick() against a target abandoned in any zero of any byte: SDA let go at its next one or the ninth") {
+    for (unsigned v = 0; v < 256u; ++v) {
+        for (uint8_t clocked = 1; clocked <= 8u; ++clocked) {
+            if (((v >> (8u - clocked)) & 1u) != 0u) {
+                continue;
+            }
+            CAPTURE(v);
+            CAPTURE(clocked);
+            const Freed f = abandoned(static_cast<uint8_t>(v), clocked);
+            CHECK(f.pulses == i2c_clocks_to_free(static_cast<uint8_t>(v), clocked));
+            CHECK(f.high);
+            no_breach();
+        }
+    }
 }
 
 TEST_CASE("release(): the pads of both roles are analog again") {

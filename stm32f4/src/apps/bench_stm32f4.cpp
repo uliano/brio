@@ -1805,7 +1805,7 @@ using I2cDma = I2cHost<3, i2c_pins, I2cTxE, I2cRxE>;
 using I2cRes = I2c<3>;
 using I2cScl = Pin<'A', 8>;
 constexpr uint8_t i2c_peer = 0x41;     ///< the STMPE811
-constexpr uint8_t i2c_nobody = 0x42;   ///< nobody on this wire (test_stm32f4_i2c's scan)
+constexpr uint8_t i2c_nobody = 0x42;   ///< nobody on this wire
 constexpr uint8_t stmpe_sys_ctrl1 = 0x03;
 constexpr uint8_t stmpe_sys_ctrl2 = 0x04;
 #elif defined(STM32F446xx)

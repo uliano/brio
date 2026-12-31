@@ -9,6 +9,8 @@
 #include "stm32f4/dma.hpp"
 #include "stm32f4/i2c.hpp"
 
+#include "../st/i2c_v1_verbs.hpp"
+
 using namespace brio;
 
 // ---- the reserve's presence facts ------------------------------------------------
@@ -131,203 +133,46 @@ static_assert(!i2c_pins_valid(I2cPins{.scl = {'B', 6, PinFunction::af4},
                                       .sda = {'B', 7, PinFunction::af4},
                                       .smba = {'B', 6, PinFunction::af4}}));
 
-// ---- the resource, verb by verb ------------------------------------------------------
+// ---- every verb of the driver --------------------------------------------------------
 
 template <uint8_t n>
 void resource_smoke() {
     using S = I2c<n>;
-    static_assert(S::number == n);
+    static_assert(S::number == n && S::has_filter == i2c_has_filter());
     static_assert(S::event_irq == i2c_event_irq(n) && S::error_irq == i2c_error_irq(n));
-    static_assert(!S::on_apb2);
-
-    S::bus_clock(true);
-    (void)S::bus_clock();
-    S::reset();
-
-    const auto t = i2c_timing_for(16'000'000UL, I2cSpeed::fast_400k, I2cDuty::ratio_16_9, 250);
-    S::timing(t.value_or(I2cTiming{}));
-    (void)S::timing();
-    (void)S::filter(I2cFilter{.analog = false, .digital = 4});
-    (void)S::filter(I2cFilter{});
-    (void)S::filter();
-
-    (void)S::addresses(I2cAddressConfig{.own = 0x41});
-    (void)S::addresses(I2cAddressConfig{.own = 0x41, .second = 0x42, .general_call = true});
-    (void)S::addresses(I2cAddressConfig{.own = 0x123, .ten_bit = true});
-    (void)S::addresses(I2cAddressConfig{.own = 0x800});   // refused
-
-    S::enable();
-    (void)S::enabled();
-    S::disable();
-    S::pe_cycle();
-    S::software_reset();
-
-    S::start();
-    (void)S::starting();
-    S::stop();
-    (void)S::stopping();
-    S::ack(true);
-    S::pos(true);
-    S::pos(false);
-    S::general_call(false);
-    S::no_stretch(true);
-    S::no_stretch(false);
-
-    S::smbus(I2cSmbusConfig{.enabled = true, .host = true, .arp = true});
-    (void)S::smbus();
-    S::smbus(I2cSmbusConfig{});
-    S::alert(true);
-    S::alert(false);
-    S::pec(true);
-    (void)S::pec();
-    S::pec_transfer();
-    (void)S::pec_pending();
-    (void)S::pec_value();
-    S::pec(false);
-
-    S::dma(true, true);
-    S::dma(false);
-    (void)S::data_address();
-
-    S::data(0x5Au);
-    (void)S::data();
-    (void)S::status1();
-    (void)S::status2();
-    (void)S::flag(I2cFlag::byte_finished);
-    (void)S::busy();
-    (void)S::host();
-    (void)S::transmitting();
-    (void)S::second_address_matched();
-    (void)S::general_call_matched();
-    (void)S::smbus_host_matched();
-    (void)S::smbus_default_matched();
-    (void)S::clear_addr();
-    S::clear_stopf();
-    S::clear_errors(I2cFlag::errors);
-
-    S::event_interrupt(true);
-    S::buffer_interrupt(true);
-    S::error_interrupt(true);
-    S::bus_clock(false);
+    i2c_v1_test::i2c_v1_resource_verbs<S>();
 }
-
-// ---- the host task -----------------------------------------------------------------
 
 void host_smoke() {
     using Bus = I2cHost<1, i2c1_pins>;
     static_assert(!Bus::has_engines && !Bus::has_dma);
-    // Request::engine: a Request naming nothing gets `interrupt`; `dma` on
-    // this engineless host is start()'s run-time refusal, a program's
-    // compile-time check being has_dma.
-    static_assert(Bus::Request{}.engine == I2cEngine::interrupt);
     static_assert(sizeof(Bus::Request) == 28u);
     static_assert(std::is_same_v<Bus::Resource, I2c<1>>);
     static_assert(Bus::pin_sel.scl.pin == 6);
-
-    (void)Bus::init(sys_clock);
-    (void)Bus::init(sys_clock, I2cHostConfig{.duty = I2cDuty::ratio_16_9,
-                                             .standard_rise_ns = 400,
-                                             .fast_rise_ns = 120,
-                                             .filter = {.analog = true, .digital = 1}});
-    Bus::commit(16'000'000UL);
-    (void)Bus::fail_over(16'000'000UL);
-    (void)Bus::clock_lost();
-    (void)Bus::speed_ok(I2cSpeed::fast_400k);
-    (void)Bus::timing_of(I2cSpeed::standard_100k);
-    (void)Bus::scl_hz(I2cSpeed::standard_100k);
-    (void)Bus::reference_hz();
-    (void)Bus::digital_filter_max(I2cSpeed::fast_400k);
-    (void)Bus::repeated_start_setup_at_risk(I2cSpeed::standard_100k);
-    (void)Bus::spurious_bus_errors();
-    Bus::clear_spurious_bus_errors();
-
-    static uint8_t out[4] = {1, 2, 3, 4};
-    static uint8_t in[4] = {};
-    Bus::Request r{};
-    r.addr = 0x41;
-    r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(out));
-    r.tx_len = 1;
-    r.rx = lend<Lease::reply>(static_cast<uint8_t*>(in));
-    r.rx_len = 2;
-    r.speed = I2cSpeed::fast_400k;
-    (void)Bus::start(r);
-    r.engine = I2cEngine::dma;   // refused at run time: no engines bound
-    (void)Bus::start(r);
-    (void)Bus::isr();
-    (void)Bus::error_isr();
-    (void)Bus::dma_isr();
-    (void)Bus::status();
-    (void)Bus::unstick();
-    (void)Bus::recover();
-    Bus::claim_smba_pad(true);
-    Bus::release();
-
+    i2c_v1_test::i2c_v1_host_verbs<Bus, SysClock>();
     // The SMBus alert pad, on a bus that names one.
-    using Alerted = I2cHost<1, i2c1_alt>;
-    (void)Alerted::init(sys_clock);
-    Alerted::claim_smba_pad(true);
-    Alerted::claim_smba_pad(false);
-    Alerted::release();
+    i2c_v1_test::i2c_v1_host_verbs<I2cHost<1, i2c1_alt>, SysClock>();
 }
 
 /// The engine slots are behind the reserve's `known`: on a part class
 /// whose request table was not read the two slots stay empty, because a
 /// stream on a guessed channel is exactly what the static_assert refuses.
-template <bool known = i2c_dma_placements(1, true).known>
+template <bool known = i2c_dma_placements(2, true).known>
 void engined_smoke() {
-    using Tx = std::conditional_t<known, DmaTxEngine<1, 6, 1>, NoDmaEngine>;
-    using Rx = std::conditional_t<known, DmaRxEngine<1, 0, 1>, NoDmaEngine>;
-    using EnginedBus = I2cHost<1, i2c1_pins, Tx, Rx>;
+    using Tx = std::conditional_t<known, DmaTxEngine<1, 7, 7>, NoDmaEngine>;
+    using Rx = std::conditional_t<known, DmaRxEngine<1, 2, 7>, NoDmaEngine>;
+    static_assert(i2c_engines_distinct<Tx, Rx>());
+    static_assert(i2c_engine_placed<2, Tx, true>() && i2c_engine_placed<2, Rx, false>());
+    static_assert(!known || !i2c_engine_placed<1, Tx, true>());
+    using EnginedBus = I2cHost<2, i2c2_pins, Tx, Rx>;
     static_assert(EnginedBus::has_engines == known && EnginedBus::has_dma == known);
-    (void)EnginedBus::init(sys_clock);
-    static uint8_t out[2] = {0, 1};
-    static uint8_t in[8] = {};
-    typename EnginedBus::Request r{};
-    r.addr = 0x41;
-    r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(out));
-    r.tx_len = 1;
-    r.rx = lend<Lease::reply>(static_cast<uint8_t*>(in));
-    r.rx_len = 8;
-    (void)EnginedBus::start(r);
-    r.engine = I2cEngine::dma;
-    (void)EnginedBus::start(r);
-    (void)EnginedBus::dma_isr();
-    (void)EnginedBus::isr();
-    (void)EnginedBus::error_isr();
-    (void)EnginedBus::status();
-    (void)EnginedBus::recover();
-    EnginedBus::release();
+    i2c_v1_test::i2c_v1_host_verbs<EnginedBus, SysClock>();
 }
-
-// ---- the client task ----------------------------------------------------------------
 
 void client_smoke() {
     using Peer = I2cClient<1, i2c1_pins>;
     static_assert(std::is_same_v<Peer::Resource, I2c<1>>);
-
-    (void)Peer::init(sys_clock, I2cAddressConfig{.own = 0x2A});
-    (void)Peer::init(sys_clock, I2cAddressConfig{.own = 0x2A, .second = 0x2B}, true);
-    (void)Peer::addressed();
-    (void)Peer::answer_address();
-    (void)Peer::second_address_matched();
-    (void)Peer::general_call_matched();
-    (void)Peer::data_ready();
-    (void)Peer::take();
-    (void)Peer::data_wanted();
-    Peer::give(0x33u);
-    Peer::acknowledge(true);
-    (void)Peer::flush();
-    (void)Peer::stop_seen();
-    Peer::clear_stop();
-    (void)Peer::host_nacked();
-    Peer::clear_nack();
-    (void)Peer::overrun();
-    Peer::clear_overrun();
-    (void)Peer::flags();
-    (void)Peer::service();
-    (void)Peer::error_service();
-    (void)Peer::host_reads();
-    Peer::release();
+    i2c_v1_test::i2c_v1_client_verbs<Peer, SysClock>();
 }
 
 // ---- the client as a clock user ------------------------------------------------------

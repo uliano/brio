@@ -71,7 +71,7 @@
 // (twi_peer.cpp's run_serve), which is why every counted serve of the shared
 // body ends on a plain write.
 //
-// THE WIRES, fixed on the desk (test_stm32f4_i2c's key t): this board's PB8
+// THE WIRES, fixed on the desk: this board's PB8
 // (SCL) to the F446's PB8, PB9 (SDA) to its PB9 - on both Nucleo-64s the
 // Arduino header's D15 and D14, CN5 pins 10 and 9 (UM2324 Rev 5 table 12,
 // UM1724 Rev 17) - and a ground. The same two nodes carry both boards'
