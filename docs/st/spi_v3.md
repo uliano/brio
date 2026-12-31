@@ -522,7 +522,7 @@ moves a frame an access with one queued and calls `HAL_GetTick()` on every
 pass. The runs are always inline and the program places their caller: in the
 flash, or in SRAM.
 
-Measured by an STM32F446RE host (`test_stm32f4_spi`) against the STM32G0B1RE's
+Measured by an STM32F446RE host against the STM32G0B1RE's
 client: `exchange()` byte-exact both ways at every code up to the F446's
 PCLK1/2 = 22.5 MHz - the host's own ceiling, the wire's fastest between those
 two boards. The rest of the surface is exact at every code to 22.5 MHz too:

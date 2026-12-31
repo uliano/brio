@@ -89,8 +89,8 @@ and stays open.
   are measured on the STM32F446RE: [../st/gpio_v2.md](../st/gpio_v2.md), "Bench
   findings".
 - `PinRef` from a bus event: the SPI host's Request carries its select
-  and its D/C line as `PinRef`s, and `test_stm32f4_spi` drives the select
-  through one ([spi.md](spi.md)).
+  and its D/C line as `PinRef`s, and `test_st_spi_v2` drives both
+  through them ([spi.md](spi.md)).
 
 ## Not covered yet
 

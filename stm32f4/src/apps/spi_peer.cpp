@@ -464,7 +464,7 @@ void judge(spilink::Report& r, const spilink::Params& a, uint16_t frames, bool w
 }
 
 /// THE CRC RUN, over the resource - the driver's runs carry no CRC phase
-/// (docs/stm32f4/spi.md's gap list). 26.4.2 "CRC transfer managed by
+/// (docs/st/spi_v2.md, "Not covered yet"). 26.4.2 "CRC transfer managed by
 /// CPU", on the run's own shape: the first answer into the empty buffer
 /// with the select still high, every later one on its frame's TXE, and
 /// CRCNEXT written "as soon as the last data is written to the SPI_DR
@@ -474,7 +474,7 @@ void judge(spilink::Report& r, const spilink::Params& a, uint16_t frames, bool w
 /// any other data frame"). `in` holds n + 1 frames.
 template <typename T>
 Run crc_run(const T* out, T* in, uint16_t n, uint32_t spins) {
-    SPI_TypeDef& regs = Raw::regs();
+    auto& regs = Raw::regs();
     uint16_t w = 0;
     uint16_t r = 0;
     const uint16_t want = static_cast<uint16_t>(n + 1u);

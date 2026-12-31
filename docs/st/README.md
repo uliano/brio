@@ -66,7 +66,7 @@ where the family has a driver for them (its `README.md` says).
 | QUADSPI | **[v1](quadspi_v1.md)** | - | **[v1](quadspi_v1.md)** | - |
 | RNG | **[v1](rng_v1.md)** | **[v1](rng_v1.md)**, on the G041, G061, G081 and G0C1 | **[v1](rng_v1.md)** | **[v3](rng_v3.md)** |
 | RTC | **[v2](rtc_v2.md)** | **[v3_g0](rtc_v2.md)** | **[v3_g0](rtc_v2.md)** | **[v3_h5](rtc_v2.md)** |
-| SPI / I2S | v2 | **[v3](spi_v3.md)** | **[v3](spi_v3.md)** | **[v5](spi_v5.md)** |
+| SPI / I2S | **[v2](spi_v2.md)** | **[v3](spi_v3.md)** | **[v3](spi_v3.md)** | **[v5](spi_v5.md)** |
 | TAMP | in the RTC | **[g0](rtc_v2.md)** | **[g4](rtc_v2.md)** | **[h5](rtc_v2.md)** |
 | timers | **[v1](timer_v1.md)** | **[v3](timer_v1.md)** | **[v2](timer_v1.md)** | **[v2](timer_v1.md)** |
 | USART | v2 | **[v4](usart_v4.md)** | **[v4](usart_v4.md)** | **[v4](usart_v4.md)** |

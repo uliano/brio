@@ -100,7 +100,7 @@ holds the one fact that decides a reader's choice.
 | avrxt | `SpiHost<n, route>` (`avrxt/spi.hpp`) | polled only: no DMA controller |
 | samc21 | `SpiHost<n, pads, generator, TxEngine, RxEngine, Placement>` (`samc21/spi.hpp`) | engines optional, the pair or the transmit engine alone, inside the DMA controller's budget of two channels an image; the rate is a divisor |
 | stm32g0 | `SpiHost<n, pins, TxEngine, RxEngine, Placement>` (`stm32g0/spi.hpp`, over `st/spi_v3.hpp`) | 4- to 16-bit frames, FIFOs, engines optional |
-| stm32f4 | `SpiHost<n, pins, TxEngine, RxEngine>` (`stm32f4/spi.hpp`) | one-deep receive register, the rate off the instance's own APB clock, the SCK pad's class under an erratum |
+| stm32f4 | `SpiHost<n, pins, TxEngine, RxEngine>` (`stm32f4/spi.hpp`, over `st/spi_v2.hpp`) | one-deep receive register, the rate off the instance's own APB clock, the SCK pad's class under an erratum |
 | stm32h5 | `SpiHost<n, pins, TxEngine, RxEngine, kernel>` (`stm32h5/spi.hpp`, over `st/spi_v5.hpp`) | 4- to 32-bit frames on SPI1..3, 4 to 16 on SPI4..6, FIFOs of 16 or 8 bytes, the run counted by the hardware, a RDY pad the host waits on, engines optional |
 | ch32v00x | `SpiHost<1, pins, TxEngine, RxEngine, Placement>` (`ch32v00x/spi.hpp`) | one-deep receive register, the channels fixed |
 | ch32vx03 | `SpiHost<n, pins, TxEngine, RxEngine>` (`ch32vx03/spi.hpp`) | one-deep receive register, the rate off the instance's own bus, the channels fixed per instance |

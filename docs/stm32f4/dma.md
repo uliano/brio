@@ -554,27 +554,18 @@ Implemented but not bench-verified, each with what would measure it:
   hand to raise it, and have run on no board. The direct mode's two (RM0383 9.3.18) can
   rise under an engine: the SPI hosts' receive streams run in direct mode, and
   a request naming no receive buffer pours into one sink byte with MINC clear,
-  the one shape DMEIF asks for. `test_stm32f4_spi` letter `e` on the
-  STM32F411CE stages it - write-only requests at PCLK2/2 beside copies on DMA2
-  at both levels, and requests into a buffer beside the same copies as the
-  manual's counter-condition - and takes each stream's flags in the vectors'
-  glue before the bodies run; it judges what must hold whatever the silicon
-  raises (every request ends within its bound, DMEIF never with MINC set) and
-  prints how often DMEIF and FEIF rose. Its runs, ten to twenty, would measure
-  the rate; neither flag is enabled by an engine, so neither ends a request.
+  the one shape DMEIF asks for. No suite stages it:
+  write-only requests at PCLK2/2 beside copies on DMA2 at both levels would,
+  with requests into a buffer beside the same copies as the manual's
+  counter-condition. Neither flag is enabled by an engine, so neither ends a
+  request.
 - **DMA1's streams** are exercised through the F446's console cells and the
   refusals; every measurement of the fabric above runs on DMA2, because
-  memory-to-memory is the instrument and DMA1 has not got it. `test_stm32f4_spi`
-  letter `d` on the STM32F411CE measures DMA1's own arbitration with two
-  peripherals: SPI2's engines on streams 3 and 4 beside TIM2's update request on
-  stream 1, whose engine writes a word into TIM2's CCR1 65535 times at that level,
-  low, high and very_high in turn. It judges what 9.3.4 promises: beside the hog at
-  low every request ends `spi_ok` whole while the hog's block still runs; and at
-  every level no request ends `spi_ok` short and every lost frame ends
-  `spi_dma_fault`. At high and very_high the outcome rests on whether the hog's
-  request, raised again by TIM2 after each acknowledge (9.3.2), stands at every
-  arbitration, which the manual does not say: the frames lost and which block ended
-  first are printed. Written; its runs, ten to twenty, would measure it.
+  memory-to-memory is the instrument and DMA1 has not got it. The SPI's
+  suite (`test_st_spi_v2`) moves its blocks on DMA1's streams 0, 3, 4 and 5.
+  DMA1's own arbitration is not measured: whether the request of a timer on a
+  lower stream, raised again after each acknowledge (9.3.2), stands at every
+  arbitration at `high` and `very_high`, the manual does not say.
 - **A ring on DMA1 under paced streams.** Every ring measured here is on DMA2. The load
   of paced streams above is measured against the I2C hosts' streams, not against a USART's
   ring on DMA1, whose receive stream would overrun where a host's stretches the bus; USART2
@@ -586,13 +577,10 @@ Implemented but not bench-verified, each with what would measure it:
 - **The contract through the transports' own verbs.** The measurement above staged each
   requester's release and `init()` at the register level, in the order the
   transports' `init()` and `release()` take them (read in their code).
-  `test_stm32f4_spi` letter `t` on the STM32F411CE runs the verbs themselves on
-  the SPI1 host: `release()` 300 us into a block on the engines, `init()`, then a
-  block of sixteen frames judged at its receiving end (every frame the MISO pad's
-  pulled-down level, where a stray item would read the old frame's) and on the wire
-  (SCK's rising edges counted on the pad by its EXTI line: 128, where a stray frame
-  would add eight), ten rounds. Written; its runs would measure it. Its first
-  verdict, that the released block never completes, stages the order of a
+  `test_st_spi_v2` letter `s` runs the verbs themselves on an SPI host:
+  `release()` with a block on the engines, `init()`, and the requests after it
+  judged at both ends of the wire. No board has run it. Its verdict that the
+  released block tells no end stages the order of a
   stop on every round: the abort's TCIF (10.3.14) ends a running block, and
   `DmaStream::stop()` disarms before it aborts and clears after, while the
   host drops its block before its streams stop, so no completion is reported

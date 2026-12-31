@@ -1,6 +1,6 @@
 // spi_peer - a scriptable SPI CLIENT for the other end of a two-board
-// bus test: the far board is the bus host and runs the suite
-// (test_stm32f4_spi) and drives this one IN BAND over
+// bus test: the far board is the bus host, runs the letters and drives
+// this one IN BAND over
 // the very bus both are testing, every command travelling as a
 // checksummed frame in the same traffic.
 //
@@ -80,7 +80,7 @@
 //    medium), because the far host's ladder asks for both: on this
 //    jumper-wire bus a very-high edge is an AGGRESSOR on the clock beside
 //    it. Measured against the STM32F446RE
-//    host it is paired with (test_stm32f4_spi letter x, ten bursts a mode
+//    host it is paired with (ten bursts a mode
 //    at the command rate, the host's SCK at medium): at very-high 11 of 40
 //    bursts slip and at high 8 and 11 of 40 - every one in mode 1 or mode
 //    2, THE TWO MODES THAT SAMPLE ON THE FALLING EDGE while the data lines

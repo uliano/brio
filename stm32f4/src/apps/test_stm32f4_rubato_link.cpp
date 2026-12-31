@@ -6,8 +6,7 @@
 // STM32G0B1RE and its unchanged instruments (stm32g0/src/apps/spi_peer.cpp,
 // usart_peer.cpp) while an object of the highest priority preempts them at
 // moments the traffic does not choose. Every verdict is the traffic judged
-// byte-exact, as the Tenuto suites (test_stm32f4_spi, test_stm32f4_serial)
-// judge it; nothing here changes a driver or a service.
+// byte-exact, as under Tenuto; nothing here changes a driver or a service.
 //
 // A test_<target>_<subject> suite in the bench grammar (util/testbench.hpp)
 // that runs inside the kernel it tests, as test_stm32f4_rubato does: the
@@ -17,17 +16,17 @@
 // numbered lines, the window client and the UART legs, is the link suites'
 // shared body (avrxt/src/apps/rubato_link.hpp, whose header describes each
 // object and the passes). What is this family's is here: the clock, the
-// SpiHost on SPI2 with the DMA engines the F4 suite uses on the link (DMA1
+// SpiHost on SPI2 with the DMA engines (DMA1
 // streams 4 and 3), the Uart on USART1 with its receive engine (DMA2
 // stream 2 channel 4) and the interrupt transmitter beside it, the
 // pressure on TIM2's update interrupt, the DWT ruler, the command channel
 // of the UART key on USART1's polled resource, the letters and the vectors.
 //
-// THE WIRES, fixed on the desk (test_stm32f4_spi's and test_stm32f4_serial's
+// THE WIRES, fixed on the desk (the SPI's and test_stm32f4_serial's
 // two-board sets):
 //   SPI2   SCK PB13 -> G0 PB3, MISO PB14 <- G0 PB4, MOSI PB15 -> G0 PB5,
 //          NSS PB12 (a GPIO select) -> G0 PA15; SCK and MOSI at medium (the
-//          F4 suite's measured classes for these jumper wires)
+//          measured classes for these jumper wires, docs/stm32f4/spi.md)
 //   USART1 PA9 (TX) -> G0 PA10, PA10 (RX) <- G0 PA9
 // Key z runs letter i
 // alone, whatever image the peer board runs. The SPI letters, key y
@@ -54,13 +53,13 @@
 //      sanity byte and the STM32G0 port's kind), and ten more pings, every
 //      frame a DMA transaction at PCLK1/256 and its answer decoded by the
 //      Client.
-//   o  the matrix of test_stm32f4_spi's letter o on the DMA engines (32
+//   o  the matrix of modes, frames and orders on the DMA engines (32
 //      frames a window at PCLK1/32, against the peer's DMA serve): the four
 //      modes in 8- and 16-bit frames, LSb first in both widths, and a DORD
 //      mismatch as an exact two-way bit reversal - byte-exact at both ends;
 //      the data windows' bytes over their cycles printed against the
 //      control's.
-//   p  letter p's ladders through the arbiter, every BR code from PCLK1/256
+//   p  the rate ladders through the arbiter, every BR code from PCLK1/256
 //      to PCLK1/2: the POLLED loop (8 frames, one frame in flight at every
 //      rate), A SHORT REQUEST ON THE ENGINES (2 byte frames read, each
 //      rung's way read at the DMA vector: the engines at every rung), and
@@ -76,8 +75,7 @@
 //      Pressure itself (8 asynchronous requests of 3 frames, on the engines
 //      at that rate, posted from its tick, one outstanding), all at
 //      PCLK1/256 inside ONE select window the
-//      letter holds - the peer's exchange is one burst (test_stm32f4_spi's
-//      letter q) - of constant frames (pattern_fixed, so the wire does not
+//      letter holds - the peer's exchange is one burst - of constant frames (pattern_fixed, so the wire does not
 //      care which requester's stretch came first). Every reply comes back
 //      to its requester in its order
 //      (at the Client's reply k its window k is complete and its window
