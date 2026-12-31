@@ -457,6 +457,7 @@ struct Rcc {
         RCC->AHBENR = on ? (RCC->AHBENR | mask) : (RCC->AHBENR & ~mask);
         (void)RCC->AHBENR;
     }
+    static bool ahb_clock(uint32_t mask) { return (RCC->AHBENR & mask) == mask; }
     static void apb1_clock(uint32_t mask, bool on) {
         RCC->APBENR1 = on ? (RCC->APBENR1 | mask) : (RCC->APBENR1 & ~mask);
         (void)RCC->APBENR1;
@@ -468,7 +469,7 @@ struct Rcc {
     }
     static bool apb2_clock(uint32_t mask) { return (RCC->APBENR2 & mask) == mask; }
 
-    // ---- peripheral resets (5.4.15, 5.4.16) ---------------------------------
+    // ---- peripheral resets (5.4.10 to 5.4.12) --------------------------------
     // RCC_APBRSTRx holds a peripheral in reset while its bit stands, so a
     // reset is a PULSE and not a store: set, read back (the same
     // two-cycle stall the enables pay), clear. It is the only way a
@@ -476,6 +477,12 @@ struct Rcc {
     // a peripheral to a documented state without writing every register
     // of it by hand - which is what a driver over a block with three
     // dozen registers would otherwise have to promise.
+    static void ahb_reset(uint32_t mask) {
+        RCC->AHBRSTR |= mask;
+        (void)RCC->AHBRSTR;
+        RCC->AHBRSTR &= ~mask;
+        (void)RCC->AHBRSTR;
+    }
     static void apb1_reset(uint32_t mask) {
         RCC->APBRSTR1 |= mask;
         (void)RCC->APBRSTR1;
