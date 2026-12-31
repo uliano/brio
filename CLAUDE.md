@@ -10,6 +10,42 @@ which is not published.
 Every edit in the files - code, comments, docs, commit messages - is in
 English.
 
+## This branch: ST's peripherals by version
+
+On the branch `st-by-version` development is open again, on one thing:
+the drivers of ST's peripherals are reorganized BY VERSION OF THE BLOCK
+and no longer by family (`docs/st/README.md` is the reference: what a
+version is, its parts, how it is tested). The STM32 families first; then
+how far the idea reaches the CH32. The branch is an experiment until it
+drives all that `main` drives; then `main` is archived and this becomes
+`main`. The method, agreed with the user:
+
+1. **The test is against the description of the hardware.** One
+   description per version (`brio/st/regs/`), written from the manual and
+   held against ST's headers and SVD files; one model on the PC, written
+   from the manual; ONE suite, the same letters on the model and on a
+   chip. No verdict depends on the core that runs it: what an operation
+   costs the core is printed and fails nothing.
+2. **`brio gate` decides nothing here.** An image that moved is never a
+   reason to run anything: relocating code is the linker's work. What is
+   run again after a change is the table of `docs/st/README.md`, "What a
+   change asks for", and no more.
+3. **On silicon once per version**, on any one chip that carries it, and
+   not once per family.
+4. **A chip's facts are its table's**: address, clock gate, interrupt
+   line, DMA requests, pads. They are tested as a table, not through a
+   suite of the family's own.
+5. **A family's old suite is deleted** when its version's suite lands.
+6. **No hunt for defects.** What is noticed in code that moves is noted
+   in one list; per peripheral there is one writing, one review and one
+   round of repairs, then it is closed. The pages move with the driver
+   and are adapted, not rewritten.
+7. **The names a program uses do not change** (`SpiHost`, `SpiClient`,
+   the Request); the version's name appears in `brio/st/` alone.
+
+Where this list and the rest of this file differ, on ST's peripherals
+this list wins. The rules of the next section hold for everything else.
+
 ## brio stands still: read this before anything else
 
 brio is left as it is: it works and it is useful. This is a pause, not an
@@ -67,7 +103,7 @@ Only ASCII <= 127 in every file of the repo (code, docs, this file).
   with.
 - `docs/<target>/` - one folder per target, mirroring `brio/<target>/`,
   plus one per stratum that is not a target (`cortexm/`, `qingke/`,
-  `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/`, `st_wwdg/`,
+  `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/`, `st_wwdg/`, `st/`,
   `devices/`). `README.md` is the operational page (toolchain, board,
   probe, debugger, quirks) and carries the DOCUMENT MAP, where the state
   of the driver work is read; beside it one document per peripheral. The
@@ -115,6 +151,7 @@ here is the roster alone.
 | `devices/` | what sits OFF the chip over a link the chip provides (DCS panels, 24Cxx EEPROM); never includes a family |
 | `cortexm/`, `qingke/` | the CORE strata a Cortex-M or QingKe family includes after its device header |
 | `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/`, `st_wwdg/` | the IP STRATA: a peripheral design written once over a traits type the family supplies; born at the SECOND family whose register description is IDENTICAL |
+| `st/` | ST's peripherals BY VERSION of the block, one driver each over a table every family writes (docs/st/README.md); the SPI / I2S v3 of the STM32G0 and the STM32G4 so far |
 | `avrxt/` | AVR DA, DB and EA over the AVRxt core; bench chips AVR128DB48, AVR128DB64, AVR128DA48, AVR64EA48 |
 | `samc21/` | SAM C21, Cortex-M0+; bench chip ATSAMC21J18A |
 | `stm32g0/` | STM32G0, Cortex-M0+; bench chips STM32G0B1RE and STM32G0B1CBT6; compiles on all twelve G0 headers |
@@ -505,7 +542,7 @@ IS THE COMPILER (two toolchain files, two configures of the same sources).
 | `boards/` | the board files `boards/<type>/board.hpp`: the assembly's facts as constants in namespace `board`; above the target strata, never included from `brio/`; an application outside the tree names its type with `BRIO_BOARD` |
 | `cmake/` | `brio.cmake`, the entry point of an application kept OUTSIDE the tree (docs/learn/own-application.md); `probe.cmake`, the probe an `-upload` target programs through |
 | `host/` | the host's own programs, which RUN rather than run and exit (first: `supply_panel`) |
-| `test/` | the host test project (native g++, non-recovering UBSan): one ctest entry per `test_*/main.cpp`, Python cases, the family fixtures `family_<stratum>/` with `neg/` TUs, `external_app/` and `vector_needs/` |
+| `test/` | the host test project (native g++, non-recovering UBSan): one ctest entry per `test_*/main.cpp`, Python cases, the family fixtures `family_<stratum>/` with `neg/` TUs, `external_app/` and `vector_needs/`; `st/` the one suite of each version of an ST peripheral, run by `test_st_<version>/` on the model and by the app `test_st_<version>` on a chip; `st_registers/` the descriptions held against ST's headers and SVD files |
 | `third_party/` | vendored, licensed: doctest, the SAM C21 DFP, ST's cmsis-device-g0 and -f4, ARM's CMSIS-Core, the pico-sdk's device descriptions - never the SDK runtime |
 | `bin/brio`, `cli/` | THE ONE COMMAND of the bench and the repository; `cli/bench/` the verbs that need a board |
 | `experiments/` | one self-contained directory per cross-cutting bench experiment; `docs/` never references one |
