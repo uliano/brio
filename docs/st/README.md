@@ -61,7 +61,7 @@ where the family has a driver for them (its `README.md` says).
 | QUADSPI | v1 | - | v1 | - |
 | RNG | v1 | - | v1 | v3 |
 | RTC | v2 | v3_g0 | v3_g0 | v3_h5 |
-| SPI / I2S | v2 | **[v3](spi_v3.md)** | **[v3](spi_v3.md)** | v5 |
+| SPI / I2S | v2 | **[v3](spi_v3.md)** | **[v3](spi_v3.md)** | **[v5](spi_v5.md)** |
 | TAMP | - | g0 | g4 | h5 |
 | timers | **[v1](timer_v1.md)** | **[v3](timer_v1.md)** | **[v2](timer_v1.md)** | **[v2](timer_v1.md)** |
 | USART | v2 | v4 | v4 | v4 |

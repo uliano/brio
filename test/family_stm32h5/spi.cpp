@@ -128,7 +128,7 @@ static_assert(Client::has_nss_pad && Client::has_ready);
 template <typename H>
 void host_verbs() {
     (void)H::init(clock, 8'000'000);
-    (void)H::init(clock, typename H::Config{.max_sck_hz = 1'000'000, .frame_gap = 2});
+    (void)H::init(clock, typename H::Config{.max_sck_hz = 1'000'000, .frame_gap = 2, .sample_late = spi_has_sampling_delay});
     (void)H::init(clock, typename H::Config{.ready_wait_min_us = 500, .ready_active_low = true});
     static uint8_t buf[8];
     typename H::Request r{};
@@ -216,7 +216,8 @@ void verbs() {
     S::bus_clock(true);
     S::reset();
     S::kernel_clock(4);
-    (void)S::per_ck();
+    (void)Stm32h5Spi::per_ck();
+    (void)S::kernel_clock();
     (void)S::configure(SpiConfig{.role = SpiRole::host, .nss = SpiNss::hardware_pulse, .frame_gap = 3, .select_lead = 2});
     (void)S::configure<SpiConfig{.bits = SpiDataSize::bits24, .crc = true, .crc_bits = 24, .crc_polynomial = 0x1864CFBu}>();
     (void)S::size(10);
@@ -226,8 +227,8 @@ void verbs() {
     S::clear(SpiFlag::eot);
     (void)S::remaining();
     (void)S::rx_frames_hint();
-    *S::txdr32() = 0;
-    (void)*S::rxdr16();
+    S::write32(0);
+    (void)S::read16();
     (void)S::tx_crc();
     (void)S::finish(100);
     S::interrupts(SpiInterrupt::eot, true);

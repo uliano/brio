@@ -1,8 +1,8 @@
-// spi_link_h5.hpp - what the STM32H5's SPI suite asks of the STM32H5 spi
+// spi_link_h5.hpp - what a far board may ask of the STM32H5 spi
 // peer beyond spi_link.hpp (avrxt/src/apps/spi_link.hpp, the protocol of
 // every family's SPI suites, whose frames, rendezvous and dark-listener
 // discipline this file keeps). APP-LEVEL BENCH TOOLING: pure encoding, no
-// register, shared by the two apps beside it.
+// register, shared by the peer beside it and the board that drives it.
 //
 // The additions ride spi_link's own frame:
 //

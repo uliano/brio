@@ -12,7 +12,8 @@
  *
  * A pad is analog, an input, an output or handed to a peripheral by an
  * alternate function number; the pads joined together are one net. The
- * net's level is what a strong output says; with none, what a pull says;
+ * net's level is what a strong output says; with none, what a resistor off
+ * the chip says (lean()); with none, what a pad's pull says;
  * with neither it floats, and here it keeps the level it had. Two outputs
  * that disagree are a breach (brio/host/sim_bus.hpp). A peripheral's end of
  * a pad is a SimSignal: the peripheral says whether it drives and at what
@@ -74,6 +75,7 @@ struct Pad {
     bool out = false;
     bool held = false;          ///< by the test
     bool held_level = false;
+    SimPull leans = SimPull::none;   ///< a resistor off the chip
     uint8_t net = 0;
     SimSignal* signal = nullptr;
 };
@@ -184,6 +186,12 @@ struct SimPads {
         pad_[at.index()].held = false;
         settle(pad_[at.index()].net);
     }
+    /// A resistor off the chip that pulls the pad's wire: stronger than any
+    /// pad's own pull, weaker than any output.
+    static void lean(SimPadName at, SimPull to) {
+        pad_[at.index()].leans = to;
+        settle(pad_[at.index()].net);
+    }
     /// How many times the pad's wire went up and went down since reset().
     static uint32_t rises(SimPadName at) { return net_[pad_[at.index()].net].rises; }
     static uint32_t falls(SimPadName at) { return net_[pad_[at.index()].net].falls; }
@@ -240,6 +248,7 @@ private:
         bool high = false;
         bool up = false;
         bool down = false;
+        SimPull leans = SimPull::none;
         for (const uint8_t i : net.pads) {
             const Pad& p = pad_[i];
             if (p.mode == SimPadMode::output) {
@@ -252,6 +261,11 @@ private:
             }
             up = up || (p.mode != SimPadMode::analog && p.pull == SimPull::up);
             down = down || (p.mode != SimPadMode::analog && p.pull == SimPull::down);
+            leans = p.leans != SimPull::none ? p.leans : leans;
+        }
+        if (leans != SimPull::none) {
+            up = leans == SimPull::up;
+            down = !up;
         }
         if (low && high) {
             if (!net.fighting) {

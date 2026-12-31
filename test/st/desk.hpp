@@ -48,7 +48,8 @@ struct StDesk {
     using Clock = typename F::Clock;
     static constexpr Clock clock{};
     using Console = typename F::Console;
-    static inline TestBench<Console> bench{};
+    /// Room for a suite with every letter of the alphabet, and a few digits.
+    static inline TestBench<Console, 32> bench{};
 
     static uint32_t cycles() { return F::cycles(); }
     /// A board's wait needs nothing between two looks; the model's needs time

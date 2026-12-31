@@ -71,8 +71,9 @@ of its class (DS14540): SPI1 to SPI4, I2C1 to I2C3, LPTIM1 and LPTIM2,
 no TIM13, TIM14, TIM16 or TIM17; its board file is
 `boards/h523ce/board.hpp`. Every suite's single-board letters run on it,
 the USB suites' among them, and the SPI, I2C and serial letters against
-its partner, an STM32G0B1CB ([spi.md](spi.md) and [i2c.md](i2c.md),
-"The STM32H523CE against an STM32G0B1CB", and [usart.md](usart.md)).
+its partner, an STM32G0B1CB ([../st/spi_v5.md](../st/spi_v5.md), "Bench
+findings", [i2c.md](i2c.md), "The STM32H523CE against an STM32G0B1CB", and
+[usart.md](usart.md)).
 
 THE PAIR for the letters that need a peer (a second board running
 `spi_peer`, `twi_peer` or `usart_peer`) is the STM32H523CE board and the
@@ -82,10 +83,9 @@ the H523, PA4..PA8 carry SPI1, PB6/PB7 I2C1 with 1.5 kOhm pull-ups (the
 I2C letters derive their rate bounds from that value), PA2/PA3 USART2
 crossed, and the grounds are joined. The figures these pages give for an
 STM32H562 against another were measured between the two STM32H562 boards,
-wired pad to pad on the same numbers. The letters that only a partner of
-this family can serve - SPI's `r` and `u`, I2C's `u` and `e` - have none
-in the pair, and are in the gap lists of [spi.md](spi.md) and
-[i2c.md](i2c.md).
+wired pad to pad on the same numbers. The I2C letters that only a partner
+of this family can serve, `u` and `e`, have none in the pair, and are in
+the gap list of [i2c.md](i2c.md).
 The DAC and
 ADC letters that read PA4 and PA5 ([dac.md](dac.md), [adc.md](adc.md))
 derive their bounds for those pads free; with the pair's wires in place
@@ -403,7 +403,7 @@ document.
 | [rng.md](rng.md) | The RNG of chapter 36 (refused on the H543/553, H503, H5Ex/H5Fx): the vendor's NIST configuration from the device header, 750 000 words a second (B: 4.85 million), the clock and seed errors provoked and recovered; table 360's HTCR 0x0000 for B is a seed error, B takes 0xAAC7 |
 | [rtc.md](rtc.md) | RTC and TAMP: the calendar in BCD, binary and mixed modes, both alarms with sub-second masks, the wake-up timer, smooth calibration, the timestamp, 32 backup registers and 4 Kbytes of backup SRAM; measured: CALP and CALM within 0.11 ppm of 51.3.16's formula, VSWRST takes effect only with DBP set and so erases SRAM2 (ES0565 2.2.14) for 16384 cycles, which the domain reset waits out, a backup SRAM store without DBP is a bus error (the driver refuses it), BKBLOCK does not block the backup SRAM on this chip (against RM0481 52.4.10) |
 | [pwr.md](pwr.md) | Power control and the sleep sites: Sleep, Stop at three regulator scales with the flash and SRAM prices, Standby, the wake-up pins, the monitors; the plain site and the RTC-backed timed site; what a Stop turns off and what comes back, oscillator by oscillator; measured: every wake latency inside DS14258 table 39, the clock back 0.2 to 1.3 ms after a wake (the crystal's start), LPTIM1 waking a Stop at SVOS4 and SVOS5 against table 108, CSION cleared by a Stop against 11.4.9 |
-| [spi.md](spi.md) | SPI1..SPI6 in two classes (4..32-bit frames over 16-byte FIFOs, 4..16 over 8), the run counted by TSIZE, AFCNTR holding a disabled host's SCK, the select a GPIO; the kernel clock the HSI, a PLL output, or on SPI4..6 the CSI, the HSE or the bus clock; the host polled or on the GPDMA, the client with RDY; measured across the pair: every frame both ways in both roles, the polled loop at the wire's pace up to 32 MHz |
+| [spi.md](spi.md) | SPI1..SPI6: this family's facts for version 5 of ST's block, whose driver and document are [../st/spi_v5.md](../st/spi_v5.md): the two classes, the kernel clock (the HSI, a PLL output, or on SPI4..6 the CSI, the HSE or the bus clock), the lines, the requests, the pads and what they carry; measured between two boards: every frame both ways in both roles, the polled loop at the wire's pace up to 32 MHz |
 | [i2c.md](i2c.md) | I2C1..I2C4, the STM32G0's register file plus STOPFACLR, ADDRACLR and FMP, two NVIC lines an instance, the HSI as kernel clock or PLL3's R output (`init()` refuses the 250 MHz PCLK unless told the bus's edges: Sm, a request's default speed, does not fit the standard's worst rise), the pad map checked at compile time on the H562/H563 and the H523, each against its own data sheet, the 20 mA Fm+ drive never set on the H523's five I2C pads that are not FT_f (PB3, PB4, PB12, PD6, PD7); the host on the interrupt (one entry a byte, the first preloaded, the last read at the STOP) or on the GPDMA (one interrupt a half), the target polled with both automatic clears; measured across the pair: every byte both ways on I2C1 and I2C4 at Sm, Fm and Fm+, the engines cheaper than the pump from two bytes written (the shortest write they carry) and two read at every speed, a 10-bit header nobody answers ending at one NACK (53.4.9 says it loops), a target on the GPDMA alone under ADDRACLR, ES0565 2.14.1 not reproduced at 94 ns of setup |
 | [usb.md](usb.md) | The USB full-speed block in device mode under the stack's CDC port, its 48 MHz the HSI48 trimmed by the CRS (the STM32H562/H563 and the H523) or a PLL's Q output from the crystal (compiled on every RM0481 part, run on the H562 and the H523); a bulk OUT with its number to itself double-buffered; ES0565 2.20.1's 800 ns waited on the cycle counter; measured on the two STM32H562 boards: 965..1081 KB/s in and 949..969 out, every echo byte-exact, both enumerated at once |
 | [crs.md](crs.md) | The clock recovery system trimming the HSI48 to the USB host's frames, its tolerance limit 90 ticks, half DS14258's 0.250 % step plus the swing of a SYNC, DS14540's the same (refused where neither data sheet speaks); measured: every SYNC of a hundred SYNCOK, the error within -75..+91 ticks, a step of 1763..1864 ppm, under the limit again within a few SYNCs from four steps off |

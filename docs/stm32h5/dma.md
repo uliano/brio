@@ -309,7 +309,8 @@ None of these comes from the version's suite.
   channel ([i2c.md](i2c.md)). The one-shot `start(run)`,
   `start_discard()` and the transmit engine's `start_fixed()` are run by
   the SPI host's requests, the last two by a request with no receive or
-  no transmit buffer ([spi.md](spi.md), letter v); the transmit engine's
+  no transmit buffer ([../st/spi_v5.md](../st/spi_v5.md), "Bench
+  findings"); the transmit engine's
   `source_left()` by the I2C host's address NACK under `dma`
   ([i2c.md](i2c.md), letter d).
 

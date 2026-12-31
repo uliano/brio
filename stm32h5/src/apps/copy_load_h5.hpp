@@ -3,8 +3,7 @@
 // channel a suite leaves free, each copying one 2-Kbyte block over another
 // again and again at a priority the letter chooses, then waited out and
 // checked word for word. APP-LEVEL BENCH TOOLING, shared by the suites
-// beside it (test_stm32h5_spi, _i2c, _analog, _usb, _serial), so that the
-// load's one wait is bounded once.
+// beside it, so that the load's one wait is bounded once.
 //
 // THE BOUND. A copy that never ends (a channel suspended, a bus that never
 // answers) must fail the letter, not hang the suite: settle_and_check()

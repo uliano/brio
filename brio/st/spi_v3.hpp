@@ -203,6 +203,7 @@
 #include "kernel/post.hpp"
 #include "st/chip.hpp"
 #include "st/regs/spi_v3.hpp"
+#include "st/spi_words.hpp"
 #include "util/clock.hpp"
 #include "util/placement.hpp"
 #include "util/register.hpp"
@@ -214,27 +215,6 @@ namespace brio {
 // =============================================================================
 // The vocabulary (35.9.1, 35.9.2)
 // =============================================================================
-
-/// Which end of the bus this instance is (CR1.MSTR). THERE IS A RUNTIME
-/// DEMOTION on this peripheral: a master whose NSS input goes low raises
-/// MODF and the silicon clears MSTR and SPE for it (35.5.11).
-/// `Spi<n>::mode_fault()` reports it and clear_mode_fault() is the
-/// chapter's own sequence.
-enum class SpiRole : uint8_t { host = 1, client = 0 };
-
-/// The four clock phase/polarity combinations, spelled the way every
-/// target's SpiMode is - bit 1 is CPOL, bit 0 is CPHA - so a device
-/// driver names one vocabulary wherever it runs. Here the two bits
-/// happen to sit at the BOTTOM of CR1.
-enum class SpiMode : uint8_t {
-    mode0 = 0,   ///< SCK idle low,  first edge captures
-    mode1 = 1,   ///< SCK idle low,  second edge captures
-    mode2 = 2,   ///< SCK idle high, first edge captures
-    mode3 = 3,   ///< SCK idle high, second edge captures
-};
-
-constexpr bool spi_cpol(SpiMode m) { return (static_cast<uint8_t>(m) & 0x02u) != 0; }
-constexpr bool spi_cpha(SpiMode m) { return (static_cast<uint8_t>(m) & 0x01u) != 0; }
 
 /// CR1.BR[2:0], all eight codes. The name is the DIVISION, which is what
 /// a device's datasheet limit is spoken in. This prescaler reaches
@@ -323,11 +303,6 @@ enum class SpiRxThreshold : uint8_t {
     half = 0,     ///< RXNE at 1/2 the FIFO: a 16-bit read
     quarter = 1,  ///< RXNE at 1/4 the FIFO: an 8-bit read
 };
-
-/// CR2.FRF: which protocol the frame is shaped by. TI mode forces the
-/// clock polarity and phase and takes NSS away from SSM/SSI/SSOE
-/// altogether (35.5.13).
-enum class SpiFrameFormat : uint8_t { motorola = 0, ti = 1 };
 
 /// How the two sides of CR1's NSS logic are set up (35.5.5, figure 361).
 /// Not a register field: a reading of three bits (SSM, SSI, SSOE) that
@@ -1591,24 +1566,6 @@ struct SpiV3 {
  * abandon(), stop(), flag_complete, flag_error - and the chip's words for
  * a level and an event (DmaPriority, DmaIrq).
  */
-
-/// Both engines or neither, and never the same channel twice - the
-/// UartTask rule, restated for a bus whose completion is the RECEIVE
-/// block's.
-template <typename Tx, typename Rx>
-constexpr bool spi_engines_distinct() {
-    if constexpr (Tx::present && Rx::present) {
-        return Tx::controller != Rx::controller || Tx::channel != Rx::channel;
-    } else {
-        return true;
-    }
-}
-
-/// A DMA transfer error as a BusDone status: the first engine-defined
-/// code bus_master.hpp reserves. On an engineless host status() is
-/// spi_ok by construction
-/// and this code is unreachable.
-inline constexpr uint8_t spi_dma_fault = bus_engine_status;
 
 // =============================================================================
 // The host task

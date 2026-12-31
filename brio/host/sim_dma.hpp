@@ -25,7 +25,8 @@
  * transfer error stops its channel and raises its flag.
  *
  * fail(channel, beats) makes the channel's next block die after that many
- * beats. Static and single-threaded, like the rest.
+ * beats; hold(channel, on) suspends one and lets it go. Static and
+ * single-threaded, like the rest.
  */
 
 #pragma once
@@ -63,6 +64,7 @@ struct DmaChannel {
     static constexpr uint32_t whole = ~uint32_t{0};   ///< no failure asked for
 
     bool on = false;
+    bool held = false;
     bool to_peripheral = false;
     bool increment = false;
     uint8_t width = 1;
@@ -118,6 +120,12 @@ struct SimDma {
     }
     /// The channel's next block ends in a transfer error after `beats`.
     static void fail(uint8_t channel, uint32_t beats) { channel_[channel].fail_after = beats; }
+    /// The channel suspended, its block kept and its requests unanswered; or
+    /// let go again.
+    static void hold(uint8_t channel, bool on) {
+        SimBus::idle();
+        channel_[channel].held = on;
+    }
 
     /// Beats moved on a channel since reset().
     static uint64_t beats(uint8_t channel) { return channel_[channel].beats; }
@@ -157,7 +165,7 @@ private:
         uint8_t best = channels;
         for (uint8_t i = 0; i < channels; ++i) {
             const Channel& c = channel_[i];
-            if (c.on && c.left != 0u && wanted(c) &&
+            if (c.on && !c.held && c.left != 0u && wanted(c) &&
                 (best == channels || c.priority > channel_[best].priority)) {
                 best = i;
             }
@@ -276,8 +284,10 @@ public:
     }
     static bool start(std::span<const uint8_t> run) { return begin(run.data(), run.size(), true); }
     static bool start(std::span<const uint16_t> run) { return begin(run.data(), run.size(), true); }
+    static bool start(std::span<const uint32_t> run) { return begin(run.data(), run.size(), true); }
     static bool start_fixed(const uint8_t* cell, uint16_t length) { return begin(cell, length, false); }
     static bool start_fixed(const uint16_t* cell, uint16_t length) { return begin(cell, length, false); }
+    static bool start_fixed(const uint32_t* cell, uint16_t length) { return begin(cell, length, false); }
 
     static uint8_t service() { return SimDma::service(n); }
     static uint16_t complete() {
@@ -342,8 +352,10 @@ public:
     }
     static bool start(std::span<uint8_t> run) { return begin(run.data(), run.size(), true); }
     static bool start(std::span<uint16_t> run) { return begin(run.data(), run.size(), true); }
+    static bool start(std::span<uint32_t> run) { return begin(run.data(), run.size(), true); }
     static bool start_discard(uint8_t* cell, uint16_t length) { return begin(cell, length, false); }
     static bool start_discard(uint16_t* cell, uint16_t length) { return begin(cell, length, false); }
+    static bool start_discard(uint32_t* cell, uint16_t length) { return begin(cell, length, false); }
 
     static uint8_t service() { return SimDma::service(n); }
     static uint16_t complete() { return length_; }

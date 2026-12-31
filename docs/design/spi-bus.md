@@ -101,7 +101,7 @@ holds the one fact that decides a reader's choice.
 | samc21 | `SpiHost<n, pads, generator, TxEngine, RxEngine, Placement>` (`samc21/spi.hpp`) | engines optional, the pair or the transmit engine alone, inside the DMA controller's budget of two channels an image; the rate is a divisor |
 | stm32g0 | `SpiHost<n, pins, TxEngine, RxEngine, Placement>` (`stm32g0/spi.hpp`, over `st/spi_v3.hpp`) | 4- to 16-bit frames, FIFOs, engines optional |
 | stm32f4 | `SpiHost<n, pins, TxEngine, RxEngine>` (`stm32f4/spi.hpp`) | one-deep receive register, the rate off the instance's own APB clock, the SCK pad's class under an erratum |
-| stm32h5 | `SpiHost<n, pins, TxEngine, RxEngine, kernel>` (`stm32h5/spi.hpp`) | 4- to 32-bit frames on SPI1..3, 4 to 16 on SPI4..6, FIFOs of 16 or 8 bytes, the run counted by the hardware, a RDY pad the host waits on, engines optional |
+| stm32h5 | `SpiHost<n, pins, TxEngine, RxEngine, kernel>` (`stm32h5/spi.hpp`, over `st/spi_v5.hpp`) | 4- to 32-bit frames on SPI1..3, 4 to 16 on SPI4..6, FIFOs of 16 or 8 bytes, the run counted by the hardware, a RDY pad the host waits on, engines optional |
 | ch32v00x | `SpiHost<1, pins, TxEngine, RxEngine, Placement>` (`ch32v00x/spi.hpp`) | one-deep receive register, the channels fixed |
 | ch32vx03 | `SpiHost<n, pins, TxEngine, RxEngine>` (`ch32vx03/spi.hpp`) | one-deep receive register, the rate off the instance's own bus, the channels fixed per instance |
 | ch32x035 | `SpiHost<1, pins, TxEngine, RxEngine, Placement>` (`ch32x035/spi.hpp`) | one-deep receive register, the channels fixed, one pad class |
@@ -126,7 +126,7 @@ is how many must be queued ahead: one on the AVR, two on the SAM for
 its three-SCK-cycle rule, two on the G0 for its FIFO, one on the
 CH32V00x, the CH32V203 and CH32V303 and the CH32X035, eight on both
 PL022s (the depth of their FIFOs), one on the STM32F4 and two on the
-STM32H5 (inferred, [the STM32H5 SPI page](../stm32h5/spi.md)); the PL022 client also takes one frame
+STM32H5 (inferred, [the page of ST's SPI, version 5](../st/spi_v5.md)); the PL022 client also takes one frame
 per select window in modes 0 and 2 ([the RP2040 SPI
 page](../rp2040/spi.md)). That integer is the one thing a portable
 client would need, and each `SpiClient` publishes it as
@@ -686,7 +686,8 @@ every end, in the four modes, and each family does what its silicon asks:
   after EOT does not reach a selected device there; between a command phase
   and its data phase the block is disabled with the select low, after the
   idle pad in the CPHA = 0 modes and right after EOT in the CPHA = 1 modes,
-  measured whole from the far side ([the STM32H5 SPI page](../stm32h5/spi.md));
+  measured whole from the far side ([the page of ST's SPI, version
+  5](../st/spi_v5.md));
 - **the PL022** (the RP2040, the RP2350): BSY falls one whole SCK period
   after the receive FIFO's flag, in every mode; with SPH = 0 the host waits
   for BSY at each polled phase's tail and in the DMA interrupt, and with
@@ -1012,7 +1013,10 @@ since a starved receive channel loses frames and its block still completes:
 `spi_stalled`, the last also from the DMA interrupt's wait. Also
 `prime(mode, clock, bits)`,
 `bit_order()`/`lsb_first()`, `Config::frame_gap` (MIDI, the idle SCK
-periods between frames) ([the STM32H5 SPI page](../stm32h5/spi.md)).
+periods between frames), `Config::sample_late` (DRDS, MISO sampled half an
+SCK period later, on the parts that have the bit) ([the page of ST's SPI,
+version 5](../st/spi_v5.md); the instances and the pads are on [the STM32H5
+SPI page](../stm32h5/spi.md)).
 
 ### ch32v00x
 

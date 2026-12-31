@@ -406,9 +406,9 @@ layers above, not what the peripheral is.
   a block, improves it a few times, and puts the design of the day in
   each new family, so two families of one age carry the same registers
   and the same chapter. `st/` holds one driver per such version
-  (`spi_v3` serves the STM32G0 and the STM32G4), over a table each
-  family writes of what is around the block: addresses, clock gates,
-  interrupt lines, DMA requests, pads. It is an IP stratum's idea with
+  (`spi_v3` serves the STM32G0 and the STM32G4, `spi_v5` the STM32H5),
+  over a table each family writes of what is around the block: addresses,
+  clock gates, interrupt lines, DMA requests, pads. It is an IP stratum's idea with
   two differences. The unit is the version, so the directory holds many
   blocks and the family a table for each. And the proof is the block's
   description, not the images: the registers are described in one file,

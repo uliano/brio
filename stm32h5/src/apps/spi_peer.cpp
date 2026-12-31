@@ -1,5 +1,5 @@
 // spi_peer - a scriptable SPI CLIENT for the other end of a two-board bus
-// test: the far board is the bus host and the DUT (test_stm32h5_spi) and
+// test: the far board is the bus host and the DUT and
 // drives this one IN BAND over the bus both are testing, every command a
 // checksummed frame of spi_link.hpp (avrxt/src/apps/spi_link.hpp) in the
 // same traffic. What this peer adds to that protocol - an exchange on

@@ -1,6 +1,6 @@
 // spi_peer - a scriptable SPI CLIENT for the other end of a two-board
 // bus test: the far board is the bus host and runs the suite
-// (test_stm32f4_spi, test_stm32h5_spi) and drives this one IN BAND over
+// (test_stm32f4_spi) and drives this one IN BAND over
 // the very bus both are testing, every command travelling as a
 // checksummed frame in the same traffic.
 //
