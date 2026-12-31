@@ -14,7 +14,8 @@
  * It asks four things of the desk: `Clock` with its `hz`, `cycles()`, a
  * counter at that rate which interrupts masked for long do not stop,
  * `idle()`, one turn of a wait with no register in it, and `Console`, where
- * print() goes. Everything here is called from a letter, in the main context.
+ * print() goes; `memory_read()` is a PC's alone (peek() below). Everything
+ * here is called from a letter, in the main context.
  */
 
 #pragma once
@@ -57,6 +58,18 @@ struct SuiteTools {
     /// reach the interrupt controller: 55 kOhm at most against some 40 pF is
     /// 2.2 us, and this is nine of them.
     static void settle() { pause(us(20)); }
+
+    /// A word or a byte of memory as the core reads it. A read takes a chip's
+    /// core some cycles, and a letter that looks at a buffer while a bus
+    /// master works in it races that master: a desk on a PC, where it takes
+    /// none, says with `memory_read()` what one costs.
+    template <typename T>
+    static T peek(const volatile T& at) {
+        if constexpr (requires { Desk::memory_read(); }) {
+            Desk::memory_read();
+        }
+        return at;
+    }
 
     /// Word `i` of a fixed sequence: from one to the next about half of the
     /// bits move, so a word lost, repeated or shifted reads wrong.

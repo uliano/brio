@@ -3656,7 +3656,7 @@ constexpr bool quadspi_dma_placement_valid(uint8_t controller, uint8_t stream, u
 // front of the LTDC, on the F469/F479 class alone: the header says so
 // with DSI_BASE, and every other header of the pack declares no block.
 // What the block's PLL and D-PHY may run at is the class's own data
-// sheet (DS11189 5.3.13 .. 5.3.15) and lives in stm32f4/dsi.hpp beside
+// sheet (DS11189 5.3.13 .. 5.3.15) and lives in brio/st/dsi_v1.hpp beside
 // the arithmetic that uses it: one class, one set of limits.
 
 /// Whether this part has the DSI Host (DSI_BASE in the device header).
@@ -3665,6 +3665,15 @@ constexpr bool dsi_present() {
     return true;
 #else
     return false;
+#endif
+}
+
+/// The block's registers; 0 where there is no block.
+constexpr uint32_t dsi_base() {
+#if defined(DSI_BASE)
+    return DSI_BASE;
+#else
+    return 0u;
 #endif
 }
 
@@ -3699,11 +3708,25 @@ constexpr uint32_t dsi_byte_clock_select_mask() {
 #endif
 }
 
-#if defined(DSI_BASE)
+/// Whether that selector stands on the main PLL's R output; false where
+/// there is no block.
+[[gnu::always_inline]] inline bool dsi_byte_clock_from_pllr() {
+#if defined(RCC_DCKCFGR_DSISEL)
+    return (RCC->DCKCFGR & RCC_DCKCFGR_DSISEL) != 0u;
+#else
+    return false;
+#endif
+}
+
 /// The one vector of the wrapper and the host together - position 92,
 /// the last of this class's table: the header's enumerator, never a
 /// number.
-constexpr IRQn_Type dsi_irq() { return DSI_IRQn; }
+constexpr IRQn_Type dsi_irq() {
+#if defined(DSI_BASE)
+    return DSI_IRQn;
+#else
+    return NonMaskableInt_IRQn;
 #endif
+}
 
 } // namespace brio

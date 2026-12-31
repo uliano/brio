@@ -629,6 +629,6 @@ Implemented but not bench-verified:
   works** - the LTDC reading the same device the program writes is what
   will decide whether the numbers above hold under contention. The
   display controller's fetch beside the accelerator's fill on this same
-  device is measured ([ltdc.md](ltdc.md): some 160 MB/s between them,
+  device is measured ([../st/ltdc_v1.md](../st/ltdc_v1.md): some 160 MB/s between them,
   the display never starved); the CPU's rates above under that
   contention are not, and the DMA letter is one master at a time.

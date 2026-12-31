@@ -398,7 +398,7 @@ Driver gaps:
   a second controller is a second traits type and not a change here -
   but until one exists, "the traits answer it" is a claim with one
   witness. The NT35510 behind a DSI host is the intended second, and
-  its memory read is already measured (`../stm32f4/dsi.md`).
+  its memory read is already measured (`../st/dsi_v1.md`).
 - **A pixel format other than eighteen bits.** The driver packs with
   the vocabulary's `dcs_rgb666_pack` and states that in COLMOD, and a
   traits type with another width is refused at compile time. Declined

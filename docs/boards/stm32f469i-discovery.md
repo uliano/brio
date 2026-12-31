@@ -64,8 +64,8 @@ Each a chapter's instrument:
   PH7 and the tearing effect on PJ2 (AF13 to the DSI wrapper, EXTI line
   2 to the core): the I2C suite's peer. A finger's coordinates are read
   in the module's portrait frame, which sits on the display as x = ty
-  and y = 479 - tx (the DSI suite's square letter, 21..24 px rms over
-  ten taps).
+  and y = 479 - tx (solved from ten taps on squares shown at random
+  places, 21..24 px rms).
 - A 128 Mbit Micron Quad-SPI NOR flash on PF6..PF10 with PB6 as its
   select, the QUADSPI suite's instrument, found blank and carrying the
   suite's pattern in its last 4 KB since. UM1932 names the N25Q128A13;

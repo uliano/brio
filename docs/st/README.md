@@ -54,11 +54,14 @@ where the family has a driver for them (its `README.md` says).
 | CRS | - | **[v1](crs_v1.md)** | **[v1](crs_v1.md)** | **[v1](crs_v1.md)** |
 | DAC | **[v2](dac_v2.md)** | **[v4](dac_v2.md)** | **[v7](dac_v2.md)** | **[v6](dac_v2.md)** |
 | DMA | **[v2](dma_v2.md)** | **[BDMA v1](bdma_v1.md)**, **[DMAMUX v1](dmamux_v1.md)** | **[BDMA v1](bdma_v1.md)**, **[DMAMUX v1](dmamux_v1.md)** | **[GPDMA v1](gpdma_v1.md)** |
+| DMA2D | **[v1](dma2d_v1.md)** | - | - | - |
+| DSI Host | **[v1](dsi_v1.md)** | - | - | - |
 | GPIO | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** |
 | I2C | v1; the FMPI2C is **[v2](i2c_v2.md)** | **[v2](i2c_v2.md)** | **[v2](i2c_v2.md)** | **[v3](i2c_v2.md)** |
 | IWDG | **[v1](iwdg_v1.md)** | **[v2](iwdg_v1.md)** | **[v2](iwdg_v1.md)** | **[v3](iwdg_v1.md)** |
 | LPTIM | - | **[v1b](lptim_v1b.md)** | **[v1b_g4](lptim_v1b.md)** | **[v2a](lptim_v2a.md)** |
 | LPUART | - | **[v4](lpuart_v4.md)** | **[v4](lpuart_v4.md)** | **[v4](lpuart_v4.md)** |
+| LTDC | **[v1](ltdc_v1.md)** | - | - | - |
 | QUADSPI | v1 | - | v1 | - |
 | RNG | **[v1](rng_v1.md)** | **[v1](rng_v1.md)**, on the G041, G061, G081 and G0C1 | **[v1](rng_v1.md)** | **[v3](rng_v3.md)** |
 | RTC | **[v2](rtc_v2.md)** | **[v3_g0](rtc_v2.md)** | **[v3_g0](rtc_v2.md)** | **[v3_h5](rtc_v2.md)** |
@@ -70,8 +73,7 @@ where the family has a driver for them (its `README.md` says).
 | VREFBUF | - | **[v1](vrefbuf_v1.md)** | **[v2b](vrefbuf_v1.md)** | **[v2a2](vrefbuf_v1.md)** |
 | WWDG | **[v1](wwdg_v1.md)** | **[v2](wwdg_v1.md)** | **[v2](wwdg_v1.md)** | **[v2](wwdg_v1.md)** |
 
-The STM32F4 alone has the DMA2D, DSI, LTDC and FMC blocks brio drives,
-each at one version bar the FMC (v1 and v2).
+The STM32F4 alone has the FMC blocks brio drives, v1 and v2.
 
 Where a version only adds to the one before it - a register, a field, an
 interrupt, nothing moved and nothing changed in meaning - the two are one
