@@ -98,7 +98,7 @@ inline constexpr bool vref_plus_pin_free = false;
 inline constexpr bool has_boot0_key = true;
 
 /// The USB-C connector on PA11/PA12 (its CC lines pulled down by 5.1 kOhm
-/// each, a sink), with no driver in this stratum yet. PA11 and PA12 reach
+/// each, a sink), the USB device's (stm32g0/usb.hpp). PA11 and PA12 reach
 /// no header pin, and PA13 and PA14 only the four-pin SWD header.
 inline constexpr bool has_usb_c = true;
 

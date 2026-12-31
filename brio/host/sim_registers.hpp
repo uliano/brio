@@ -117,6 +117,9 @@ public:
                 case Access::rs:
                     next |= given;
                     break;
+                case Access::t:
+                    next ^= given;
+                    break;
                 case Access::r:
                 case Access::port:
                     break;

@@ -30,178 +30,19 @@ static_assert(UsbEndpointController<UsbOn<UsbKernel::pll3_q>>);
 static_assert(BootCauseSource<Reset>);
 static_assert(!crs_config_ok(CrsConfig{.felim = 0}) && !crs_config_ok(CrsConfig{.reload = 5000, .felim = 42}));
 
-// ---- the halt's release against the register's own rule (stm32h5/usb.hpp) ----
-// Each release store is computed from one read; usb_chep_stored() applies it
-// to the register as it reads at the store, either the read itself or what a
-// transaction ending in between made of it (61.5.2: a single buffer's VALID
-// turned to NAK, its toggle flipped, its completion flag set). Every status,
-// toggle and flag combination of the direction released, the other
-// direction's fields and a register's plain fields beside them.
-namespace release_check {
-
-constexpr uint32_t plain = 5u | usb_utype_bulk;   // EA 5, bulk
-constexpr uint32_t field(uint32_t chep, uint32_t mask) { return chep & mask; }
-constexpr uint32_t tx_stat(uint32_t chep) { return (chep & usb_chep_stattx) >> 4; }
-constexpr uint32_t rx_stat(uint32_t chep) { return (chep & usb_chep_statrx) >> 12; }
-/// A transmit transaction's end on a register read VALID: NAK, DTOGTX flipped, VTTX.
-constexpr uint32_t tx_done(uint32_t chep) {
-    return ((chep & ~usb_chep_stattx) | (usb_stat_nak << 4) | usb_chep_vttx) ^ usb_chep_dtogtx;
-}
-constexpr uint32_t rx_done(uint32_t chep) {
-    return ((chep & ~usb_chep_statrx) | (usb_stat_nak << 12) | usb_chep_vtrx) ^ usb_chep_dtogrx;
-}
-/// What the release leaves of the other direction and the plain fields.
-constexpr bool rest_kept(uint32_t before, uint32_t after, uint32_t mine) {
-    const uint32_t other = ~(mine | usb_chep_setup);
-    return (before & other) == (after & other);
-}
-
-constexpr bool tx_release_exact() {
-    const uint32_t mine = usb_chep_stattx | usb_chep_dtogtx | usb_chep_vttx;
-    for (uint32_t stat = 1; stat <= 3u; ++stat) {
-        for (uint32_t bits = 0; bits < 8u; ++bits) {
-            const uint32_t chep = plain | (stat << 4) | ((bits & 1u) != 0u ? usb_chep_dtogtx : 0u) |
-                                  ((bits & 2u) != 0u ? usb_chep_vttx : 0u) |
-                                  ((bits & 4u) != 0u ? (usb_stat_valid << 12) | usb_chep_dtogrx : 0u);
-            for (uint32_t back = 2; back <= 3u; ++back) {
-                const uint32_t store = usb_release_tx(chep, back);
-                const uint32_t after = usb_chep_stored(chep, store);
-                const uint32_t want = stat == usb_stat_stall ? back : stat;
-                if (tx_stat(after) != want || field(after, usb_chep_dtogtx) != 0u ||
-                    field(after, usb_chep_vttx) != field(chep, usb_chep_vttx) || !rest_kept(chep, after, mine)) {
-                    return false;
-                }
-                if (stat == usb_stat_valid) {
-                    // the IN ends between the read and the store: NAK stays,
-                    // the taken packet is not offered again
-                    const uint32_t raced = usb_chep_stored(tx_done(chep), store);
-                    if (tx_stat(raced) != usb_stat_nak || field(raced, usb_chep_vttx) == 0u ||
-                        !rest_kept(chep, raced, mine)) {
-                        return false;
-                    }
-                }
-            }
-        }
-    }
-    return true;
-}
-
-constexpr bool rx_release_exact() {
-    const uint32_t mine = usb_chep_statrx | usb_chep_dtogrx | usb_chep_vtrx;
-    for (uint32_t stat = 1; stat <= 3u; ++stat) {
-        for (uint32_t bits = 0; bits < 8u; ++bits) {
-            const uint32_t chep = plain | (stat << 12) | ((bits & 1u) != 0u ? usb_chep_dtogrx : 0u) |
-                                  ((bits & 2u) != 0u ? usb_chep_vtrx : 0u) |
-                                  ((bits & 4u) != 0u ? (usb_stat_valid << 4) | usb_chep_dtogtx : 0u);
-            for (uint32_t credit = 0; credit < 2u; ++credit) {
-                const uint32_t store = usb_release_rx(chep, credit != 0u);
-                const uint32_t after = usb_chep_stored(chep, store);
-                const bool vtrx = field(chep, usb_chep_vtrx) != 0u;
-                const uint32_t want =
-                    stat == usb_stat_stall ? (credit != 0u && !vtrx ? usb_stat_valid : usb_stat_nak) : stat;
-                if (rx_stat(after) != want || field(after, usb_chep_dtogrx) != 0u ||
-                    field(after, usb_chep_vtrx) != field(chep, usb_chep_vtrx) || !rest_kept(chep, after, mine)) {
-                    return false;
-                }
-                if (stat == usb_stat_valid) {
-                    // the OUT ends between the read and the store: NAK stays,
-                    // no VALID over the completion standing unserved
-                    const uint32_t raced = usb_chep_stored(rx_done(chep), store);
-                    if (rx_stat(raced) != usb_stat_nak || field(raced, usb_chep_vtrx) == 0u ||
-                        !rest_kept(chep, raced, mine)) {
-                        return false;
-                    }
-                }
-            }
-        }
-    }
-    return true;
-}
-
-/// A double-buffered OUT (61.5.3): DTOGRX the hardware's buffer, DTOGTX the
-/// driver's SW_BUF, a grant when they differ. Not halted, a read with no
-/// completion standing in a grant keeps the grant; any other read is a
-/// conflict, which no transaction moves, and stays one. From STALL, the
-/// grant is a credit with no completion standing.
-constexpr bool double_release_exact() {
-    const uint32_t mine = usb_chep_statrx | usb_chep_dtogrx | usb_chep_dtogtx | usb_chep_vtrx;
-    for (uint32_t stat = 1; stat <= 3u; ++stat) {
-        for (uint32_t bits = 0; bits < 8u; ++bits) {
-            const bool d = (bits & 1u) != 0u;
-            const bool sw = (bits & 2u) != 0u;
-            const bool vtrx = (bits & 4u) != 0u;
-            if (stat != usb_stat_stall && vtrx && d != sw) {
-                continue;   // a completion always leaves the conflict
-            }
-            const uint32_t chep = plain | usb_chep_kind | (stat << 12) | (d ? usb_chep_dtogrx : 0u) |
-                                  (sw ? usb_chep_dtogtx : 0u) | (vtrx ? usb_chep_vtrx : 0u);
-            for (uint32_t credit = 0; credit < 2u; ++credit) {
-                const uint32_t after = usb_chep_stored(chep, usb_release_double(chep, credit != 0u));
-                const bool grant = stat == usb_stat_stall ? (credit != 0u && !vtrx) : d != sw;
-                const uint32_t want = stat == usb_stat_stall ? (grant ? usb_stat_valid : usb_stat_nak) : stat;
-                if (rx_stat(after) != want || field(after, usb_chep_dtogrx) != 0u ||
-                    (field(after, usb_chep_dtogtx) != 0u) != grant ||
-                    field(after, usb_chep_vtrx) != field(chep, usb_chep_vtrx) || !rest_kept(chep, after, mine)) {
-                    return false;
-                }
-            }
-        }
-    }
-    return true;
-}
-
-static_assert(tx_release_exact(), "the IN release: status from STALL alone, DTOGTX at DATA0, a race keeps NAK");
-static_assert(rx_release_exact(), "the OUT release: status from STALL alone, DTOGRX at DATA0, a race keeps NAK");
-static_assert(double_release_exact(), "the double buffer's release: DTOGRX at DATA0, the grant kept or given");
-// The release as it stood before: the status to restore taken from a first
-// read (VALID, not halted), the store computed from a second read made after
-// the IN ended - the NAK inverted back into VALID, the taken packet offered
-// again. The check above is what refuses that shape.
-constexpr uint32_t old_first = plain | (usb_stat_valid << 4);
-constexpr uint32_t old_second = tx_done(old_first);
-static_assert(tx_stat(usb_chep_stored(old_second, usb_chep_base(old_second) |
-                                                      ((old_second & usb_chep_stattx) ^ (usb_stat_valid << 4)) |
-                                                      (old_second & usb_chep_dtogtx))) == usb_stat_valid);
-
-}   // namespace release_check
-
 #if defined(USB_DRD_BASE)
-// The register file written from RM0481 61.6.8 against the vendor's type,
-// and the bit positions against the vendor's names.
-static_assert(offsetof(UsbRegs, CNTR) == offsetof(USB_DRD_TypeDef, CNTR));
-static_assert(offsetof(UsbRegs, ISTR) == offsetof(USB_DRD_TypeDef, ISTR));
-static_assert(offsetof(UsbRegs, FNR) == offsetof(USB_DRD_TypeDef, FNR));
-static_assert(offsetof(UsbRegs, DADDR) == offsetof(USB_DRD_TypeDef, DADDR));
-static_assert(offsetof(UsbRegs, LPMCSR) == offsetof(USB_DRD_TypeDef, LPMCSR));
-static_assert(offsetof(UsbRegs, BCDR) == offsetof(USB_DRD_TypeDef, BCDR));
-static_assert(offsetof(UsbRegs, CHEP) + 7u * 4u == offsetof(USB_DRD_TypeDef, CHEP7R));
-static_assert(sizeof(UsbRegs) == sizeof(USB_DRD_TypeDef));
-static_assert(usb_cntr_usbrst == USB_CNTR_USBRST && usb_cntr_pdwn == USB_CNTR_PDWN &&
-              usb_cntr_suspen == USB_CNTR_SUSPEN && usb_cntr_susprdy == USB_CNTR_SUSPRDY &&
-              usb_cntr_l2res == USB_CNTR_L2RES && usb_cntr_ctrm == USB_CNTR_CTRM &&
-              usb_cntr_rst_dconm == USB_CNTR_RESETM && usb_cntr_suspm == USB_CNTR_SUSPM &&
-              usb_cntr_wkupm == USB_CNTR_WKUPM && usb_cntr_errm == USB_CNTR_ERRM &&
-              usb_cntr_pmaovrm == USB_CNTR_PMAOVRM && usb_cntr_sofm == USB_CNTR_SOFM &&
-              usb_cntr_esofm == USB_CNTR_ESOFM && usb_cntr_host == USB_CNTR_HOST);
-static_assert(usb_istr_ctr == USB_ISTR_CTR && usb_istr_rst_dcon == USB_ISTR_RESET &&
-              usb_istr_susp == USB_ISTR_SUSP && usb_istr_wkup == USB_ISTR_WKUP && usb_istr_err == USB_ISTR_ERR &&
-              usb_istr_pmaovr == USB_ISTR_PMAOVR && usb_istr_sof == USB_ISTR_SOF &&
-              usb_istr_esof == USB_ISTR_ESOF && usb_istr_dir == USB_ISTR_DIR && usb_istr_idn == USB_ISTR_IDN);
-static_assert(usb_fnr_fn == USB_FNR_FN && usb_fnr_lck == USB_FNR_LCK && usb_fnr_rxdp == USB_FNR_RXDP &&
-              usb_fnr_rxdm == USB_FNR_RXDM && usb_daddr_ef == USB_DADDR_EF && usb_bcdr_dppu == USB_BCDR_DPPU);
-static_assert(usb_chep_vtrx == USB_CHEP_VTRX && usb_chep_dtogrx == USB_CHEP_DTOG_RX &&
-              usb_chep_statrx == USB_CHEP_RX_STRX && usb_chep_setup == USB_CHEP_SETUP &&
-              usb_chep_utype == USB_CHEP_UTYPE && usb_chep_kind == USB_CHEP_KIND && usb_chep_vttx == USB_CHEP_VTTX &&
-              usb_chep_dtogtx == USB_CHEP_DTOG_TX && usb_chep_stattx == USB_CHEP_TX_STTX &&
-              usb_chep_ea == USB_CHEP_ADDR);
-static_assert(usb_utype_bulk == USB_EP_BULK && usb_utype_control == USB_EP_CONTROL &&
-              usb_utype_interrupt == USB_EP_INTERRUPT);
-static_assert(usb_chep_host_flags ==
-              (USB_CHEP_ERRRX | USB_CHEP_ERRTX | USB_CHEP_NAK | (3u << 29) | (3u << 27)));
-static_assert(usb_present && usb_irq == USB_DRD_FS_IRQn && usb_pma_base == USB_DRD_PMAADDR);
+// The table's constants against the vendor's names (the registers themselves
+// are held against the headers by test/st_registers).
+static_assert(usb_present && usb_irq == USB_DRD_FS_IRQn && usb_pma_base == USB_DRD_PMAADDR &&
+              usb_base == USB_DRD_BASE);
+static_assert(sizeof(UsbV4Regs::Block<MmioWord>) == sizeof(USB_DRD_TypeDef));
+static_assert(UsbV4Regs::Chepr::utype.of(UsbV4Regs::Type::bulk) == USB_EP_BULK &&
+              UsbV4Regs::Chepr::utype.of(UsbV4Regs::Type::control) == USB_EP_CONTROL &&
+              UsbV4Regs::Chepr::utype.of(UsbV4Regs::Type::interrupt) == USB_EP_INTERRUPT);
 #else
 static_assert(!usb_present && !usb_known);
 #endif
+static_assert(UsbV4Chip<Stm32h5Usb<>> && UsbV4Chip<Stm32h5Usb<false>>);
 
 // usb_fit() over configurations it must take and must refuse.
 using P = Stm32h5Platform<>;
@@ -295,8 +136,8 @@ void verbs() {
     (void)Usb::stall_control();
     (void)Usb::out_data(5);
     static uint32_t words[16];
-    Usb::pma_write(usb_buffer_b(7), bytes, 3);
-    Usb::pma_read(usb_buffer_b(7), words, 3);
+    Usb::pma_write(1024, bytes, 3);
+    Usb::pma_read(1024, words, 3);
     Usb::deconfigure_endpoints();
     Usb::remote_wakeup(false);
     (void)Usb::frame();
@@ -311,7 +152,7 @@ void verbs() {
     (void)Usb::registers_used();
     (void)Usb::out_armed(2);
     (void)Usb::tallies();
-    (void)Usb::erratum_cycles();
+    (void)Usb::settle_cycles();
     (void)Usb::cold_line();
     (void)Usb::dropped_at();
     (void)Reset::boot_cause();

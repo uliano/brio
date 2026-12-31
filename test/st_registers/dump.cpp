@@ -26,6 +26,7 @@ const char* access_name(Access a) {
         case Access::rc_w0: return "rc_w0";
         case Access::rc_w1: return "rc_w1";
         case Access::rs: return "rs";
+        case Access::t: return "t";
         case Access::port: return "port";
     }
     return "?";

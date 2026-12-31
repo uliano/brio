@@ -350,9 +350,8 @@ Implemented, not bench-verified, each with what would measure it:
 - **`boot_cause()`'s cold reading and its pin reading**: the decode is
   walked by the host test over every record, and the software, watchdog
   and Standby readings are read on the chip (Bench findings); a cold
-  power cycle and a pin reset after it, read at the next boot by letter
-  `a` of `test_stm32h5_usb` (which prints the cause), would establish
-  the other two.
+  power cycle and a pin reset after it, `boot_cause()` printed at the
+  next boot, would establish the other two.
 - **The other classes' parts** (H503, H523/533, H543/553, H5Ex/H5Fx):
   compiled from their headers by `brio check stm32h5`, with RM0481's
   rules; the H503's and the H5Ex/H5Fx's manuals were not read.

@@ -303,6 +303,8 @@ struct SimBus {
         line_[line].enabled = true;
         (void)deliver();
     }
+    /// The same: enable() takes what is pending before it returns.
+    static void enable_now(uint8_t line) { enable(line); }
     static void disable(uint8_t line) { line_[line].enabled = false; }
     static bool enabled(uint8_t line) { return line_[line].enabled; }
     static bool pending(uint8_t line) {
@@ -310,6 +312,12 @@ struct SimBus {
         return line_[line].pending;
     }
     static void clear_pending(uint8_t line) { line_[line].pending = false; }
+    /// A line made pending by software: taken like any other, now if it may be.
+    static void set_pending(uint8_t line) {
+        line_[line].pending = true;
+        line_[line].due = now_;
+        (void)deliver();
+    }
     /// Whether the line's level is up now.
     static bool raised(uint8_t line) { return level(line_[line]); }
     /// How many times the line was taken.

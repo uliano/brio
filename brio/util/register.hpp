@@ -52,6 +52,7 @@ enum class Access : uint8_t {
     rc_w0,   ///< set by the hardware, cleared by writing 0; writing 1 changes nothing
     rc_w1,   ///< set by the hardware, cleared by writing 1; writing 0 changes nothing
     rs,      ///< set by writing 1, cleared by the hardware; writing 0 changes nothing
+    t,       ///< inverted by writing 1; writing 0 changes nothing
     port,    ///< a door to a queue: what is read is not what was written
 };
 

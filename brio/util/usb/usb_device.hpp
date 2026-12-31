@@ -134,7 +134,7 @@
  * a root port's host (docs/design/usb.md, "Endpoint zero between a setup
  * packet and its answer"; each controller's page counts its path). On a
  * controller whose block withdraws endpoint zero itself as it takes a
- * setup packet (the STM32H5's and the CH32V203's USBD), or whose driver
+ * setup packet (st/usb_v4.hpp's and the CH32V203's USBD), or whose driver
  * withdraws it while the block holds the bus for the setup packet's
  * service (the CH32's USBFS, under its automatic pause), no offer outlives
  * the setup packet and its withdraw verbs do nothing (the STM32F4's OTG
@@ -143,9 +143,10 @@
  * the NAK leaves full, stm32f4/usb.hpp); what remains is its
  * hand-over's own race - a store computed from a read the setup packet
  * overtook - which its second read closes only while the hand-over runs
- * in less than the host's 2.41 us (usb_host_gap_ns), a figure of the program's clock the
- * controller states (stm32h5/usb.hpp's and ch32vx03/usb.hpp's
- * handover_window_ns()); at a slower clock a window of the same kind
+ * in less than the host's 2.41 us (usb_host_gap_ns), a figure of the program's
+ * clock: ch32vx03/usb.hpp computes it (handover_window_ns()), and the
+ * STM32H5's and the STM32G0's pages give it (docs/stm32h5/usb.md,
+ * docs/stm32g0/usb.md); at a slower clock a window of the same kind
  * remains.
  * The vector writes the new address when the controller wants it
  * (`address_before_status`) and applies a configuration (the classes'

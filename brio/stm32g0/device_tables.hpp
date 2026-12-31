@@ -3072,6 +3072,56 @@ inline constexpr uint32_t rcc_hsi48_rdy =
     0u;
 #endif
 
+// ---- the USB device block (RM0444 ch. 37) ------------------------------------------
+/// What stm32g0/usb.hpp's table reads: the block, its vector (table 61, shared
+/// with the UCPDs where the part has them, and named after them there), its
+/// gate and its reset (5.4.15, 5.4.11), its clock's selector (5.4.22) and the
+/// VDDIO2 field of PWR_CR2 (4.4.2). Zeros on a part without it.
+#if defined(USB_DRD_BASE)
+inline constexpr bool usb_present = true;
+inline constexpr uintptr_t usb_base = USB_DRD_BASE;
+inline constexpr uintptr_t usb_pma_base = USB_DRD_PMAADDR;
+#if defined(UCPD1_BASE)
+inline constexpr IRQn_Type usb_irq = USB_UCPD1_2_IRQn;
+#else
+inline constexpr IRQn_Type usb_irq = USB_IRQn;
+#endif
+inline constexpr uint32_t usb_enable_bit = RCC_APBENR1_USBEN;
+inline constexpr uint32_t usb_reset_bit = RCC_APBRSTR1_USBRST;
+inline constexpr uint8_t usb_select_pos = RCC_CCIPR2_USBSEL_Pos;
+#else
+inline constexpr bool usb_present = false;
+inline constexpr uintptr_t usb_base = 0;
+inline constexpr uintptr_t usb_pma_base = 0;
+inline constexpr IRQn_Type usb_irq = static_cast<IRQn_Type>(0);
+inline constexpr uint32_t usb_enable_bit = 0;
+inline constexpr uint32_t usb_reset_bit = 0;
+inline constexpr uint8_t usb_select_pos = 0xFF;
+#endif
+/// Whether the block has the 48 MHz this stratum gives it, the HSI48 trimmed
+/// by the CRS: the G0B1 and the G0C1. The G0B0 has the block and neither of
+/// the two.
+#if defined(USB_DRD_BASE) && defined(CRS_BASE) && defined(RCC_CR_HSI48ON)
+inline constexpr bool usb_known = true;
+#else
+inline constexpr bool usb_known = false;
+#endif
+/// PWR_CR2.PVM_VDDIO2, three bits the device header spells as PVMEN_USB, IOSV
+/// and USV: read, and written with `code`. 0 and nothing written on a part
+/// whose field is reserved.
+inline uint32_t pwr_vddio2() {
+#if defined(PWR_CR2_IOSV)
+    return (PWR->CR2 >> PWR_CR2_PVMEN_USB_Pos) & 7u;
+#else
+    return 0;
+#endif
+}
+inline void pwr_vddio2([[maybe_unused]] uint32_t code) {
+#if defined(PWR_CR2_IOSV)
+    PWR->CR2 = (PWR->CR2 & ~(7u << PWR_CR2_PVMEN_USB_Pos)) | (code << PWR_CR2_PVMEN_USB_Pos);
+#endif
+}
+
 /// The NVIC lines of the FDCAN's two interrupt outputs. Table 61 puts
 /// fdcan1_intr0_it AND fdcan2_intr0_it on TIM16's vector and both
 /// intr1_it on TIM17's - so ONE line serves two peripherals and two

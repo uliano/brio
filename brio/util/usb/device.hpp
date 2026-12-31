@@ -121,8 +121,8 @@ inline constexpr uint16_t usb_full_speed_packet = 64;
 /// allows, taken once here for every controller: a block that waits for the
 /// token's CRC5 has 34 bit times, for its end-of-packet 36. An endpoint
 /// zero hand-over whose stale status a host's token could meet closes its
-/// race when its window is shorter than this (the controllers'
-/// handover_closed()).
+/// race when its window is shorter than this (ch32vx03/usb.hpp's
+/// handover_closed(), and the pages of the STM32H5 and the STM32G0).
 inline constexpr uint32_t usb_host_gap_ns = 2'410u;
 static_assert(29ull * 1'000'000'000ull / 12'030'000ull == usb_host_gap_ns);
 

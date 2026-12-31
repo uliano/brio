@@ -363,9 +363,8 @@ first read to its corrective store, runs in less than the host's gap
 below: a figure of the program's clock and of the DMA beside the core,
 432 ns at 250 MHz and 9 us at the 12 MHz the block accepts with the core
 alone on its buses, closed from 45 MHz up only so, and open at every
-clock under the worst the GPDMA can bring (the controller computes it
-from its clock type and the load it is told of, [the STM32H5's
-page](../stm32h5/usb.md)). The vector
+clock under the worst the GPDMA can bring ([the STM32H5's
+page](../stm32h5/usb.md) has the figures). The vector
 withdraws endpoint zero's offers and its stall in both directions
 (`withdraw_control()`) first thing in the entry that reports the setup
 packet or the bus reset, drops an address that waited for a status stage
@@ -669,7 +668,7 @@ window this host does not meet.
 |---|---|---|
 | ch32vx03 | `Usbd<pma_bytes>` (`ch32vx03/usb.hpp`), the CH32V203's device controller, and `Usbfs<numbers>` (`ch32vx03/usbfs.hpp`), the host/device controller of the CH32V303 and of five CH32V203 parts in device mode, each a `UsbEndpointController` under the active-object device | 48 MHz from the PLL; HCLK at 30 MHz or more for `Usbd`, 29 MHz for `Usbfs` (the bus's 24 and 12, raised by endpoint zero); no sleep while attached |
 | stm32f4 | `UsbOtg<core>` (`stm32f4/usb.hpp`): `UsbFs`, and `UsbHs` through its own full-speed PHY, each a `UsbEndpointController` under the active-object device | 48 MHz from the main PLL's Q output; the attach spins the 25 ms forced device mode asks |
-| stm32h5 | `Usb` (`stm32h5/usb.hpp`), a `UsbEndpointController` under the active-object device; `UsbOn<UsbKernel::pll3_q>` (or `pll1_q`) on a PLL | 48 MHz from the HSI48 trimmed by the host's frames on the STM32H562 and H563, or from a PLL on the crystal on every part RM0481 covers; both run on the STM32H562 alone |
+| stm32h5, stm32g0 | `Usb` (`stm32h5/usb.hpp`, `stm32g0/usb.hpp`, over `st/usb_v4.hpp`), a `UsbEndpointController` under the active-object device; on the STM32H5 `UsbOn<UsbKernel::pll3_q>` (or `pll1_q`) on a PLL | 48 MHz from the HSI48 trimmed by the host's frames on the STM32H562 and H563, or from a PLL on the crystal on every part RM0481 covers; both run on the STM32H562 alone; on the STM32G0B1 and G0C1 the HSI48 alone, compiled and not run |
 | rp2040 | `Usb` (`rp2040/usb.hpp`), a `UsbEndpointController` under the active-object device | clk_sys above 48 MHz |
 | rp2350 | `Usb` (`rp2350/usb.hpp`), a `UsbEndpointController` under the active-object device | clk_sys above 52.8 MHz |
 | host | `SimUsbController` (`host/sim_usb_controller.hpp`) | controllers made of RAM, for the device's host tests |
@@ -746,7 +745,7 @@ What each does beyond the contract, or differently from the others:
   claim refused. The pull-up is the PHY's, off whenever the transceiver is
   powered down - at every reset - and the attach spins the 25 ms that
   forced device mode asks inside the device's dispatch.
-- **`Usb` (stm32h5)** is RM0481 ch. 61's full-speed block in device mode,
+- **`Usb` (stm32h5, stm32g0)** is version 4 of ST's full-speed block in device mode (RM0481 ch. 61, RM0444 ch. 37),
   the F1-line device peripheral's descendant and not its twin: a
   2048-byte packet memory of 32-bit words, the descriptor table at offset
   zero, 32-bit CHEPnR registers with a host half, the pull-up its own. It
@@ -812,8 +811,8 @@ What each does beyond the contract, or differently from the others:
   object's dispatch, at every access of a shared word inside the
   program's operations, the device's dispatch and the vector's pass).
 
-Other families have a controller and no driver here yet: the STM32G0B1 and
-the STM32G4, and the CH32X035, whose full-speed controller is the
+Other families have a controller and no driver here yet: the STM32G4 and
+the CH32X035, whose full-speed controller is the
 CH32V303's host/device block (so `Usbfs` becomes an IP stratum at its
 second family) beside a USB PD controller. The ones without a controller
 (the AVR DA, DB and EA, the SAM C21, the CH32V006 and the CH32V003) keep
