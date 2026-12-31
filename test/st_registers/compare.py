@@ -257,9 +257,13 @@ def main():
             there = where.within(family)
             for path in sorted(glob.glob(f"{ROOT}/third_party/cmsis-device-{family[5:]}/Include/stm32*.h")):
                 name = os.path.basename(path)
-                if name != f"{family}xx.h" and against_header(version, there, regs, path, sayer(name)):
+                if name == f"{family}xx.h" or not re.fullmatch(there.files, name):
+                    continue
+                if against_header(version, there, regs, path, sayer(name)):
                     sources += 1
             for path in sorted(glob.glob(f"{ROOT}/{family}/svd/*.svd")):
+                if not re.fullmatch(there.files, os.path.basename(path)):
+                    continue
                 for name, peripheral in svd(path).items():
                     if re.fullmatch(there.instances, name):
                         against_svd(version, regs, peripheral, sayer(f"{os.path.basename(path)}:{name}"))

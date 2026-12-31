@@ -3567,6 +3567,15 @@ constexpr bool quadspi_present() {
 #endif
 }
 
+/// The block's registers, 0 where there is no block.
+constexpr uint32_t quadspi_base() {
+#if defined(QSPI_R_BASE)
+    return QSPI_R_BASE;
+#else
+    return 0u;
+#endif
+}
+
 /// RCC_AHB3ENR.QSPIEN - the gate sits on AHB3 beside the FMC's; 0 where
 /// there is no block.
 constexpr uint32_t quadspi_clock_mask() {
@@ -3586,11 +3595,16 @@ constexpr uint32_t quadspi_reset_mask() {
 #endif
 }
 
-#if defined(QSPI_R_BASE)
 /// The one vector of the block - position 91 on the F446 and the F469,
 /// 92 on the F412/F413: the header's enumerator, never a number.
-constexpr IRQn_Type quadspi_irq() { return QUADSPI_IRQn; }
+/// NonMaskableInt_IRQn where there is no block, which the driver refuses.
+constexpr IRQn_Type quadspi_irq() {
+#if defined(QSPI_R_BASE)
+    return QUADSPI_IRQn;
+#else
+    return NonMaskableInt_IRQn;
 #endif
+}
 
 /**
  * WHERE THE MEMORY-MAPPED WINDOW IS. The flash reached through the

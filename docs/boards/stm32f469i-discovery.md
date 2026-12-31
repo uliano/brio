@@ -46,8 +46,8 @@ Each a chapter's instrument:
 
 - The ISSI IS42S32400F 128 Mbit SDRAM (4 M x 32 bits, 16 MB) on FMC
   SDRAM bank 1 (SDNE0/SDCKE0, 0xC0000000) over 54 pads at AF12 across
-  ports C, D, E, F, G, H and I; the FMC suite's board block lists them
-  from the MB1189's MCU sheet.
+  ports C, D, E, F, G, H and I; [../stm32f4/fmc.md](../stm32f4/fmc.md)
+  lists them, from the MB1189's MCU sheet.
 - The 4" 800x480 DSI panel of the MB1166. Its controller is a Novatek
   NT35510, read over the link (RDID1..3 00h 80h 00h; the module's
   revision is not readable, the display board being captive over the

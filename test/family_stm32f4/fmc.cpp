@@ -243,6 +243,11 @@ static_assert(!static_timing_valid({.address_setup = 0, .access = StaticAccess::
 
 #if defined(FMC_Bank1_R_BASE)
 
+// The description's map put on this part's addresses, against the header's own.
+using FmcBlock = Stm32f4Fmc::Regs::Block<MmioWord>;
+static_assert(offsetof(FmcBlock, WRITE) == FMC_Bank1E_R_BASE - FMC_Bank1_R_BASE);
+static_assert(offsetof(FmcBlock, SDCR) == FMC_Bank5_6_R_BASE - FMC_Bank1_R_BASE);
+
 // The clock this file needs is the CORE clock, for the power-up delay
 // alone; the reset rate compiles on every part class, ladder or no
 // ladder.
@@ -269,9 +274,6 @@ void block() {
 // tasks over it.
 static_assert(FmcNorPsram<1>::base == 0x60000000UL);
 static_assert(FmcNorPsram<4>::base == 0x6C000000UL);
-static_assert(FmcNorPsram<1>::control_index == 0u && FmcNorPsram<1>::read_timing_index == 1u);
-static_assert(FmcNorPsram<4>::control_index == 6u && FmcNorPsram<4>::read_timing_index == 7u);
-static_assert(FmcNorPsram<3>::write_timing_index == 4u);
 static_assert(FmcSram<2>::base == FmcNorPsram<2>::base);
 static_assert(FmcNor<3>::base == FmcNorPsram<3>::base);
 
@@ -305,7 +307,6 @@ void static_bank() {
     R::disable();
     (void)R::template at<uint16_t>(0x10);
     (void)&R::regs();
-    (void)&R::write_regs();
 
     (void)FmcSram<bank>::init(StaticWidth::bits8, t);
     (void)FmcSram<bank>::init(StaticWidth::bits32, t, t);

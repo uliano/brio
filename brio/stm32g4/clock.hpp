@@ -422,17 +422,20 @@ struct Rcc {
     // forms without `on` read a gate.
     static void ahb1_clock(uint32_t mask, bool on) { gate(RCC->AHB1ENR, mask, on); }
     static void ahb2_clock(uint32_t mask, bool on) { gate(RCC->AHB2ENR, mask, on); }
+    static void ahb3_clock(uint32_t mask, bool on) { gate(RCC->AHB3ENR, mask, on); }
     static void apb1r1_clock(uint32_t mask, bool on) { gate(RCC->APB1ENR1, mask, on); }
     static void apb1r2_clock(uint32_t mask, bool on) { gate(RCC->APB1ENR2, mask, on); }
     static void apb2_clock(uint32_t mask, bool on) { gate(RCC->APB2ENR, mask, on); }
     static bool ahb1_clock(uint32_t mask) { return (RCC->AHB1ENR & mask) == mask; }
     static bool ahb2_clock(uint32_t mask) { return (RCC->AHB2ENR & mask) == mask; }
+    static bool ahb3_clock(uint32_t mask) { return (RCC->AHB3ENR & mask) == mask; }
     static bool apb1r1_clock(uint32_t mask) { return (RCC->APB1ENR1 & mask) == mask; }
     static bool apb1r2_clock(uint32_t mask) { return (RCC->APB1ENR2 & mask) == mask; }
     static bool apb2_clock(uint32_t mask) { return (RCC->APB2ENR & mask) == mask; }
     // The resets (7.4.8 to 7.4.13): a pulse.
     static void ahb1_reset(uint32_t mask) { pulse(RCC->AHB1RSTR, mask); }
     static void ahb2_reset(uint32_t mask) { pulse(RCC->AHB2RSTR, mask); }
+    static void ahb3_reset(uint32_t mask) { pulse(RCC->AHB3RSTR, mask); }
     static void apb1r1_reset(uint32_t mask) { pulse(RCC->APB1RSTR1, mask); }
     static void apb1r2_reset(uint32_t mask) { pulse(RCC->APB1RSTR2, mask); }
     static void apb2_reset(uint32_t mask) { pulse(RCC->APB2RSTR, mask); }

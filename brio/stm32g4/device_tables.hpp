@@ -1412,4 +1412,59 @@ constexpr IRQn_Type comp_irq(uint8_t n) {
     return n >= 1u && n <= 3u && comp_present(n) ? COMP1_2_3_IRQn : NonMaskableInt_IRQn;
 }
 
+// ---- QUADSPI (RM0440 ch. 20) ----------------------------------------------------
+
+/// The Quad-SPI interface's registers (QSPI_R_BASE), 0 on a part without
+/// the block.
+constexpr uint32_t quadspi_base() {
+#if defined(QSPI_R_BASE)
+    return QSPI_R_BASE;
+#else
+    return 0u;
+#endif
+}
+constexpr bool quadspi_present() { return quadspi_base() != 0u; }
+
+/// RCC_AHB3ENR.QSPIEN (7.4.16) and RCC_AHB3RSTR.QSPIRST (7.4.10); 0 where
+/// there is no block.
+constexpr uint32_t quadspi_clock_mask() {
+#if defined(RCC_AHB3ENR_QSPIEN)
+    return RCC_AHB3ENR_QSPIEN;
+#else
+    return 0u;
+#endif
+}
+constexpr uint32_t quadspi_reset_mask() {
+#if defined(RCC_AHB3RSTR_QSPIRST)
+    return RCC_AHB3RSTR_QSPIRST;
+#else
+    return 0u;
+#endif
+}
+
+/// The block's one vector; NonMaskableInt_IRQn where there is no block,
+/// which the driver refuses.
+constexpr IRQn_Type quadspi_irq() {
+#if defined(QSPI_R_BASE)
+    return QUADSPI_IRQn;
+#else
+    return NonMaskableInt_IRQn;
+#endif
+}
+
+/// Where the flash is seen in memory-mapped mode: QSPI_BASE, 0x9000 0000,
+/// 256 Mbytes of it (20.3.7, and the memory map of 2.2.2).
+struct QuadspiWindow {
+    bool known = false;
+    uint32_t base = 0;
+    uint32_t bytes = 0;
+};
+constexpr QuadspiWindow quadspi_window() {
+#if defined(QSPI_BASE)
+    return {.known = true, .base = QSPI_BASE, .bytes = 256u * 1024u * 1024u};
+#else
+    return {};
+#endif
+}
+
 } // namespace brio

@@ -40,14 +40,17 @@ class Version:
     elsewhere: a family whose files give the block another name (the
     STM32F4's FMPI2C), as {family: {"instances": ..., "prefixes": ...,
     "structs": ...}}.
+    files: the headers and the SVD files that count, by name, as a regular
+    expression: for a version some parts of a family carry and others not.
     known: the disagreements."""
 
     def __init__(self, families, instances, prefixes, structs, registers=None, names=None, known=(),
-                 elsewhere=None):
+                 elsewhere=None, files=".*"):
         self.families, self.instances, self.prefixes = families, instances, prefixes
         self.structs = structs
         self.registers, self.names, self.known = registers or {}, names or {}, list(known)
         self.elsewhere = elsewhere or {}
+        self.files = files
 
     def within(self, family):
         """This version with the names that family's files give it."""
