@@ -344,14 +344,14 @@ the sweep is the only check there is.
 ## The Nucleo-G071RB
 
 The STM32G071RB is the bench board's smaller sibling, an LQFP64 with the same
-board layout. Thirteen of the family's twenty-one test suites build for it
-(three that do not, `test_stm32_nvm`, `test_stm32_journal` and
-`test_stm32_fdcan`, need a second flash bank or an FDCAN the part has not got,
-and the four `test_stm32_rubato` suites and `test_stm32_wait` are built for
-the G0B1 boards alone), and the same thirteen build for the Nucleo-G031K8
-below. The SPI's suite is not one of them: it is the version's,
-`test_st_spi_v3`, one for every chip that carries the block, and no board has
-run it ([../st/spi_v3.md](../st/spi_v3.md), "The suite"). An app that builds
+board layout. The family's own test suites, `test_stm32_*`, build for it but
+for `test_stm32_nvm` and `test_stm32_journal`, which need a second flash bank
+the part has not got, and for the four `test_stm32_rubato` suites and
+`test_stm32_wait`, which are built for the G0B1 boards alone; the same ones
+build for the Nucleo-G031K8 below. A block driven by version has a suite of
+its version's instead, `test_st_<version>`, one for every chip that carries
+the block ([../st/README.md](../st/README.md), "The versions"), and no board
+has run one yet. An app that builds
 for more than one board says so in its
 `// build: boards = g0b1re,g071rb,g031k8` line. What a suite cannot do on a
 board it skips by name, printing the reserve's own fact and claiming no verdict, so a smaller
@@ -381,7 +381,6 @@ board (I2C1 to I2C2), and a peer is a second board on the other end of a link.
 | `test_stm32_i2c` | 198 (+ `w` 35, the STM32F446RE as peer) | **54** (peer) | the self-link letters, as on the G0B1RE when its two I2C jumpers are not fitted, and the peer set's `s` and `t`, whose third node is the self-link's I2C2; I2C3 is absent and I2C2 has no independent clock |
 | `test_stm32_nvm` | 85 | - | one flash bank: no storage attic ([nvm.md](nvm.md)) |
 | `test_stm32_journal` | 46 | - | the same |
-| `test_stm32_fdcan` | 95 | - | no FDCAN on this part ([fdcan.md](fdcan.md)) |
 | `test_stm32_rubato` | 39 | - | built for the two G0B1 boards alone (its boards line); TIM2 and TIM14, its ruler and its interrupt, exist on this part ([platform.md](platform.md)) |
 | `test_stm32_rubato_clock` | 4, counted on the G0B1CB | - | built for the two G0B1 boards alone (its boards line): its wall is TIM2's ETR taking MCO, a G0B1 code ([clock.md](clock.md)) |
 | `test_stm32_rubato_link` | 133 (`y`, the STM32F446RE's `spi_peer`) + 111 (`t`, `u` and `v` by name, its `usart_peer`) | - | built for the two G0B1 boards alone (its boards line): a two-board suite runs only where its partner is wired ([platform.md](platform.md)) |
@@ -429,8 +428,7 @@ dropped on the drive the probe presents) and nothing can be halted or
 read over SWD until the replug
 ([../probes/st-link.md](../probes/st-link.md)).
 
-Thirteen of the twenty-one suites build for it, the same thirteen as for
-the G071RB:
+The same suites build for it as for the G071RB:
 
 | Suite | G0B1RE | G071RB | G031K8 | What skips on the G031K8, and why |
 |---|---|---|---|---|
@@ -446,7 +444,6 @@ the G071RB:
 | `test_stm32_serial` | 121 (+ y/w/v) | 112 | **79** (+ `y` 1, `v` 2, `w` 0), counted on the one image it was before it outgrew the part and before its letters timed the wire | USART2 is a basic instance here (no kernel-clock multiplexer, no wake), LPUART1's only bonded pads are the console's, and there is no LPUART2 |
 | `test_stm32_i2c` | 198 (+ `w` 35) | 54 (peer) | **54** (peer), not re-counted on its group images | the self-link letters, skipped on the probe's answer like everywhere else - this package does bond I2C2's PA11/PA12, so what rules them out is the desk and not the plastic |
 | `test_stm32_nvm`, `test_stm32_journal` | 85, 46 | - | - | one flash bank: no storage attic |
-| `test_stm32_fdcan` | 95 | - | - | no FDCAN |
 | `test_stm32_rubato` | 39 | - | - | built for the two G0B1 boards alone (its boards line); TIM2 and TIM14 exist on this part too |
 | `test_stm32_rubato_clock` | 4, counted on the G0B1CB | - | - | built for the two G0B1 boards alone (its boards line): its wall needs TIM2's ETR taking MCO |
 
@@ -493,7 +490,6 @@ the leg is compiled out and prints a SKIP line with its reason:
 |---|---|---|
 | `test_stm32_serial` | LPUART1's single wire to PB11 (AF1), LPUART2's to PB6 (AF10) - PC6 is the LED | nothing |
 | `test_stm32_lptim` | LPTIM2's OUT, IN1 and ETR to PA4, PB1 and PA5 at AF5, as on the LQFP32 | nothing |
-| `test_stm32_fdcan` | FDCAN1 to PD0/PD1, UCPD2's dead-battery pull-down on PD0 released by the pin verb that claims it | nothing |
 | `test_stm32_exti` | the port-D letter to PD1, line 1 and EXTI0_1; the user key read as pressed-high | the Nucleo's B1 verdict (a board pull-up), replaced by the key's own |
 | `test_stm32_analog` | the ADC pad walk's twelve rows to PA0, PA1, PA4..PA7, PB0..PB2 and PB10..PB12 (PC4/PC5 are not bonded) | COMP3's INPSEL 1 (PC1, unbonded); EXTI line 9 as the DAC trigger (PC9 unbonded, PA9 and PB9 the pair's wires); letter `e`, the LED dimmer, and letter `a`'s LD4 verdict (the LED is on PC6, no DAC output) |
 | `test_stm32_rtc` | the tamper letter's level from the precharge, as on the LQFP32 | the two legs that prove a board pull-up on PC13 (the key leaves it floating) |
@@ -573,5 +569,5 @@ in the document.
 | [i2c.md](i2c.md) | Chapter 32 whole, both roles, over the Nucleo's own self-link; the `I2cHost` request the other targets share verbatim, the data on the interrupt or the DMA engines as each Request names (`Request::engine`: the interrupt by default, the engines at any length on request, cheaper to the core from two bytes); the timing register's arithmetic both ways; a repeated START as one CR2 store, RXNE before STOPF, a held SDA as a park and not an error; the errata's floors against a 2 MHz core; the far-board tenures and the wake from Stop by the other chip's address; the I2C stack under the preemptive kernel (`test_stm32_rubato_i2c`), and the held wire's two answers told apart by the PE cycle |
 | [spi.md](spi.md) | What the STM32G0 decides around its SPI / I2S: the instances of each part, their addresses, gates, interrupt lines (SPI2 and SPI3 on one vector) and DMAMUX requests, the I2S kernel clocks; the pads by package and what each slew class reaches, the FT_c pads that lack the upper ones; what each bench board carries |
 | [../st/spi_v3.md](../st/spi_v3.md) | The driver and its document, shared with the STM32G4 ([../st/README.md](../st/README.md)): chapter 35 whole, both roles; the silicon enforces none of the configuration rule, so the driver's refusals are the only protection; the disable procedure as the erratum's workaround; the host's two ways, a request running on the one it names at any length - polled, and the DMA engines, refusing what they cannot carry (a wide frame off a half-word or on byte engines) and on a host with none, a command before data in the loop; one busy check, the host's own block in flight, before the select or D/C moves; select and D/C high at every request's end, a stall or a transfer error included; the polled wait bounded by a count of polls derived from the request's wire time at the applied rate, some 11 to 34 times the wire in time; when a request ends the wire has ended, the receive loop's tail waiting for the SCK pad's idle level after its early last RXNE; the engines cost the core less from 18 frames of a byte read at PCLK/2 and 4 at PCLK/16, as guidance; every baud code to PCLK/2 with the host pacing and PCLK/4 with both ends on DMA; hardware NSS against a GPIO chip select; the CRC and its window; I2S; the client's polled runs; the extended exchange against the F446; the next request exact after a stall or a bus error on either channel with `recover()` never called, directly and through the arbiter |
-| [fdcan.md](fdcan.md) | The Bosch M_CAN, the first chapter of this stratum a part can be missing entirely; one enable, reset and divider for both modules; measured with no transceiver, no wire and no second node through the chapter's own loop-backs; the 0xCC padding paragraph that does not describe this part; bus-off recovery timed |
+| [fdcan.md](fdcan.md) | FDCAN: this family's facts for version 1 of ST's block, whose driver and document are [../st/fdcan_v1.md](../st/fdcan_v1.md): the STM32G0B1 and G0C1 alone have it, two modules on one enable and one reset, PCLK the kernel clock, the two lines shared with TIM16 and TIM17, the pads at AF3 |
 | [vendor/README.md](vendor/README.md) | RM0444, DS13560, ES0548 (with ES0418 and ES0487 for the STM32G071RB and the STM32G031K8) by revision, the vendored cmsis-device-g0 headers and SVD, the bench chips' IDCODEs, the errata pass |

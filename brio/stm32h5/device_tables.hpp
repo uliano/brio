@@ -2858,4 +2858,56 @@ inline constexpr uint32_t sram1_kept_at_reset_bit = rm0481_class ? FLASH_OPTSR2_
 inline constexpr uint32_t sram1_kept_at_reset_bit = 0u;
 #endif
 
+// ---- FDCAN (RM0481 ch. 60) ----------------------------------------------------
+//
+// One instance on the H562, two on the H523, H533, H543, H553, H563 and
+// H573. The H503 and the H5Ex/H5Fx declare the block too, but their manuals
+// were not read, so an FDCAN is refused there by name, as a SPI is.
+
+/// Whether this stratum knows the FDCAN of the part.
+inline constexpr bool fdcan_known = rm0481_class;
+
+/// Register block base of FDCANn, 0 where the device has none.
+constexpr uint32_t fdcan_base(uint8_t n) {
+    switch (n) {
+#if defined(FDCAN1_BASE)
+        case 1: return FDCAN1_BASE;
+#endif
+#if defined(FDCAN2_BASE)
+        case 2: return FDCAN2_BASE;
+#endif
+        default: return 0u;
+    }
+}
+constexpr bool fdcan_present(uint8_t n) { return fdcan_known && fdcan_base(n) != 0u; }
+
+/// Where FDCANn's message RAM starts: the instances' slices, 0x350 bytes
+/// each, follow one another from SRAMCAN (60.3.6). 0 where there is none.
+constexpr uint32_t fdcan_ram_base(uint8_t n) {
+    return fdcan_present(n) ? SRAMCAN_BASE + (n - 1u) * 0x350u : 0u;
+}
+
+/// The one enable and the one reset of every instance (RCC_APB1HENR.FDCANEN,
+/// 11.8.30; RCC_APB1HRSTR.FDCANRST, 11.8.23): one mask, the bits sit at the
+/// same position.
+inline constexpr uint32_t fdcan_gate_mask = RCC_APB1HENR_FDCANEN;
+static_assert(RCC_APB1HENR_FDCANEN == RCC_APB1HRSTR_FDCANRST);
+
+/// The kernel clock's two-bit field: RCC_CCIPR5.FDCANSEL (11.8.44).
+inline constexpr uint8_t fdcan_clock_select_reg = 5;
+inline constexpr uint8_t fdcan_clock_select_pos = RCC_CCIPR5_FDCANSEL_Pos;
+
+/// The two interrupt lines of each instance (tables 152 to 154), `line` 0 or 1.
+constexpr IRQn_Type fdcan_irq(uint8_t n, uint8_t line) {
+    switch (n) {
+#if defined(FDCAN1_BASE)
+        case 1: return line == 0u ? FDCAN1_IT0_IRQn : FDCAN1_IT1_IRQn;
+#endif
+#if defined(FDCAN2_BASE)
+        case 2: return line == 0u ? FDCAN2_IT0_IRQn : FDCAN2_IT1_IRQn;
+#endif
+        default: return NonMaskableInt_IRQn;
+    }
+}
+
 } // namespace brio

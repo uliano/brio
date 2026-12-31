@@ -26,11 +26,12 @@ it, because a shape invented from one implementation is that
 implementation's accidents with a `util/` name on them. For CAN the
 second controller was not enough either: the second bxCAN (the
 CH32V203's, which is the STM32F4's design under WCH's names) would
-have confirmed every accident of the first. The third input is the
-STM32G0's FDCAN, an M_CAN, whose element layout, filter list and
-transmit-event FIFO share nothing with a bxCAN's mailboxes and banks,
-and what survives all three is what the header holds. What each says
-its own way stays in its stratum, and its document names it.
+have confirmed every accident of the first. The third input is ST's
+FDCAN, an M_CAN (the STM32G0, the STM32G4 and the STM32H5 carry the
+same one), whose element layout, filter list and transmit-event FIFO
+share nothing with a bxCAN's mailboxes and banks, and what survives all
+three is what the header holds. What each says its own way stays in its
+stratum, and its document names it.
 
 ## The frame
 
@@ -48,11 +49,11 @@ and under conditions their documents state (a bxCAN stamps only in its
 time-triggered mode, where the STM32F4's errata forbid that mode).
 
 The FD superset (sixty-four bytes, the FD flag, the bit-rate switch,
-the error state indicator, a transmit marker) is the M_CAN stratum's
-`FdcanFrame` and stays there: the classic frame is what every node on
-a classic bus speaks, and an FD vocabulary written against one FD
-controller would be that controller's. It is written at the second FD
-controller.
+the error state indicator, a transmit marker) is `FdcanFrame` of ST's
+FDCAN driver (`st/fdcan_v1.hpp`) and stays there: the classic frame is
+what every node on a classic bus speaks, and an FD vocabulary written
+against one FD controller would be that controller's. It is written at
+the second FD controller.
 
 ## The bit timing
 
@@ -160,7 +161,6 @@ state is read.
 
 | stratum | realization | beyond the vocabulary |
 |---|---|---|
-| stm32g0 | `Fdcan` (`stm32g0/fdcan.hpp`) over the M_CAN | `FdcanFrame`, the FD superset (sixty-four bytes, FD, BRS, ESI, the marker, the non-matching flag) with its own codecs; `FdcanBitTiming` in register units for both phases and `fdcan_bit_timing_for` / `fdcan_data_timing_for` under the smallest-prescaler rule; the error state as three flags of `FdcanStatus` and `FdcanErrorCounters` with the receive-passive flag and the logging counter beside the two; `FdcanError` is `CanError` under the chapter's name ([the STM32G0 FDCAN page](../stm32g0/fdcan.md)) |
+| stm32g0, stm32g4, stm32h5 | `Fdcan` (`st/fdcan_v1.hpp` over each family's `fdcan.hpp`), the M_CAN | `FdcanFrame`, the FD superset (sixty-four bytes, FD, BRS, ESI, the marker, the non-matching flag) with its own codecs; `FdcanBitTiming` in register units for both phases and `fdcan_bit_timing_for` / `fdcan_data_timing_for` under the smallest-prescaler rule; the error state as three flags of `FdcanStatus` and `FdcanErrorCounters` with the receive-passive flag and the logging counter beside the two; `FdcanError` is `CanError` under the chapter's name ([the FDCAN's page](../st/fdcan_v1.md)) |
 | stm32f4 | `Can<1|2|3>` (`stm32f4/can.hpp`) over the bxCAN | `CanFrame` and `CanTiming` as the vocabulary has them; `can_timing_limits` from RM0390 30.9.7 (a ten-bit divider, four-, three- and two-bit segments, three to twenty-five quanta) bound into `can_timing_for` / `can_timing_valid`; the error state as `error_warning()` / `error_passive()` / `bus_off()` and the counters as `tec()` / `rec()`, with `error_state()` and `error_counters()` folding them into the vocabulary's types; `CanTxResult` the mailbox's four flags; the filter banks, the two FIFOs, the three modes ([the STM32F4 CAN page](../stm32f4/can.md)) |
-| stm32h5 | none | the FDCAN is ruled out for now: CAN waits for a catch-up across every family |
 | ch32vx03 | none | the bxCAN of the CH32V203 and the CH32V303 (the STM32F4's design under WCH's names, one controller on each part) waits for the pass that brings every platform's CAN onto a bus with a second transceiver ([the CH32V203/CH32V303 page](../ch32vx03/README.md)) |

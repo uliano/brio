@@ -1,0 +1,20 @@
+version = Version(
+    families=["stm32g0", "stm32g4", "stm32h5"],
+    instances=r"FDCAN\d",
+    prefixes=["FDCAN"],
+    structs=[("FDCAN_GlobalTypeDef", 0x000, 1, 0, 0), ("FDCAN_Config_TypeDef", 0x100, 1, 0, 0)],
+    known=[
+        Known("*.svd:*", "ECR", "CEL", "access", "rc_r: cleared by a read, a write does nothing: 44.4.12"),
+        Known("*.svd:*", "PSR", "LEC", "access", "rs: set to 7 by a read, a write does nothing: 44.4.13"),
+        Known("*.svd:*", "PSR", "DLEC", "access", "the same"),
+        Known("*.svd:*", "PSR", "RESI", "access", "rc_r: 44.4.13"),
+        Known("*.svd:*", "PSR", "RBRS", "access", "the same"),
+        Known("*.svd:*", "PSR", "REDL", "access", "the same"),
+        Known("*.svd:*", "PSR", "PXE", "access", "the same"),
+        Known("stm32h5*.h", "OPTR", "", "extra", "RM0481's map (60.4.38) ends at CKDIV: a register no manual documents"),
+        Known("stm32h5*.h", "HWCFG", "", "extra", "an identification register no manual documents"),
+        Known("stm32h5*.h", "VERR", "", "extra", "the same"),
+        Known("stm32h5*.h", "IPIDR", "", "extra", "the same"),
+        Known("stm32h5*.h", "SIDR", "", "extra", "the same"),
+    ],
+)

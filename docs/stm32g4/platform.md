@@ -123,8 +123,8 @@ asks and what is done:
 
 The DMA's and the DMAMUX's items have not been read
 ([dma.md](dma.md)). The other blocks' (FMC, QUADSPI, ADC, VREFBUF, COMP,
-OPAMP, HRTIM, LPTIM, RTC, I2C, SPI, FDCAN, USB, UCPD) are their drivers',
-none on this stratum yet; the timers' (2.12.x) are read in
+OPAMP, HRTIM, LPTIM, RTC, I2C, SPI, FDCAN, USB, UCPD) are their drivers' to
+answer, each on its own page as it is written; the timers' (2.12.x) are read in
 [clock.md](clock.md), the USART's and LPUART's (2.16.x, 2.17.1) in
 [usart.md](usart.md).
 

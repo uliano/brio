@@ -842,4 +842,56 @@ inline constexpr bool tim_usb_sof_link = true;
 inline constexpr bool tim_usb_sof_link = false;
 #endif
 
+// ---- FDCAN (RM0440 ch. 44) ----------------------------------------------------
+
+/// Register block base of FDCANn, 0 where the device has none: one on the
+/// category 2 parts, the G411 and the G414, two on the G471, the G491 and
+/// the G4A1, three on the G473, G474, G483 and G484.
+constexpr uint32_t fdcan_base(uint8_t n) {
+    switch (n) {
+#if defined(FDCAN1_BASE)
+        case 1: return FDCAN1_BASE;
+#endif
+#if defined(FDCAN2_BASE)
+        case 2: return FDCAN2_BASE;
+#endif
+#if defined(FDCAN3_BASE)
+        case 3: return FDCAN3_BASE;
+#endif
+        default: return 0u;
+    }
+}
+constexpr bool fdcan_present(uint8_t n) { return fdcan_base(n) != 0u; }
+
+/// Where FDCANn's message RAM starts: the instances' slices, 0x350 bytes
+/// each, follow one another from SRAMCAN (44.3.6). 0 where there is none.
+constexpr uint32_t fdcan_ram_base(uint8_t n) {
+    return fdcan_present(n) ? SRAMCAN_BASE + (n - 1u) * 0x350u : 0u;
+}
+
+/// The one enable and the one reset of every instance (RCC_APB1ENR1.FDCANEN,
+/// 7.4.17; RCC_APB1RSTR1.FDCANRST, 7.4.11): one mask, the bits sit at the
+/// same position.
+inline constexpr uint32_t fdcan_gate_mask = RCC_APB1ENR1_FDCANEN;
+static_assert(RCC_APB1ENR1_FDCANEN == RCC_APB1RSTR1_FDCANRST);
+
+/// The kernel clock's two-bit field in RCC_CCIPR (7.4.26, FDCANSEL).
+inline constexpr uint8_t fdcan_clock_select_pos = RCC_CCIPR_FDCANSEL_Pos;
+
+/// The two interrupt lines of each instance (table 100), `line` 0 or 1.
+constexpr IRQn_Type fdcan_irq(uint8_t n, uint8_t line) {
+    switch (n) {
+#if defined(FDCAN1_BASE)
+        case 1: return line == 0u ? FDCAN1_IT0_IRQn : FDCAN1_IT1_IRQn;
+#endif
+#if defined(FDCAN2_BASE)
+        case 2: return line == 0u ? FDCAN2_IT0_IRQn : FDCAN2_IT1_IRQn;
+#endif
+#if defined(FDCAN3_BASE)
+        case 3: return line == 0u ? FDCAN3_IT0_IRQn : FDCAN3_IT1_IRQn;
+#endif
+        default: return NonMaskableInt_IRQn;
+    }
+}
+
 } // namespace brio

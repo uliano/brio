@@ -58,11 +58,15 @@ enum class Access : uint8_t {
 /// When software must leave a field alone: while any bit of `mask` stands
 /// in the register at `offset`. Most peripherals freeze their
 /// configuration under their enable bit, and the manual says so field by
-/// field; the field's description carries the same rule.
+/// field; the field's description carries the same rule. A block may turn it
+/// round, its configuration open only while a mode of its own stands: there
+/// `opens` is set, the field is writable while EVERY bit of `mask` stands, and
+/// a write outside that state is lost.
 struct Lock {
-    const char* name;    ///< the bit that locks, as the manual spells it
+    const char* name;    ///< the bit that locks (or opens), as the manual spells it
     uint16_t offset;
     uint32_t mask;
+    bool opens = false;
 };
 
 /// One field of a register: where it is, what software may do to it, what

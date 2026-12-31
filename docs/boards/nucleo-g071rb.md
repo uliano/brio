@@ -24,9 +24,8 @@ written for the bench chip holds on a part with less.
 All of it read off the device header by the stratum's reserve (the
 table of what each part has, [../stm32g0/README.md](../stm32g0/README.md),
 "Family coverage"): TIM4, USART5/6, LPUART2, I2C3, SPI3, DMA2, COMP3,
-FDCAN, a second flash bank, port E. So fourteen of the seventeen stm32g0
-suites run here, and the rest say why not; the counts per suite are in
-the target's page.
+FDCAN, a second flash bank, port E. Which of the stm32g0 suites run here,
+why the rest do not, and the counts per suite are in the target's page.
 
 ## Flashing and documents
 

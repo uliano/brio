@@ -15,7 +15,8 @@
  *
  * What is a breach (brio/host/sim_bus.hpp), the write performed all the
  * same as silicon performs it: a reserved bit written with anything but
- * its reset value; a field changed while the bit that locks it stands; a
+ * its reset value; a field changed while the bit that locks it stands (or
+ * while the state that opens it does not, where the write is lost too); a
  * register that is no queue written by less than the word the drivers
  * use. A write to a read-only field is none: the manuals say it does
  * nothing.
@@ -99,7 +100,11 @@ public:
                 case Access::rw:
                 case Access::w:
                     if (given != held && locked(f, *r, offset)) {
-                        breach(std::string(r->name) + "." + f.name + " changed with " + f.lock->name + " set");
+                        breach(std::string(r->name) + "." + f.name + " changed with " + f.lock->name +
+                               (f.lock->opens ? " clear" : " set"));
+                        if (f.lock->opens) {
+                            break;   // the block takes no such write
+                        }
                     }
                     next = (next & ~f.mask) | given;
                     break;
@@ -138,9 +143,10 @@ private:
         }
         return nullptr;
     }
-    /// Whether the bit that locks a field stands. A lock in a register the
-    /// block repeats as often as this one (a DMA channel's enable) is
-    /// described by its first copy, and each copy has its own.
+    /// Whether a field's lock stands: the bit that locks it is set, or the
+    /// bits that open it are not all set. A lock in a register the block
+    /// repeats as often as this one (a DMA channel's enable) is described by
+    /// its first copy, and each copy has its own.
     bool locked(const Field& f, const Register& r, uint32_t offset) const {
         if (f.lock == nullptr) {
             return false;
@@ -151,7 +157,8 @@ private:
             l->repeat.stride == r.repeat.stride) {
             holder += offset - r.offset;
         }
-        return (word_[holder / 4u] & f.lock->mask) != 0u;
+        const uint32_t standing = word_[holder / 4u] & f.lock->mask;
+        return f.lock->opens ? standing != f.lock->mask : standing != 0u;
     }
 
     const RegisterBlock* block_;

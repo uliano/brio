@@ -201,7 +201,7 @@ there is.
 This stratum holds the platform, the clock, the pins and, for each
 peripheral with a document below, this chip's table; every other chapter
 of RM0440 is born with its first user - EXTI, the HRTIM, the ADCs, DACs,
-comparators and op-amps, I2C, FDCAN, USB, UCPD, the RTC, the CORDIC and
+comparators and op-amps, I2C, USB, UCPD, the RTC, the CORDIC and
 FMAC, the RNG, the CRC, the flash's write and erase, the sleep modes, the
 tickless timebase. The order they come in is a decision for the project's
 plan, not this page.
@@ -219,6 +219,8 @@ Implemented but not bench-verified:
   ([spi.md](spi.md)).
 - **The DMA and its request multiplexer**: compiled on every header, run on
   no board ([dma.md](dma.md)).
+- **The FDCAN**: compiled on every header, run on no board
+  ([fdcan.md](fdcan.md)).
 - **The timers**: compiled on every header, run on no board
   ([tim.md](tim.md)).
 - **The two watchdogs**: compiled on every header, run on no board
@@ -247,5 +249,6 @@ the driver.
 | [spi.md](spi.md) | SPI and I2S: this family's facts for version 3 of ST's block, whose driver and document are [../st/spi_v3.md](../st/spi_v3.md): SPI1 to SPI4 and which part has which, their clock gates, vectors and DMAMUX requests, the I2S in SPI2 and SPI3 on one shared clock selector, the pads the UFQFPN48 gives each instance, the data sheet's 75 MHz that /2 passes at 170 MHz; the host polled or on two DMA engines; compiled on every header, NOT RUN ON SILICON |
 | [dma.md](dma.md) | DMA and DMAMUX: this family's facts for version 1 of ST's basic DMA and of its request multiplexer, whose drivers and documents are [../st/bdma_v1.md](../st/bdma_v1.md) and [../st/dmamux_v1.md](../st/dmamux_v1.md): six or eight channels a controller, a line a channel, the multiplexer's own clock gate; compiled on every header, NOT RUN ON SILICON |
 | [tim.md](tim.md) | The timers: this family's facts for version 2 of ST's block, whose driver and document are [../st/timer_v1.md](../st/timer_v1.md): which part has TIM5 and TIM20, the three vectors TIM1 shares with TIM15, TIM16 and TIM17, what is behind the internal triggers and the input codes, the DMAMUX requests; compiled on every header, NOT RUN ON SILICON |
+| [fdcan.md](fdcan.md) | FDCAN: this family's facts for version 1 of ST's block, whose driver and document are [../st/fdcan_v1.md](../st/fdcan_v1.md): one, two or three modules by the part, one enable, reset and kernel clock selector for all, which a reset leaves on the HSE, the vectors, the pads of the UFQFPN48; compiled on every header, NOT RUN ON SILICON |
 | [reset.md](reset.md) | The two watchdogs: this family's facts for version 2 of ST's IWDG and WWDG, whose drivers and documents are [../st/iwdg_v1.md](../st/iwdg_v1.md) and [../st/wwdg_v1.md](../st/wwdg_v1.md); no driver of the reset flags, of the faults or of a reporter; compiled on every header, NOT RUN ON SILICON |
 | [vendor/README.md](vendor/README.md) | The reference manual, the data sheet, the errata and the core manuals by revision, the vendored cmsis-device-g4 headers and the SVD |
