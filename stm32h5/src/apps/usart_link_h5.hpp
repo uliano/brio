@@ -1,14 +1,12 @@
-// usart_link_h5.hpp - the timing the STM32H5's serial suite and the
-// STM32H5 usart_peer build on beyond usart_link.hpp (avrxt/src/apps/
+// usart_link_h5.hpp - the timing the STM32H5's
+// usart_peer builds on beyond usart_link.hpp (avrxt/src/apps/
 // usart_link.hpp, the protocol of every family's USART suites, whose
 // frames, ack-before-act, bounds and dark discipline this file keeps).
-// APP-LEVEL BENCH TOOLING: pure encoding, no register, shared by the two
-// apps beside it.
+// APP-LEVEL BENCH TOOLING: pure encoding, no register.
 //
 // The numbered stream (pattern_numbered, its values and its follower) and
 // brk's sixteenths of a bit (aux8) are usart_link.hpp's, which every
-// family's peer may serve; the names below are theirs, kept here for the
-// suite that spoke them first.
+// family's peer may serve; the names below are theirs.
 //
 // What the peer refuses (report_cfg_failed, nothing run) is in its own
 // header.

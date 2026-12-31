@@ -1,7 +1,6 @@
 // usart_peer - the INSTRUMENT half of a two-board USART test on the
-// STM32H5: the scriptable peer the far board's serial suite (the DUT:
-// test_stm32h5_serial on another STM32H5, test_stm32_serial on the
-// STM32G0B1CB) drives IN BAND over the very link under test, speaking
+// STM32H5: the scriptable peer a far board's suite (the DUT:
+// test_stm32_rubato_link on the STM32G0B1CB) drives IN BAND over the very link under test, speaking
 // usart_link.hpp (avrxt/src/apps/usart_link.hpp, every family's USART
 // protocol, with its numbered stream and brk's sixteenths) and the timing
 // of usart_link_h5.hpp.
@@ -682,7 +681,7 @@ uint8_t sat_inc(uint8_t v) { return v == 0xFFu ? v : static_cast<uint8_t>(v + 1u
 /// and the sum; the echo's write and the deadline sit off it.
 Window receive_window(uint16_t count, uint16_t ms, bool echo, uint16_t mask) {
     Window w{};
-    USART_TypeDef& u = Link::regs();
+    auto& u = Link::regs();
     // The deadline on the idle turn alone, in whole milliseconds caught up
     // from the cycle counter: one load and a compare a turn, no call, so the
     // turn that stamps stays short. A run of frames with no idle turn
@@ -758,7 +757,7 @@ struct Gen {
 /// aux8 x 100 us between them, the pattern running on across repeats; the
 /// deadline checked between repeats. Answers the frames generated.
 uint32_t generate(const link::Params& a, uint16_t repeats, uint16_t mask, bool& timed_out) {
-    USART_TypeDef& u = Link::regs();
+    auto& u = Link::regs();
     Gen g(a.pattern, a.value);
     const Deadline dl(a.ms);
     uint32_t sent = 0;
@@ -988,7 +987,7 @@ void run_stage(link::Report& r, const link::Params& a) {
 /// (HDSEL hears the pad) waited for, two bit times at most, and flushed.
 void run_onewire(link::Report& r, const link::Params& a, const Setup& s) {
     const uint32_t bit = static_cast<uint32_t>((s.den * SysClock::hz) / s.num);
-    USART_TypeDef& u = Link::regs();
+    auto& u = Link::regs();
     const Deadline dl(a.ms);
     while (r.count < a.count) {
         const uint32_t st = u.ISR;
@@ -1027,7 +1026,7 @@ void run_collide(link::Report& r, const link::Params& a) {
     edges_clear();
     (void)frame_edges(0, q, a.value, -1, 0);   // ends on its stop bit: high
     const uint32_t lead = static_cast<uint32_t>(a.aux16) * cycles_us;
-    USART_TypeDef& u = Link::regs();
+    auto& u = Link::regs();
     const Deadline dl(a.ms);
     while (!dl.passed()) {
         const uint32_t st = u.ISR;

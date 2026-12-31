@@ -200,8 +200,8 @@ using TxOnly = Uart<2, UartPins{.tx = {'A', 2, PinFunction::af7}, .rx = {'A', 3,
 
 using LowPower = LpUart<1, UartPins{.tx = {'B', 6, PinFunction::af8}, .rx = {'B', 7, PinFunction::af8}}, 64, 64,
                         DmaTxEngine<2, 5>, DmaRxEngine<2, 6>>;
-static_assert(Stm32h5Usart::dma_rx_request<StUsartKind::lpuart, 1>() == 45u &&
-              Stm32h5Usart::dma_tx_request<StUsartKind::lpuart, 1>() == 46u);
+static_assert(Stm32h5Lpuart::dma_rx_request<1>() == 45u &&
+              Stm32h5Lpuart::dma_tx_request<1>() == 46u);
 #if defined(BRIO_STM32H5_PACKAGE_PINS) && BRIO_STM32H5_PACKAGE_PINS == 48
 // No PC6/PC7 on the STM32H523's LQFP48: USART6 on PB5/PB6 at AF6 (DS14540 table 14).
 constexpr UartPins sixth_pins{.tx = {'B', 5, PinFunction::af6}, .rx = {'B', 6, PinFunction::af6}};
@@ -209,15 +209,15 @@ constexpr UartPins sixth_pins{.tx = {'B', 5, PinFunction::af6}, .rx = {'B', 6, P
 constexpr UartPins sixth_pins{.tx = {'C', 6, PinFunction::af7}, .rx = {'C', 7, PinFunction::af7}};
 #endif
 using Sixth = Uart<6, sixth_pins, 64, 64, DmaTxEngine<1, 3>, DmaRxEngine<2, 4>>;
-static_assert(Stm32h5Usart::dma_rx_request<StUsartKind::usart, 6>() == 31u &&
-              Stm32h5Usart::dma_tx_request<StUsartKind::usart, 6>() == 32u);
+static_assert(Stm32h5Usart::dma_rx_request<6>() == 31u &&
+              Stm32h5Usart::dma_tx_request<6>() == 32u);
 #if defined(UART4_BASE)
 // A basic UART (no synchronous or smartcard mode, table 625) takes the
 // engines like a full USART: table 142's rows 27 and 28.
 using Basic = Uart<4, UartPins{.tx = {'A', 0, PinFunction::af8}, .rx = {'A', 1, PinFunction::af8}}, 64, 64,
                    DmaTxEngine<1, 6>, DmaRxEngine<1, 7>>;
-static_assert(!Usart<4>::is_full && Stm32h5Usart::dma_rx_request<StUsartKind::usart, 4>() == 27u &&
-              Stm32h5Usart::dma_tx_request<StUsartKind::usart, 4>() == 28u);
+static_assert(!Usart<4>::is_full && Stm32h5Usart::dma_rx_request<4>() == 27u &&
+              Stm32h5Usart::dma_tx_request<4>() == 28u);
 #endif
 
 void uarts() {

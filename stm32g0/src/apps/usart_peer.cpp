@@ -25,8 +25,7 @@
 //    ISR word read BEFORE each RDR so each entry's PE/FE/NE are its own
 //    (the per-entry flags of 33.5.4), and cleared BEFORE the RDR read that
 //    pops their entry - after it, the clear takes the next entry's flag
-//    too (measured: test_stm32_serial letter 4, the driver's task fixed
-//    with it); a blast keeps the transmit FIFO topped up, gapless
+//    too (measured, docs/st/usart_v4.md); a blast keeps the transmit FIFO topped up, gapless
 //    at the link's 7.5 Mbaud with no DMA. TRANSMIT DMA DECLINED: the FIFO
 //    is eight frames of slack under a loop that costs a fraction of a
 //    frame (the hot path's count below). Not in IrDA, where 33.8.1
@@ -78,7 +77,7 @@
 //    stm32g0_pair.hpp): there TXINV and RXINV are set here, both acting on
 //    the SIR side of the ENDEC - measured: TXINV turns the encoder's high
 //    pulses on a low idle into low pulses on a high idle, RXINV lets the
-//    decoder take the far encoder's frames (test_stm32_serial letter r).
+//    decoder take the far encoder's frames.
 //    BOTH, never one: an ENDEC is half duplex, and an encoder idling low
 //    into the far decoder is a standing pulse its receiver chews, which
 //    keeps the far transmitter from encoding.
@@ -618,7 +617,7 @@ constexpr uint32_t frame_budget_us = 50'000;
 /// room costs one load and one test (the blast's hot path); a full FIFO is
 /// waited for, bounded. False when the room never came.
 [[gnu::always_inline]] inline bool put_frame(uint16_t v) {
-    USART_TypeDef& u = Link::regs();
+    auto& u = Link::regs();
     if ((u.ISR & UsartFlag::txfnf) == 0u &&
         !wait_until<Ruler>([&u] { return (u.ISR & UsartFlag::txfnf) != 0u; }, frame_budget_us)) {
         return false;
@@ -913,7 +912,7 @@ uint32_t frame_edges(uint32_t at, uint32_t q, uint8_t value, int8_t cell, int8_t
     link::Report r{};
     settle();
     flush_rx();
-    USART_TypeDef& u = Link::regs();
+    auto& u = Link::regs();
     volatile uint32_t& cnt = TIM2->CNT;
     // The span's ends (usart_link.hpp's robust_span): the first three
     // stamps and the last three.
@@ -1057,7 +1056,7 @@ link::Report run_send_with(const link::Params& a, uint16_t mask, bool blast, Gen
     const uint32_t gap_counts = blast ? 0u : 2u * (core_hz / (a.cfg.rate ? a.cfg.rate : 1u));
     const uint16_t repeats = blast && a.aux16 > 1u ? a.aux16 : 1u;
     const uint32_t repeat_gap_us = static_cast<uint32_t>(a.aux8) * 100u;
-    USART_TypeDef& u = Link::regs();
+    auto& u = Link::regs();
     const uint16_t n = a.count;
     const uint32_t t0 = Ticker::millis();
     const uint32_t c0 = now_counts();

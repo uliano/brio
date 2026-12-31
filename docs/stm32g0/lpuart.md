@@ -4,15 +4,13 @@ This document is for a programmer who needs a serial port that costs
 little: one that runs off the 32.768 kHz crystal with every other
 oscillator stopped, or one that brings the chip out of Stop on an
 incoming character. `Lpuart<n>` is the instance; `LpUart<n, pins, ...>`
-is the USART's own task ([usart.md](usart.md)) named over it, so
-everything that document says about the task (its rings, its options,
-`print`, the serial stack above it) holds here, and this page carries
-only what chapter 34 changes: the baud generator, the modes the block
-lacks, its clocks and its wake. The block is ST's LPUART design, written
-once with the USART in the IP stratum `st_usart/`
-([../st_usart/README.md](../st_usart/README.md)): the generator's
-arithmetic and the resource's verbs are that page's, and this one keeps
-the G0's instances, clocks, lines and measurements.
+is the byte transport over it. The block is the LPUART beside version 4 of
+ST's USART, and its driver and its document are the version's: **read
+[../st/lpuart_v4.md](../st/lpuart_v4.md) first**, for what the silicon does,
+the types and verbs and the suite, and [../st/usart_v4.md](../st/usart_v4.md)
+for the transport the two share. This page holds what the STM32G0 decides
+around the block - its instances, clocks, lines and pads - and what was
+measured on it.
 
 The smallest use, a port on the crystal at 9600 baud:
 
@@ -41,8 +39,8 @@ ceiling, and `init()` refuses a rate outside it); and the vector is a
 shared line whose name changes with the part (`USART3_4_5_6_LPUART1_IRQHandler`
 on the G0B1; a program for more than one board binds
 `BRIO_STM32G0_LPUART1_HANDLER`, [README.md](README.md), "Vector names
-across the boards"). A wake from Stop adds obligations the task cannot
-enforce, listed under "How to use it".
+across the boards"). A wake from Stop adds obligations the transport cannot
+enforce, listed on the version's page.
 
 ## Documents of record
 
@@ -53,31 +51,14 @@ its tables 198 and 199, the low-power management 34.4.14, the registers
 RCC_CCIPR) and the EXTI's table 65 (lines 28 and 35). Errata ES0548
 Rev 3: no item names the LPUART; 2.2.4 reaches it in the same way it
 reaches the USART, because both are clock-request peripherals (see
-"Bench findings"). Driver: `st_usart/lpuart.hpp` (the IP's
-`StLpuart`) and `stm32g0/lpuart.hpp` (`Lpuart<n>`, a class deriving from
-`StLpuart<Stm32g0Usart, n>`, and `LpUart<n, pins, ...>`, the IP's own
-`UartTask` named over it); this family's facts are the USART's traits
-type, `Stm32g0Usart` in `stm32g0/usart.hpp`. The base, presence, bus clock, clock-select
-position, vector and EXTI line come from
-`stm32g0/device_tables.hpp` (the reserve: the table of what each part has, read off the device header). Bench suite:
-`test_stm32_serial` letters n (in `z`) and v (host-assisted, outside
-`z`); a letter is one command key of the suite's console and the group of verdicts it runs, and `z` is the key that runs them all. Family fixture
-`test/family_stm32g0/lpuart.cpp` plus four negatives under
-`brio check stm32g0`.
+"Bench findings"). Code: `stm32g0/lpuart.hpp`, the family's table of facts and
+the names, over `stm32g0/device_tables.hpp`, which reads what each part has off
+its device header. Family fixture: `test/family_stm32g0/lpuart.cpp` and the
+units that must not compile, under `brio check stm32g0`. Test suite: the
+version's letters `1` to `4`, run by `test_st_usart_v4` on LPUART1's PB11, which
+no STM32G0 has run.
 
 ## What the silicon does
-
-**Chapter 34 is chapter 33 with three differences** - the twenty-bit
-fixed-point generator with its 3x..4096x window (34.4.7), the `LP`
-column of table 184 (no synchronous mode, smartcard, IrDA, LIN,
-auto-baud, receiver time-out, Modbus or OVER8; the FIFOs, the prescaler,
-all four kernel clocks and the wake from Stop 0/1 on LSE or HSI16), and
-a kernel-clock multiplexer on every instance - and everything else is
-the USART's, one implementation: [../st_usart/README.md](../st_usart/README.md)
-and `st_usart/lpuart.hpp`'s opening comment have the whole of it. On
-this family `lpuart_brr()` returning nothing IS both of 34.4.7's rules,
-and the arithmetic is done in 64 bits, once, at compile time for a
-static clock.
 
 **BOTH LPUARTs sit on APBENR1** (LPUART1 at bit 20, LPUART2 at bit 7) -
 the header is the authority, and it is not what the USARTs' APB2/APB1
@@ -101,79 +82,17 @@ peripheral's WUF is the pending state. Line 35 lives in the EXTI's
 SECOND register group, which only the G0B1 class has and which
 `stm32g0/exti.hpp` already handles.
 
-## Types and verbs
-
-- `Lpuart<n>` - the IP's `StLpuart` over this family's traits: the same
-  surface `Usart<n>` offers, minus what the LP column has not got: `regs()`, `irq()`, `bus_clock`, `kernel_clock`
-  (every instance has one), `configure(UartFormat, brr)` with a
-  TWENTY-BIT divisor, `enable`/`enabled`, `brr()`/`set_brr()` (both
-  wider than the USART's), `fifo`, `fifo_thresholds`, `prescaler`,
-  `swap`, `invert`, `msb_first`, `half_duplex`, `overrun_disable`,
-  `driver_enable`, `flow_control`, `mute_mode`, `character_match`,
-  `wake_from_stop` + `wake_line`, `request`, `send_break`, the flags and
-  their ICR twins, the interrupt enables, `dma_transmit`/`dma_receive`
-  (legal with UE set, 34.7.4 giving DMAT and DMAR no UE clause),
-  `rx_request_restart()` and `rx_watch_interrupts()` (the receive engine's kick and its watch, usart.md's "The
-  receive FIFO under a starved channel") and the table-55 request ids - **LPUART1's are the two rows table 55
-  calls `LPUART_RX` and `LPUART_TX` WITH NO INDEX AT ALL, 14 and 15, low
-  down among the I2Cs and the SPIs and nowhere near the USARTs' block,
-  while LPUART2 sits at 64/65 with the rest of the G0B1 class's
-  additions** - and `reset()`. The four verbs the chapter
-  has no field for answer honestly rather than lying:
-  `oversampling(true)` returns false, `one_bit_sampling(true)` returns
-  false (34.4.6: the receiver samples once a bit by construction, so
-  there is no ONEBIT bit and no noise flag to lose), and `has_lin()`,
-  `has_irda()`, `has_smartcard()`, `has_autobaud()` are constant false.
-- `LpUart<n, pins, rx_size = 64, tx_size = 256, TxEngine, RxEngine,
-  opts, Placement>` - every verb, every default and every option of
-  `Uart` (docs/stm32g0/usart.md), the placement of its interrupt bodies
-  included, because it is the same task - with one
-  resolution of its own: the paced receiver's tail is IDLE, this
-  peripheral having no receiver time-out (usart.md, "The receive
-  side"), measured with the whole console moved here (letter `v`).
-- `lpuart_brr(hz, baud)` / `lpuart_actual_baud(hz, brr)` /
-  `lpuart_min_hz(baud)` (3 x) / `lpuart_max_hz(baud)` (4096 x) -
-  constexpr, and the fixture pins ALL SIX rows of table 198 and ALL TEN
-  of table 199.
-
-## How to use it
-
-```cpp
-constexpr brio::UartPins lp_pins{
-    .tx = {'C', 1, brio::PinFunction::af1},   // LPUART1_TX, DS13560 table 17
-    .rx = {'C', 0, brio::PinFunction::af1},   // LPUART1_RX
-};
-constexpr brio::UartOptions lse_opts{.kernel_clock = brio::UsartClock::lse};
-using Low = brio::LpUart<1, lp_pins, 64, 128, brio::NoDmaEngine,
-                         brio::NoDmaEngine, lse_opts>;
-
-extern "C" void USART3_4_5_6_LPUART1_IRQHandler() { (void)Low::isr(); }
-
-brio::RtcDomain::lse_enable(true);            // the kernel clock has to run
-(void)brio::RtcDomain::lse_wait_ready(4'000'000UL);
-Low::init(clock, 9600);                       // 9600 is the LSE's ceiling
-```
-
-A port that keeps working while the chip is stopped adds one option and
-one obligation - the caller's, and the task cannot enforce it: no
-transfer ongoing when Stop is entered, REACK checked after the enable,
-and any DMA reception disabled first (34.4.14).
-
-```cpp
-constexpr brio::UartOptions wake_opts{
-    .kernel_clock = brio::UsartClock::lse,
-    .wake_from_stop = brio::UsartWakeSource::start_bit,
-};
-```
+**The DMAMUX requests** (table 55): LPUART1's are the two rows the table calls
+`LPUART_RX` and `LPUART_TX` with no index, 14 and 15, down among the I2Cs and
+the SPIs; LPUART2's are 64 and 65.
 
 ## Bench findings
 
-Wireless, on LPUART1's own pad PC1 (AF1) and LPUART2's PC6 (AF3), each
-proven free by its own pull first, and each looped back on itself
-through CR3.HDSEL - the single-wire half duplex the USART's own suite
-uses as its instrument. Letter v moves the whole console onto LPUART1
-through PA2/PA3 AF6, which is the console's own pair reached by a
-different alternate function.
+Measured on the driver before its registers were described and its suite
+written; no STM32G0 has run it since. On LPUART1's own pad PC1 (AF1) and
+LPUART2's PC6 (AF3), each looped back on itself through CR3.HDSEL, with no wire;
+the console moved onto LPUART1 went through PA2/PA3 at AF6, the console's own
+pair reached by a different alternate function.
 
 **The twenty-bit divisor is the manual's, to the count.** All six rows
 of table 198 (LSE, 32768 Hz) land in BRR: 27962, 13981, 6991, 3495,
@@ -193,13 +112,10 @@ PCLK 64 MHz at 115200 (BRR 142222), HSI16 at 115200 (35556) and at 9600
 (426667), and the 32768 Hz crystal at 9600 (874) and at 300 (27962).
 
 **AND AT THE RATE ASKED, TIMED.** The single wire shares one divisor at
-both ends and cannot tell a wrong one, so letter `n` times a run of each
-rate's frames on TIM2 from the first store to TC against their time at
-the rate ASKED (usart.md, "The rate on the wire, timed", has the method
-and the USART's table): a hundredth of a second of frames, 16 at least
-and 1024 at most, judged -1 % to +3 % - and on the LSE 982 to 1023
-thousandths, the reading carrying the ruler's HSI16 error, which only
-there does not cancel (usart.md, "The rate on the wire, timed").
+both ends and cannot tell a wrong one, so a run of each
+rate's frames was timed on TIM2 from the first store to TC against their time at
+the rate ASKED ([usart.md](usart.md), "The rate on the wire, timed", has the
+method and the USART's table).
 
 | run | rate asked | STM32G0B1RE | STM32G071RB |
 |---|---|---|---|
@@ -224,8 +140,7 @@ from a 64 MHz kernel is fck/3 = 21.3 Mbaud and this bench cannot reach
 it.
 
 **The FIFO and the prescaler are both there** (the LP column of table
-184, and the silicon agrees - letter a writes FIFOEN and PRESC on every
-instance of the part): FIFOEN byte-exact at 115200, PRESC = /64 at 9600
+184, and the silicon agrees): FIFOEN byte-exact at 115200, PRESC = /64 at 9600
 byte-exact, each at the rate asked. There is no OVER8 to choose.
 
 **LPUART2 runs the same way** on its own pad, with its own LPUART2SEL
@@ -234,19 +149,18 @@ frames at the rate asked.
 
 **CR2.CLKEN does not stick on either LPUART** while it sticks on all six
 USARTs - the third authority on the one row of table 184 that is NOT the
-FULL/BASIC split (docs/stm32g0/usart.md carries the finding).
+FULL/BASIC split ([usart.md](usart.md) carries the finding).
 
 **The shared vector reaches it**: LPUART1's interrupt was served on
 `USART3_4_5_6_LPUART1_IRQn` by a handler that also serves four USARTs,
 while the console on USART2 - which shares ITS line with LPUART2 - kept
 talking throughout.
 
-**A WHOLE CONSOLE MOVES ONTO IT AND COMES BACK** (letter v, through
-`brio stress`): `LpUart<1>` on PA2/PA3 AF6, the same task and
+**A WHOLE CONSOLE MOVES ONTO IT AND COMES BACK**: `LpUart<1>` on PA2/PA3 AF6, the same task and
 the same verbs, clocked by the 32768 Hz crystal at 9600 takes 1061 bytes
 of the host's stream byte-exact with BRR 874, then on HSI16 at 115200
 takes 9280 bytes byte-exact with BRR 35556, and USART2 comes back to
-print the verdict - which is the other half of the proof.
+say so.
 
 **AND THE REASON THE PERIPHERAL EXISTS, measured**: with the console's
 USART2 down and LPUART1 on the crystal with `wake_from_stop = start
@@ -275,26 +189,21 @@ what moved; everything above them is the USART's.
 
 The Nucleo-G071RB (DEV_ID 0x460, REV_ID 0x2000) has **one LPUART and not
 two**: `lpuart_present(2)` is false, `Lpuart<2>` does not compile there,
-and USART2's vector is USART2's alone rather than shared with it. Letter
-`n` of `test_stm32_serial` therefore skips its LPUART2 leg by name - the
-second single wire on PC6 at AF3 - and keeps every LPUART1 verdict: the
-20-bit LPUARTDIV, the 3x..4096x window, the FIFO, the prescaler at /64,
-the absence of OVER8, and the shared vector reaching it.
+and USART2's vector is USART2's alone rather than shared with it.
+LPUART1 behaves there as on the bigger part.
 
 **ES0418 2.13.1 is this part's own item and it names this driver's
 arithmetic**: the LPUART transmitter jitters when the kernel-clock to
 baud-rate ratio is a NON-INTEGER between 3 and 4 (partial workaround on
 both revisions - choose a ratio outside the band). The sheet's own
-example is the one letter `v` runs, the console moved to LPUART1 with the
-LSE as its kernel clock at 9600 baud: 32768 / 9600 = 3.41. Letter `n`'s
-own rungs are 115200 and 9600 on PCLK, ratios of 555.6 and 6666.7, well
-outside. A caller that wants the band avoided has the numbers here; the
+example is the LSE as the kernel clock at 9600 baud: 32768 / 9600 = 3.41.
+A caller that wants the band avoided has the numbers here; the
 driver does not refuse it, because a jittering transmitter is still a
 transmitter and only the application knows what its far end tolerates.
 
-**AND ON THIS DIE THE SHEET'S OWN EXAMPLE COSTS NOTHING**: letter `v`
-runs LPUART1 on PA2/PA3 at AF6 with the LSE as its kernel clock and BRR
-874 (874 being 256 x 32768 / 9600 rounded), and the host reads **1063
+**AND ON THIS DIE THE SHEET'S OWN EXAMPLE COSTS NOTHING**: with
+LPUART1 on PA2/PA3 at AF6 with the LSE as its kernel clock and BRR
+874 (874 being 256 x 32768 / 9600 rounded), the host reads **1063
 bytes in with 0 wrong**. Not reproduced at that rate against that
 receiver, which is not a disproof - a jitter item is about margin, and a
 1063-byte sample at one baud on one bridge does not measure a margin.
@@ -312,31 +221,27 @@ a wrong line.
 **AND ON THIS PACKAGE ITS ONLY BONDED PADS ARE THE CONSOLE'S**, PA2/PA3
 at AF6 (the LQFP32 bonds neither PB10/PB11 nor PC0/PC1 - the last two are
 not even implemented on this part, DS12992 table 15). That is a gain and
-a loss at once: `test_stm32_serial`'s letter `n` loses its own-pad half
-there, and three other suites gain a console that rides HSI16 while
+a loss at once: LPUART1 has no pad of its own
+there, and three suites gain a console that rides HSI16 while
 their subject moves the clock, because this part's USART2 has no
 kernel-clock multiplexer at all ([usart.md](usart.md)). LPUART1 at
 115200 on HSI16 carried `test_stm32_clock`'s whole ladder, 72 switches
 and 1152 loop-back bytes with none lost; and on the board's crystal it
-is the 9600-baud console of `test_stm32_serial`'s letter `v` (BRR 874,
+was a 9600-baud console (BRR 874,
 0 wrong of 1062) and the start-bit wake that ends a 590 ms Stop 1 there,
 as on the Nucleo-64s.
 
 ## Not covered yet
 
-Driver gaps: none - chapter 34's every field is implemented.
+The driver's own gaps are on the version's page. On this family:
 
-Implemented, not bench-verified on an LPUART (all of them are the
-USART's own code, measured there on a USART):
-- Mute mode and the character match, driver enable and flow control, the
-  swap and the three inversions, MSB first, the break request.
+- **This driver's present form**: "Bench findings" was measured before the
+  registers were described and the suite written; no STM32G0 has run it since.
 - The receive FIFO's kick on an LPUART: the LPUART's FIFO and its
   request are the USART's, and whether they wedge the same way behind a
-  starved channel is read, not measured - the engines themselves run
+  starved channel is read, not measured - the engines themselves ran
   (above); a ring on an LPUART ranked below two copies
   would measure it.
-- 7- and 9-bit words, parity and two stop bits.
 - LPUART2 on any kernel clock but PCLK, and LPUART2 as a wake source
   (its EXTI line 35 is in the second register group; only LPUART1's 28
-  has been used to wake a board). LPUART2 exists on the G0B1 alone of
-  the parts on the bench, so that is the one part that can measure it.
+  has been used to wake a board).

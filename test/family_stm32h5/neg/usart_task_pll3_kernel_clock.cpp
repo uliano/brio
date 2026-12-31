@@ -7,5 +7,5 @@
 using SysClock = brio::Clock<brio::ClockSource::hsi, 32'000'000>;
 constexpr brio::UartPins p{.tx = {'A', 2, brio::PinFunction::af7}, .rx = {'A', 3, brio::PinFunction::af7}};
 constexpr brio::UartOptions o{.kernel_clock = brio::UsartClock::pll3_q};
-using Bad = brio::UartTask<brio::Usart<2>, p, 64, 256, brio::NoDmaEngine, brio::NoDmaEngine, o, brio::InFlash>;
+using Bad = brio::UsartV4Uart<brio::Usart<2>, p, 64, 256, brio::NoDmaEngine, brio::NoDmaEngine, o, brio::InFlash>;
 bool f() { return Bad::init(SysClock{}, 115200); }

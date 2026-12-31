@@ -861,7 +861,7 @@ private:
  * the element width, so every element is in memory as soon as it arrives.
  *
  * STOPPING A RING HAS AN ORDER, the owner's: the peripheral's requests
- * first, the channel after (st_usart's release() disables the USART
+ * first, the channel after (the USART task's release() disables the USART
  * before it stops the engines).
  */
 template <GpdmaV1Chip C, uint8_t n, uint8_t ch, typename Elem = uint8_t>

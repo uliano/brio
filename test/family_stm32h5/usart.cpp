@@ -1,5 +1,5 @@
 // USART family smoke TU: the Usart<n> resource, the Uart task above it,
-// the LPUART and the personalities, over the STM32H5's traits - on
+// the LPUART and the personalities, over the STM32H5's tables - on
 // USART1, USART2 and LPUART1, which every H5 has; the higher instances
 // are checked where the header declares them, and refused where it does
 // not by the negatives. The pads are PA9/PA10 (USART1, AF7) and PA2/PA3
@@ -11,7 +11,7 @@ using namespace brio;
 
 using SysClock = Clock<ClockSource::hsi, 32'000'000>;   // the reset state: every header has it
 
-static_assert(StUsartChip<Stm32h5Usart>);
+static_assert(UsartV4Chip<Stm32h5Usart> && UsartV4Chip<Stm32h5Lpuart>);
 static_assert(usart_present(1) && usart_present(2) && usart_present(3) && lpuart_present(1));
 static_assert(!usart_present(0) && !usart_present(13) && !lpuart_present(2));
 static_assert(usart_bus_clock(1).bus == UsartBus::apb2 && usart_bus_clock(1).mask == RCC_APB2ENR_USART1EN);

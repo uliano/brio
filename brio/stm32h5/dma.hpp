@@ -33,7 +33,7 @@
  * Errata: ES0565 (revisions A, Z, X and W) lists one GPDMA item, 2.2.2 - the
  * trigger named rtc_wut_trg is the RTC's wake-up INTERRUPT - and it bears
  * on triggers, which no engine here uses. The USART's 2.16.2 and 2.17.1
- * (DMAT cleared and set again stops the requests) are st_usart's to keep,
+ * (DMAT cleared and set again stops the requests) are the USART driver's to keep,
  * and it never clears DMAT on a running transport.
  */
 

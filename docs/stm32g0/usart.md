@@ -14,16 +14,16 @@ transport with a transmit ring and a receive ring, both served from the
 interrupt, with the same public surface as the other targets' tasks,
 which is what lets `util/line_reader.hpp` and `print()` run here
 unchanged ([design/serial.md](../design/serial.md) is the stack above
-it). The LPUARTs run the same task over their own resource
-([lpuart.md](lpuart.md)). The block is ST's USART design, which the
-STM32H5 carries too, so its driver is written once, in the IP stratum
-`st_usart/` (a directory of `brio/` named for a peripheral design rather
-than a chip, [../st_usart/README.md](../st_usart/README.md)): what the
-block does, the types and verbs, the engine slots and what a family owes
-are that page's. This one keeps what the G0 adds - its instances and the
-rows each carries, its pads, its kernel clocks, its vectors and DMAMUX
-rows, the traits type `Stm32g0Usart` that states them - and every
-measurement made on it.
+it).
+
+The block is version 4 of ST's USART, and its driver and its document are
+the version's: **read [../st/usart_v4.md](../st/usart_v4.md) first**, for
+what the silicon does, the types and verbs, how the transport is used, the
+receive side, the engine slots, what an option costs and the suite that
+judges it all. This page holds what the STM32G0 decides around the block -
+its instances and what each can do, its kernel clocks, its shared vectors,
+its pads - and the measurements made on it. The LPUARTs run the same
+transport over their own instance ([lpuart.md](lpuart.md)).
 
 The smallest use, the console on the Nucleo's virtual COM port:
 
@@ -67,7 +67,7 @@ vector is left unbound raises its first transmit interrupt into
 `Default_Handler`'s spin and the program stops there. `isr()` returns
 true when a received byte made the receive ring non-empty, the edge an
 active object is told of: the smallest use discards it, and the console
-under "How to use it" posts it to the active object that assembles
+on the version's page posts it to the active object that assembles
 lines. Three more things to know before the first `print`: `print`
 waits until the ring has taken every byte, so a long message printed
 from a handler stalls every other active object for that long
@@ -79,13 +79,6 @@ are not alike (a full instance has FIFOs, a prescaler and a kernel
 clock of its own, a basic one has not, "What the silicon does" below),
 so the same `Uart<2, ...>` is a FIFO transport on the G0B1 and a
 one-register transport on the G031.
-
-The page is long because the chapter is. In order: the documents of
-record; what the silicon does; the types and verbs; how to use it; what
-the default buys and an option costs; the receive side; the two DMA
-engine parameters; the bench findings, most of the page; what the two
-smaller parts change; the peer firmware a far board's suite drives; what
-is not covered.
 
 ## Documents of record
 
@@ -99,32 +92,15 @@ multiplexers) and 5.4.1 (HSIKERON), the EXTI's table 65 (lines 24, 25,
 26), the DMAMUX's table 55. Errata ES0548 Rev 3: 2.11.1 staged and
 reproduced from 2400 baud to 1 Mbaud, 2.11.2 applied, 2.2.4 staged and
 reproduced on a USART wake from the host and from a far chip (see "Bench
-findings"). Driver: `st_usart/usart.hpp`, the IP's engine, and
-`stm32g0/usart.hpp`, this family's traits type `Stm32g0Usart` and the
-public names over the IP's templates (`Usart<n>`, `UartOptions`,
-`Uart<n, pins, ...>`, `Rs485`, `SyncHost`, `IrdaLink`, `AutoBaud`,
-`Smartcard`); the instance, vector, bus-clock, capability and EXTI facts
-come from `stm32g0/device_tables.hpp` (the reserve: the table of what
-each part has, read off the device header). The LPUARTs are
-[lpuart.md](lpuart.md) - the same task over a different resource. Bench
-suite: `test_stm32_serial` (17 letters in `z`, 121 verdicts and two
-skips, wireless - a letter is one command key of the suite's console and
-the group of verdicts it runs, `z` the key that runs them all; the two
-skips are smartcard block mode and the synchronous data path, which one
-board cannot settle; four more outside `z` through `brio stress`;
-thirteen under the second all-key `t`, 172 verdicts, measured on the
-STM32G0B1RE against an STM32F446RE running `usart_peer` - "Against a far
-board" below - and on the STM32G0B1CB against its pair's STM32H523CE ("On the STM32G0B1CB"), and
-letter `W` beside them, outside both all-keys). The instrument for a far
-board's suite is this stratum's `usart_peer` ("The peer" below). Family
-fixture `test/family_stm32g0/usart.cpp` plus sixteen negatives under
-`brio check stm32g0` (an instance nowhere, an instance off a part on
-two parts, a pad used twice, two engines on one channel, FIFO mode on a
-BASIC instance, a Reserved prescaler code, a Reserved threshold code, a
-wake on PCLK, DE without a pad, DE together with RTS, a Uart a dynamic
-clock does not list, a receive level with no receive engine, a receive
-ring past the counter, a receive threshold under an engine, and the
-driven single wire on a full-duplex link).
+findings"). Code: `stm32g0/usart.hpp`, the family's table of facts and
+the names, over `stm32g0/device_tables.hpp`, which reads what each part has
+off its device header. Family fixture: `test/family_stm32g0/usart.cpp` and
+the units that must not compile, under `brio check stm32g0`. Test suite: the
+version's, `test_st_usart_v4`, which no STM32G0 has run
+([../st/usart_v4.md](../st/usart_v4.md), "The suite"); it joins USART3 (PB10,
+PB11, with PB13 and PB14) to USART1 (PA9, PA10) and wants an STM32G0B1. The
+instrument for a second board's suite is this stratum's `usart_peer` ("The
+peer" below).
 
 ## What the silicon does
 
@@ -138,10 +114,8 @@ auto-baud, the receiver time-out and Modbus are the FULL instances'.
 Which instance is which is a POINTER-COMPARISON macro in the device
 header (`IS_UART_FIFO_INSTANCE` and nine siblings), which is a perfectly
 good expression and a perfectly useless constant one - so
-`usart_is_full(n)` in the reserve is a STATED TABLE read off the device
-select macro with table 183 cited, the `has_*()` verbs are the header's
-own answer at run time, and the bench asks the silicon. Three
-authorities, and letter a of the suite prints all three side by side.
+`usart_is_full(n)` in `stm32g0/device_tables.hpp` is a stated table read
+off the device select macro with table 183 cited.
 
 **One row of table 184 is not the full/basic split.** "Synchronous mode
 (Master/Slave)" is given to the FULL column AND the BASIC one and taken
@@ -158,388 +132,35 @@ LPUARTs); the rest run on PCLK, full stop. A console on HSI16 or LSE
 keeps its rate through a `DynamicClock` change and `commit()` rewrites
 NOTHING for it, which is the whole point of naming one.
 
-**The rest is the block's**, the same on every family that carries it,
-and is [../st_usart/README.md](../st_usart/README.md)'s "What the
-silicon does": configuration written with UE clear and refused by the
-driver while UE stands, the baud generator's two encodings (OVER8 buys
-range and no resolution), TXE as a condition and ORE as a storm (and WUF
-one flag along), the error flags carried with each FIFO entry and cleared
-before the read that pops it, the FIFOs as the transport's default with
-TXFT at "empty", the receiver's level, time-out and idle line, TE's idle
-frame, single-wire half duplex as the loop-back the whole bench suite is
-built on, and the one pad that is RTS, DE and CK here (DS13560's tables;
-ch. 33 never says so).
+**One pad, three jobs.** `USARTn_RTS_DE_CK` is the flow-control RTS, the
+RS-485 driver enable and the synchronous clock (DS13560's tables; ch. 33
+never says so), so an instance does one of the three.
 
-## Types and verbs
+**The rest is the block's**, the same on every family that carries it, and is
+on the version's page.
 
-Every type and verb is the IP's, listed with its contract in
-[../st_usart/README.md](../st_usart/README.md)'s "Types and verbs"; on
-this family they carry these names:
+## The names
 
-- `Usart<n>` - USARTn, a class deriving from `StUsart<Stm32g0Usart, n>`
-  and adding nothing (a class rather than an alias because the name is
-  in every task's symbol, and the linker orders the veneers to an
-  SRAM-placed handler by symbol).
-- `UartOptions` - the task's options, this family's own struct with the
-  members of the IP's `StUartOptions` (the same reason); its
-  `kernel_clock` is a `UsartClock` (`pclk`, `sysclk`, `hsi16`, `lse`, the
-  CCIPR codes), its pads `PinSel`s, its `tx_speed` a `PinSpeed`, its
-  `rx_priority` a `DmaPriority` (CCR.PL). Makers: `uart_half_duplex()`,
-  `uart_with_driver_enable()`.
-- `Uart<n, pins, rx_size = 64, tx_size = 256, TxEngine = NoDmaEngine,
-  RxEngine = NoDmaEngine, opts = {}, Placement = InFlash>` - the IP's
-  `UartTask` over `Usart<n>`; `Rs485<n, pins, de_pin, assertion,
-  deassertion, ..., Placement>` the same task with the driver enable
-  filled in. Its public surface is IDENTICAL to avrxt's and samc21's,
-  which is what lets `util/line_reader.hpp` and `print()` compile here
-  untouched.
-- `SyncHost<n, pins, ck>`, `IrdaLink<n, pins>`, `AutoBaud<n>`,
-  `Smartcard<n, pad, ck>` - the IP's polled personalities over this
-  family's traits.
-- `UartPins` (a `PinSel` per direction), `uart_pins_valid()`,
-  `uart_pins_valid_single()`, `usart_kernel_clock_hz<Clock>(UsartClock)`
-  and `uart_engines_distinct<Tx, Rx>()` - this family's own vocabulary.
-- `Stm32g0Usart` - the traits type: the reserve's tables per instance
-  (`usart_is_full()` gives every row of a full instance and synchronous
-  mode alone to a basic one; an LPUART the FIFO, the prescaler, the
-  multiplexer and the wake), RCC's gates, resets and CCIPR fields, the
-  NVIC, the EXTI, the pads (stm32g0/pin.hpp's `Pin` itself), the DMAMUX
-  rows of table 55, the engines' claim, the copy crossover of 24 bytes.
-
-## How to use it
-
-The console:
-
-```cpp
-constexpr brio::UartPins console_pins{
-    .tx = {'A', 2, brio::PinFunction::af1},   // USART2_TX, DS13560 table 13
-    .rx = {'A', 3, brio::PinFunction::af1},   // USART2_RX
-};
-using Serial = brio::Uart<2, console_pins>;
-constexpr Serial serial;
-
-extern "C" void USART2_LPUART2_IRQHandler() {     // the SHARED line's name
-    if (Serial::isr()) { brio::post<SerialLines>(brio::RxActivity{}); }
-}
-
-if (!Serial::init(clock, 115200)) { for (;;) {} }  // after SysClock::init(); false: the rate is out of reach
-brio::print(serial, "hello", brio::crlf);
-```
-
-USART2 is a FULL instance on the G071 and G0B1 classes, so this console
-runs in FIFO mode: a print costs one interrupt per eight characters.
-On the G031 class USART2 is BASIC and the same line builds the
-one-register transport (`Serial::fifo_mode` says which). The same
-console with its interrupt body in SRAM, the vector left where it is -
-436 bytes of SRAM, a fourteenth off every entry:
-
-```cpp
-using Serial = brio::Uart<2, console_pins, 64, 256, brio::NoDmaEngine, brio::NoDmaEngine,
-                          brio::UartOptions{}, brio::InRam>;
-```
-
-A one-wire link on a single pad, a port that keeps its rate through a
-clock change, and one that keeps the FIFO OFF - one character per
-interrupt, the shape a program asks for by name:
-
-```cpp
-constexpr brio::UartOptions one_wire = brio::uart_half_duplex();
-using Bus = brio::Uart<1, u1_pins, 64, 64, brio::NoDmaEngine,
-                       brio::NoDmaEngine, one_wire>;
-
-constexpr brio::UartOptions on_hsi{.kernel_clock = brio::UsartClock::hsi16};
-using Steady = brio::Uart<1, u1_pins, 128, 512, brio::NoDmaEngine,
-                          brio::NoDmaEngine, on_hsi>;
-
-constexpr brio::UartOptions one_register{.fifo = false};
-using Plain = brio::Uart<1, u1_pins, 64, 256, brio::NoDmaEngine,
-                         brio::NoDmaEngine, one_register>;
-```
-
-RS-485, whose DE rides the RTS pad and whose timings are SAMPLE times -
-1/16 of a bit at OVER8 = 0 and 1/8 at OVER8 = 1, which is the one thing
-about the feature that is easy to get wrong:
-
-```cpp
-constexpr brio::PinSel de{'B', 3, brio::PinFunction::af4};  // USART1_RTS_DE_CK
-using Link = brio::Rs485<1, u1_pins, de, /*DEAT*/ 16, /*DEDT*/ 16>;
-```
-
-A port that wakes the core out of Stop. The kernel clock must be one
-that survives Stop and the task refuses PCLK and SYSCLK at compile time;
-the obligations it CANNOT enforce are 33.5.21's and the caller's - no
-transfer ongoing at entry, REACK checked after the enable, DMA reception
-disabled first:
-
-```cpp
-constexpr brio::UartOptions waker{
-    .kernel_clock = brio::UsartClock::hsi16,
-    .wake_from_stop = brio::UsartWakeSource::start_bit,
-};
-```
-
-## What the default buys, and what an option costs
-
-`UartOptions` is one trailing template argument with a default (a
-non-type template parameter, a constexpr struct), and every member of it
-is tested with `if constexpr`, so a feature a program does not name
-compiles to nothing.
-
-**The default is the FIFO, where the instance has one.** With `fifo`
-unstated the task turns it on (`fifo_mode`), the receiver rides RXFT
-at half the FIFO with the time-out for the tail ("The receive side"
-below) and the transmitter rides TXFT at "TXFIFO becomes empty". Each refill reads the ring as a RUN - the
-contiguous characters `read_span()` hands over, stored while TXFNF
-stands and released with one `consume()` - so the release image's
-per-character loop is eight instructions (`ldr` ISR, `tst`, `bne`,
-`ldrb`, `adds`, `str` TDR, `cmp`, `bne`), and a ring found empty is
-disarmed in the same entry. It costs 124 bytes of flash in the console
-image over `.fifo = false`. Measured on the Nucleo-G0B1RE at 115200 (`bench_stm32` letter
-`p`, a print of 4096 bytes, wire-bound either way at `x` = 1.00):
-
-| transmitter | USART2 entries | cycles an entry | cycles a character |
-|---|---|---|---|
-| `.fifo = false`, TXE | 4098 | 109 | 109 |
-| FIFO, `tx_threshold = none`, TXFNF | 4096 | 183 | 183 |
-| the default, FIFO, TXFT at empty | 515 | 295 | 37.1 |
-| the same, the task `InRam` | 515 | 275 | 34.5 |
-
-(stamps included: the bench meter's own 42 cycles an entry.) TXFNF
-pacing is the trap the middle row shows: under a long print the FIFO
-stays full and every character that leaves frees one place and costs one
-entry, each carrying the run's bookkeeping for a single character - the
-FIFO bought nothing and the entry got dearer. The 515 are 512 refills of
-eight and three at the print's start: the first byte goes
-straight through the idle FIFO into the shift register and the vector
-is entered once more to find the transmitter disarmed, and the second,
-pushed before the first has left, goes out alone - 2, 5, 35 and 515
-entries for prints of 1, 16, 256 and 4096 bytes. The receiver gains
-nine characters of slack where it had one. The transmitter's slack is
-one frame per refill - a handler later than that leaves the wire idle
-for the difference, which costs time and no data - and `tx_threshold`
-buys more: a code below 101 refills before the FIFO runs dry, and so
-more often, and `none` keeps up to seven characters queued at the price
-of an entry per character.
-
-Two shapes keep the baud arithmetic from moving images that do not use
-it:
-
-- `usart_brr()` and `usart_brr_over8()` are SIBLING VERBS. Spelling them
-  as one verb with a `bool over8 = false` third argument costs forty
-  bytes in an image that never passes it, although the folded code for
-  `false` is identical.
-- The task keeps a `plain` constant for the default arrangement (PCLK,
-  divide-by-1, no OVER8) and names the plain expression under it,
-  because folding `hz / usart_prescaler_divisor(div1)` to `hz` gives the
-  same value and NOT the same code.
-
-## The receive side
-
-What chapter 33 offers a byte transport's RECEIVER, item by item:
-
-| item (RM0444) | used? |
-|---|---|
-| RXNE / RXFNE, a character waiting (33.8.10) | the one-register receiver's pace (a BASIC instance), and the FIFO's under `rx_threshold = none`; the request a receive channel answers |
-| the RXFIFO, eight deep, its flags per entry (33.5.4) | on wherever the instance has it; the drain reads ISR before every RDR, so each entry's FE/NE/PE are its own |
-| RXFT at RXFTCFG's level (33.8.4) | under a receive engine, THE WEDGE'S WATCH at code 100, seven eighths: the FIFO one entry and the shift register short of an overrun, where the kick still loses nothing (the bench finding below); without one, THE PACE of the FIFO receiver, at code 010 - half the FIFO: one entry drains four characters or more, and a handler five frames late loses nothing (four places and the shift register); three quarters would save a twelfth of an entry a character and leave three frames of slack, which the top rate (a frame is 320 cycles at 2 Mbaud) does not afford beside the image's longest handler |
-| the receiver time-out, RTOF after RTOR.RTO bit times (33.5.16) | the TAIL of the paced receiver on a FULL instance, at ten bit times: the characters below the level are delivered within two frames of the last stop bit, and a burst costs one entry more |
-| IDLE, one idle frame once a burst (33.8.10) | the tail where the instance has no time-out (an LPUART), and THE EDGE OF A RECEIVE ENGINE on every instance - a channel can sit on a BASIC USART or an LPUART, and IDLE is the flag table 184 gives them all |
-| EIE, PEIE under DMAR (33.8.1, 33.8.4) | armed with a receive engine: every error enters the vector once and is counted there, exactly |
-| DDRE (33.8.4) | left clear: a character with an error is not transferred, the next good one is, the channel keeps running |
-| the ICR clears (33.8.11) | every flag, errors included: no clear reads RDR, so none takes a byte from under a channel |
-| the character match, CMF (33.5.11) | declined: an end-of-line edge would serve a line protocol and nothing else; the time-out serves every stream, and the console's lines are the line assembler's |
-| OVRDIS (33.8.4) | declined as a default: it bypasses the RXFIFO (measured, letter e) and silences the overrun it would hide |
-| a channel's half and full marks, circular (RM0444 10.4.6) | the engine's edge on a stream with no silence ([dma.md](dma.md)) |
-| the single-wire loop, HDSEL (33.5.15) | the bench's loop: the receiver hears every frame its transmitter sends |
-
-**THE EDGE COMES FROM A VECTOR.** Without an engine `isr()` reports the
-ring's empty -> non-empty transition across one entry - a level or the
-tail. With one, the line's IDLE enters `isr()` and the ring's half and
-full marks enter `dma_isr()`, and both run `harvest()`: the receive
-errors read and cleared through ICR, a channel a transfer error stopped
-started again, and the EDGE - true when the ring holds bytes and the
-consumer has looked and found it empty since the last true, the look
-being the ring's `waiting()`, which writes nothing and so is a vector's
-to ask while the consumer holds a run. The consumer sets its "looked"
-flag before it looks and clears it when the look found bytes, so a byte
-landing between the two is reported twice at worst and never not at
-all. `harvest()` stays public and idempotent; nothing needs to poll it.
-
-**THE COST**, counted in the release listing and measured with
-`bench_stm32` letter `u` on the Nucleo-G0B1RE at 64 MHz (USART1's single
-wire, the transmitter on its engine so USART1's vector serves the
-receiver alone; `isr` includes the meter's 118 cycles an entry):
-
-| receive of 256 bytes | entries | cycles an entry | cycles a byte |
-|---|---|---|---|
-| RXFNE, a character an entry (before) | 256 | 212 | 212 |
-| RXFT at half + the time-out (now), 115200 and 1 Mbaud | 64 | 385 | 96 |
-| the same at 2 Mbaud | 52 | 442 | 90 |
-| the receive engine (the DMA vector, a block of the transmitter's included) | 3 | 275 | 3.2 |
-
-The 1 and 2 Mbaud rows, and the edge's latency at 1 Mbaud below, are the
-loop's with PA9 unloaded: on the paired desk the open-drain loop carries
-nothing above 460800 (the ceiling above), and the 115200 rows read the
-same there (64 entries of 386 cycles, the edge 1.06 frames).
-
-The paced drain is 23 instructions a character with no call in a
-console's vector - the ISR load and its test, the RDR load and the
-ring's push inline; the error flags are tested on the ISR word in hand
-and served off the character's path, a loss reported to the ring there -
-and an entry adds the prologue, the tail's ICR store and the edge's two
-ring loads. The bench's USART1 vector serves four transports in one
-function, and there gcc reloads the ring's address from the literal pool
-at every character: 25 instructions, the table's 96 cycles a byte; the
-same receiver's body in a function of its own reads 94, beside 95 for a
-plain Ring's (one session, the call inside the meter). The engine's edge costs one entry
-of `isr()` (an ISR load, the IDLE clear) and a call of `harvest()`.
-
-**THE EDGE'S LATENCY**, from the burst's last stop bit (TC rising) to
-the vector's true, on a burst of 17 - one past four levels: the paced
-receiver 1.06 frames at 115200 (the time-out's ten bits, its two
-samples and the entry), and at 1 Mbaud the tail taken by the level's
-own entry before the stop bit has ended; the engine's IDLE 1.06 frames
-at 115200 and 1.40 at 1 Mbaud. Before this shape the engine's edge was
-a poll - 4.4 and 15 frames on a 1 ms tick - and the
-one-register receiver's every character.
-
-**`tx_idle()` is the wire's**: the ring empty, no transmit block in
-flight, and TC - which the handler's TDR stores clear and a transmit
-block clears through ICR when it starts (33.5.19's step 6), so a TC
-left by the previous block never answers for this one.
-
-**THE COPY INTO THE RING.** `write_bulk()` copies a run of 24 bytes or
-more with the runtime's `memcpy` whatever the alignment of its two ends,
-which copies words across alignments too
-([design/runtime.md](../design/runtime.md)), and a shorter one with its
-byte loop. Measured with letter `u` on the STM32G0B1RE at 64 MHz, two
-wait states: the loop is 4 cycles and 9 a byte, 184 for 20 bytes and
-220 for 24; `memcpy` 125 and 132 with the two ends aligned alike, 228
-and 238 with the destination a byte past a word. The ring's head is at
-any offset of its word, so the ends are aligned alike one time in four,
-and taken so `memcpy` is ahead from 24 bytes.
-
-**AGAINST THE VENDOR**, ST's HAL v1.4.7 on the same board and loop in a
-scratch program (brio's crt, clock and console around it): its FIFO
-receive (`HAL_UART_Receive_IT` with `HAL_UARTEx_EnableFifoMode` at half,
-`UART_RxISR_8BIT_FIFOEN`) is 107 cycles a byte on 256 bytes against
-brio's 96 - and it needs the length up front: its tail is taken one
-character an entry once fewer than a level remain. Its character-at-a-
-time receive is 184 cycles a byte and LOSES BYTES at 2 Mbaud (130 of
-256 wrong), where this transport's lost none at any rate.
-`HAL_UARTEx_ReceiveToIdle_DMA` - IDLE, the channel's half and full,
-EIE and PEIE, the shape adopted here - tells its burst 1.04 frames after
-the last stop bit at 115200 and 1.34 at 1 Mbaud (its transmit-complete
-callback the reference), brio's engine 1.06 and 1.40: the same edge,
-within the instrument's own reach.
-
-## The two optional DMA engine parameters
-
-`Uart<n, pins, rx_size, tx_size, TxEngine, RxEngine, opts>` takes a
-`stm32g0/dma.hpp` `DmaTxEngine` and/or `DmaRxEngine`; both default to
-`NoDmaEngine`, which is a TAG and not a base class - `present` is all the
-task asks about and it asks with `if constexpr`. It lives in
-`stm32g0/dma_engine.hpp`, a file of two lines and a paragraph, and NOT
-in `dma.hpp`: that separation is the whole point of an optional parameter,
-since a driver with one must not include the DMA driver or every program
-with a console (or a bus) would carry the controller. Two headers need
-the same tag - this one and `stm32g0/spi.hpp`, whose host has two parameters of
-its own - and neither is the other's natural home, so it belongs to
-neither. `uart_engines_distinct()` lives here.
-
-- **CR3.DMAT / CR3.DMAR** are set in `init()` before the enable, and the
-  matching INTERRUPT is NOT armed: the request and the interrupt are the
-  same condition. Neither bit is UE-protected (33.8.4), which is what
-  lets the vector drop and raise DMAR with the instance running.
-- **THE LEVELS ARE THE RULE'S** (docs/design/dma.md): the receive engine
-  arms at `UartOptions::rx_priority`, `very_high` unless the program
-  ranks another channel above its ring - the FIFO and the shift register
-  hold nine characters, and a channel starved past them loses the next
-  one - and the transmit engine at `high`, a starved transmit only
-  leaving the line idle. RM0444 10.4.4 alternates a memory-to-memory
-  channel with any other requester, so one copy never starves the ring;
-  two copies alternate with each other and do, and the ring at
-  `very_high` beside the same pair loses nothing ("The receive
-  FIFO under a starved channel", below).
-- **`dma_isr()`** is the body of whichever channel vector the engines
-  report on; each engine reads only its own channel's flags. On the
-  receive channel the ring's HALF and FULL marks arrive: the full one is
-  a LAP, counted, and both at one entry count two, so a lap a vector held
-  past half a lap missed is counted and skipped by the ring
-  ([../st/bdma_v1.md](../st/bdma_v1.md), "The circular receive: a ring the channel writes");
-  either runs `harvest()`, whose
-  edge `dma_isr()` returns - a stream with no silence is told twice a
-  lap (letter `p` of `test_stm32_serial`: 200 bytes at 1 Mbaud across a
-  64-byte ring read on the edges alone, none lost). A transmit
-  completion is no edge.
-- **THE RECEIVE ENGINE RUNS A RING, NOT RUNS.** `init()` arms it in its
-  circular shape over the whole receive ring's storage
-  ([../st/bdma_v1.md](../st/bdma_v1.md), "The circular receive: a ring the channel writes"): the channel writes the
-  storage lap after lap and is never re-armed, the ring's producer index
-  is its count register, and the receive ring is the consumer half of
-  that, `util/ring.hpp`'s `HardwareRing`. A byte that lands is readable
-  at once through `read_span()`, `read_byte()` and `read_bulk()`; a
-  burst longer than the run to the end of the storage wraps with no CPU;
-  and nothing is lost between runs, there being none (measured on USART1's
-  single wire: 60 bytes landing with the consumer away, all 60 read
-  back, where a one-shot run to the storage's end delivered 22 and an
-  ORE). The ring is ONE circular block, so `rx_size` is refused past
-  32768 where the transport is named (CNDTR counts 65535).
-- **What the consumer did not keep up with** - a lap written over its
-  unread bytes, or a run written over while it was held - is counted by
-  the ring and skipped, and `rx_overruns()` reports it (without an engine
-  it counts a byte a full ring refused); `read_bulk()` does not count a
-  run that came back torn, and `consume()` answers false for one.
-- **`harvest()`** is what the two vectors run on a receive event, and
-  nothing is published in it: it reads and clears the receive errors
-  through ICR, starts again a channel a transfer error stopped (the ring
-  cleared with it, its unread bytes gone with the abandoned lap, which
-  `dma_faults()` counts), and reports the EDGE a ring with no publish
-  step cannot give by itself ("The receive side" above). It stays a
-  public verb and is idempotent. It costs 71 cycles with the consumer
-  told and still reading and 106 on a drained ring
-  ([../st/bdma_v1.md](../st/bdma_v1.md), "Bench findings").
-- **The errors are counted one by one**: EIE and PEIE enter `isr()` on
-  each, the character it belongs to is not transferred (DDRE clear), and
-  no clear reads RDR - letter `p`: 64 slots with 4 breaks, 60 bytes
-  delivered intact and in order, the frame-error counter 4, one entry
-  each. What is traded away is the per-character attribution of a
-  noise error: NE keeps its character, and under the engine nobody
-  knows which. `isr()` never touches RDR where a receive engine is named:
-  the channel owns RXNE.
-- **`write_byte()` still nudges on a refusal** when a TX engine is
-  present, because `print()` answers a false by trying for ever.
-- **A block's start masks the CLAIM and nothing else.** The thread and
-  the transmit channel's completion both start blocks, so `pump_tx()`
-  takes the engine's busy flag (`DmaTxEngine::claim()`) under the
-  platform's guard - seven instructions - and programs the channel
-  unmasked: a free engine has no block in flight, so no completion,
-  error or `consume()` can run under the five stores
-  ([../st/bdma_v1.md](../st/bdma_v1.md), "Two moments"). A `claim()` that finds the ring empty
-  is given back.
-- **In FIFO mode** - the default where the instance has one - the two
-  requests are TXFNF and RXFNE (33.5.19's two notes): still one request
-  a character, with the FIFO as slack in front of each channel, and the
-  transmit threshold written but never armed. THE RECEIVE FIFO STAYS ON
-  UNDER THE ENGINE, WITH A KICK: `isr()` drops and raises DMAR when an
-  entry for the line's IDLE, a receive error or RXFT at seven eighths
-  finds RXFNE still set - the cure for this silicon's FIFO wedge, the
-  bench finding below - and `rx_kicks()` counts it; over a channel starved
-  rather than wedged the watch goes down at its second entry, the same finding. Without the FIFO
-  (`.fifo = false`) there is nothing to wedge and nothing to watch.
-- **`release()` stops the instance before its channels**: 10.4.5 stops a
-  circular transfer by stopping the peripheral's requests first, a ring
-  having no idle moment of its own.
+`stm32g0/usart.hpp` gives the version's templates the names a program writes -
+`Usart<n>`, `Uart<n, pins, ...>`, `Rs485<...>`, `SyncHost`, `IrdaLink`,
+`AutoBaud`, `Smartcard`, `UartOptions` - with this family's vocabulary in them:
+`UartPins` (a `PinSel` per direction), `UsartClock` (`pclk`, `sysclk`, `hsi16`,
+`lse`, the CCIPR codes), `PinSpeed`, `DmaPriority` (CCR.PL), and two makers of
+options, `uart_half_duplex()` and `uart_with_driver_enable()`. The engine slots
+take `stm32g0/dma.hpp`'s `DmaTxEngine` and `DmaRxEngine`
+([dma.md](dma.md)). `copy_crossover` is 24 bytes here.
 
 ## Bench findings
 
-`test_stm32_serial` on the Nucleo-G0B1RE, WIRELESS. Two facts make
-the whole chapter stageable on one board: CR3.HDSEL turns any instance
-into its own loop-back, and a pad handed to the RX alternate function is
-an INPUT whose internal pull the CPU can move in under a microsecond -
-so at 2400 baud (a 417 us bit) software puts an ARBITRARY frame on the
-receive line. TIM2 free-running at 64 MHz is the ruler, and a DMAMUX
-request generator counting EXTI edges is the no-CPU witness.
+Measured on the Nucleo-G0B1RE at 64 MHz unless a line names another chip, on
+this driver before its registers were described and its suite written; no
+STM32G0 has run it since. Most of it was taken on one board with no wire. Two
+facts make that possible: CR3.HDSEL turns any instance into its own loop-back,
+and a pad handed to the RX alternate function is an INPUT whose internal pull
+the CPU can move in under a microsecond - so at 2400 baud (a 417 us bit)
+software puts an ARBITRARY frame on the receive line. TIM2 free-running at
+64 MHz is the ruler, and a DMAMUX request generator counting EXTI edges is the
+witness that needs no CPU.
 
 ### The instances, three authorities and the silicon
 
@@ -550,8 +171,7 @@ FIFOEN and PRESC written straight into a disabled instance, on all eight:
   header and the silicon agreeing on every instance of the part.
 - **PRESC[3:0] TAKES the value and reads it back on ALL SIX USARTs**,
   including the three table 184 says have no prescaler. Whether it
-  DIVIDES is another question, and the answer is the letter's own
-  finding: on USART1 nine zero bits last 90 us at /1 and 1440 us at /16
+  DIVIDES is another question: on USART1 nine zero bits last 90 us at /1 and 1440 us at /16
   - exactly sixteen times - while **on USART4 the frame at /16 NEVER
   LEFT THE PAD AT ALL** (90 us at /1, nothing at /16, TC never rising).
   Table 184 says the prescaler is not there; the silicon says writing it
@@ -601,7 +221,7 @@ DRIVEN LOOP** (the pad push-pull at very high speed while a frame goes
 out, `single_wire_push_pull`'s shape) **is byte-exact at every rung,
 115200 to 4 Mbaud, and at OVER8's 8 Mbaud**, 16 of 16 each, on the same
 loaded wire: the generator's ceiling, the wire no longer in it - which
-is why letter `p` and `bench_stm32` letter
+is why `bench_stm32` letter
 `u` run their 1 and 2 Mbaud streams on a driven single wire. The open
 drain's ceiling stays a figure of the desk. The generator is not in
 either: every rung runs at its rate on the wire (below).
@@ -610,50 +230,39 @@ either: every rung runs at its rate on the wire (below).
 
 A single wire shares ONE divisor between the transmitter and the
 receiver it loops into, so a wrong divisor is a slower or a faster loop
-and every byte still comes back - the STM32F4's OVER8 ran at half its
-rate through every self-looped suite until a letter timed the wire. So
-every letter of `test_stm32_serial` that loops or sets a rate on a
-transmitter times a run of its frames on TIM2 (64 MHz, one count a
-cycle) from the first store into TDR to TC - the last stop bit's end -
-against the frames' time AT THE RATE ASKED, and judges the reading in
-thousandths: -1 % to +3 %, never the rate the divisor produced. A run is
-a hundredth of a second of frames, 16 at least and 1024 at most. The
-letters whose rate is a RECEIVER's (`f`, `g`, `i` and the receive halves
-of `h`, `k` and `l`) are fed by the bit-banged line, which TIM2 paces at
-the rate asked, so their decoding is the check. TIM2 and every kernel
-clock but the LSE derive from HSI16 on these boards (no HSE fitted): the
-oscillator's error cancels and what is read is the divisor; against the
-32768 Hz crystal the reading carries HSI16's whole error too, and those
-runs are judged 982 to 1023 thousandths instead: DS13560 table 44's
-HSI16 (15.88 to 16.08 MHz at 30 C, a further 1 % either way over 0 to
-85 C: -1.75 % to +1.5 %), the divisor's rounding (at most +0.19 %,
-LPUART1 at 9600) and the first frame's start on the next baud clock
-edge (one bit of the shortest such run, 6.25 thousandths), the crystal's
-own 20 ppm nothing at that grain.
+and every byte still comes back. So
+every run below times a run of its frames on TIM2 (64 MHz, one count a cycle) from the first store
+into TDR to TC - the last stop bit's end - against the frames' time AT THE RATE
+ASKED, and reads the ratio in thousandths. A run is a hundredth of a second of
+frames, 16 at least and 1024 at most. TIM2 and every kernel clock but the LSE
+derive from HSI16 on these boards (no HSE fitted): the oscillator's error
+cancels and what is read is the divisor; against the 32768 Hz crystal the
+reading carries HSI16's whole error too, up to -1.75 % and +1.5 % by DS13560
+table 44.
 
-| letter | what runs | rate asked | STM32G0B1RE | STM32G071RB |
-|---|---|---|---|---|
-| `b` | 256 frames of each of the 13 formats, each against its own length | 115200 | 1000 .. 1000 | 1000 .. 1000 |
-| `c` | OVER8 on the loop | 115200 | 999 | 999 |
-| `c` | the twelve PRESC codes, 96 frames each | 9600 | 998 .. 1000 | 998 .. 1000 |
-| `c` | the OVER16 ladder, 1024 frames a rung | 115200 .. 4 M | 1000, 993 at 921600 | 1000, 993 at 921600 |
-| `c` | OVER8 at its ceiling, through the FIFO | 8 M | 1000 | 1000 |
-| `d` | the console's own line on HSI16, SYSCLK, PCLK (64 frames) | 115200 | 1001, 1001, 1001 | 1001, 1001, 1001 |
-| `d` | USART1 on the LSE, OVER16 and OVER8 | 2048, 4096 | 1004, 1004 | 1002, 1002 |
-| `e` | 1024 frames through the transmit FIFO | 115200 | 1000 | 1000 |
-| `e` | the 256-byte block through the interrupt transport, without and with the FIFO | 115200 | 1000, 1001 | 1000, 1001 |
-| `h` | LIN mode's frames | 2400 | 1000 | 1000 |
-| `j` | smartcard characters of twelve baud periods (33.5.17), /256 kernel | 1200 | 998 | 998 |
-| `k` | SIR frames, normal and low-power (/16 kernel) | 1200 | 999, 999 | 999, 999 |
-| `l` | the swapped wire | 115200 | 1000 | 1000 |
-| `m` | the synchronous master's frames, three arrangements | 9600 | 1000 .. 1000 | 1000 .. 1000 |
-| `o` | the IRTIM envelope's frames | 1200 | 999 | 999 |
-| `p` | the paced transport's transmit engine, 1024 frames | 115200 | 1001 | 1001 |
-| `p` | both engines, 1024 frames | 1 M | 1001 | 1001 |
-| `q` | the first to the last of eight start bits on the pad (EXTI) | 9600 | 997 (interrupt), 999 (engine) | 997, 999 |
+| what runs | rate asked | STM32G0B1RE | STM32G071RB |
+|---|---|---|---|
+| 256 frames of each of the 13 formats, each against its own length | 115200 | 1000 .. 1000 | 1000 .. 1000 |
+| OVER8 on the loop | 115200 | 999 | 999 |
+| the twelve PRESC codes, 96 frames each | 9600 | 998 .. 1000 | 998 .. 1000 |
+| the OVER16 ladder, 1024 frames a rung | 115200 .. 4 M | 1000, 993 at 921600 | 1000, 993 at 921600 |
+| OVER8 at its ceiling, through the FIFO | 8 M | 1000 | 1000 |
+| the console's own line on HSI16, SYSCLK, PCLK (64 frames) | 115200 | 1001, 1001, 1001 | 1001, 1001, 1001 |
+| USART1 on the LSE, OVER16 and OVER8 | 2048, 4096 | 1004, 1004 | 1002, 1002 |
+| 1024 frames through the transmit FIFO | 115200 | 1000 | 1000 |
+| the 256-byte block through the interrupt transport, without and with the FIFO | 115200 | 1000, 1001 | 1000, 1001 |
+| LIN mode's frames | 2400 | 1000 | 1000 |
+| smartcard characters of twelve baud periods (33.5.17), /256 kernel | 1200 | 998 | 998 |
+| SIR frames, normal and low-power (/16 kernel) | 1200 | 999, 999 | 999, 999 |
+| the swapped wire | 115200 | 1000 | 1000 |
+| the synchronous master's frames, three arrangements | 9600 | 1000 .. 1000 | 1000 .. 1000 |
+| the IRTIM envelope's frames | 1200 | 999 | 999 |
+| the paced transport's transmit engine, 1024 frames | 115200 | 1001 | 1001 |
+| both engines, 1024 frames | 1 M | 1001 | 1001 |
+| the first to the last of eight start bits on the pad (EXTI) | 9600 | 997 (interrupt), 999 (engine) | 997, 999 |
 
-Every reading is inside its window. The two that are not 1000 are the
-divisor's own rounding, stated at the verdict: 921600 from 64 MHz is
+The two that are not 1000 are the
+divisor's own rounding: 921600 from 64 MHz is
 BRR 69 for 69.4, a rate 6.4 thousandths fast (993); PRESC /256 at 9600 is
 BRR 26 for 26.04 (998). The LSE legs read 1001 to 1004: the ruler's
 HSI16 against the crystal, inside the 982 to 1023 its data sheet
@@ -668,7 +277,7 @@ receiver, so the generator is read where the loop cannot be.
 
 ### The kernel clocks
 
-**The console moves under itself and the verdict lines are the
+**The console moves under itself and what it prints is the
 witness**: USART2 to HSI16 (BRR 139 where PCLK wanted 556), then to
 SYSCLK (BRR 556 - the same 64 MHz by a different route), then back to
 PCLK, keeping 115200 throughout with not one framing, parity, noise or
@@ -699,7 +308,7 @@ of a byte one event, so the saving needs the receiver paced too, and
 the receiver time-out takes the tail. Not one byte different, the same
 public verbs and one option between them.
 
-### The receive transport and the wire's idle (letters `p` and `q`)
+### The receive transport and the wire's idle
 
 - **The paced receiver**: 17 bytes at 115200 in 5 entries of USART1
   where RXFNE took 17, the tail delivered 5775 cycles after the last
@@ -878,9 +487,9 @@ for the start and the stop** - eight characters cost 56 rising edges,
 i.e. 7.0 each - **LBCL adds the pulse of the LAST bit** (64 edges, 8.0
 each), and CPOL is the level CK rests at.
 
-### Host-assisted (outside `z`, `brio stress`)
+### Against the host, and the wake from Stop
 
-**Streaming across the kernel clocks** (letter y): the console, in FIFO
+**Streaming across the kernel clocks**: the console, in FIFO
 mode as it is by default, took the host's stream byte-exact on PCLK at
 115200, HSI16 at 115200, SYSCLK at 460800 and PCLK at 921600 - 4672,
 4672, 17480 and 31364 bytes, ZERO wrong, zero hardware overruns, zero
@@ -888,7 +497,7 @@ framing errors - and again (4672 bytes, 0 wrong) with FIFOEN cleared
 under a transport built for it: the receive drain reads ISR before every
 RDR, which is right in both views.
 
-**THE WAKE FROM STOP** (letter w), with the console on HSI16 and the
+**THE WAKE FROM STOP**, with the console on HSI16 and the
 RTC's wake-up timer as the backstop:
 
 - All three of 33.5.21's sources woke the part out of **Stop 0** from a
@@ -904,7 +513,7 @@ RTC's wake-up timer as the backstop:
   matching address character wakes it and is reported, and the three
   characters after it are not addressed to it. The console runs in FIFO
   mode here, and mute mode is what 33.5.21 asks of an address-match wake
-  with the FIFO on - which this letter sets through the resource.
+  with the FIFO on - set here through the resource.
 - **ES0548 2.2.4 REPRODUCES ON A USART WAKE.** With HSIDIV = /4 the same
   Stop was NOT ended by the same poke - WUF never rose - and ran to the
   RTC backstop's full 1.4..2.0 s, with the RTC wake-up timer as the
@@ -917,7 +526,7 @@ RTC's wake-up timer as the backstop:
   is needed - still did not wake: WUF 0, the backstop firing. So 2.2.4
   reaches further than the request path. Recorded as measured, not
   explained. A USART on the LSE kernel, on the same divided HSI, IS
-  woken (letter `u`, "Against a far board"): 2.2.4 is the HSI16 kernel's.
+  woken ("Against a far board"): 2.2.4 is the HSI16 kernel's.
 
 ### The receive FIFO under a starved channel
 
@@ -942,8 +551,7 @@ Neither ES0548 Rev 3 nor ES0418 Rev 5 lists it. How often a starvation
 wedges depends on the cycle at which the grant comes back - 0 to 31 % of
 the episodes for one length, moved by a few cycles of the copies' launch.
 This paragraph and the next table are measured facts of the silicon, taken
-with registers read by hand under that staging; no suite letter reprints
-them.
+with registers read by hand under that staging; no suite reprints them.
 
 What releases a wedge, and what does not:
 
@@ -1011,7 +619,7 @@ ring's half or full mark, or a look at the ring (`read_byte`, `read_bulk`, `read
 back a wedge inside a continuous stream leaves: at most two entries between one way back
 and the next. An overrun raised meanwhile stands and is counted once, by the entry behind
 that look, before the look reads the ring, so gaps with no look between them can share one
-move of `rx_skips()`. Letter `6`, fifteen runs on the
+move of `rx_skips()`. Fifteen runs on the
 STM32G0B1RE against the far STM32F446RE, ring ranked low, 2.5 s, with the entries taken over a
 thread that looks in a tight loop, 530 pairs of 2 KB:
 
@@ -1034,28 +642,21 @@ and two stores, the mask held for six instructions - and the saturating
 count, about twenty cycles. The second entry since the watch came up adds
 the store that takes it down, the guard around it and the edge's load and test.
 
-### Against a far board: the STM32F446RE's `usart_peer` (the second all-key `t`)
+### Against a far board: the STM32F446RE's `usart_peer`
 
 Measured with the STM32G0B1RE's USART1 wired to an STM32F446RE's, CROSSED - PA9
 to its PA10, PA10 from its PA9 - the far board running the stm32f4
 `usart_peer` (firmware 0x0401), driven IN BAND with the protocol every
 architecture on the link compiles (`avrxt/src/apps/usart_link.hpp`): an
 ack before every action, a bounded action, the peer back in command
-mode by itself. Letters `1` to `9`, `0`, `r`, `s` and `u` run under the
-second all-key `t` and never under `z`, which runs with the far board on its
-dark console; letter `W`, the far engine's map of ES0548 2.11.1, runs under
-neither (it takes some ten minutes). The
-far peer's time base is its crystal (the ST-LINK's 8 MHz in bypass), so
-what it times is THIS core's HSI16 - and this board times the same HSI
-against its own LSE over the very window of each run, the stratum's
-`LseTracker` ([clock.md](clock.md), "The core against the LSE, tracked")
-on DMA1 channel 4 with a ring of 4096, a second of the crystal, for the
-length of the set: every rate verdict is the divisor's on the wire with
-the oscillator's walk taken out. The set carries **172 verdicts**, the
-refusals counted as skips with their reason; letter `x`, outside `z` and `t`, is
-letter `7`'s control through the bridge (below).
+mode by itself. The far peer's time base is its crystal (the ST-LINK's 8 MHz
+in bypass), so what it times is THIS core's HSI16 - and this board times the
+same HSI against its own LSE over the very window of each run, the stratum's
+`LseTracker` ([clock.md](clock.md), "The core against the LSE, tracked") on
+DMA1 channel 4: every rate below is the divisor's on the wire with the
+oscillator's walk taken out.
 
-- **The rendezvous and the refusal path** (`1`): ping, IDENT (kind
+- **The rendezvous and the refusal path**: ping, IDENT (kind
   0x04, another die's unique ID, a crystal time base), a bad checksum
   NAKed, a desync recovered; the far USART's refusals - a synchronous
   client, a seven-bit word - acked, reported `report_cfg_failed`, the
@@ -1064,27 +665,18 @@ letter `7`'s control through the bridge (below).
   40000 frames at 1 Mbaud (64 MHz / 64 here, 90 MHz / 90 there; 4000 on
   the 8 KB part) timed by the far crystal at +2830, +2956 and +2946 ppm,
   and the same three windows timed by this board's LSE at +2823, +2947
-  and +2939 - the far crystal against this LSE +7, +9, +7, judged to agree
-  across the three within 7 ppm (a bound DERIVED below, "The
-  rendezvous's bound"; 48 over the 8 KB part's 40 ms) and measured +6..+10
+  and +2939 - the far crystal against this LSE +7, +9, +7, and +6..+10
   over 20 runs, never more than 4 apart in one; the HSI 0.28 % fast at
   its factory trim and WANDERING: a few hundred ppm between runs
   a tenth of a second apart (a 1 Mbaud reference taken beside a run left
   the 9600 rung 500..700 ppm away three times in ten, which is why the
-  verdict reads the run's own window). The far crystal's 1 Mbaud blast
+  run's own window is read). The far crystal's 1 Mbaud blast
   reads -2950 ppm on this ruler against the far divisor's 0 (90 MHz / 90)
-  less the HSI's +2949 over its window and the crystals' offset, judged
-  within 75 ppm (105 on the 8 KB part), derived as letter `2`'s far
-  blasts are ("The rates across the wire"). A far `send` or
-  `blast` STATES ITS OWN RATE (the Report's aux16 with
+  less the HSI's +2949 over its window and the crystals' offset. A far `send`
+  or `blast` STATES ITS OWN RATE (the Report's aux16 with
   `report_rate_stated` beside it, the far divisor on its crystal,
-  usart_link.hpp), so the far transmitter is judged as tightly as this
-  one - the far divisor's EXACT rungs (9600, 1, 1.5 and 2 Mbaud: 90 MHz
-  over a whole number of sixteenths) with the rest; a peer that cannot
-  tell leaves the flag clear, and its blast's rate is printed, not
-  judged. Letter `1` keeps the crystals' offset (the three runs' mean)
-  for letter `2`, which takes one run of its own when `1` has not run.
-- **The baud matrix** (`2`), on the two dividers' COMMON ladder: this
+  usart_link.hpp), so the far transmitter is read as tightly as this one.
+- **The baud matrix**, on the two dividers' COMMON ladder: this
   USART makes 64 MHz / n (OVER8 adds no resolution, above), the far one
   90 MHz / k, and the two meet where k / n = 7 / 5 - above 2 Mbaud at
   2.56, 3.2, 4.267 and 6.4 Mbaud, 0.15 % apart. At 9600, 115200, 921600,
@@ -1092,33 +684,28 @@ letter `7`'s control through the bridge (below).
   one equal; this transmitter timed by the far receiver over a thousand
   frames or 25 ms (864 frames at 9600, nine tenths of the trackers'
   second) at the divisor's error plus the HSI's over the run plus the
-  crystals' offset, within the run's derived error (47 to 70 ppm by the
-  rung, "The rates across the wire" below) - the first two measured within
+  crystals' offset - the first two measured within
   60 ppm at every rung: 9600 +3044 against +3033,
   921600 +9472 against +9434 (BRR 69 for 69.4), 6.4 Mbaud +3151 against
   +3140. THE FAR RECEIVER'S FIRST OR LAST STAMP IS NOW AND THEN LATE -
   with the 64 frames of 25 ms at 9600 it read +600 ppm off in a third of
   the runs (some 0.4 bit), with 288 at 115200 +140 - which is why the
-  span is a thousand frames; the bound charges half a bit ("The rates
-  across the wire" below), 0.05 / N: under 50 ppm. The far blast
+  span is a thousand frames. The far blast
   whole on the polled receiver (16000 of 16000 at
   6.4 Mbaud, a hundred cycles a frame, on a lean loop: the ISR load, the
   stamp, the RDR load and the count), its rate within 40 ppm of the far
-  divisor's stated one less this HSI's (judged less the crystals' offset
-  too, within the run's derived error, 71 to 116 ppm by the rung, the
-  window opened with the console quiet) (6.4 Mbaud: +1174 against
+  divisor's stated one less this HSI's (6.4 Mbaud: +1174 against
   +4464 - 3264); and 1024 frames whole through the interrupt receiver and
   through the receive engine (DMA1 channel 3) at every rung, OVER8's task
   above 4 Mbaud.
-- **The frame matrix** (`3`) at 115200: 8N1, 8E1, 8O1, 7E1, 7O1, 9N1,
+- **The frame matrix** at 115200: 8N1, 8E1, 8O1, 7E1, 7O1, 9N1,
   8N2, 8N0.5 and 8N1.5 echoed by the far chip; 7N1 and 6E1 skipped (the
   far USART refuses them: M counts its parity bit and has no seven-bit
   word), 9E1 skipped here (no word length on this USART either); the
   half stop bits timed as LENGTHS by the far receiver, 19 and 21 half
   bits: each run's figure with the HSI taken out that of an 8N1 run,
-  the crystals' offset cancelling, within the two runs' derived errors
-  (143 and 136 ppm).
-- **The receiver's errors from a foreign sender** (`4`): six frames of
+  the crystals' offset cancelling.
+- **The receiver's errors from a foreign sender**: six frames of
   odd parity into an even receiver, PE on each, the data readable; THE
   FE ONSET with the far divisor 0..8 % off 9600, back to back (a fast
   sender's frames with idle between them never fail the stop bit): clean
@@ -1136,7 +723,7 @@ letter `7`'s control through the bridge (below).
   after the RDR read, six with it before (above); and through the task,
   odd parity counted six of six and nothing delivered, a break one frame
   error and nothing delivered.
-- **The far engine's shapes** (`5`), the STM32F446RE's TIM1 drawing what
+- **The far engine's shapes**, the STM32F446RE's TIM1 drawing what
   no clean UART can, every rate against this receiver's REAL one (its
   divisor's error and the HSI's out): WHERE A START IS BELIEVED, eight
   low pulses a width at 115200 (a sixteenth is 13 ticks) - nothing under
@@ -1151,8 +738,7 @@ letter `7`'s control through the bridge (below).
   3.33 % inside both ways; ONE STRETCHED CELL of 0x55 at 115200 - the
   start or a data cell 30 % longer or shorter decoded, 45 % not, the stop
   cell's length free with an idle behind it. **ES0548 2.11.1 REPRODUCES
-  AT EVERY RATE** (printed, not judged: whether a die reproduces an
-  erratum is its figure; the first-half control is the verdict), the far engine drawing a glitch to zero INSIDE the
+  AT EVERY RATE**, the far engine drawing a glitch to zero INSIDE the
   stop bit of eight 0x96 frames (the protocol's `stage` op): an eighth of
   a bit from 75 % of the stop bit corrupts 7 or 8 frames of 8 at 2400,
   9600 and 115200, a quarter at 1 Mbaud (an eighth is under the far
@@ -1165,10 +751,9 @@ letter `7`'s control through the bridge (below).
   2400 and 9600, where the start's detection puts the samples later in
   the bit. With 8N2 it is the FIRST stop bit's second half: a glitch
   anywhere in the second spoils nothing. AND THE WIDTH IS NOT THE
-  ERRATUM'S "shorter than the half-bit": letter `W` (outside both
-  all-keys, some ten minutes) draws the glitch's width, 3 to 44 % of the
+  ERRATUM'S "shorter than the half-bit": a map of the glitch's width, 3 to 44 % of the
   bit, against its start, 50 to 95 % of the stop bit, at 4800, 9600,
-  14400 and 19200, eight frames a cell, twice. At 4800, 14400 and 19200
+  14400 and 19200, eight frames a cell, was drawn twice. At 4800, 14400 and 19200
   the map has one shape, both runs alike: a glitch reaching the
   majority's samples (from 50 to 56 %) is a noise flag on every frame and
   no corruption; 59 % is the border, the two mixed; from 62 % on, past
@@ -1183,7 +768,7 @@ letter `7`'s control through the bridge (below).
   there is no such shape: the noise flag reaches 65..71 %, the corruption
   region past it is broken by clean cells, and the two runs disagree
   cell by cell (the open finding below).
-- **The receive ring beyond the bridge** (`6`): the receive engine ranked
+- **The receive ring beyond the bridge**: the receive engine ranked
   LOW beside a pair of memory copies (two alternating on DMA1's
   channels 1 and 2, every 5 ms), a counting stream from the far chip
   with no gap for 2.5 s at 1, 2, 3.2 and 6.4 Mbaud. With no pair nothing
@@ -1197,12 +782,12 @@ letter `7`'s control through the bridge (below).
   one ORE costs many characters and moves it once (some 16100 lost against
   8200 at 2 Mbaud, some 61500 against 9800 at 6.4). At the default level
   the ring outranks the pair at every rung, no kick.
-- **Finding 4 over the wire** (`7`): the DMA study saw a whole message
+- **Finding 4 over the wire**: the DMA study saw a whole message
   vanish now and then from a host-fed stream with no counter moving.
   From the far chip instead, bursts of 200 frames at 921600 a millisecond
   apart, the default ring, five minutes: **18 878 000 frames in 94 390
-  bursts, not one gap**, the far end's counts agreeing. Letter `x` is the
-  control through the ST-LINK's bridge - the console moved to 921600 on
+  bursts, not one gap**, the far end's counts agreeing. The
+  control through the ST-LINK's bridge was the console moved to 921600 on
   a receive engine for five minutes of the host's xorshift back to back
   (brio stress's `sink`) and five in the study's shape, 200-byte bursts a
   millisecond apart (its `sink_bursts`, the shape the board announces):
@@ -1212,7 +797,7 @@ letter `7`'s control through the bridge (below).
   messages, five minutes of either would have shown three): the device
   is ruled out at the study's rate, and the bridge did not reproduce it
   in two sessions.
-- **The pad and the shared wire** (`8`): the HDSEL receiver on PA9
+- **The pad and the shared wire**: the HDSEL receiver on PA9
   hears the far engine drive that wire from ITS receive pad, eight
   frames whole at 9600, 115200 and 1 Mbaud; ONE OPEN-DRAIN WIRE BETWEEN
   TWO CHIPS, this end swapped onto PA10 and the far HDSEL on its PA9:
@@ -1223,7 +808,7 @@ letter `7`'s control through the bridge (below).
   next frame - measured, then fixed in the peer); and THE WIRED AND: the
   far end pulls 0x00 into this end's 0xFF behind a trigger frame, which
   comes back whole while the 0xFF reads 0x00.
-- **IDLE from a faster sender** (`9`): twenty bursts of sixteen frames at
+- **IDLE from a faster sender**: twenty bursts of sixteen frames at
   50000 baud, the far end 0 to 3 % faster than this receiver's real
   rate, gaps of one frame, one and a half and five: IDLE once a burst at
   every gap and offset, the receiver time-out (RTOR 12 bits) once a burst
@@ -1234,13 +819,13 @@ letter `7`'s control through the bridge (below).
   sender IDLE follows every frame from ten bits and none at 9.75; from a
   sender 1 % fast from 10.25 of its bits, 3 % fast from 11 - so ONE IDLE
   FRAME AND THEN A CHARACTER FROM A FASTER SENDER IS NOT TOLD HERE
-  EITHER (printed, not judged: no sheet of this die describes it),
+  EITHER (no sheet of this die describes it),
   which is ES0298 2.13.1's own case: the receiver counts its
   idle frame from the stop bit as IT sampled it, and a faster sender's
   frame ends ahead of that by its error over the frame (ten bits of 3 %
   are 0.3 bit). The far F446 reads the same table, entry for entry
   (docs/stm32f4/usart.md).
-- **Auto-baud from a foreign crystal** (`0`): the far chip SENDS four
+- **Auto-baud from a foreign crystal**: the far chip SENDS four
   frames of each mode's pattern at 9600, 57600, 230400 and 123456 baud
   into this receiver told 19200, and the learnt divisor is judged in
   kernel cycles a bit against the far rate it states and this HSI's
@@ -1270,7 +855,7 @@ letter `7`'s control through the bridge (below).
   sometimes and raises ABRE about one run in five. Auto-baud at a tenth
   of the clock is beyond what a leg can claim; the range 33.5.9 states
   is unchanged by it.
-- **LIN from a foreign crystal** (`0`): the far engine's breaks at
+- **LIN from a foreign crystal**: the far engine's breaks at
   19200, of 9, 10, 11 and 13 bits with LBDL = 0 and of 10, 11 and 13
   with LBDL = 1, raise LBDF from ten and from eleven, never one bit
   short; with LIN mode
@@ -1289,8 +874,8 @@ letter `7`'s control through the bridge (below).
   decodes. ARMED BEFORE THE BREAK IT CANNOT: the
   break is then its first character, LBDF never rises and it ends in
   ABRE - which is why `AutoBaud`'s header says to arm it on the break.
-- **RS-485** (`r`): the driver enable through the TASK - `Rs485` with
-  DEAT 16 and DEDT 8 at OVER16, and a `UartTask` with the DE active low
+- **RS-485**: the driver enable through the TASK - `Rs485` with
+  DEAT 16 and DEDT 8 at OVER16, and a `Uart` with the DE active low
   and DEAT 31, DEDT 31 at OVER8 - on PB3 (USART1_RTS_DE_CK, AF4), the
   SPI link's SCK wire, the far board's PB13 an input under it: five
   bursts of eight frames each, every frame received whole by the far
@@ -1302,7 +887,7 @@ letter `7`'s control through the bridge (below).
   (medians of five, over three runs), within a sample and
   the sampling loop's period (36 cycles; a sample is 34 at 115200 OVER16
   and 69 at OVER8).
-- **IrDA SIR between two ST ENDECs on a bare wire** (`r`): the polarity
+- **IrDA SIR between two ST ENDECs on a bare wire**: the polarity
   33.5.18 states in one sentence is READ ON THE PAD - the encoder idles
   LOW with a HIGH pulse a zero, and with TXINV set it idles HIGH with a
   LOW pulse: TXINV and RXINV act on the SIR side of the ENDEC, so this
@@ -1318,7 +903,7 @@ letter `7`'s control through the bridge (below).
   far decoder, a standing pulse its receiver chews - and an ENDEC is
   half duplex, so the far transmitter's frames after the first came out
   undecodable (one of 32). The far sender's first frame waits 20 ms past
-  the settle, the turnaround the F446's suite measured the other way
+  the settle, the turnaround the F446's own measurements found the other way
   round (its first start pulse missed one leg in a few without it,
   docs/stm32f4/usart.md). THE LINK COMES UP WITHOUT A PULSE ONLY IF THE
   TX PAD WAITS: with the pad on the block through its reset and
@@ -1338,7 +923,7 @@ letter `7`'s control through the bridge (below).
   build) both read 101 - the slope is most of the gap, the last four
   cycles not located.
 
-- **Mute mode from a foreign sender** (`s`): MMRQ written on a line idle
+- **Mute mode from a foreign sender**: MMRQ written on a line idle
   for 2 ms does not mute (33.5.10's note: once an idle frame has
   elapsed); THE IDLE-LINE WAKE - MMRQ after a burst's first frame drops
   the rest of it, the idle frame between bursts wakes the receiver with
@@ -1352,7 +937,7 @@ letter `7`'s control through the bridge (below).
   woken by its address: every frame taken carries PE, THE WOKEN ADDRESS
   INCLUDED - where the far F446 sets none after a software mute (its
   ES0298 2.13.3).
-- **The wake from Stop by the far chip** (`u`): USART1 - the link, FULL on
+- **The wake from Stop by the far chip**: USART1 - the link, FULL on
   every part of the family, its wake on EXTI line 25 - on HSI16 or the
   LSE as its kernel, the far `send` four frames 600 ms after its ack, the
   RTC's wake-up timer the backstop: woken out of Stop 0 on a start bit
@@ -1365,10 +950,10 @@ letter `7`'s control through the bridge (below).
   wake on HSI16 never comes, the RTC ending the Stop at 1.8 s - AND ON
   THE LSE IT DOES: the same divided HSI, the USART kernel-clocked by the
   crystal, woken at 601 ms with all four frames. With HSIKERON keeping
-  HSI16 running the HSI16 kernel was not rescued (letter `w`), so 2.2.4
+  HSI16 running the HSI16 kernel was not rescued (above), so 2.2.4
   is not the clock request alone: it is the HSI16 kernel's on a divided
   HSI, and a USART on the LSE is the way round it.
-- **THE TASK under the address-match wake** (`u`, twelve runs): a `Uart`
+- **THE TASK under the address-match wake** (twelve runs): a `Uart`
   naming `wake_from_stop = address_match` with its FIFO unstated comes
   up with the FIFO OFF, the option's default (33.5.21); the program
   states address 5 on the resource with the instance down. The far `send`
@@ -1385,103 +970,19 @@ letter `7`'s control through the bridge (below).
   alone wakes on any frame; a program that wants its address alone to
   wake it sets mute mode beside it.
 
-### The rendezvous's bound
-
-Letter `1` times this HSI16 over each run twice, by the far crystal (the
-far figure) and by this board's LSE through the tracker (`hsi_over`): the
-difference is the two crystals' offset - the same in the three runs,
-two crystals moving apart by well under a ppm in the second they take
-(docs/stm32f4/usart.md, "The rendezvous's bound", where every stamp of
-115 windows was fitted) - plus the two measurements' errors, each a TIME
-at an end of the run whatever its length:
-
-| the term, per run | its time | from |
-|---|---|---|
-| the far stamps: the F446 sees a frame at the next turn of a poll of some 22 cycles at 180 MHz, behind its receiver's 1/16-bit start sampling (62.5 ns at 1 Mbaud) | +-0.19 us | the far peer's release listing |
-| one SysTick handler there on a stamp | +-0.25 us | some 45 cycles: the M4's entry and return and the handler |
-| this end's tracker: exact for its window's mean, the window starting 0.5 to 0.8 ms ahead of the run and stopping up to an interval short of it, the HSI16 wandering hundreds of ppm over such slivers; with the captures' 8-cycle grain | +-0.47 us | measured on the far STM32G0 peer, the same tracker over 90 windows of 40 ms ([clock.md](clock.md), "The core against the LSE, tracked") |
-
-Two runs' differences part by at most twice the sum, 1.82 us, and two
-whole-ppm figures in each add two: over 0.4 s that is **7 ppm**, the
-verdict's bound, computed in the suite from those three times
-(`agree_ppm`); over the 40 ms the 8 KB part's 62 ms ring allows, 48.
-The offset itself is printed, not judged: UM2324 6.7.1 names a 20 ppm
-part for the LSE, but UM1724 states no tolerance for the ST-LINK's
-8 MHz behind the far end, so no written figure bounds it; the three
-runs' agreement is what tells two crystals from the 0.3 % an
-uncorrected HSI16 would put there.
-
-### The rates across the wire
-
-Letters `2` and `3` judge a rate the other chip timed, or this chip timed
-from the other, and every such figure has two parts besides the divisor
-and the HSI16's walk (which the tracker takes out): the two crystals'
-offset, and the run's own error. The offset is MEASURED, because no data
-sheet bounds it tightly enough (UM1724 states no tolerance for the
-ST-LINK's 8 MHz): letter `1`'s three runs, their mean, kept for letter
-`2` - which takes one run of its own when `1` has not run in the boot -
-with one run's error beside it (7 ppm over 0.4 s; 37 on the 8 KB
-part's 40 ms). In letter `3` the offset is the same in both runs and
-cancels. Each stamp of a run's span is late by up to a TIME, whatever
-the span's length, so the span is off by up to that time:
-
-| the term | its time | from |
-|---|---|---|
-| the receiver's report against the start edge | half a bit | MEASURED on this USART1 and the STM32H523CE's USART2, both oversamplings, the receiver 3168 ppm faster to 3016 ppm slower than its sender, 4800 to 19200 baud: every report, on time or deferred, in the bins 638 to 669 64ths of a bit after its start edge, and in the bin 670 at 19200 on this chip, where letter `E`'s own loop turn is 0.8 of a 64th (letter `E`; [../st_usart/README.md](../st_usart/README.md), "The receiver's deferred report"). The sample grid's sixteenth (two under OVER8) lies inside it and is not charged again. A deferred report can strike at any end of any span whose receiver runs slower than its sender, in some 160 x s of the frames (s that parting); the median of three stamps at each end (here and in both peers) takes one deferred stamp off, but two of three come near parity (5 and 14 windows in 99 900) and past some 2000 ppm (41 015 at +2947 ppm, 44 246 at +3016), and the STM32F446RE's peer takes its ends plain: the term is charged whole on every span. The median stays because it keeps the printed figure off the bound: one deferred stamp would move a 9600 rung's figure by some 50 ppm of the 59 its span is charged; with two of three deferred the figure moves that much and the verdict still holds it, the term being charged whole. The STM32F446RE's receiver is not measured; the shift its stamps showed on the baud matrix's short spans, some 0.4 bit, is inside the term |
-| the poll that stamps: the far F446's, this end's `collect()` | 0.12 us there, 0.63 us here | 22 cycles at 180 MHz; some 40 at 64 MHz, the idle turn in the release listing |
-| one SysTick handler on a stamp | 0.25 us there, 1 us here | some 45 cycles on the M4; some 64 on the M0+ (entry, return, a handler of 13 instructions at two flash wait states) |
-| this end's tracker over the window | 0.47 us | "The rendezvous's bound" |
-
-So a span of N half bits at a rate R errs by ceil(2 x (5e8 + t x R) /
-(1000 x N)) ppm, t the sum of the last three terms in nanoseconds
-(`run_err_ppm`), and each verdict adds one ppm for every whole-ppm
-figure it combines: letter `2`'s transmitter leg 47 to 70 ppm by the
-rung against the STM32F446RE (42 to 69 against the STM32H523CE), its far
-blast on this receiver 71 to 116 against either (this end's slower poll
-and handler; the console drained before the window, which the bound does
-not count) - wider on the 8 KB part, whose 62 ms ring shortens every
-span - and letter `3`'s half and one-and-a-half stop bits 143 and 136
-(129 and 123). Every such verdict can still fail on what it judges: a
-divisor one count off at 9600 moves the figure by some 150 ppm.
-
-### The receiver's deferred report (letter `E`, outside both all-keys)
+### The receiver's deferred report
 
 ON A GAPLESS STREAM FROM A FASTER SENDER, USART1 NOW AND THEN DEFERS ITS
 REPORT OF A CHARACTER from the end of its stop bit to some 7/16 of a bit
 after the next start edge, in a share of the frames that grows with the
 two rates' parting; with the receiver faster, or the sender at two stop
 bits, never. It is the block's, measured on this chip and on the
-STM32H523CE alike, and stated once, with its table, at the IP stratum
-([../st_usart/README.md](../st_usart/README.md), "The receiver's
-deferred report"). Letter `E` measures it here: the STM32H523CE's
-`usart_peer` blasts, and one polled loop stamps both the start bit's
-falling edge on PA10 (read from IDR: the pad is sampled there in its
-alternate function too, RM0444 7.3.12) and RXFNE (RXNE with the FIFO
-off), on TIM2, each stamp trailing its event by one turn of the loop at
-most (some 30 cycles, the release listing). Each leg first times
-the sender's bit from its start edges, sets this receiver's divisor to
-that bit times the ratio asked (RM0444 33.5.7), and prints the ratio it
-measured: at 9600, 100 000 frames at the sender's bit, a thousandth and
-three thousandths slower, and the same faster; 20 000 frames a leg at a
-thousandth slower for the contrasts (every frame 0xFF; the sender alone
-at 8N2; this receiver alone at 8N2; the FIFO off; OVER8, the
-oversampling the link at 9600 does not choose, there and at three
-thousandths); 4800, 19200 and 115200 at a thousandth slower. At 115200 a
-turn of the loop is nearly a sixteenth of a bit (some 30 cycles at 64
-MHz, 0.47 us, against 0.54 us) and SysTick's handler lengthens one, so
-that leg resolves nothing.
-
-Near parity - the pair's own operating point, where this board's
-`usart_peer` sets its divisor from its kernel clock as measured and the
-STM32H523CE sets its own from its crystal, so that the two bits differ
-by tens of ppm - letter `E` found between one frame in a thousand and
-one in a hundred deferred on this USART1 (146 of 100 000 at -269 ppm,
-911 of 100 000 at -35 ppm): the late first, second or
-next-to-last stamps this board's `usart_peer` read in ten of two hundred
-legs, timing the STM32H523CE suite's transmitter at 9600 (that suite's
-letter `X`), are of that size. What it costs a suite: every rate verdict
-across the wire charges half a bit at the ends of its span ("The rates
-across the wire" above).
+STM32H523CE alike, and stated once, with its table and how it was measured,
+on the version's page ([../st/usart_v4.md](../st/usart_v4.md), "The
+receiver's deferred report"). Near parity - where the two bits differ by
+tens of ppm - between one frame in a thousand and one in a hundred came
+deferred on this USART1 (146 of 100 000 at -269 ppm, 911 of 100 000 at
+-35 ppm).
 
 ### Where the hot paths run from
 
@@ -1517,47 +1018,35 @@ the completion and the marks alone. `LpUart` takes the same parameter
 
 ## On the STM32G0B1CB
 
-`test_stm32_serial` and `usart_peer` build for WeAct's STM32G0B1CB
-board ([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md)). The die is the G0B1RE's, so every instance, both
+WeAct's STM32G0B1CB
+board ([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md)) carries the G0B1RE's die, so every instance, both
 classes and both LPUARTs are there. The LQFP48 bonds no PC0/PC1 (DS13560
 table 12), so LPUART1's own single wire is PB11 at AF1 (its RX pad PB10),
 and LPUART2's is PB6 at AF10 (RX PB7), PC6 carrying the board's LED
 (DS13560 tables 15 and 16); USART1's pads, PA9/PA10 and PB3/PB4, are
-the same as on the Nucleo-64s and are the pair's wires on this desk. The
-128 KB part does not hold the suite whole: it builds as two images, the
-single-board letters and the two-board set, as on the G071RB (its
-groups lines). The console is USART2 on PA2/PA3 through a standalone
-ST-LINK's virtual COM port.
+the same as on the Nucleo-64s.
 
-THE PARTNER IS AN STM32H523CE (peer kind 0x0A, read by the suite from
-the pair header `stm32g0_pair.hpp`): its USART2 on PA2/PA3 crossed
-to PA9/PA10 on a breadboard, its `usart_peer` the instrument
-([../stm32h5/usart.md](../stm32h5/usart.md), "The peer's engine"), and
-this board's `usart_peer` the instrument of the STM32H5 suite in turn.
-The second all-key `t`: 176 verdicts and the one skip of the DUT's own
-silicon (9E1: no word length), letter `7` once, every other letter twenty
-runs, all green (letter `6` forty, its verdict as "Not covered yet" below states it). What
-this pair measures that the STM32F446RE could not:
+Measured against an STM32H523CE, its USART2 on PA2/PA3 crossed to PA9/PA10
+on a breadboard and its `usart_peer` the instrument
+([../stm32h5/usart.md](../stm32h5/usart.md), "The peer's engine"), twenty runs
+green. What this pair measured that the STM32F446RE could not:
 
-- **A far end that serves what the F446 refused**: 6E1 echoed both ways
-  (the six-bit word's mask is the suite's: it had judged 6E1 against an
-  8-bit mask, a verdict no earlier partner reached), the seven-bit word,
-  so the refusal leg asks for a six-bit word it refuses; `stage`, `glitch`
-  and `bitbang` drawn by a 250 MHz engine whose floor is 28 cycles (112
-  ns), letter `5`'s narrowest start (8 to 11 sixteenths of a bit) and the
-  glitch legs drawn by it; a break placed in sixteenths of a bit.
+- **A far end that serves what the F446 refused**: 6E1 echoed both ways and
+  the seven-bit word; pulses and glitches drawn by a 250 MHz engine whose
+  floor is 28 cycles (112 ns): the narrowest start believed is 8 to 11
+  sixteenths of a bit; a break placed in sixteenths of a bit.
 - **The lattice of a second kernel**: 250 MHz over a whole number against
   this board's 64 MHz; the matrix rungs 2.909, 3.048 and 5.818 Mbaud are
   where both divide exactly (250/86 and 64/22, 250/82 and 64/21, 250/43
-  and 64/11), 6.4 Mbaud where they meet within 0.16 %: every one judged
-  both ways against the derived error.
+  and 64/11), 6.4 Mbaud where they meet within 0.16 %: every one timed
+  both ways.
 - **IrDA against an ENDEC of the chapter's own polarity**: the far decoder
   takes nothing from this encoder with TXINV clear and every frame with
   it set; this decoder takes the far encoder's pulses with both
   inversions and fails with RXINV alone clear - the two bits judged
   against a far end that inverts nothing; SIR refused above 115200 by the
   far chip as its chapter caps it.
-- **Five minutes over the wire** (letter `7`): 18938000 frames of
+- **Five minutes over the wire**: 18938000 frames of
   200-frame bursts at 921600, 0 gaps, against a far deadline that folds
   milliseconds past its cycle counter's 17 s.
 - **The SPI clock pad on breadboard wire** (`test_stm32_rubato_link`
@@ -1567,22 +1056,15 @@ this pair measures that the STM32F446RE could not:
 
 ## On the STM32G071RB
 
-`test_stm32_serial` runs on the Nucleo-G071RB (DEV_ID 0x460, REV_ID
-0x2000), its console the FIFO-mode USART2 it defaults to; letters `y`,
-`w` and `v` pass there with `brio stress` as on the bigger part. Counted
-from the code, its single-board image's `z` carries the G0B1RE's 121
-verdicts less LPUART2's two (one skip instead) and, where the boot
-probe finds the edge-counter path dead as on that die (below), less
-four more: **115 verdicts and seven skips** (119 and three where the
-path works). The score of today's two images, the two-board set's
-count among it, is a run on the board.
+Measured on the Nucleo-G071RB (DEV_ID 0x460, REV_ID 0x2000): the stream
+across the kernel clocks, the wake from Stop and the console on LPUART1 as on
+the bigger part.
 
 **TABLE 183 IS A DIFFERENT ROW THERE, and the silicon says so.** The part
 has FOUR USARTs and one LPUART: USART1 and USART2 FULL, **USART3 and
 USART4 BASIC** (USART3 is FULL on the G0B1), USART5, USART6 and LPUART2
-absent. Letter `a` walks every instance the part HAS and finds the
-reserve's `usart_is_full` column, the device header's own
-`IS_UART_FIFO_INSTANCE` and the silicon agreeing on the FIFO for each of
+absent. The driver's `usart_is_full` column, the device header's own
+`IS_UART_FIFO_INSTANCE` and the silicon agree on the FIFO for each of
 them; CR2.CLKEN sticks on every USART including the BASIC ones and on
 neither LPUART, so the synchronous row of table 184 still cuts
 USART-vs-LPUART and not FULL-vs-BASIC; and PRESC still takes a value and
@@ -1597,15 +1079,10 @@ four. The vectors move the same way, derived from presence:
 USART3_4_LPUART1_IRQn here against USART3_4_5_6_LPUART1_IRQn there, both
 bound through `BRIO_STM32G0_USART3_HANDLER`.
 
-**AND ONE ERRATUM TAKES FOUR VERDICTS WITH IT.** ES0418 2.2.4 says the
+**AND ONE ERRATUM TAKES AN INSTRUMENT WITH IT.** ES0418 2.2.4 says the
 EXTI-related DMAMUX trigger inputs are routed to `it_exti_per(y)` instead
-of to `exti[15:0]`, and this suite's edge counter - a DMAMUX request
-generator triggered by an EXTI line, the instrument letters `j`, `m` and
-`o` use to count a clock with no CPU - is exactly what that breaks. The
-boot probe measures it on PB3 (once the pad has followed its own pull
-both ways: PB3 is the pair's SPI clock wire to the far board, and a pad
-something drives is left alone, the probe's letters then skipping by
-name) and the numbers are the mechanism: four pad
+of to `exti[15:0]`, so a DMAMUX request generator triggered by an EXTI
+line cannot count a clock with no CPU. Measured on PB3: four pad
 edges move **0** words with the EXTI event mask alone and **1 of 4** with
 the interrupt mask armed too, while the EXTI's own rising pending bit
 sees every edge and four SOFTWARE events on the same line, generator and
@@ -1613,68 +1090,45 @@ channel move **4**. So the trigger follows the LEVEL of the line's
 pending interrupt - no IMR bit, no level, no trigger; with one, the first
 edge raises it and nothing further arrives until somebody clears the
 pending bit. The sheet's "no workaround" is right for this purpose: the
-clear would need a CPU in the loop, which is the one thing a counter with
-no CPU cannot have. The smartcard CK ladder, the synchronous CK census
-and both IRTIM counts therefore skip by name - and the frames of those
-letters are timed on the wire all the same, the rate needing no
-counter (the table above).
+clear would need a CPU in the loop.
 
 ES0418 2.12.2 (data corruption on a noisy receive line) is the G0B1's
-2.11.1 and letter `f` stages it the same way; 2.12.3 is the prescaler
+2.11.1, staged the same way; 2.12.3 is the prescaler
 documentation item measured above. **2.12.4** (data corrupted when ABREN
 is cleared during a reception) is answered STRUCTURALLY:
 `auto_baud_off()` refuses with UE set, so this driver has no path to that
 write and a disabled receiver is not receiving. 2.12.5 (NE set with
-ONEBIT on a noisy START bit) is not exercised - letter `f`'s ONEBIT rows
-run on a clean start bit - and 2.12.1 (an SPI-slave TC anticipated) has
-no letter, there being no synchronous slave on this desk.
+ONEBIT on a noisy START bit) and 2.12.1 (an SPI-slave TC anticipated) were
+not staged.
 
 ## On the STM32G031K8
 
-`test_stm32_serial` runs on the Nucleo-G031K8 (DEV_ID 0x466, REV_ID
-0x1003) as five images. Counted from the code, the first (letters `a`
-to `j`) carries **67 verdicts and three skips** - the G0B1RE's 71 less
-letter `a`'s BASIC-prescaler leg and letter `d`'s three console legs,
-each a skip - and the second (`k` to `q`) **40 and three**, the G0B1RE's
-50 less LPUART1's own-pad half (eight verdicts, one skip) and LPUART2
-(two, one skip). The scores, and the counts of the host and two-board
-images, are a run on the board. This part has **USART1 and USART2 and nothing
+Measured on the Nucleo-G031K8 (DEV_ID 0x466, REV_ID 0x1003). This part has
+**USART1 and USART2 and nothing
 else**, and the split moves one step further down table 183: **USART2 IS
 BASIC HERE** - no FIFO, no PRESC that divides, NO KERNEL-CLOCK
 MULTIPLEXER (`usart_has_clock_select(2)` is false: the header declares no
 `RCC_CCIPR_USART2SEL_Pos`) and no wake from Stop. So the console's own
-instance is the one instance this suite cannot move off PCLK, and three
-legs go with that: letter `d`'s console-kernel-clock legs skip by name,
-letter `a`'s "does a BASIC instance's PRESC DIVIDE" leg has no subject
-that is not the console's own pad, and letter `w` - the wake from Stop
-with ES0548 2.2.4 staged - skips whole, having no wake line to arm.
+instance cannot be moved off PCLK, nor wake the chip.
 
-**THE FOUR EDGE-COUNTER VERDICTS RUN HERE**, because the erratum that
-took them on the G071 is revision Z's alone on this part: ES0487 2.2.4
-is marked absent on revision Y, and the boot probe on PB3 agrees - four
-pad edges into the request generator move **4 words with the event mask
-alone and 4 with the interrupt mask armed** (the G071RB: 0 and 1 of
-4). And
-ES0548 2.11.1's twin, **ES0487 2.10.1**, applies on Y and REPRODUCES with
-its control in letter `f`: the glitch in the stop bit's second half
+**The DMAMUX's EXTI trigger works here**: ES0487 2.2.4 is marked absent on
+revision Y, and four pad edges on PB3 into the request generator move **4
+words with the event mask alone and 4 with the interrupt mask armed** (the
+G071RB: 0 and 1 of 4). ES0548 2.11.1's twin, **ES0487 2.10.1**, applies on Y and REPRODUCES with
+its control: the glitch in the stop bit's second half
 reaches the byte, the one in the first half does not.
 
 **AND IT IS WHY TWO OTHER SUITES MOVE THEIR CONSOLE TO LPUART1**
 (`test_stm32_clock`, `test_stm32_i2c`): a console whose
 divisor follows the switch under test cannot report on it, and every
 LPUART has a multiplexer (34.4.6). LPUART1_TX/RX reach PA2/PA3 at AF6 -
-the same two pads - which is letter `v`'s shape put to work.
+the same two pads.
 
-What still runs on this part is most of the chapter: USART1 is FULL, its
-CK, DE, RTS and CTS are on **PB3 and PB4 at AF4** (DS12992 table 14, and
-the LQFP32 bonds both), so the smartcard clock ladder, the driver enable
-and the flow-control legs are all measured here. What skips beside the
-above: LPUART1's own single wire (its only bonded pads on this package
-are the console's) and LPUART2 (absent). Letter `v` runs whole on the
-crystal this board carries - the console on LPUART1 at 9600 baud from
-the 32768 Hz LSE (1062 bytes, 0 wrong, BRR 874) and the Stop 1 ended by
-a start bit on that LPUART, 590 ms deep with the character intact -
-which is the letter's 2/2 as on the Nucleo-64s.
+USART1 is FULL here, its CK, DE, RTS and CTS on **PB3 and PB4 at AF4**
+(DS12992 table 14, and the LQFP32 bonds both). The LQFP32 bonds LPUART1 no pad
+but the console's, and the part has no LPUART2. A console on LPUART1 at 9600
+baud from the 32768 Hz crystal took 1062 bytes with 0 wrong (BRR 874), and a
+start bit on that LPUART ended a Stop 1 after 590 ms with the character intact.
 
 ## The peer: `usart_peer` (the instrument a far board's suite drives)
 
@@ -1695,7 +1149,7 @@ protocol's; the engine is this chapter's, item by item:
 | the generator's patterns | every one of usart_link.hpp's, the numbered stream among them (refused past numbered_frames_most), each pattern its own frame loop with no test of the pattern in it |
 | TIM1_CH2 / TIM1_CH3 on PA9 / PA10 (AF2) | USED: THE WAVEFORM ENGINE (brk among its users: its bit times and aux8 sixteenths of one more) - the pad re-muxed to the timer with the channel forced high (no edge), toggle mode with CCR preload off, the first compare by the CPU and every later one by DMA1 channel 1 on the channel's own request from a table of ABSOLUTE compares; the prescaler per action so the longest interval fits half the counter; the CPU sampling the pad meanwhile and counting its transitions, and the run timed whole, so a compare written too late (an edge a wrap later) is caught. The `stage` op is its widest user: a train of frames drawn cell by cell from usart_link.hpp's cell table, a pulse inside each and the gaps in sixteenths of a bit, refused where a pulse is under the floor or the train past the 512-edge table |
 | SWAP + HDSEL | USED for the shared wire: the single wire on PA10, the far TX's, open drain on its pull-up, the reply's own echo flushed |
-| TXINV / RXINV | USED for IrDA alone, both at once: two ST SIR ENDECs face each other with opposite polarities (33.5.18), and both bits act on the SIR side of the ENDEC (measured, letter `r`); one alone leaves the encoder idling low into the far decoder, which its half-duplex ENDEC chews |
+| TXINV / RXINV | USED for IrDA alone, both at once: two ST SIR ENDECs face each other with opposite polarities (33.5.18), and both bits act on the SIR side of the ENDEC (measured); one alone leaves the encoder idling low into the far decoder, which its half-duplex ENDEC chews |
 | the 0.5 / 1.5 stop codes | served (33.5.5 recommends them for smartcard mode and forbids them nowhere) |
 | seven-, eight- and nine-bit words | 6+P, 7, 7+P, 8, 8+P and 9 served; 5 and 6 data bits without parity and 9 with REFUSED |
 | synchronous master and slave | REFUSED: USART1's CK pads carry another wire of the link, and the far clock reaches PB3 only through a strap that is not fitted |
@@ -1733,119 +1187,35 @@ restarts).
 
 ## Not covered yet
 
-Declined with a reason (every field of chapter 33 is implemented):
-- **A gap in a run the epoch did not move for.** An overrun is counted when it is seen and
-  the FIFO's characters are still to come ahead of the gap, so a consumer that looks
-  in between sees `rx_skips()` move at that look and not at the run that holds the gap: letter
-  `6` prints them, all 501 gaps at 1 Mbaud with 2 KB pairs, 10 to 23 of some 580 at 6.4 Mbaud with
-  512 B ones, as many with the watch left up. `util/line_reader.hpp` can then hand a line with that gap in it.
-  Moving the epoch again at each look until the channel has passed the FIFO's nine characters
-  takes off most and not all (38 of 501), and why it leaves those is not known. Letter `6`
-  also prints the jumps at a run's FIRST byte and how many no move of the epoch since the
-  last delivering run announced: against the STM32H523CE's gapless stream, all of some 170
-  at 1 Mbaud with 2 KB pairs, a few of tens at the faster rungs. Errors raised while the
-  watch is down stand and are counted once (the task's class comment), so one move can
-  cover several gaps: what the letter judges a leg on is that a leg with a gap moved the
-  epoch at all. A run counts only once `consume()` has said it was intact: a run the
-  channel wrote over while the letter held it (the ring lapped under a load that does not
-  end) carries a byte of a later lap, which read as a corrupt byte before the letter
-  dropped such runs.
-- **The synchronous DATA path.** The master's CK, its polarity, its
-  phase and LBCL are all measured on the pad; a synchronous LINK needs
-  a second node on CK, TX and RX, and the wires this desk carries
-  between its boards are the SPI and I2C links.
-- **The synchronous SLAVE** (CR2.SLVEN, DIS_NSS, the underrun flag UDR):
-  the register verbs exist on the resource, no task does, and neither is
-  claimed to work.
-- **Smartcard block mode.** BLEN + 4 characters did not raise EOBF on
-  the loop, and 33.8.7 says why: the block counter is RESET while the
-  USART transmits (TXE = 0), which on a wire whose transmitter is its
-  own sender is always. A real card would settle it. The letter stages
-  it, prints the outcome and counts a skip.
-- **A LIN network.** The break is sent and detected and timed; the
-  protocol layer above it (identifiers, checksums, a second node) is not
-  brio's business yet.
+The driver's own gaps are on the version's page. On this family:
 
-Implemented, not bench-verified:
-
-- **The peer's ruler past two seconds**: `usart_peer` converts a span at
-  the core's rate over the span's own window from a tracker ring of two
-  seconds (8192 captures, the stratum's largest); a longer span falls
-  back to the rate taken before the action, the HSI16's wander over the
-  span left in it - measured: a 1.996 s span read -186 to +185 ppm of
-  wander. A far suite keeps a timed leg under 1.94 s (the STM32H5
-  suite's LSE legs, 1.936 and 1.929 s against this peer).
-
-- **A character of fewer than eight data bits, without its parity bit.**
-  M counts the parity bit and the parity bit takes the word's most
-  significant position (RM0444 33.5.12, table 190), so a 7E1 character - `UartBits::eight` with parity -
-  carries it as bit 7 of the byte RDR gives: the task's interrupt
-  receiver hands on the format's data bits alone (`uart_data_mask()`, a
-  mask `init()` keeps), and a task with a receive engine, whose channel
-  moves the byte whole, refuses a format of fewer than eight data bits
-  with a parity at `init()`, nothing touched; 7N1 runs on the engine,
-  RDR's register description naming the parity bit alone in the word's
-  most significant position - that the bit above a seven-bit word reads
-  zero is that reading, unmeasured, no letter bringing an engined task
-  up in 7N1. `IrdaLink` masks its received byte the same way. Two-board letter `4` sends
-  thirty-two 7E1 frames of 0x5B, whose parity bit is a one, first polled
-  through the resource, each raw word judged 0xDB, then into the task,
-  every byte judged as sent; its runs would measure it.
-- The verdicts and windows `test_stm32_serial` gained after its last
-  bench run: letter `j`'s two staged-NACK legs (one NACK, one retry; a
-  NACK on every frame, SCARCNT retries and FE), letter `k`'s
-  glitch-filter control, letter `l`'s two characters released by CTS,
-  letter `o`'s count of the USART envelope's rises (5700 to 5740, a
-  figure no run has printed yet) and letter `3`'s stop-bit lengths
-  against the derived error (their HSI-corrected figures, which no run
-  has printed yet); one run of `z` and of `t` on the desk measures them.
-- **`tx_room()` and `tx_drained()` on this silicon**, on the USARTs and
-  the LPUARTs: the same ring and the same dry branch are judged on the
-  host over the simulated PL011 (test/test_pl011) and measured on the
-  STM32F4's silicon ([the STM32F4 USART page](../stm32f4/usart.md),
-  letter h); a letter that writes a run with interrupts masked, reads
-  the room under the mask and the edge after the wire time would measure
-  them here.
-- `test_stm32_serial` as the G031K8's five group images (letters a to
-  j, k to q, the host letters v, w, x and y, the two-board set's 1 to 8,
-  and its 9, 0, r, s and u) and the G071RB's two (the single-board
-  letters, the two-board set): the
-  suite outgrew those parts whole, and the scores under "On the
-  STM32G031K8" and "On the STM32G071RB" are the one image's; one run of
-  each image on those boards measures them, the rate on the wire among
-  them (no board is paired with either on the desk).
-- The peer's `autobaud_tx` and the 0.5 / 1.5 stop codes as a SENDER:
-  served, judged by no letter - the far F446 has no auto-baud detector
-  to feed (its `send_mpcm`, its `stage`, its IrDA both ways and its
-  `brk` are the far suite's letters `s`, `7`, `r`, `0` and `4`).
-- `usart_peer` on the STM32G071RB: built, never run (not on the desk).
+- **This driver's present form**: "Bench findings" was measured before the
+  registers were described and the suite written; no STM32G0 has run it since.
+- **The suite on the STM32G071 and the STM32G031**: it wants two full
+  instances and two free pairs of pads, and is built for the STM32G0B1 alone.
+- **The wake from Stop** on this driver's present form, and on any instance but
+  USART1 and USART2 (and the LPUARTs, [lpuart.md](lpuart.md)): the suite judges
+  the flag with the core awake. Letter `k` of `test_stm32_sleep` judges Stop
+  itself on USART1, with a jumper from PB0 to PA10
+  ([pwr.md](pwr.md), "Bench findings"); it has not run, and what is above was
+  measured by other programs.
+- **The peer's ruler past two seconds**: `usart_peer` converts a span at the
+  core's rate over the span's own window from a tracker ring of two seconds
+  (8192 captures, the stratum's largest); a longer span falls back to the rate
+  taken before the action, the HSI16's wander over the span left in it -
+  measured: a 1.996 s span read -186 to +185 ppm of wander.
+- The peer's `autobaud_tx` and the 0.5 / 1.5 stop codes as a SENDER; and
+  `usart_peer` on the STM32G071RB, built and never run.
 - The receive ring on the STM32G031K8: it has not run there, and no suite
-  built for that board runs it. The ring under an `LpUart` ran; its kick is read, not measured
+  built for that board runs it. The ring under an `LpUart` ran; its kick is
+  read, not measured
   ([lpuart.md](lpuart.md)).
-- The wake from Stop on any instance but USART1 and USART2 (and the
-  LPUARTs, docs/stm32g0/lpuart.md).
-- The FIFO default on the STM32G031K8, and with it the paced receiver
-  (RXFT, the time-out or IDLE for the tail) and letters `p` and `q`: the
-  score under "On the STM32G031K8" is the one-register console's, and
-  the LPUART1 three suites move to there runs in FIFO mode by default
-  and is compiled, not run (the G031K8's own USART2 is BASIC and keeps
-  the one-register transport, which `brio check stm32g0` proves at
-  compile time); one run of `test_stm32_serial` on the board measures
-  it.
-- On the STM32G071RB, **the smartcard CK ladder, the synchronous
-  master's CK census and both IRTIM counting legs** - every one an edge
-  counter with no CPU, which is exactly the path ES0418 2.2.4 breaks on
-  that part (above); and on the STM32G031K8 the console's kernel-clock
-  legs and the wake from Stop, its USART2 being BASIC (above).
 - `SyncHost`, `IrdaLink` and `Smartcard` under a `DynamicClock`: no
-  `commit`, refused at `init` by `clock_follows`. (The `Uart` on PCLK
-  IS driven through the ladder as the dynamic clock's committed user -
-  byte-exact on its loop at 64, 16 and 2 MHz, [clock.md](clock.md);
-  `init` reads the rate through `clock_hz(clock)`, a constant for a
-  static clock.)
+  `commit`, refused at `init`.
 
-Findings left open, with what would settle them:
-- **ES0548 2.11.1 at 9600 baud** (letter `W`): where 4800, 14400 and 19200
+A finding left open, with what would settle it:
+
+- **ES0548 2.11.1 at 9600 baud**: where 4800, 14400 and 19200
   share one map, 9600's noise region sits a sixteenth or two later and
   its corruption region is broken by clean cells that move between runs.
   A logic analyser on the link would say first whether the far engine

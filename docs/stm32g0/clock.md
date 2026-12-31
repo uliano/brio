@@ -60,8 +60,8 @@ the RTC domain's own write gate and its choices are one-way. The family
 fixture is `test/family_stm32g0/clock.cpp` plus eight negatives under
 `brio check stm32g0`, and `test/family_stm32g0/lse_tracker.cpp` with one
 (a timer clock under 8 MHz); the bench suite is `test_stm32_clock`, and
-the tracker's measurements are `test_stm32_serial`'s two-board letters and
-`usart_peer`'s ([usart.md](usart.md)).
+the tracker's measurements were made between two boards, one of them running
+`usart_peer` ([usart.md](usart.md)).
 
 ## What the silicon does
 
@@ -77,7 +77,7 @@ the few peripherals that may run off something other than their bus
 and FDCAN - RCC_CCIPR2, a SECOND register the smaller headers do not
 even declare as a struct member).
 Three of those multiplexers are DRIVEN: the USART's, by
-`stm32g0/usart.hpp` (its traits type, which `st_usart/usart.hpp` asks), BOTH LPTIMs', by `stm32g0/lptim.hpp`, and the
+`stm32g0/usart.hpp` (its table, which `st/usart_v4.hpp` asks), BOTH LPTIMs', by `stm32g0/lptim.hpp`, and the
 FDCAN's, by `stm32g0/fdcan.hpp` - which is where a peripheral's own
 multiplexer belongs, since the block that counts the clock is the one
 that knows what it is worth. The LPTIM's four codes (PCLK, LSI, HSI16, LSE) are
@@ -595,8 +595,7 @@ no kernel-clock multiplexer (`usart_has_clock_select(2)` is false), so a
 console on it would run on PCLK and its divisor would follow every switch
 under test. LPUART1 has a multiplexer on every G0 (34.4.6) and reaches
 the SAME two pads at AF6, so the console moves there and rides HSI16 as
-it does elsewhere - 115200 baud carried the whole suite, the letter `v`
-shape of `test_stm32_serial` in production use.
+it does elsewhere - 115200 baud carried the whole suite.
 
 Switch durations: 64 -> 16 MHz 30 us, 16 -> 2 MHz in low-power run 122,
 2 -> 64 MHz 427, 64 -> 2 MHz 213 (worst of 24 rounds); 72 switches round
@@ -673,12 +672,12 @@ within 0.47 us over 90 stretches of 40 ms (every frame of each stamped
 and fitted against the ring, a scratch build of `usart_peer`): -11.6 to
 +8.0 ppm at 40 ms, and at 0.4 s the same 0.47 us is 1.2 ppm (25
 stretches there left -1.0..+1.8 ppm once the stamps were taken out, the
-report's whole-ppm truncation in it). The two-board letters'
-agreement bounds are derived from that time ([usart.md](usart.md) and
-docs/stm32f4/usart.md, "The rendezvous's bound").
+report's whole-ppm truncation in it). The STM32F4's two-board suite derives
+its agreement bounds from that time (docs/stm32f4/usart.md, "The rendezvous's
+bound").
 
 **MEASURED** (the two users: `usart_peer` on DMA1 channel 2, ring 4096;
-`test_stm32_serial`'s two-board set on DMA1 channel 4, ring 4096 - 256
+a suite between two boards, on DMA1 channel 4, ring 4096 - 256
 on the STM32G031K8): this board's LSE and a far board's crystal (the
 STM32F446RE's, through the ST-LINK's 8 MHz) time the same HSI16 window
 alike to the two crystals' offset - three 0.4 s windows read +2830/+2956/

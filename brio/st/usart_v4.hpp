@@ -1,64 +1,48 @@
 /*
- * usart.hpp
+ * usart_v4.hpp
  *
- * ST's USART, written once for every family that carries it: the serial
- * port of the STM32G0 and the STM32H5, as the console a program prints
- * to, a line-oriented link, a byte transport to another chip, or one of
- * the protocol shapes the peripheral offers (RS-485, LIN, smartcard,
- * IrDA, a synchronous master). This is an IP stratum - a directory of
- * brio/ named for a peripheral design a vendor puts in several of its
- * chips (an "IP block") rather than for a silicon - and it sits where a
- * core stratum sits, above util/ and below the families
- * (docs/st_usart/README.md, this file's document, and the rule in
- * docs/design/overview.md: "A core stratum sits between util/ and the
- * families that share a core"). The LPUART, the same block with another
- * baud generator, is st_usart/lpuart.hpp.
+ * ST's USART, version 4: the serial port of a program - the console it
+ * prints to, a line-oriented link, a byte transport to another chip - or
+ * one of the protocol shapes the block offers (RS-485, LIN, smartcard,
+ * IrDA, a synchronous master).
  *
- * The two layers every brio serial driver has (docs/design/serial.md)
- * are both here, and four polled personalities beside them:
+ * One driver for every chip that carries this version of the block. The
+ * STM32G0, the STM32G4 and the STM32H5 do, and their manuals describe it
+ * in the same words (RM0444 ch. 33, RM0440 ch. 40, RM0481 ch. 56), so the
+ * section numbers below are RM0444's: 33.n is 40.n in RM0440, and RM0481
+ * has one subsection more ("USART clocks", 56.5.3) and one register page
+ * more (CR3 with the FIFO off, 56.8.5), so 33.5.n is 56.5.(n+1) from
+ * 33.5.3 on and 33.8.n is 56.8.(n+1) from 33.8.5 on. What the block is -
+ * its registers (brio/st/regs/usart_v4.hpp), its FIFOs, its sequences -
+ * is here. What a chip decides around it - where the instances sit and
+ * what each has, their clock gates and kernel clocks, interrupt lines,
+ * DMA requests and pads - comes from the chip's table, the parameter `C`
+ * below, and UsartV4Chip says what a table states. The low-power UART
+ * beside it, the same block with another baud generator and fewer modes,
+ * is brio/st/lpuart_v4.hpp, and its task is the one of this file.
  *
- *  StUsart<Chip, n>      the resource: which instance, where its
- *                        registers are, its bus clock, its kernel-clock
- *                        multiplexer where it has one, its interrupt line
- *                        and its EXTI wake line (all asked of the family),
- *                        the whole register description of the chapter and
- *                        the flag surface in both register views (the
- *                        FIFO's and the one-register one) - one function
- *                        per register fact, for a program that drives the
- *                        block by hand;
- *  UartTask<Res, pins, ...>
- *                        the task (a driver layer with state of its own,
- *                        served from its peripheral's interrupt): the
- *                        asynchronous byte transport with a transmit ring
- *                        and a receive ring, both served by one interrupt
- *                        body - every console's personality, a
- *                        ByteTransport for print() and LineReader - over a
- *                        StUsart or a StLpuart: one implementation, two
- *                        peripherals. Its public surface is every target's
- *                        Uart surface (util/stream.hpp's concepts), which
- *                        is what lets util/line_reader.hpp and print()
- *                        compile over it untouched;
- *  StSyncHost, StIrdaLink, StAutoBaud, StSmartcard
+ * A program names none of these templates. It includes its family's
+ * usart.hpp (brio/stm32g0/usart.hpp, brio/stm32g4/usart.hpp,
+ * brio/stm32h5/usart.hpp), which gives them the names every brio target
+ * uses, in the two layers every brio serial driver has
+ * (docs/design/serial.md), and four polled personalities beside them:
+ *
+ *  Usart<n>              the resource (UsartV4 below): one instance by
+ *                        number, one function per register fact, in both
+ *                        register views (the FIFO's and the one-register
+ *                        one), for a program that drives the block by
+ *                        hand;
+ *  Uart<n, pins, ...>    the task (UsartV4Uart: a driver layer with state
+ *                        of its own, served from its peripheral's
+ *                        interrupt): the asynchronous byte transport with
+ *                        a transmit ring and a receive ring, both served
+ *                        by one interrupt body - a ByteTransport for
+ *                        print() and LineReader, over a USART or an
+ *                        LPUART;
+ *  SyncHost, IrdaLink, AutoBaud, Smartcard
  *                        the synchronous master, the IrDA SIR link, the
  *                        auto-baud detector and the smartcard, each a few
  *                        characters at a time, with no ring.
- *
- * An application never writes these names. A family supplies the chip's
- * facts as a traits type - a struct of types, constants and static
- * functions this file reads, checked against the `StUsartChip` concept
- * below - and keeps, in its own header, the public names apps use as
- * aliases of these templates:
- *
- *   STM32G0  Stm32g0Usart in brio/stm32g0/usart.hpp: Usart<n>, Uart<n,
- *            pins, ...>, Rs485, SyncHost, IrdaLink, AutoBaud, Smartcard,
- *            UartOptions; Lpuart<n> and LpUart<n, pins, ...> in
- *            brio/stm32g0/lpuart.hpp
- *   STM32H5  Stm32h5Usart in brio/stm32h5/usart.hpp: the same names, all
- *            in that one header, UartOptions an alias of
- *            StUartOptions<Stm32h5Usart>
- *   host     SimStUsart in brio/host/sim_st_usart.hpp: four blocks made of
- *            RAM, for the host suite test_st_usart, which names the
- *            templates
  *
  * The smallest use, the console on the STM32G0 as brio/stm32g0/usart.hpp
  * spells it:
@@ -94,8 +78,9 @@
  * resource's interrupt-enable verbs read, modify and write a register
  * the handler also writes, under the family's Guard). Nothing in the
  * task waits: set_baud() and a dynamic clock's prepare() answer busy
- * while a byte is still on its way out, and the drain is the caller's
- * (the transmit edge, then tx_tail_frames frames). Storage: the rings are the task's own
+ * while a byte is still on its way out or a character received still waits
+ * in the receiver, and the drain is the caller's (the transmit edge, then
+ * tx_tail_frames frames). Storage: the rings are the task's own
  * static arrays; write_bulk() copies the caller's span, which is free
  * again when it returns; read_span() hands out the ring's own bytes,
  * valid until consume() releases them. The resource's configuring verbs
@@ -103,24 +88,8 @@
  * instance is enabled; its flag and data verbs are single loads and
  * stores, legal from any context.
  *
- * This file knows no chip. It includes kernel/ and util/ and nothing
- * else: no vendor header, no family header, and it never names a reset
- * controller, a clock tree, a pad, an interrupt controller or a DMA
- * request. The register bits are the IP's own, stated below (UsartBits),
- * the same positions in both families' device headers.
- *
- * Section numbers. Where a comment cites a bare section, it is RM0444's
- * (the STM32G0's reference manual: ch. 33 the USART, ch. 34 the LPUART).
- * RM0481 (the STM32H5's) carries the same text with one subsection more
- * in each functional description ("USART clocks", 56.5.3; "LPUART
- * clocks", 57.4.3) and one register page more (the FIFO-off view of CR3,
- * 56.8.5 and 57.7.5): 33.5.n is 56.5.(n+1) from 33.5.3 on, 33.8.n is
- * 56.8.(n+1) from 33.8.5 on, and the LPUART's 34.4.n and 34.7.n map to
- * 57.x the same way. docs/st_usart/README.md has the comparison the
- * factoring rests on.
- *
  * The facts of the silicon that shape the code, and what each one
- * decided (RM0444 33.5, 33.8, the same in RM0481 56.5, 56.8):
+ * decided:
  *  - BRR, CR1's frame fields, CR2, CR3's mode fields, GTPR and PRESC are
  *    written only with UE = 0 (33.8.x "can only be written when the USART
  *    is disabled" - for CR3 bit by bit, 33.8.4, and DMAT and DMAR carry
@@ -159,34 +128,33 @@
  *    stops using the RX pin and releases the TX pin whenever it is not
  *    transmitting - so the pad must be alternate-function open drain
  *    with a pull-up, and the instance then hears every byte it sends.
- *    That is this IP's loop-back (there is no LBME here) and it is the
- *    instrument the STM32G0's bench suite is built on;
- *  - both families' errata carry the same receiver item (ES0548 2.11.1 on
- *    the STM32G0B1, ES0565 2.16.1 on the STM32H562): a glitch to zero
- *    shorter than half a bit inside the second half of a stop bit
- *    corrupts the received byte. The H5's sheet gives the workaround, a
- *    noiseless line or a filter (the board's business); the STM32G0's
- *    bench reproduced the item and the corrupted byte carried no error
- *    flag at all (docs/stm32g0/usart.md), so nothing in the task can see
- *    it. NE, which the task counts apart from the dropped-byte errors,
- *    reports noise the receiver's sampling did detect.
+ *    That is this block's loop-back, for it has no other;
+ *  - the errata sheets of the chips that carry the block have one
+ *    receiver item in common (ES0548 2.11.1 on the STM32G0B1, ES0430
+ *    2.16.2 on the STM32G4, ES0565 2.16.1 on the STM32H562): a glitch to
+ *    zero shorter than half a bit inside the second half of a stop bit
+ *    corrupts the received byte. The workaround is a noiseless line or a
+ *    filter, the board's business; on the STM32G0B1 the corrupted byte
+ *    was measured to carry no error flag at all (docs/stm32g0/usart.md),
+ *    so nothing in the task can see it. NE, which the task counts apart
+ *    from the dropped-byte errors, reports noise the receiver's sampling
+ *    did detect.
  *
  * Scope: the chapter, whole, bar what is declined with a reason in
- * docs/st_usart/README.md: every frame format, both oversamplings, the
+ * docs/st/usart_v4.md: every frame format, both oversamplings, the
  * prescaler, the kernel-clock multiplexer, the FIFOs and their
  * thresholds, single-wire half-duplex, LIN, IrDA, smartcard, synchronous
  * master, hardware flow control and driver enable, mute mode, character
  * match, the receiver time-out and Modbus, auto-baud, the swap/invert
  * options, the request register and the wake from Stop. DMA rides the
- * task's two optional engine slots, which the family fills (StUsartTxEngine
- * and StUsartRxEngine below list what an engine owes), or leaves empty.
+ * task's two optional engine slots, which the family fills (UsartV4TxEngine
+ * and UsartV4RxEngine below list what an engine owes), or leaves empty.
  *
- * The instance split is the first fact of every family's chapter: an
- * instance is full, basic or low-power, and the rows each class carries
- * are the family's (StUsartFeatures below says how the two families
- * differ). Every feature verb an instance lacks refuses on it (false,
- * nothing written), and every option a task names on an instance that
- * lacks it fails to compile.
+ * The instance split is the first fact of the chapter: an instance is
+ * full or basic, and which features a basic one has differs by family
+ * (UsartV4Features below). Every feature verb an instance lacks refuses on
+ * it (false, nothing written), and every option a task names on an
+ * instance that lacks it fails to compile.
  */
 
 #pragma once
@@ -198,6 +166,8 @@
 #include <span>
 
 #include "kernel/platform.hpp"
+#include "st/chip.hpp"
+#include "st/regs/usart_v4.hpp"
 #include "util/clock.hpp"
 #include "util/dma_owner.hpp"
 #include "util/placement.hpp"
@@ -205,155 +175,6 @@
 #include "util/stream.hpp"
 
 namespace brio {
-
-// ---- the register description ----------------------------------------------------
-
-/// The bits and fields of the block's registers this file writes or
-/// reads, named after the reference manual's own (USART_CR1.UE is
-/// `cr1_ue`, CR2.STOP's position `cr2_stop_pos`). The positions are the
-/// IP's, the same in every family that carries it, which is why they are
-/// stated here and not borrowed from a vendor header.
-struct UsartBits {
-    // CR1
-    static constexpr uint32_t cr1_cmie = 1u << 14;
-    static constexpr uint32_t cr1_deat = 0x1Fu << 21;
-    static constexpr uint32_t cr1_deat_pos = 21;
-    static constexpr uint32_t cr1_dedt = 0x1Fu << 16;
-    static constexpr uint32_t cr1_dedt_pos = 16;
-    static constexpr uint32_t cr1_eobie = 1u << 27;
-    static constexpr uint32_t cr1_fifoen = 1u << 29;
-    static constexpr uint32_t cr1_idleie = 1u << 4;
-    static constexpr uint32_t cr1_m0 = 1u << 12;
-    static constexpr uint32_t cr1_m1 = 1u << 28;
-    static constexpr uint32_t cr1_mme = 1u << 13;
-    static constexpr uint32_t cr1_over8 = 1u << 15;
-    static constexpr uint32_t cr1_pce = 1u << 10;
-    static constexpr uint32_t cr1_peie = 1u << 8;
-    static constexpr uint32_t cr1_ps = 1u << 9;
-    static constexpr uint32_t cr1_re = 1u << 2;
-    static constexpr uint32_t cr1_rtoie = 1u << 26;
-    static constexpr uint32_t cr1_rxffie = 1u << 31;
-    static constexpr uint32_t cr1_rxneie_rxfneie = 1u << 5;
-    static constexpr uint32_t cr1_tcie = 1u << 6;
-    static constexpr uint32_t cr1_te = 1u << 3;
-    static constexpr uint32_t cr1_txeie_txfnfie = 1u << 7;
-    static constexpr uint32_t cr1_txfeie = 1u << 30;
-    static constexpr uint32_t cr1_ue = 1u << 0;
-    static constexpr uint32_t cr1_uesm = 1u << 1;
-    static constexpr uint32_t cr1_wake = 1u << 11;
-    // CR2
-    static constexpr uint32_t cr2_abren = 1u << 20;
-    static constexpr uint32_t cr2_abrmode = 0x3u << 21;
-    static constexpr uint32_t cr2_abrmode_pos = 21;
-    static constexpr uint32_t cr2_add = 0xFFu << 24;
-    static constexpr uint32_t cr2_add_pos = 24;
-    static constexpr uint32_t cr2_addm7 = 1u << 4;
-    static constexpr uint32_t cr2_clken = 1u << 11;
-    static constexpr uint32_t cr2_cpha = 1u << 9;
-    static constexpr uint32_t cr2_cpol = 1u << 10;
-    static constexpr uint32_t cr2_datainv = 1u << 18;
-    static constexpr uint32_t cr2_lbcl = 1u << 8;
-    static constexpr uint32_t cr2_lbdie = 1u << 6;
-    static constexpr uint32_t cr2_lbdl = 1u << 5;
-    static constexpr uint32_t cr2_linen = 1u << 14;
-    static constexpr uint32_t cr2_msbfirst = 1u << 19;
-    static constexpr uint32_t cr2_rtoen = 1u << 23;
-    static constexpr uint32_t cr2_rxinv = 1u << 16;
-    static constexpr uint32_t cr2_stop = 0x3u << 12;
-    static constexpr uint32_t cr2_stop_1 = 1u << 13;
-    static constexpr uint32_t cr2_stop_pos = 12;
-    static constexpr uint32_t cr2_swap = 1u << 15;
-    static constexpr uint32_t cr2_txinv = 1u << 17;
-    // CR3
-    static constexpr uint32_t cr3_ctse = 1u << 9;
-    static constexpr uint32_t cr3_ctsie = 1u << 10;
-    static constexpr uint32_t cr3_dem = 1u << 14;
-    static constexpr uint32_t cr3_dep = 1u << 15;
-    static constexpr uint32_t cr3_dmar = 1u << 6;
-    static constexpr uint32_t cr3_dmat = 1u << 7;
-    static constexpr uint32_t cr3_eie = 1u << 0;
-    static constexpr uint32_t cr3_hdsel = 1u << 3;
-    static constexpr uint32_t cr3_iren = 1u << 1;
-    static constexpr uint32_t cr3_irlp = 1u << 2;
-    static constexpr uint32_t cr3_nack = 1u << 4;
-    static constexpr uint32_t cr3_onebit = 1u << 11;
-    static constexpr uint32_t cr3_ovrdis = 1u << 12;
-    static constexpr uint32_t cr3_rtse = 1u << 8;
-    static constexpr uint32_t cr3_rxftcfg = 0x7u << 25;
-    static constexpr uint32_t cr3_rxftcfg_pos = 25;
-    static constexpr uint32_t cr3_rxftie = 1u << 28;
-    static constexpr uint32_t cr3_scarcnt = 0x7u << 17;
-    static constexpr uint32_t cr3_scarcnt_pos = 17;
-    static constexpr uint32_t cr3_scen = 1u << 5;
-    static constexpr uint32_t cr3_txftcfg = 0x7u << 29;
-    static constexpr uint32_t cr3_txftcfg_pos = 29;
-    static constexpr uint32_t cr3_txftie = 1u << 23;
-    static constexpr uint32_t cr3_wufie = 1u << 22;
-    static constexpr uint32_t cr3_wus = 0x3u << 20;
-    static constexpr uint32_t cr3_wus_pos = 20;
-    // BRR
-    static constexpr uint32_t brr_lpuart = 0xFFFFFu << 0;
-    // GTPR
-    static constexpr uint32_t gtpr_gt = 0xFFu << 8;
-    static constexpr uint32_t gtpr_gt_pos = 8;
-    // RTOR
-    static constexpr uint32_t rtor_blen = 0xFFu << 24;
-    static constexpr uint32_t rtor_blen_pos = 24;
-    static constexpr uint32_t rtor_rto = 0xFFFFFFu << 0;
-    // RQR
-    static constexpr uint32_t rqr_abrrq = 1u << 0;
-    static constexpr uint32_t rqr_mmrq = 1u << 2;
-    static constexpr uint32_t rqr_rxfrq = 1u << 3;
-    static constexpr uint32_t rqr_sbkrq = 1u << 1;
-    static constexpr uint32_t rqr_txfrq = 1u << 4;
-    // ISR
-    static constexpr uint32_t isr_abre = 1u << 14;
-    static constexpr uint32_t isr_abrf = 1u << 15;
-    static constexpr uint32_t isr_busy = 1u << 16;
-    static constexpr uint32_t isr_cmf = 1u << 17;
-    static constexpr uint32_t isr_cts = 1u << 10;
-    static constexpr uint32_t isr_ctsif = 1u << 9;
-    static constexpr uint32_t isr_eobf = 1u << 12;
-    static constexpr uint32_t isr_fe = 1u << 1;
-    static constexpr uint32_t isr_idle = 1u << 4;
-    static constexpr uint32_t isr_lbdf = 1u << 8;
-    static constexpr uint32_t isr_ne = 1u << 2;
-    static constexpr uint32_t isr_ore = 1u << 3;
-    static constexpr uint32_t isr_pe = 1u << 0;
-    static constexpr uint32_t isr_reack = 1u << 22;
-    static constexpr uint32_t isr_rtof = 1u << 11;
-    static constexpr uint32_t isr_rwu = 1u << 19;
-    static constexpr uint32_t isr_rxff = 1u << 24;
-    static constexpr uint32_t isr_rxft = 1u << 26;
-    static constexpr uint32_t isr_rxne_rxfne = 1u << 5;
-    static constexpr uint32_t isr_sbkf = 1u << 18;
-    static constexpr uint32_t isr_tc = 1u << 6;
-    static constexpr uint32_t isr_tcbgt = 1u << 25;
-    static constexpr uint32_t isr_teack = 1u << 21;
-    static constexpr uint32_t isr_txe_txfnf = 1u << 7;
-    static constexpr uint32_t isr_txfe = 1u << 23;
-    static constexpr uint32_t isr_txft = 1u << 27;
-    static constexpr uint32_t isr_udr = 1u << 13;
-    static constexpr uint32_t isr_wuf = 1u << 20;
-    // ICR
-    static constexpr uint32_t icr_cmcf = 1u << 17;
-    static constexpr uint32_t icr_ctscf = 1u << 9;
-    static constexpr uint32_t icr_eobcf = 1u << 12;
-    static constexpr uint32_t icr_fecf = 1u << 1;
-    static constexpr uint32_t icr_idlecf = 1u << 4;
-    static constexpr uint32_t icr_lbdcf = 1u << 8;
-    static constexpr uint32_t icr_necf = 1u << 2;
-    static constexpr uint32_t icr_orecf = 1u << 3;
-    static constexpr uint32_t icr_pecf = 1u << 0;
-    static constexpr uint32_t icr_rtocf = 1u << 11;
-    static constexpr uint32_t icr_tcbgtcf = 1u << 7;
-    static constexpr uint32_t icr_tccf = 1u << 6;
-    static constexpr uint32_t icr_txfecf = 1u << 5;
-    static constexpr uint32_t icr_udrcf = 1u << 13;
-    static constexpr uint32_t icr_wucf = 1u << 20;
-    // PRESC
-    static constexpr uint32_t presc_prescaler_msk = 0xFu;
-};
 
 // ---- frame vocabulary ---------------------------------------------------------
 
@@ -457,10 +278,9 @@ constexpr std::optional<uint16_t> usart_brr(uint32_t hz, uint32_t baud) {
 /// USARTDIV = 2 x hz / baud (still >= 16), BRR[15:4] = USARTDIV[15:4],
 /// BRR[2:0] = USARTDIV[3:0] >> 1, BRR[3] kept clear (33.5.7).
 ///
-/// IT IS A SIBLING VERB AND NOT A DEFAULTED THIRD ARGUMENT, and the
-/// reason is measured: giving usart_brr() a `bool over8 = false` moves
-/// an image by forty bytes although the folded code for `false` is
-/// identical. Byte identity outranks API economy.
+/// A verb of its own rather than an argument of usart_brr(): the two
+/// return different encodings, and a value of one is a wrong rate in the
+/// other's hands.
 constexpr std::optional<uint16_t> usart_brr_over8(uint32_t hz, uint32_t baud) {
     if (hz == 0u || baud == 0u) {
         return std::nullopt;
@@ -517,11 +337,11 @@ enum class UsartWakeSource : uint8_t {
 
 /// USART_RQR (33.8.8): five write-only strobes.
 enum class UsartRequest : uint8_t {
-    auto_baud = UsartBits::rqr_abrrq,
-    send_break = UsartBits::rqr_sbkrq,
-    mute = UsartBits::rqr_mmrq,
-    flush_receive = UsartBits::rqr_rxfrq,
-    flush_transmit = UsartBits::rqr_txfrq,
+    auto_baud = static_cast<uint8_t>(UsartV4Regs::Rqr::abrrq.mask),
+    send_break = static_cast<uint8_t>(UsartV4Regs::Rqr::sbkrq.mask),
+    mute = static_cast<uint8_t>(UsartV4Regs::Rqr::mmrq.mask),
+    flush_receive = static_cast<uint8_t>(UsartV4Regs::Rqr::rxfrq.mask),
+    flush_transmit = static_cast<uint8_t>(UsartV4Regs::Rqr::txfrq.mask),
 };
 
 /// CR2.ABRMODE (33.5.9): which character pattern the auto-baud unit
@@ -618,36 +438,40 @@ constexpr bool irda_valid(const IrdaConfig& c) { return c.prescaler != 0u; }
 /// The four flags at the top - TXFE, RXFF, RXFT, TXFT - exist only in
 /// the FIFO view.
 struct UsartFlag {
-    static constexpr uint32_t pe = UsartBits::isr_pe;
-    static constexpr uint32_t fe = UsartBits::isr_fe;
-    static constexpr uint32_t ne = UsartBits::isr_ne;
-    static constexpr uint32_t ore = UsartBits::isr_ore;
-    static constexpr uint32_t idle = UsartBits::isr_idle;
-    static constexpr uint32_t rxne = UsartBits::isr_rxne_rxfne;
-    static constexpr uint32_t rxfne = UsartBits::isr_rxne_rxfne;
-    static constexpr uint32_t tc = UsartBits::isr_tc;
-    static constexpr uint32_t txe = UsartBits::isr_txe_txfnf;
-    static constexpr uint32_t txfnf = UsartBits::isr_txe_txfnf;
-    static constexpr uint32_t lbdf = UsartBits::isr_lbdf;
-    static constexpr uint32_t ctsif = UsartBits::isr_ctsif;
-    static constexpr uint32_t cts = UsartBits::isr_cts;
-    static constexpr uint32_t rtof = UsartBits::isr_rtof;
-    static constexpr uint32_t eobf = UsartBits::isr_eobf;
-    static constexpr uint32_t udr = UsartBits::isr_udr;
-    static constexpr uint32_t abre = UsartBits::isr_abre;
-    static constexpr uint32_t abrf = UsartBits::isr_abrf;
-    static constexpr uint32_t busy = UsartBits::isr_busy;
-    static constexpr uint32_t cmf = UsartBits::isr_cmf;
-    static constexpr uint32_t sbkf = UsartBits::isr_sbkf;
-    static constexpr uint32_t rwu = UsartBits::isr_rwu;
-    static constexpr uint32_t wuf = UsartBits::isr_wuf;
-    static constexpr uint32_t teack = UsartBits::isr_teack;
-    static constexpr uint32_t reack = UsartBits::isr_reack;
-    static constexpr uint32_t txfe = UsartBits::isr_txfe;
-    static constexpr uint32_t rxff = UsartBits::isr_rxff;
-    static constexpr uint32_t tcbgt = UsartBits::isr_tcbgt;
-    static constexpr uint32_t rxft = UsartBits::isr_rxft;
-    static constexpr uint32_t txft = UsartBits::isr_txft;
+private:
+    using Isr = UsartV4Regs::Isr;
+
+public:
+    static constexpr uint32_t pe = Isr::pe;
+    static constexpr uint32_t fe = Isr::fe;
+    static constexpr uint32_t ne = Isr::ne;
+    static constexpr uint32_t ore = Isr::ore;
+    static constexpr uint32_t idle = Isr::idle;
+    static constexpr uint32_t rxne = Isr::rxne;
+    static constexpr uint32_t rxfne = Isr::rxne;
+    static constexpr uint32_t tc = Isr::tc;
+    static constexpr uint32_t txe = Isr::txe;
+    static constexpr uint32_t txfnf = Isr::txe;
+    static constexpr uint32_t lbdf = Isr::lbdf;
+    static constexpr uint32_t ctsif = Isr::ctsif;
+    static constexpr uint32_t cts = Isr::cts;
+    static constexpr uint32_t rtof = Isr::rtof;
+    static constexpr uint32_t eobf = Isr::eobf;
+    static constexpr uint32_t udr = Isr::udr;
+    static constexpr uint32_t abre = Isr::abre;
+    static constexpr uint32_t abrf = Isr::abrf;
+    static constexpr uint32_t busy = Isr::busy;
+    static constexpr uint32_t cmf = Isr::cmf;
+    static constexpr uint32_t sbkf = Isr::sbkf;
+    static constexpr uint32_t rwu = Isr::rwu;
+    static constexpr uint32_t wuf = Isr::wuf;
+    static constexpr uint32_t teack = Isr::teack;
+    static constexpr uint32_t reack = Isr::reack;
+    static constexpr uint32_t txfe = Isr::txfe;
+    static constexpr uint32_t rxff = Isr::rxff;
+    static constexpr uint32_t tcbgt = Isr::tcbgt;
+    static constexpr uint32_t rxft = Isr::rxft;
+    static constexpr uint32_t txft = Isr::txft;
     static constexpr uint32_t receive_errors = ore | fe | ne | pe;
 };
 
@@ -655,21 +479,25 @@ struct UsartFlag {
 /// one and they sit at the SAME positions - which is why the handlers
 /// below can write an ISR mask straight into ICR.
 struct UsartClear {
-    static constexpr uint32_t pe = UsartBits::icr_pecf;
-    static constexpr uint32_t fe = UsartBits::icr_fecf;
-    static constexpr uint32_t ne = UsartBits::icr_necf;
-    static constexpr uint32_t ore = UsartBits::icr_orecf;
-    static constexpr uint32_t idle = UsartBits::icr_idlecf;
-    static constexpr uint32_t txfe = UsartBits::icr_txfecf;
-    static constexpr uint32_t tc = UsartBits::icr_tccf;
-    static constexpr uint32_t tcbgt = UsartBits::icr_tcbgtcf;
-    static constexpr uint32_t lbdf = UsartBits::icr_lbdcf;
-    static constexpr uint32_t ctsif = UsartBits::icr_ctscf;
-    static constexpr uint32_t rtof = UsartBits::icr_rtocf;
-    static constexpr uint32_t eobf = UsartBits::icr_eobcf;
-    static constexpr uint32_t udr = UsartBits::icr_udrcf;
-    static constexpr uint32_t cmf = UsartBits::icr_cmcf;
-    static constexpr uint32_t wuf = UsartBits::icr_wucf;
+private:
+    using Icr = UsartV4Regs::Icr;
+
+public:
+    static constexpr uint32_t pe = Icr::pecf;
+    static constexpr uint32_t fe = Icr::fecf;
+    static constexpr uint32_t ne = Icr::necf;
+    static constexpr uint32_t ore = Icr::orecf;
+    static constexpr uint32_t idle = Icr::idlecf;
+    static constexpr uint32_t txfe = Icr::txfecf;
+    static constexpr uint32_t tc = Icr::tccf;
+    static constexpr uint32_t tcbgt = Icr::tcbgtcf;
+    static constexpr uint32_t lbdf = Icr::lbdcf;
+    static constexpr uint32_t ctsif = Icr::ctscf;
+    static constexpr uint32_t rtof = Icr::rtocf;
+    static constexpr uint32_t eobf = Icr::eobcf;
+    static constexpr uint32_t udr = Icr::udrcf;
+    static constexpr uint32_t cmf = Icr::cmcf;
+    static constexpr uint32_t wuf = Icr::wucf;
     static constexpr uint32_t receive_errors = ore | fe | ne | pe;
     static constexpr uint32_t all = pe | fe | ne | ore | idle | txfe | tc | tcbgt |
                                     lbdf | ctsif | rtof | eobf | udr | cmf | wuf;
@@ -677,38 +505,37 @@ struct UsartClear {
 
 /// CR1/CR3 interrupt enables, gathered so a caller names one thing.
 struct UsartInterrupt {
-    static constexpr uint32_t idle = UsartBits::cr1_idleie;
-    static constexpr uint32_t rxne = UsartBits::cr1_rxneie_rxfneie;
-    static constexpr uint32_t tc = UsartBits::cr1_tcie;
-    static constexpr uint32_t txe = UsartBits::cr1_txeie_txfnfie;
-    static constexpr uint32_t parity = UsartBits::cr1_peie;
-    static constexpr uint32_t character_match = UsartBits::cr1_cmie;
-    static constexpr uint32_t receiver_timeout = UsartBits::cr1_rtoie;
-    static constexpr uint32_t end_of_block = UsartBits::cr1_eobie;
-    static constexpr uint32_t tx_fifo_empty = UsartBits::cr1_txfeie;
-    static constexpr uint32_t rx_fifo_full = UsartBits::cr1_rxffie;
+private:
+    using Cr1 = UsartV4Regs::Cr1;
+
+public:
+    static constexpr uint32_t idle = Cr1::idleie;
+    static constexpr uint32_t rxne = Cr1::rxneie;
+    static constexpr uint32_t tc = Cr1::tcie;
+    static constexpr uint32_t txe = Cr1::txeie;
+    static constexpr uint32_t parity = Cr1::peie;
+    static constexpr uint32_t character_match = Cr1::cmie;
+    static constexpr uint32_t receiver_timeout = Cr1::rtoie;
+    static constexpr uint32_t end_of_block = Cr1::eobie;
+    static constexpr uint32_t tx_fifo_empty = Cr1::txfeie;
+    static constexpr uint32_t rx_fifo_full = Cr1::rxffie;
 };
 
 // ---- what a family owes this file -------------------------------------------------
 
-/// The IP's two designs. An instance is a USART (the sixteen-bit divisor
-/// with OVER8, 33.5.7) or an LPUART (the 256 x fixed-point divisor,
-/// 34.4.7); everything else is one register description.
-enum class StUsartKind : uint8_t { usart, lpuart };
-
 /**
  * What one instance carries: the family's implementation table (RM0444
- * tables 183/184, RM0481 tables 624/625) read for that instance. The two
- * manuals name the same three classes - full, basic, low-power - and do
- * NOT give them the same rows: a basic USART of the STM32G0 has no FIFO,
+ * tables 183/184, RM0440 table 370, RM0481 tables 624/625) read for that
+ * instance. The manuals name the same three classes - full, basic,
+ * low-power - and do NOT give them the same rows: a basic USART of the STM32G0 has no FIFO,
  * no prescaler, no kernel-clock multiplexer, no LIN, IrDA, receiver
  * time-out or auto-baud and no wake from Stop, where a basic UART of the
- * STM32H5 has all of those and lacks only the synchronous and smartcard
+ * STM32G4 or the STM32H5 has all of those and lacks only the synchronous and smartcard
  * modes. So the class name is kept (`full`, what a program reads as
  * `is_full`) and every verb below refuses on the ROW it needs, never on
  * the class.
  */
-struct StUsartFeatures {
+struct UsartV4Features {
     bool full = false;              ///< the table's full class
     bool fifo = false;              ///< FIFOEN, the thresholds and the FIFO depth
     bool prescaler = false;         ///< USART_PRESC
@@ -722,179 +549,123 @@ struct StUsartFeatures {
     uint8_t exti_line = 0xFF;       ///< the EXTI line the wake from Stop raises, 0xFF where none
 };
 
-/// The questions the resource's has_*() verbs put to the family's device
-/// header at run time - its instance macros, a second opinion a suite
-/// compares StUsartFeatures and the silicon against.
-enum class StUsartHeaderFact : uint8_t {
-    fifo, auto_baud, lin, irda, smartcard, half_duplex, flow_control,
-    driver_enable, wake_from_stop, synchronous,
+/// The two pads of a link, each with the alternate function the data
+/// sheet gives the signal on that pad. No device header can check the
+/// number: the data sheet is the authority, the bench the proof.
+template <typename Sel>
+struct UsartV4Pins {
+    Sel tx;
+    Sel rx;
+
+    /// Two real pads, not the same one.
+    constexpr bool valid() const {
+        return tx.valid() && rx.valid() && !(tx.port == rx.port && tx.pin == rx.pin);
+    }
+    /// A single-wire link (half-duplex, the smartcard's wire): only the TX pad.
+    constexpr bool valid_single() const { return tx.valid(); }
 };
 
+/// Two engines of one transport on two different channels: a channel
+/// moves one way.
+template <typename Tx, typename Rx>
+constexpr bool uart_engines_distinct() {
+    if constexpr (Tx::present && Rx::present) {
+        return Tx::controller != Rx::controller || Tx::channel != Rx::channel;
+    } else {
+        return true;
+    }
+}
+
 /**
- * The contract: what a family's chip-traits type states so that this
- * file can drive the block without knowing which silicon carries it
- * (Stm32g0Usart, Stm32h5Usart and the host's SimStUsart satisfy it, each
- * checked by a static_assert beside its definition). Every member is here because
- * some line below needs it. Per-instance answers are templates on the
- * instance's kind and number, so each is a compile-time constant - a
- * register address, a line, a request; a template on the clock type is
- * the one question checked apart, at its call site (StUsartChipClock).
+ * The contract: what a chip's table of its USARTs states so that this
+ * file can drive the block without knowing which chip carries it. It is
+ * the family's StChip (st/chip.hpp: pads, critical section, interrupt
+ * controller, the DMA's words) and, on top, what follows. A family writes
+ * two such tables, one of its USARTs and one of its LPUARTs, over the
+ * same kernel clocks. The questions about an instance are templates on
+ * its number, so each answer is a compile-time constant; one question
+ * more is asked only of an instance whose features name an EXTI line:
+ *
+ *     C::wake_line(line, on), C::wake_line(line)
+ *
+ * the mask of the EXTI line a wake from Stop arrives on, written and read.
  */
 template <typename C>
-concept StUsartChip =
+concept UsartV4Chip =
+    StChip<C> &&
     requires {
-        /// The register block of one instance, as the family's device
-        /// description spells it: CR1, CR2, CR3, BRR, GTPR, RTOR, RQR,
-        /// ISR, ICR, RDR, TDR, PRESC.
-        typename C::Regs;
-        /// What the family's interrupt controller calls a line, and the
-        /// controller's two verbs on one (Interrupts::enable/disable).
-        typename C::Irq;
-        typename C::Interrupts;
-        /// The RAII critical section of this family - what the
-        /// interrupt-enable verbs take around a read-modify-write the
-        /// handler shares.
-        typename C::Guard;
-        /// The brio Platform the byte rings are built on.
-        typename C::Platform;
-        /// The EXTI's mask verbs for a wake line: interrupt(line, on) and
-        /// interrupt(line).
-        typename C::Wake;
-        /// The pads: a pin set with one pad per direction (members `tx`
-        /// and `rx`, each a PinSel), one pad, and the output driver's slew
-        /// class - all the family's, as is the table of which alternate
-        /// function routes a signal to which pad.
-        typename C::Pins;
-        typename C::PinSel;
-        typename C::PinSpeed;
+        /// A pad's pull, with the enumerators `up` and `down`.
+        typename C::PinPull;
         /// The kernel-clock multiplexer's codes, one of which is named
-        /// `pclk` (the instance's bus clock, the reset value on both
-        /// families).
+        /// `pclk` (the instance's bus clock, the reset value).
         typename C::KernelClock;
-        /// What the family's DMA calls a request, a level in its
-        /// arbitration, and its empty engine slot.
-        typename C::DmaRequest;
-        typename C::DmaPriority;
-        typename C::NoEngine;
-        /// The task's options type: StUartOptions<C> below, or a struct of
-        /// the family's own with the same members (StUsartOptions says
-        /// which) - a family keeps its own where an application already
-        /// names the type, so the type's name in the task's own symbol
-        /// stays what it was.
+        /// The task's options, UsartV4Options below over the family: one
+        /// type for the two tables, so that a program's options serve a
+        /// USART and an LPUART alike.
         typename C::Options;
-        { C::default_tx_speed } -> std::convertible_to<typename C::PinSpeed>;
-        { C::rx_dma_priority } -> std::convertible_to<typename C::DmaPriority>;
-        { C::tx_dma_priority } -> std::convertible_to<typename C::DmaPriority>;
-        /// How deep the two FIFOs were synthesized.
-        { C::fifo_depth } -> std::convertible_to<uint8_t>;
         /// The run length from which the runtime's memcpy copies a run
         /// into the transmit ring faster than a byte loop: a fact of the
         /// core and the memory the code runs from, measured per family.
         { C::copy_crossover } -> std::convertible_to<uint32_t>;
         /// Whether a receive engine over the FIFO may drop DMAR and raise
-        /// it again to restart a wedged request (UartTask's kick, the verb
-        /// rx_request_restart() that runs only where this trait is true): a
-        /// fact of the family's DMA and of its manual - on the STM32G0 the
-        /// receive FIFO is left wedged behind a starved channel and the kick
-        /// cures it; RM0481 56.5.20 says DMAR
-        /// "must not be cleared before the DMA end of transfer", which a
-        /// receive ring never reaches.
+        /// it again to restart a wedged request (UsartV4Uart's kick): a
+        /// fact of the family's DMA and of its manual. On the STM32G0 the
+        /// receive FIFO is left wedged behind a starved channel and the
+        /// kick cures it; RM0481 56.5.20 says DMAR "must not be cleared
+        /// before the DMA end of transfer", which a receive ring never
+        /// reaches.
         { C::rx_request_restart } -> std::convertible_to<bool>;
-        { C::NoEngine::present } -> std::convertible_to<bool>;
     } &&
-    Platform<typename C::Platform> &&
-    requires(typename C::KernelClock clock, typename C::Pins pins, typename C::PinSel sel,
-             typename C::PinSpeed speed, typename C::Irq line, uint8_t wake_line, bool on) {
-        /// The instance itself: does it exist, where are its registers,
-        /// which line, which rows of the implementation table.
-        { C::template present<StUsartKind::usart, 1>() } -> std::same_as<bool>;
-        { C::template regs<StUsartKind::usart, 1>() } -> std::same_as<typename C::Regs&>;
-        { C::template irq<StUsartKind::usart, 1>() } -> std::same_as<typename C::Irq>;
-        { C::template features<StUsartKind::usart, 1>() } -> std::same_as<StUsartFeatures>;
-        { C::template header_has<StUsartKind::usart, 1, StUsartHeaderFact::fifo>() }
-            -> std::same_as<bool>;
+    requires(typename C::KernelClock clock, bool on) {
+        /// The instance itself: does it exist, its registers (a
+        /// UsartV4Regs::Block, or a LpuartV4Regs::Block, over the chip's
+        /// word), its line, its rows of the implementation table.
+        { C::template present<1>() } -> std::same_as<bool>;
+        { C::template regs<1>().CR1 } -> std::same_as<typename C::Word&>;
+        { C::template irq<1>() } -> std::same_as<typename C::Irq>;
+        { C::template features<1>() } -> std::same_as<UsartV4Features>;
         /// Its bus clock gate, its reset pulse (every register back to
         /// its reset value), and its kernel-clock multiplexer, written
         /// and read - asked only of an instance whose features say
         /// clock_select. The write answers false, and writes nothing, for
-        /// a code the family does not offer (a clock its clock task never
-        /// runs).
-        C::template bus_clock<StUsartKind::usart, 1>(on);
-        C::template reset<StUsartKind::usart, 1>();
-        { C::template select_kernel_clock<StUsartKind::usart, 1>(clock) } -> std::same_as<bool>;
-        { C::template kernel_clock<StUsartKind::usart, 1>() }
-            -> std::same_as<typename C::KernelClock>;
+        /// a code the family does not offer.
+        C::template bus_clock<1>(on);
+        C::template reset<1>();
+        { C::template select_kernel_clock<1>(clock) } -> std::same_as<bool>;
+        { C::template kernel_clock<1>() } -> std::same_as<typename C::KernelClock>;
         /// The two request numbers its engines are armed with.
-        { C::template dma_rx_request<StUsartKind::usart, 1>() }
-            -> std::same_as<typename C::DmaRequest>;
-        { C::template dma_tx_request<StUsartKind::usart, 1>() }
-            -> std::same_as<typename C::DmaRequest>;
-        /// What a kernel-clock code is worth: whether it follows the
-        /// program's clock (a clock change moves it, and commit() follows)
-        /// and then by which constant divisor of the clock tag's rate, the
-        /// fixed rate of one that does not, and whether it keeps running
-        /// in Stop. A fixed rate of 0 says the rate is not one constant:
-        /// the clock type decides it (the STM32H5's HSI, after the
-        /// divider its clock task sets), or the clock does not run at all
-        /// - kernel_clock_hz<Clock>() then answers, and the task's verbs
+        { C::template dma_rx_request<1>() } -> std::same_as<uint8_t>;
+        { C::template dma_tx_request<1>() } -> std::same_as<uint8_t>;
+        /// What a kernel-clock code is worth: whether it is the program's
+        /// clock (a clock change moves it, and commit() follows), the
+        /// fixed rate of one that is not, and whether it keeps running in
+        /// Stop. A fixed rate of 0 says the rate is not one constant: the
+        /// clock type decides it (the STM32H5's HSI, after the divider its
+        /// clock task sets), or the clock does not run at all -
+        /// kernel_clock_hz<Clock>() then answers, and the task's verbs
         /// that take a rate rather than the clock tag do not compile.
         { C::follows_core(clock) } -> std::same_as<bool>;
-        { C::core_divisor(clock) } -> std::same_as<uint32_t>;
         { C::fixed_kernel_hz(clock) } -> std::same_as<uint32_t>;
         { C::survives_stop(clock) } -> std::same_as<bool>;
         /// Whether the source behind a kernel-clock code runs now: init()
         /// asks it of every code but the bus clock and refuses the port
         /// when it does not, since a port with no clock sends nothing and
-        /// reports nothing. A family whose sources cannot be found stopped,
-        /// or where that was not measured, answers true.
+        /// reports nothing. A family where a stopped source was not
+        /// measured answers true.
         { C::kernel_clock_running(clock) } -> std::same_as<bool>;
-        /// The pads: is a pin set legal (two real, different pads), is a
-        /// single-wire one (the TX pad alone), is one pad real; the
-        /// alternate-function code a pad's selection carries; and the
-        /// electrical setups this file hands a pad over in - an output at
-        /// a slew class, an input with the pull-up, the half-duplex wire
-        /// (the pull-up, open drain or push-pull, a slew class), the
-        /// smartcard's open-drain wire, and the pull that holds a pad off
-        /// the block at a level. The pad itself is the family's own pin
-        /// type, `C::template Pad<sel>`, whose function(code[, setup]),
-        /// input(pull) and release() this file calls; it is checked where
-        /// a task names a real pad, since only a real pad need make a
-        /// type.
-        { C::pins_valid(pins) } -> std::same_as<bool>;
-        { C::pins_valid_single(pins) } -> std::same_as<bool>;
-        { C::pad_valid(sel) } -> std::same_as<bool>;
-        C::pad_function(sel);
-        C::pad_output(speed);
-        C::pad_pulled();
-        C::pad_single_wire(on, speed);
-        C::pad_open_drain_pulled();
-        C::pad_hold(on);
-        /// Two engines of one transport must not name one DMA channel,
-        /// and an engine's channel is claimed for its request; what "the
-        /// same channel" means is the family's DMA's business.
-        { C::template engines_distinct<typename C::NoEngine, typename C::NoEngine>() }
-            -> std::same_as<bool>;
-        { C::template engine_claimed<typename C::NoEngine,
-                                     DmaOwner<DmaPeriph::usart, 1, DmaSignal::tx>>() }
-            -> std::same_as<bool>;
-        /// The line's two verbs, and the wake line's mask.
-        C::Interrupts::enable(line);
-        C::Interrupts::disable(line);
-        { C::Wake::interrupt(wake_line, on) } -> std::same_as<bool>;
-        { C::Wake::interrupt(wake_line) } -> std::same_as<bool>;
     };
 
 /// Which rate a kernel-clock code is for the program's clock tag - the
 /// half of the contract that is a template over the family's clock types
-/// and so can only be checked where a clock is in hand (UartTask's
+/// and so can only be checked where a clock is in hand (UsartV4Uart's
 /// kernel_hz()).
 template <typename C, typename Clock>
-concept StUsartChipClock = requires(typename C::KernelClock code) {
+concept UsartV4ChipClock = requires(typename C::KernelClock code) {
     { C::template kernel_clock_hz<Clock>(code) } -> std::same_as<uint32_t>;
 };
 
 /**
- * The engine slots, as the task uses them (docs/st_usart/README.md, "The
+ * The engine slots, as the task uses them (docs/st/usart_v4.md, "The
  * engine slots"). An empty slot says `present = false` and nothing else;
  * a transmit engine moves a run of the transmit ring into TDR, paced by
  * the block's own request, and a receive engine writes the receive
@@ -903,10 +674,10 @@ concept StUsartChipClock = requires(typename C::KernelClock code) {
  * them.
  */
 template <typename E, typename C>
-concept StUsartTxEngine =
+concept UsartV4TxEngine =
     (!E::present) ||
-    requires(volatile void* data, typename C::DmaRequest request, std::span<const uint8_t> run) {
-        E::arm(data, request, C::tx_dma_priority);
+    requires(volatile void* data, uint8_t request, std::span<const uint8_t> run) {
+        C::template arm_engine<E>(data, request, C::dma_level_waits, C::dma_irq_end);
         { E::service() } -> std::convertible_to<uint8_t>;
         { E::flag_complete } -> std::convertible_to<uint8_t>;
         { E::flag_error } -> std::convertible_to<uint8_t>;
@@ -920,9 +691,9 @@ concept StUsartTxEngine =
     };
 
 template <typename E, typename C>
-concept StUsartRxEngine =
+concept UsartV4RxEngine =
     (!E::present) ||
-    requires(volatile void* data, typename C::DmaRequest request, typename C::DmaPriority level,
+    requires(volatile void* data, uint8_t request, typename C::DmaPriority level,
              uint8_t (&storage)[64]) {
         E::arm(data, request, storage, level);
         { E::service() } -> std::convertible_to<uint8_t>;
@@ -936,7 +707,7 @@ concept StUsartRxEngine =
     };
 
 /**
- * StUsart<Chip, n>: the instance, USARTn of the family `Chip` names (the
+ * UsartV4<Chip, n>: the instance, USARTn of the family `Chip` names (the
  * family's alias is `Usart<n>`). Every verb is one register fact; the
  * order (configure disabled, pads before enable) is the task's. The
  * configuring verbs are setup verbs, called from the main context with
@@ -952,19 +723,25 @@ concept StUsartRxEngine =
  * anyway on the STM32G0's other peripherals), so the refusal is the
  * driver's.
  */
-template <StUsartChip C, uint8_t n>
-struct StUsart {
-    static_assert(C::template present<StUsartKind::usart, n>(),
+template <UsartV4Chip C, uint8_t n>
+struct UsartV4 {
+    static_assert(C::template present<n>(),
                   "brio Usart: this device has no such USART instance (the family's "
                   "device header declares no base address for it)");
 
-    StUsart() = delete;
+    UsartV4() = delete;
+
+    /// The registers' fields, by the manual's names (st/regs/usart_v4.hpp).
+    using Cr1 = UsartV4Regs::Cr1;
+    using Cr2 = UsartV4Regs::Cr2;
+    using Cr3 = UsartV4Regs::Cr3;
+    using Gtpr = UsartV4Regs::Gtpr;
+    using Rtor = UsartV4Regs::Rtor;
+    using Presc = UsartV4Regs::Presc;
 
     /// The family's facts, for the task above this resource.
     using Chip = C;
-    using Regs = typename C::Regs;
-    static constexpr StUsartKind kind = StUsartKind::usart;
-    static constexpr StUsartFeatures features = C::template features<StUsartKind::usart, n>();
+    static constexpr UsartV4Features features = C::template features<n>();
 
     static constexpr uint8_t index = n;
     /// The kind a DMA claim names this instance's requests by
@@ -972,13 +749,11 @@ struct StUsart {
     static constexpr DmaPeriph dma_periph = DmaPeriph::usart;
     static constexpr bool has_clock_select = features.clock_select;
 
-    /// The implementation table's class, the compile-time half (the
-    /// family states it: a vendor header's own answer is a pointer
-    /// comparison).
+    /// The implementation table's class.
     static constexpr bool is_full = features.full;
     /// The rows of the table each verb below refuses on. On the STM32G0
     /// every one of them but synchronous mode is the full class's; on the
-    /// STM32H5 a basic instance has all of them but synchronous and
+    /// STM32G4 and the STM32H5 a basic instance has all of them but synchronous and
     /// smartcard - which is why none of them is another reading of
     /// `is_full`.
     static constexpr bool has_prescaler = features.prescaler;
@@ -997,45 +772,23 @@ struct StUsart {
     static constexpr bool has_smartcard_mode = features.smartcard;
     static constexpr bool has_irda_mode = features.irda;
     static constexpr bool has_auto_baud_mode = features.auto_baud;
-    /// FIFO depth in characters: the family's synthesized depth where
-    /// the instance has the FIFO, and otherwise the single data register,
-    /// which is a depth of 1.
-    static constexpr uint8_t fifo_depth = has_fifo_mode ? uint8_t{C::fifo_depth} : uint8_t{1};
+    /// FIFO depth in characters: eight each way where the instance has the
+    /// FIFO ("Tx/Rx FIFO size 8", RM0444 table 184, RM0440 table 370,
+    /// RM0481 table 625), and otherwise the single data register, a depth
+    /// of 1.
+    static constexpr uint8_t fifo_depth = has_fifo_mode ? uint8_t{8} : uint8_t{1};
     /// The EXTI line the wake-up raises, 0xFF where there is no wake.
     static constexpr uint8_t exti_line = features.exti_line;
     /// LPUART-ness, so a shared task can branch on the arithmetic.
     static constexpr bool is_lpuart = false;
     static constexpr bool has_oversampling8 = true;
 
-    static Regs& regs() { return C::template regs<StUsartKind::usart, n>(); }
-    static constexpr typename C::Irq irq() { return C::template irq<StUsartKind::usart, n>(); }
-
-    /**
-     * The family's device header's own answer to the same questions, at
-     * run time: on both families its instance macros are pointer
-     * comparisons - `((x) == USART1) || ...` - perfectly good expressions
-     * and useless as constant ones. Folded against a constant address
-     * they cost nothing, and they are the second opinion a suite compares
-     * the stated table and the silicon against. Where the header has no
-     * macro - the prescaler, the receiver time-out - the constants above
-     * are the only claim, and the bench asks the silicon directly.
-     */
-    static bool has_fifo() { return header<StUsartHeaderFact::fifo>(); }
-    static bool has_autobaud() { return header<StUsartHeaderFact::auto_baud>(); }
-    static bool has_lin() { return header<StUsartHeaderFact::lin>(); }
-    static bool has_irda() { return header<StUsartHeaderFact::irda>(); }
-    static bool has_smartcard() { return header<StUsartHeaderFact::smartcard>(); }
-    static bool has_half_duplex() { return header<StUsartHeaderFact::half_duplex>(); }
-    static bool has_flow_control() { return header<StUsartHeaderFact::flow_control>(); }
-    static bool has_driver_enable() { return header<StUsartHeaderFact::driver_enable>(); }
-    static bool has_wake_from_stop() { return header<StUsartHeaderFact::wake_from_stop>(); }
-    /// The header's "synchronous mode" instance list - the second
-    /// authority on has_synchronous_mode above.
-    static bool has_synchronous() { return header<StUsartHeaderFact::synchronous>(); }
+    static auto& regs() { return C::template regs<n>(); }
+    static constexpr typename C::Irq irq() { return C::template irq<n>(); }
 
     /// The bus clock of the block, gated in the family's RCC. Dead
     /// registers without it.
-    static void bus_clock(bool on) { C::template bus_clock<StUsartKind::usart, n>(on); }
+    static void bus_clock(bool on) { C::template bus_clock<n>(on); }
 
     /// The kernel clock (the family's multiplexer field for USARTn) where
     /// the instance has the multiplexer; an instance without one runs on
@@ -1044,7 +797,7 @@ struct StUsart {
     /// False, and nothing written, for a code the family does not offer.
     static bool kernel_clock(typename C::KernelClock c) {
         if constexpr (has_clock_select) {
-            return C::template select_kernel_clock<StUsartKind::usart, n>(c);
+            return C::template select_kernel_clock<n>(c);
         } else {
             return c == C::KernelClock::pclk;
         }
@@ -1052,7 +805,7 @@ struct StUsart {
     /// What the multiplexer holds now. Always pclk where there is none.
     static typename C::KernelClock kernel_clock() {
         if constexpr (has_clock_select) {
-            return C::template kernel_clock<StUsartKind::usart, n>();
+            return C::template kernel_clock<n>();
         } else {
             return C::KernelClock::pclk;
         }
@@ -1061,9 +814,9 @@ struct StUsart {
     /// CR1.UE: whether the instance is on, and switching it. enable(false)
     /// is what the configuring verbs below need first; a read-modify-write
     /// with no guard, a main-context verb.
-    static bool enabled() { return (regs().CR1 & UsartBits::cr1_ue) != 0u; }
+    static bool enabled() { return (regs().CR1 & Cr1::ue) != 0u; }
     static void enable(bool on) {
-        regs().CR1 = on ? (regs().CR1 | UsartBits::cr1_ue) : (regs().CR1 & ~UsartBits::cr1_ue);
+        regs().CR1 = on ? (regs().CR1 | Cr1::ue) : (regs().CR1 & ~Cr1::ue);
     }
 
     /// The whole frame + baud configuration, written with UE clear and
@@ -1073,21 +826,21 @@ struct StUsart {
         if (enabled() || !uart_format_valid(f)) {
             return false;
         }
-        Regs& r = regs();
-        uint32_t cr1 = UsartBits::cr1_te | UsartBits::cr1_re;
+        auto& r = regs();
+        uint32_t cr1 = Cr1::te | Cr1::re;
         switch (f.bits) {
-            case UartBits::seven: cr1 |= UsartBits::cr1_m1; break;
-            case UartBits::nine: cr1 |= UsartBits::cr1_m0; break;
+            case UartBits::seven: cr1 |= Cr1::m1; break;
+            case UartBits::nine: cr1 |= Cr1::m0; break;
             default: break;
         }
         if (f.parity != UartParity::none) {
-            cr1 |= UsartBits::cr1_pce;
+            cr1 |= Cr1::pce;
             if (f.parity == UartParity::odd) {
-                cr1 |= UsartBits::cr1_ps;
+                cr1 |= Cr1::ps;
             }
         }
         r.CR1 = cr1;                                          // OVER8 = 0, FIFOEN = 0
-        r.CR2 = f.stop_bits == 2 ? UsartBits::cr2_stop_1 : 0u;     // 10 = 2 stop bits
+        r.CR2 = f.stop_bits == 2 ? Cr2::stop.of(2u) : 0u;     // 10 = 2 stop bits
         r.CR3 = 0;
         r.PRESC = 0;
         r.BRR = brr;
@@ -1100,8 +853,8 @@ struct StUsart {
         if (enabled()) {
             return false;
         }
-        regs().CR2 = (regs().CR2 & ~UsartBits::cr2_stop) |
-                     (static_cast<uint32_t>(s) << UsartBits::cr2_stop_pos);
+        regs().CR2 = (regs().CR2 & ~Cr2::stop) |
+                     Cr2::stop.of(static_cast<uint32_t>(s));
         return true;
     }
 
@@ -1113,7 +866,7 @@ struct StUsart {
 
     /// BRR for this peripheral's own arithmetic - what a shared task
     /// asks instead of knowing which of the two baud generators it is
-    /// driving (StLpuart in st_usart/lpuart.hpp answers the same question
+    /// driving (LpuartV4 in st/lpuart_v4.hpp answers the same question
     /// its way).
     [[gnu::always_inline]] static constexpr std::optional<uint16_t> brr_for(uint32_t ker_hz, uint32_t baud) {
         return usart_brr(ker_hz, baud);
@@ -1143,11 +896,11 @@ struct StUsart {
         if (enabled()) {
             return false;
         }
-        regs().CR1 = over8 ? (regs().CR1 | UsartBits::cr1_over8)
-                           : (regs().CR1 & ~UsartBits::cr1_over8);
+        regs().CR1 = over8 ? (regs().CR1 | Cr1::over8)
+                           : (regs().CR1 & ~Cr1::over8);
         return true;
     }
-    static bool oversampling() { return (regs().CR1 & UsartBits::cr1_over8) != 0u; }
+    static bool oversampling() { return (regs().CR1 & Cr1::over8) != 0u; }
 
     /// CR1.FIFOEN (33.5.4). Refused on a BASIC instance, where the bit
     /// is Reserved - and where writing it reads back clear anyway,
@@ -1158,15 +911,15 @@ struct StUsart {
         if (enabled() || !has_fifo_mode) {
             return false;
         }
-        if (on && ((regs().CR2 & UsartBits::cr2_linen) != 0u ||
-                   (regs().CR3 & UsartBits::cr3_iren) != 0u)) {
+        if (on && ((regs().CR2 & Cr2::linen) != 0u ||
+                   (regs().CR3 & Cr3::iren) != 0u)) {
             return false;
         }
-        regs().CR1 = on ? (regs().CR1 | UsartBits::cr1_fifoen)
-                        : (regs().CR1 & ~UsartBits::cr1_fifoen);
+        regs().CR1 = on ? (regs().CR1 | Cr1::fifoen)
+                        : (regs().CR1 & ~Cr1::fifoen);
         return true;
     }
-    static bool fifo() { return (regs().CR1 & UsartBits::cr1_fifoen) != 0u; }
+    static bool fifo() { return (regs().CR1 & Cr1::fifoen) != 0u; }
 
     /// CR3.RXFTCFG / TXFTCFG. `none` leaves that side's code alone.
     static bool fifo_thresholds(UartFifoThreshold rx, UartFifoThreshold tx) {
@@ -1176,12 +929,12 @@ struct StUsart {
         }
         uint32_t cr3 = regs().CR3;
         if (rx != UartFifoThreshold::none) {
-            cr3 = (cr3 & ~UsartBits::cr3_rxftcfg) |
-                  (static_cast<uint32_t>(rx) << UsartBits::cr3_rxftcfg_pos);
+            cr3 = (cr3 & ~Cr3::rxftcfg) |
+                  Cr3::rxftcfg.of(static_cast<uint32_t>(rx));
         }
         if (tx != UartFifoThreshold::none) {
-            cr3 = (cr3 & ~UsartBits::cr3_txftcfg) |
-                  (static_cast<uint32_t>(tx) << UsartBits::cr3_txftcfg_pos);
+            cr3 = (cr3 & ~Cr3::txftcfg) |
+                  Cr3::txftcfg.of(static_cast<uint32_t>(tx));
         }
         regs().CR3 = cr3;
         return true;
@@ -1196,22 +949,22 @@ struct StUsart {
         if (enabled()) {
             return false;
         }
-        uint32_t cr1 = regs().CR1 | UsartBits::cr1_mme;
-        cr1 = c.wake == MuteWake::address_mark ? (cr1 | UsartBits::cr1_wake)
-                                               : (cr1 & ~UsartBits::cr1_wake);
+        uint32_t cr1 = regs().CR1 | Cr1::mme;
+        cr1 = c.wake == MuteWake::address_mark ? (cr1 | Cr1::wake)
+                                               : (cr1 & ~Cr1::wake);
         regs().CR1 = cr1;
-        uint32_t cr2 = regs().CR2 & ~(UsartBits::cr2_add | UsartBits::cr2_addm7);
+        uint32_t cr2 = regs().CR2 & ~(Cr2::add | Cr2::addm7);
         if (c.address_7bit) {
-            cr2 |= UsartBits::cr2_addm7;
+            cr2 |= Cr2::addm7;
         }
-        regs().CR2 = cr2 | (static_cast<uint32_t>(c.address) << UsartBits::cr2_add_pos);
+        regs().CR2 = cr2 | Cr2::add.of(static_cast<uint32_t>(c.address));
         return true;
     }
     static bool mute_mode_off() {
         if (enabled()) {
             return false;
         }
-        regs().CR1 = regs().CR1 & ~UsartBits::cr1_mme;
+        regs().CR1 = regs().CR1 & ~Cr1::mme;
         return true;
     }
     static bool muted() { return (regs().ISR & UsartFlag::rwu) != 0u; }
@@ -1223,8 +976,8 @@ struct StUsart {
         if (enabled()) {
             return false;
         }
-        regs().CR2 = (regs().CR2 & ~UsartBits::cr2_add) |
-                     (static_cast<uint32_t>(ch) << UsartBits::cr2_add_pos);
+        regs().CR2 = (regs().CR2 & ~Cr2::add) |
+                     Cr2::add.of(static_cast<uint32_t>(ch));
         return true;
     }
 
@@ -1234,11 +987,11 @@ struct StUsart {
         if (enabled() || !driver_enable_valid(c)) {
             return false;
         }
-        regs().CR1 = (regs().CR1 & ~(UsartBits::cr1_deat | UsartBits::cr1_dedt)) |
-                     (static_cast<uint32_t>(c.assertion) << UsartBits::cr1_deat_pos) |
-                     (static_cast<uint32_t>(c.deassertion) << UsartBits::cr1_dedt_pos);
-        uint32_t cr3 = regs().CR3 | UsartBits::cr3_dem;
-        cr3 = c.active_low ? (cr3 | UsartBits::cr3_dep) : (cr3 & ~UsartBits::cr3_dep);
+        regs().CR1 = (regs().CR1 & ~(Cr1::deat | Cr1::dedt)) |
+                     Cr1::deat.of(static_cast<uint32_t>(c.assertion)) |
+                     Cr1::dedt.of(static_cast<uint32_t>(c.deassertion));
+        uint32_t cr3 = regs().CR3 | Cr3::dem;
+        cr3 = c.active_low ? (cr3 | Cr3::dep) : (cr3 & ~Cr3::dep);
         regs().CR3 = cr3;
         return true;
     }
@@ -1246,7 +999,7 @@ struct StUsart {
         if (enabled()) {
             return false;
         }
-        regs().CR3 = regs().CR3 & ~UsartBits::cr3_dem;
+        regs().CR3 = regs().CR3 & ~Cr3::dem;
         return true;
     }
 
@@ -1258,10 +1011,10 @@ struct StUsart {
         if (enabled()) {
             return false;
         }
-        regs().CR2 = on ? (regs().CR2 | UsartBits::cr2_swap) : (regs().CR2 & ~UsartBits::cr2_swap);
+        regs().CR2 = on ? (regs().CR2 | Cr2::swap) : (regs().CR2 & ~Cr2::swap);
         return true;
     }
-    static bool swap() { return (regs().CR2 & UsartBits::cr2_swap) != 0u; }
+    static bool swap() { return (regs().CR2 & Cr2::swap) != 0u; }
 
     /// CR2.TXINV/RXINV/DATAINV. The first two invert the LINE's idle and
     /// active levels; the third inverts the DATA (and, 33.5.17 says, the
@@ -1272,10 +1025,10 @@ struct StUsart {
             return false;
         }
         uint32_t cr2 = regs().CR2 &
-                       ~(UsartBits::cr2_txinv | UsartBits::cr2_rxinv | UsartBits::cr2_datainv);
-        if (tx) { cr2 |= UsartBits::cr2_txinv; }
-        if (rx) { cr2 |= UsartBits::cr2_rxinv; }
-        if (data) { cr2 |= UsartBits::cr2_datainv; }
+                       ~(Cr2::txinv | Cr2::rxinv | Cr2::datainv);
+        if (tx) { cr2 |= Cr2::txinv; }
+        if (rx) { cr2 |= Cr2::rxinv; }
+        if (data) { cr2 |= Cr2::datainv; }
         regs().CR2 = cr2;
         return true;
     }
@@ -1285,8 +1038,8 @@ struct StUsart {
         if (enabled()) {
             return false;
         }
-        regs().CR2 = on ? (regs().CR2 | UsartBits::cr2_msbfirst)
-                        : (regs().CR2 & ~UsartBits::cr2_msbfirst);
+        regs().CR2 = on ? (regs().CR2 | Cr2::msbfirst)
+                        : (regs().CR2 & ~Cr2::msbfirst);
         return true;
     }
 
@@ -1303,14 +1056,14 @@ struct StUsart {
         const uint32_t cr1 = regs().CR1;
         const uint32_t cr2 = regs().CR2;
         const uint32_t cr3 = regs().CR3;
-        if ((cr1 & (UsartBits::cr1_m0 | UsartBits::cr1_m1 | UsartBits::cr1_over8 | UsartBits::cr1_fifoen)) != 0u ||
-            (cr2 & (UsartBits::cr2_stop | UsartBits::cr2_clken)) != 0u ||
-            (cr3 & (UsartBits::cr3_scen | UsartBits::cr3_hdsel | UsartBits::cr3_iren)) != 0u) {
+        if ((cr1 & (Cr1::m0 | Cr1::m1 | Cr1::over8 | Cr1::fifoen)) != 0u ||
+            (cr2 & (Cr2::stop | Cr2::clken)) != 0u ||
+            (cr3 & (Cr3::scen | Cr3::hdsel | Cr3::iren)) != 0u) {
             return false;
         }
-        uint32_t v = cr2 | UsartBits::cr2_linen;
-        v = c.break_11bit ? (v | UsartBits::cr2_lbdl) : (v & ~UsartBits::cr2_lbdl);
-        v = c.break_interrupt ? (v | UsartBits::cr2_lbdie) : (v & ~UsartBits::cr2_lbdie);
+        uint32_t v = cr2 | Cr2::linen;
+        v = c.break_11bit ? (v | Cr2::lbdl) : (v & ~Cr2::lbdl);
+        v = c.break_interrupt ? (v | Cr2::lbdie) : (v & ~Cr2::lbdie);
         regs().CR2 = v;
         return true;
     }
@@ -1318,7 +1071,7 @@ struct StUsart {
         if (enabled()) {
             return false;
         }
-        regs().CR2 = regs().CR2 & ~(UsartBits::cr2_linen | UsartBits::cr2_lbdie);
+        regs().CR2 = regs().CR2 & ~(Cr2::linen | Cr2::lbdie);
         return true;
     }
 
@@ -1330,14 +1083,14 @@ struct StUsart {
         }
         const uint32_t cr2 = regs().CR2;
         const uint32_t cr3 = regs().CR3;
-        if ((cr2 & UsartBits::cr2_linen) != 0u ||
-            (cr3 & (UsartBits::cr3_scen | UsartBits::cr3_hdsel | UsartBits::cr3_iren)) != 0u) {
+        if ((cr2 & Cr2::linen) != 0u ||
+            (cr3 & (Cr3::scen | Cr3::hdsel | Cr3::iren)) != 0u) {
             return false;
         }
-        uint32_t v = cr2 | UsartBits::cr2_clken;
-        v = c.clock_idle_high ? (v | UsartBits::cr2_cpol) : (v & ~UsartBits::cr2_cpol);
-        v = c.sample_second_edge ? (v | UsartBits::cr2_cpha) : (v & ~UsartBits::cr2_cpha);
-        v = c.last_bit_clock ? (v | UsartBits::cr2_lbcl) : (v & ~UsartBits::cr2_lbcl);
+        uint32_t v = cr2 | Cr2::clken;
+        v = c.clock_idle_high ? (v | Cr2::cpol) : (v & ~Cr2::cpol);
+        v = c.sample_second_edge ? (v | Cr2::cpha) : (v & ~Cr2::cpha);
+        v = c.last_bit_clock ? (v | Cr2::lbcl) : (v & ~Cr2::lbcl);
         regs().CR2 = v;
         return true;
     }
@@ -1345,7 +1098,7 @@ struct StUsart {
         if (enabled()) {
             return false;
         }
-        regs().CR2 = regs().CR2 & ~UsartBits::cr2_clken;
+        regs().CR2 = regs().CR2 & ~Cr2::clken;
         return true;
     }
 
@@ -1357,18 +1110,18 @@ struct StUsart {
         if (enabled() || !has_receiver_timeout) {
             return false;
         }
-        regs().CR2 = on ? (regs().CR2 | UsartBits::cr2_rtoen)
-                        : (regs().CR2 & ~UsartBits::cr2_rtoen);
+        regs().CR2 = on ? (regs().CR2 | Cr2::rtoen)
+                        : (regs().CR2 & ~Cr2::rtoen);
         return true;
     }
     static bool receiver_timeout(uint32_t bits) {
         if (!has_receiver_timeout || bits > 0x00FF'FFFFu) {
             return false;
         }
-        regs().RTOR = (regs().RTOR & ~UsartBits::rtor_rto) | bits;
+        regs().RTOR = (regs().RTOR & ~Rtor::rto) | bits;
         return true;
     }
-    static uint32_t receiver_timeout() { return regs().RTOR & UsartBits::rtor_rto; }
+    static uint32_t receiver_timeout() { return regs().RTOR & Rtor::rto; }
 
     /// RTOR.BLEN (33.5.17's T = 1 block mode): EOBF after BLEN + 4
     /// characters.
@@ -1376,8 +1129,8 @@ struct StUsart {
         if (!has_receiver_timeout) {
             return false;
         }
-        regs().RTOR = (regs().RTOR & ~UsartBits::rtor_blen) |
-                      (static_cast<uint32_t>(blen) << UsartBits::rtor_blen_pos);
+        regs().RTOR = (regs().RTOR & ~Rtor::blen) |
+                      Rtor::blen.of(static_cast<uint32_t>(blen));
         return true;
     }
 
@@ -1392,8 +1145,8 @@ struct StUsart {
         if ((regs().BRR & 0xFFFFu) == 0u) {
             return false;
         }
-        regs().CR2 = (regs().CR2 & ~UsartBits::cr2_abrmode) | UsartBits::cr2_abren |
-                     (static_cast<uint32_t>(m) << UsartBits::cr2_abrmode_pos);
+        regs().CR2 = (regs().CR2 & ~Cr2::abrmod) | Cr2::abren |
+                     Cr2::abrmod.of(static_cast<uint32_t>(m));
         return true;
     }
     /// REFUSES with UE set - which is CR2's own protection, and ALSO the
@@ -1407,7 +1160,7 @@ struct StUsart {
         if (enabled()) {
             return false;
         }
-        regs().CR2 = regs().CR2 & ~(UsartBits::cr2_abren | UsartBits::cr2_abrmode);
+        regs().CR2 = regs().CR2 & ~(Cr2::abren | Cr2::abrmod);
         return true;
     }
     /// 33.5.9: a new detection is launched by RESETTING ABRF - and the
@@ -1415,7 +1168,7 @@ struct StUsart {
     /// ABRF and ABRE together and starts a fresh measurement (33.8.8).
     /// RQR is a write-only strobe register and not the ICR, so this is
     /// the one flag of the chapter that is cleared from somewhere else.
-    static void auto_baud_restart() { regs().RQR = UsartBits::rqr_abrrq; }
+    static void auto_baud_restart() { regs().RQR = UsartV4Regs::Rqr::abrrq; }
 
     // ---- CR3's own fields ---------------------------------------------------------
 
@@ -1431,17 +1184,17 @@ struct StUsart {
         if (on) {
             const uint32_t cr2 = regs().CR2;
             const uint32_t cr3 = regs().CR3;
-            if ((cr2 & (UsartBits::cr2_linen | UsartBits::cr2_clken)) != 0u ||
-                (cr3 & (UsartBits::cr3_scen | UsartBits::cr3_iren)) != 0u) {
+            if ((cr2 & (Cr2::linen | Cr2::clken)) != 0u ||
+                (cr3 & (Cr3::scen | Cr3::iren)) != 0u) {
                 return false;
             }
-            regs().CR3 = cr3 | UsartBits::cr3_hdsel;
+            regs().CR3 = cr3 | Cr3::hdsel;
         } else {
-            regs().CR3 = regs().CR3 & ~UsartBits::cr3_hdsel;
+            regs().CR3 = regs().CR3 & ~Cr3::hdsel;
         }
         return true;
     }
-    static bool half_duplex() { return (regs().CR3 & UsartBits::cr3_hdsel) != 0u; }
+    static bool half_duplex() { return (regs().CR3 & Cr3::hdsel) != 0u; }
 
     /// CR3.ONEBIT (33.5.8): one sample a bit instead of the majority of
     /// three. It buys tolerance (tables 188/189) and LOSES the noise
@@ -1452,8 +1205,8 @@ struct StUsart {
         if (enabled()) {
             return false;
         }
-        regs().CR3 = on ? (regs().CR3 | UsartBits::cr3_onebit)
-                        : (regs().CR3 & ~UsartBits::cr3_onebit);
+        regs().CR3 = on ? (regs().CR3 | Cr3::onebit)
+                        : (regs().CR3 & ~Cr3::onebit);
         return true;
     }
 
@@ -1465,8 +1218,8 @@ struct StUsart {
         if (enabled()) {
             return false;
         }
-        regs().CR3 = on ? (regs().CR3 | UsartBits::cr3_ovrdis)
-                        : (regs().CR3 & ~UsartBits::cr3_ovrdis);
+        regs().CR3 = on ? (regs().CR3 | Cr3::ovrdis)
+                        : (regs().CR3 & ~Cr3::ovrdis);
         return true;
     }
 
@@ -1477,9 +1230,9 @@ struct StUsart {
         if (enabled()) {
             return false;
         }
-        uint32_t cr3 = regs().CR3 & ~(UsartBits::cr3_rtse | UsartBits::cr3_ctse);
-        if (rts) { cr3 |= UsartBits::cr3_rtse; }
-        if (cts) { cr3 |= UsartBits::cr3_ctse; }
+        uint32_t cr3 = regs().CR3 & ~(Cr3::rtse | Cr3::ctse);
+        if (rts) { cr3 |= Cr3::rtse; }
+        if (cts) { cr3 |= Cr3::ctse; }
         regs().CR3 = cr3;
         return true;
     }
@@ -1492,21 +1245,19 @@ struct StUsart {
             return false;
         }
         const uint32_t cr2 = regs().CR2;
-        if ((cr2 & UsartBits::cr2_linen) != 0u ||
-            (regs().CR3 & (UsartBits::cr3_hdsel | UsartBits::cr3_iren)) != 0u) {
+        if ((cr2 & Cr2::linen) != 0u ||
+            (regs().CR3 & (Cr3::hdsel | Cr3::iren)) != 0u) {
             return false;
         }
-        uint32_t v = (cr2 & ~UsartBits::cr2_stop) |
-                     (static_cast<uint32_t>(c.receive_half_stop ? UartStop::half
-                                                                : UartStop::one_and_half)
-                      << UsartBits::cr2_stop_pos);
-        v = c.clock_output ? (v | UsartBits::cr2_clken) : (v & ~UsartBits::cr2_clken);
+        uint32_t v = (cr2 & ~Cr2::stop) |
+                     Cr2::stop.of(static_cast<uint32_t>(c.receive_half_stop ? UartStop::half : UartStop::one_and_half));
+        v = c.clock_output ? (v | Cr2::clken) : (v & ~Cr2::clken);
         regs().CR2 = v;
-        regs().GTPR = (static_cast<uint32_t>(c.guard_time) << UsartBits::gtpr_gt_pos) |
+        regs().GTPR = Gtpr::gt.of(static_cast<uint32_t>(c.guard_time)) |
                       static_cast<uint32_t>(c.clock_prescaler);
-        uint32_t cr3 = (regs().CR3 & ~UsartBits::cr3_scarcnt) | UsartBits::cr3_scen |
-                       (static_cast<uint32_t>(c.retries) << UsartBits::cr3_scarcnt_pos);
-        cr3 = c.nack ? (cr3 | UsartBits::cr3_nack) : (cr3 & ~UsartBits::cr3_nack);
+        uint32_t cr3 = (regs().CR3 & ~Cr3::scarcnt) | Cr3::scen |
+                       Cr3::scarcnt.of(static_cast<uint32_t>(c.retries));
+        cr3 = c.nack ? (cr3 | Cr3::nack) : (cr3 & ~Cr3::nack);
         regs().CR3 = cr3;
         (void)block_length(c.block_length);
         return true;
@@ -1515,15 +1266,15 @@ struct StUsart {
         if (enabled()) {
             return false;
         }
-        regs().CR3 = regs().CR3 & ~(UsartBits::cr3_scen | UsartBits::cr3_nack | UsartBits::cr3_scarcnt);
-        regs().CR2 = regs().CR2 & ~(UsartBits::cr2_stop | UsartBits::cr2_clken);
+        regs().CR3 = regs().CR3 & ~(Cr3::scen | Cr3::nack | Cr3::scarcnt);
+        regs().CR2 = regs().CR2 & ~(Cr2::stop | Cr2::clken);
         regs().GTPR = 0;
         return true;
     }
     /// 33.8.4: SCARCNT may be written to ZERO with the USART enabled -
     /// the one documented escape from the enable rule in this register -
     /// and its purpose is to STOP a retransmission in progress.
-    static void stop_retries() { regs().CR3 = regs().CR3 & ~UsartBits::cr3_scarcnt; }
+    static void stop_retries() { regs().CR3 = regs().CR3 & ~Cr3::scarcnt; }
 
     /// IrDA (33.5.18): IREN + IRLP + the GTPR.PSC divisor, which is both
     /// the low-power baud divisor and the receive glitch filter. Stop
@@ -1534,14 +1285,14 @@ struct StUsart {
             return false;
         }
         const uint32_t cr2 = regs().CR2;
-        if ((regs().CR1 & UsartBits::cr1_fifoen) != 0u ||
-            (cr2 & (UsartBits::cr2_linen | UsartBits::cr2_stop | UsartBits::cr2_clken)) != 0u ||
-            (regs().CR3 & (UsartBits::cr3_scen | UsartBits::cr3_hdsel)) != 0u) {
+        if ((regs().CR1 & Cr1::fifoen) != 0u ||
+            (cr2 & (Cr2::linen | Cr2::stop | Cr2::clken)) != 0u ||
+            (regs().CR3 & (Cr3::scen | Cr3::hdsel)) != 0u) {
             return false;
         }
-        regs().GTPR = (regs().GTPR & UsartBits::gtpr_gt) | static_cast<uint32_t>(c.prescaler);
-        uint32_t cr3 = regs().CR3 | UsartBits::cr3_iren;
-        cr3 = c.low_power ? (cr3 | UsartBits::cr3_irlp) : (cr3 & ~UsartBits::cr3_irlp);
+        regs().GTPR = (regs().GTPR & Gtpr::gt) | static_cast<uint32_t>(c.prescaler);
+        uint32_t cr3 = regs().CR3 | Cr3::iren;
+        cr3 = c.low_power ? (cr3 | Cr3::irlp) : (cr3 & ~Cr3::irlp);
         regs().CR3 = cr3;
         return true;
     }
@@ -1549,7 +1300,7 @@ struct StUsart {
         if (enabled()) {
             return false;
         }
-        regs().CR3 = regs().CR3 & ~(UsartBits::cr3_iren | UsartBits::cr3_irlp);
+        regs().CR3 = regs().CR3 & ~(Cr3::iren | Cr3::irlp);
         return true;
     }
 
@@ -1558,7 +1309,7 @@ struct StUsart {
     /// enforce, and which the caller owes: no transfer ongoing when Stop
     /// is entered, REACK checked after the enable, DMA reception
     /// disabled first, and a kernel clock that survives Stop (the family's
-    /// traits say which: HSI16 or LSE on the STM32G0, since PCLK and SYSCLK
+    /// table says which: HSI16 or LSE on the STM32G0, since PCLK and SYSCLK
     /// do not).
     ///
     /// AND ONE MORE THE CALLER OWES BECAUSE WUF IS A LEVEL: with WUFIE
@@ -1579,24 +1330,24 @@ struct StUsart {
             return false;
         }
         if (s == UsartWakeSource::none) {
-            regs().CR1 = regs().CR1 & ~UsartBits::cr1_uesm;
-            regs().CR3 = regs().CR3 & ~(UsartBits::cr3_wus | UsartBits::cr3_wufie);
+            regs().CR1 = regs().CR1 & ~Cr1::uesm;
+            regs().CR3 = regs().CR3 & ~(Cr3::wus | Cr3::wufie);
             return true;
         }
-        regs().CR1 = regs().CR1 | UsartBits::cr1_uesm;
-        regs().CR3 = (regs().CR3 & ~UsartBits::cr3_wus) | UsartBits::cr3_wufie |
-                     (static_cast<uint32_t>(s) << UsartBits::cr3_wus_pos);
+        regs().CR1 = regs().CR1 | Cr1::uesm;
+        regs().CR3 = (regs().CR3 & ~Cr3::wus) | Cr3::wufie |
+                     Cr3::wus.of(static_cast<uint32_t>(s));
         return true;
     }
     /// The EXTI mask bit the wake needs to reach the NVIC. The line is
-    /// DIRECT on both families (RM0444 table 65, RM0481 table 157): no
-    /// sense to choose and no pending bit of the
-    /// EXTI's own - WUF is the pending state.
+    /// direct (RM0444 table 65, RM0481 table 157): no sense to choose and
+    /// no pending bit of the EXTI's own - WUF is the pending state.
     static bool wake_line(bool on) {
-        if (exti_line == 0xFF) {
+        if constexpr (exti_line == 0xFF) {
             return false;
+        } else {
+            return C::wake_line(exti_line, on);
         }
-        return C::Wake::interrupt(exti_line, on);
     }
 
     /// The PRESC prescaler (33.8.14). A Reserved code is REFUSED, not
@@ -1610,7 +1361,7 @@ struct StUsart {
         return true;
     }
     static UsartPrescaler prescaler() {
-        return static_cast<UsartPrescaler>(regs().PRESC & UsartBits::presc_prescaler_msk);
+        return static_cast<UsartPrescaler>(regs().PRESC & Presc::prescaler);
     }
 
     /// GTPR, raw - the guard time and the prescaler share one register
@@ -1619,8 +1370,8 @@ struct StUsart {
         if (enabled()) {
             return false;
         }
-        regs().GTPR = (regs().GTPR & ~UsartBits::gtpr_gt) |
-                      (static_cast<uint32_t>(gt) << UsartBits::gtpr_gt_pos);
+        regs().GTPR = (regs().GTPR & ~Gtpr::gt) |
+                      Gtpr::gt.of(static_cast<uint32_t>(gt));
         return true;
     }
 
@@ -1673,11 +1424,11 @@ struct StUsart {
      */
     static void dma_transmit(bool on) {
         typename C::Guard guard;
-        regs().CR3 = on ? (regs().CR3 | UsartBits::cr3_dmat) : (regs().CR3 & ~UsartBits::cr3_dmat);
+        regs().CR3 = on ? (regs().CR3 | Cr3::dmat) : (regs().CR3 & ~Cr3::dmat);
     }
     static void dma_receive(bool on) {
         typename C::Guard guard;
-        regs().CR3 = on ? (regs().CR3 | UsartBits::cr3_dmar) : (regs().CR3 & ~UsartBits::cr3_dmar);
+        regs().CR3 = on ? (regs().CR3 | Cr3::dmar) : (regs().CR3 & ~Cr3::dmar);
     }
 
     /**
@@ -1695,7 +1446,7 @@ struct StUsart {
     static void rx_request_restart() {
         typename C::Guard guard;
         const uint32_t cr3 = regs().CR3;
-        regs().CR3 = cr3 & ~UsartBits::cr3_dmar;
+        regs().CR3 = cr3 & ~Cr3::dmar;
         regs().CR3 = cr3;
     }
 
@@ -1704,11 +1455,11 @@ struct StUsart {
     /// header spells): a fabric driver owns the fabric and takes a plain
     /// request id, so the numbers are the family's and the peripheral's,
     /// never the DMA driver's.
-    static constexpr typename C::DmaRequest dma_rx_request() {
-        return C::template dma_rx_request<StUsartKind::usart, n>();
+    static constexpr uint8_t dma_rx_request() {
+        return C::template dma_rx_request<n>();
     }
-    static constexpr typename C::DmaRequest dma_tx_request() {
-        return C::template dma_tx_request<StUsartKind::usart, n>();
+    static constexpr uint8_t dma_tx_request() {
+        return C::template dma_tx_request<n>();
     }
 
     // ---- interrupt enables ---------------------------------------------------------
@@ -1719,15 +1470,15 @@ struct StUsart {
 
     static void rxne_interrupt(bool on) {
         typename C::Guard guard;   // CR1 is read-modify-write and shared with the handler
-        regs().CR1 = on ? (regs().CR1 | UsartBits::cr1_rxneie_rxfneie)
-                        : (regs().CR1 & ~UsartBits::cr1_rxneie_rxfneie);
+        regs().CR1 = on ? (regs().CR1 | Cr1::rxneie)
+                        : (regs().CR1 & ~Cr1::rxneie);
     }
     static void txe_interrupt(bool on) {
         typename C::Guard guard;
-        regs().CR1 = on ? (regs().CR1 | UsartBits::cr1_txeie_txfnfie)
-                        : (regs().CR1 & ~UsartBits::cr1_txeie_txfnfie);
+        regs().CR1 = on ? (regs().CR1 | Cr1::txeie)
+                        : (regs().CR1 & ~Cr1::txeie);
     }
-    static bool txe_interrupt() { return (regs().CR1 & UsartBits::cr1_txeie_txfnfie) != 0u; }
+    static bool txe_interrupt() { return (regs().CR1 & Cr1::txeie) != 0u; }
 
     /// Any set of the CR1 interrupt enables at once (UsartInterrupt).
     static void interrupts(uint32_t cr1_mask, bool on) {
@@ -1740,38 +1491,33 @@ struct StUsart {
     /// reception is on), CTS, and the two FIFO thresholds.
     static void error_interrupt(bool on) {
         typename C::Guard guard;
-        regs().CR3 = on ? (regs().CR3 | UsartBits::cr3_eie) : (regs().CR3 & ~UsartBits::cr3_eie);
+        regs().CR3 = on ? (regs().CR3 | Cr3::eie) : (regs().CR3 & ~Cr3::eie);
     }
     static void cts_interrupt(bool on) {
         typename C::Guard guard;
-        regs().CR3 = on ? (regs().CR3 | UsartBits::cr3_ctsie) : (regs().CR3 & ~UsartBits::cr3_ctsie);
+        regs().CR3 = on ? (regs().CR3 | Cr3::ctsie) : (regs().CR3 & ~Cr3::ctsie);
     }
     static void rx_threshold_interrupt(bool on) {
         typename C::Guard guard;
-        regs().CR3 = on ? (regs().CR3 | UsartBits::cr3_rxftie) : (regs().CR3 & ~UsartBits::cr3_rxftie);
+        regs().CR3 = on ? (regs().CR3 | Cr3::rxftie) : (regs().CR3 & ~Cr3::rxftie);
     }
     /// EIE and RXFTIE in one store: the receive engine's watch, taken down
     /// and brought back whole over a channel that does not move.
     static void rx_watch_interrupts(bool on) {
         typename C::Guard guard;
-        constexpr uint32_t watch = UsartBits::cr3_eie | UsartBits::cr3_rxftie;
+        constexpr uint32_t watch = Cr3::eie | Cr3::rxftie;
         regs().CR3 = on ? (regs().CR3 | watch) : (regs().CR3 & ~watch);
     }
     static void tx_threshold_interrupt(bool on) {
         typename C::Guard guard;
-        regs().CR3 = on ? (regs().CR3 | UsartBits::cr3_txftie) : (regs().CR3 & ~UsartBits::cr3_txftie);
+        regs().CR3 = on ? (regs().CR3 | Cr3::txftie) : (regs().CR3 & ~Cr3::txftie);
     }
 
     /// Software reset of the block through the family's RCC: every
     /// register back to its reset value. A setup verb; the task's init()
     /// and release() both call it.
-    static void reset() { C::template reset<StUsartKind::usart, n>(); }
+    static void reset() { C::template reset<n>(); }
 
-private:
-    template <StUsartHeaderFact f>
-    [[gnu::always_inline]] static bool header() {
-        return C::template header_has<StUsartKind::usart, n, f>();
-    }
 };
 
 // ---- the task -----------------------------------------------------------------
@@ -1780,7 +1526,7 @@ private:
  * The two optional engine slots default to the family's empty tag
  * (`Chip::NoEngine`): an image whose transports all take it carries no
  * DMA code at all, and a transport reaches a present engine only through
- * the published names StUsartTxEngine and StUsartRxEngine list - so this
+ * the published names UsartV4TxEngine and UsartV4RxEngine list - so this
  * file never names a family's DMA controller.
  */
 
@@ -1788,7 +1534,7 @@ private:
  * UartOptions::fifo - CR1.FIFOEN as the task's option, in three states:
  * stated on (`.fifo = true`, refused at compile time on an instance with
  * no FIFO), stated off (`.fifo = false`), and unstated, the default, in
- * which the task decides from the instance (UartTask::fifo_mode says
+ * which the task decides from the instance (UsartV4Uart::fifo_mode says
  * how). A bool cannot tell "off" from "not said", and std::optional<bool>
  * is not a structural type, which a template argument must be - so this
  * is a struct a bool converts to implicitly, on purpose: every program
@@ -1815,14 +1561,9 @@ struct UartFifo {
  * was measured on (the STM32G0: docs/stm32g0/usart.md has the numbers).
  * A program that wants one character per interrupt says `.fifo = false`.
  *
- * Whose type it is: the family's (`Chip::Options`). This template is the
- * ready-made one, over the family's clock codes, pads and DMA levels -
- * the host's SimStUsart names it, and a new family names it. The STM32G0
- * keeps a struct of its own with the same members (its UartOptions,
- * stm32g0/usart.hpp), because the type's name is part of every task's
- * symbol and a linker orders the long-branch veneers to an SRAM-placed
- * handler by symbol: the name an application already knows keeps its
- * images byte for byte. StUsartOptions below is what either must carry.
+ * `C` is the family's part of the table, the one its USARTs and its
+ * LPUARTs share (its clock codes, pads and DMA levels), so one options
+ * value serves either; a family gives the type the name UartOptions.
  *
  * Why an options struct and not ten template parameters: the surface of
  * Uart is a shared one (util/line_reader.hpp and print() compile
@@ -1832,7 +1573,7 @@ struct UartFifo {
  * nothing.
  */
 template <typename C>
-struct StUartOptions {
+struct UsartV4Options {
     /// The family's kernel-clock multiplexer: which clock feeds the baud
     /// generator. A kernel clock that does not follow the program's clock
     /// (HSI16 or LSE on the STM32G0) does not move with it, so commit()
@@ -1842,7 +1583,7 @@ struct StUartOptions {
     bool over8 = false;
 
     /// FIFO mode (33.5.4): unstated, the task decides (UartFifo above,
-    /// UartTask::fifo_mode). The thresholds are written when the FIFO is
+    /// UsartV4Uart::fifo_mode). The thresholds are written when the FIFO is
     /// on and they are not `none`.
     ///
     /// The transmitter rides TXFT, by default at code 101, "TXFIFO
@@ -1853,7 +1594,7 @@ struct StUartOptions {
     /// handler is a frame late. A code below 101 trades interrupts for
     /// slack against a late handler; `none` rides TXFNF, which under a
     /// long print tops the FIFO up one character an entry - measured
-    /// dearer per character than the FIFO left off. A transmit threshold
+    /// (docs/stm32g0/usart.md) dearer per character than the FIFO left off. A transmit threshold
     /// never leaves a tail behind: the FIFO drains on its own, so the
     /// condition always comes.
     ///
@@ -1872,7 +1613,7 @@ struct StUartOptions {
     /// must answer each byte at once.
     ///
     /// Under a receive engine the receive threshold is the task's: seven
-    /// eighths, the FIFO wedge's watch (UartTask, "The FIFO stays on
+    /// eighths, the FIFO wedge's watch (UsartV4Uart, "The FIFO stays on
     /// under a receive engine"), and `rx_threshold` left at its default -
     /// a value named there is refused, since nothing would read it.
     UartFifo fifo{};
@@ -1900,7 +1641,7 @@ struct StUartOptions {
 
     /// The output driver's slew class on the TX pad (OSPEEDR, 7.4.3): low
     /// serves the console rates; a multi-megabaud link asks for more.
-    typename C::PinSpeed tx_speed = C::default_tx_speed;
+    typename C::PinSpeed tx_speed = C::PinSpeed::low;
     /// In half duplex, drive the pad push-pull while a frame goes out, the
     /// pull-up holding the line the transmitter releases between frames
     /// (33.5.15: "the TX pin is always released when no data is
@@ -1936,49 +1677,14 @@ struct StUartOptions {
 
     /// The receive engine's level in the family's DMA arbitration (on the
     /// STM32G0 RM0444 10.4.4's CCR.PL), the family's highest by default
-    /// (`Chip::rx_dma_priority`, very_high on the STM32G0): RDR and the FIFO behind it hold
+    /// (`Chip::dma_level_loses`, very_high on the STM32G0): RDR and the FIFO behind it hold
     /// nine characters at most, and a channel starved past them loses the
     /// next one to an overrun - which two memory-to-memory copies, each
     /// alternating with the other, do to a ring ranked below them
     /// (docs/design/dma.md). A program that ranks another channel above
     /// its ring says so here; refused on a port with no receive engine,
     /// which has no channel to rank.
-    typename C::DmaPriority rx_priority = C::rx_dma_priority;
-};
-
-/// What the task reads of its options, by member: StUartOptions<C> has
-/// them all, and a family's own options struct must too (the STM32G0's
-/// UartOptions, stm32g0/usart.hpp). Checked by the task.
-template <typename O, typename C>
-concept StUsartOptions = requires(const O o) {
-    { o.kernel_clock } -> std::convertible_to<typename C::KernelClock>;
-    { o.prescaler } -> std::convertible_to<UsartPrescaler>;
-    { o.over8 } -> std::convertible_to<bool>;
-    { o.fifo } -> std::convertible_to<UartFifo>;
-    { o.rx_threshold } -> std::convertible_to<UartFifoThreshold>;
-    { o.tx_threshold } -> std::convertible_to<UartFifoThreshold>;
-    { o.rx_timeout } -> std::convertible_to<uint32_t>;
-    { o.swap } -> std::convertible_to<bool>;
-    { o.invert_tx } -> std::convertible_to<bool>;
-    { o.invert_rx } -> std::convertible_to<bool>;
-    { o.invert_data } -> std::convertible_to<bool>;
-    { o.msb_first } -> std::convertible_to<bool>;
-    { o.half_duplex } -> std::convertible_to<bool>;
-    { o.tx_speed } -> std::convertible_to<typename C::PinSpeed>;
-    { o.single_wire_push_pull } -> std::convertible_to<bool>;
-    { o.one_bit } -> std::convertible_to<bool>;
-    { o.overrun_disable } -> std::convertible_to<bool>;
-    { o.driver_enable } -> std::convertible_to<bool>;
-    { o.de_pin } -> std::convertible_to<typename C::PinSel>;
-    { o.de_assertion } -> std::convertible_to<uint8_t>;
-    { o.de_deassertion } -> std::convertible_to<uint8_t>;
-    { o.de_active_low } -> std::convertible_to<bool>;
-    { o.rts } -> std::convertible_to<bool>;
-    { o.cts } -> std::convertible_to<bool>;
-    { o.rts_pin } -> std::convertible_to<typename C::PinSel>;
-    { o.cts_pin } -> std::convertible_to<typename C::PinSel>;
-    { o.wake_from_stop } -> std::convertible_to<UsartWakeSource>;
-    { o.rx_priority } -> std::convertible_to<typename C::DmaPriority>;
+    typename C::DmaPriority rx_priority = C::dma_level_loses;
 };
 
 /**
@@ -2002,7 +1708,7 @@ struct UartRxRing<true, Owner, size, Engine, P> {
 };
 
 /**
- * UartTask<Resource, pins, rx_size, tx_size, TxEngine, RxEngine, opts,
+ * UsartV4Uart<Resource, pins, rx_size, tx_size, TxEngine, RxEngine, opts,
  * Placement>: the interrupt-driven byte transport, over a USART or an
  * LPUART. The smallest use, the console with its received bytes
  * announced to an active object, as the STM32G0 spells it (its pads, its
@@ -2030,17 +1736,16 @@ struct UartRxRing<true, Owner, size, Engine, P> {
  * everything that differs - the baud arithmetic, which features exist,
  * where the kernel-clock field sits, which vector and which EXTI line -
  * the resource answers. Chapter 34 is chapter 33 with a different
- * divisor, and a second copy of this file would have been a second place
- * for the ORE storm to be got wrong.
+ * divisor and fewer modes; the fields the task touches are the same bits
+ * in both, which st/lpuart_v4.hpp proves at compile time.
  *
  * The two optional engine slots: name one of the family's DMA engines
- * (stm32g0/dma.hpp's or stm32h5/dma.hpp's DmaTxEngine and/or DmaRxEngine;
- * the engine paragraphs below cite RM0444 ch. 10, the STM32G0's, and the
- * STM32H5's GPDMA answers the same questions in docs/stm32h5/dma.md) and
- * the bytes move without the CPU; name neither (the default) and every
- * engine branch below disappears - `if constexpr` throughout, so an
- * engineless image carries no DMA code at all (docs/stm32g0/dma.md
- * records the md5 gate).
+ * (DmaTxEngine and/or DmaRxEngine of its dma.hpp; the engine paragraphs
+ * below cite RM0444 ch. 10, the STM32G0's, and the STM32H5's GPDMA answers
+ * the same questions in docs/stm32h5/dma.md) and the bytes move without
+ * the CPU; name neither (the default) and every engine branch below
+ * disappears - `if constexpr` throughout, so an engineless image carries
+ * no DMA code at all.
  *
  * Whichever direction has an engine does not arm its interrupt: the DMA
  * request and the interrupt are the same condition (TXE, RXNE), so arming
@@ -2081,7 +1786,7 @@ struct UartRxRing<true, Owner, size, Engine, P> {
  *
  * The receive engine arms at `rx_priority`, the family's highest level
  * by default, and the transmit engine at the level below
- * (`Chip::tx_dma_priority`; docs/design/dma.md): a starved receive
+ * (`Chip::dma_level_waits`; docs/design/dma.md): a starved receive
  * overruns, a starved transmit leaves the line idle a while.
  *
  * The FIFO stays on under a receive engine, with a kick where the family
@@ -2136,17 +1841,19 @@ struct UartRxRing<true, Owner, size, Engine, P> {
  * harvest() and the engines' abandon() out of line: once a burst and
  * the error path, not once a byte.
  */
-template <typename Res, typename Res::Chip::Pins pins, uint32_t rx_size = 64,
+template <typename Res, UsartV4Pins<typename Res::Chip::PinSel> pins, uint32_t rx_size = 64,
           uint32_t tx_size = 256, typename TxEngine = typename Res::Chip::NoEngine,
           typename RxEngine = typename Res::Chip::NoEngine,
           typename Res::Chip::Options opts = typename Res::Chip::Options{},
           typename Placement = InFlash>
-class UartTask {
+class UsartV4Uart {
     using S = Res;
     using Chip = typename Res::Chip;
 
-    static_assert(StUsartOptions<typename Chip::Options, Chip>,
-                  "brio Uart: the family's options type lacks a member the task reads");
+    using Cr1 = UsartV4Regs::Cr1;
+    using Cr3 = UsartV4Regs::Cr3;
+    using Icr = UsartV4Regs::Icr;
+
     static_assert(HotPlacement<Placement, typename Chip::Platform>,
                   "brio Uart: the placement is util/placement.hpp's InFlash (the default) or InRam");
 
@@ -2155,8 +1862,7 @@ class UartTask {
     /// once, so every arithmetic verb below is the same text for both.
     using Divisor = decltype(S::brr_for(uint32_t{}, uint32_t{}));
 
-    static_assert(opts.half_duplex ? Chip::pins_valid_single(pins)
-                                   : Chip::pins_valid(pins),
+    static_assert(opts.half_duplex ? pins.valid_single() : pins.valid(),
                   "brio Uart: the two pads must be real pins of present ports, and TX "
                   "and RX cannot be the same pad (in half duplex only TX is claimed)");
     static_assert(opts.half_duplex || !opts.single_wire_push_pull,
@@ -2172,10 +1878,10 @@ class UartTask {
     static_assert(sizeof(TxEngine) > 0 && sizeof(RxEngine) > 0,
                   "the engine slots must name a complete type: one of the family's "
                   "DMA engines, or its empty slot (the default)");
-    static_assert(StUsartTxEngine<TxEngine, Chip> && StUsartRxEngine<RxEngine, Chip>,
+    static_assert(UsartV4TxEngine<TxEngine, Chip> && UsartV4RxEngine<RxEngine, Chip>,
                   "brio Uart: an engine slot names a type without the verbs the task "
-                  "calls (docs/st_usart/README.md, \"The engine slots\")");
-    static_assert(Chip::template engines_distinct<TxEngine, RxEngine>(),
+                  "calls (docs/st/usart_v4.md, \"The engine slots\")");
+    static_assert(uart_engines_distinct<TxEngine, RxEngine>(),
                   "the transmit and receive engines must use DIFFERENT DMA "
                   "channels: a channel moves data in one direction only");
     // Each engine's channel is this instance's request's, for the whole
@@ -2185,12 +1891,12 @@ class UartTask {
                                                 DmaOwner<S::dma_periph, S::index, DmaSignal::tx>>());
     static_assert(Chip::template engine_claimed<RxEngine,
                                                 DmaOwner<S::dma_periph, S::index, DmaSignal::rx>>());
-    static_assert(RxEngine::present || opts.rx_priority == Chip::rx_dma_priority,
+    static_assert(RxEngine::present || opts.rx_priority == Chip::dma_level_loses,
                   "brio Uart: rx_priority ranks the receive engine's channel - this port "
                   "has no receive engine");
     static_assert(!RxEngine::present || opts.rx_threshold == UartFifoThreshold::half,
                   "brio Uart: under a receive engine the receive FIFO threshold is the "
-                  "task's (seven eighths, the wedge's watch - docs/st_usart/README.md); "
+                  "task's (seven eighths, the wedge's watch - docs/st/usart_v4.md); "
                   "rx_threshold is the interrupt receiver's pace");
 
     // The instance-capability refusals of the implementation table, at the
@@ -2232,12 +1938,12 @@ class UartTask {
                                                          opts.de_active_low}),
                   "brio Uart: DEAT and DEDT are five bits each - 0..31 SAMPLE times "
                   "(1/16 of a bit at OVER8 = 0, 1/8 at OVER8 = 1)");
-    static_assert(!opts.driver_enable || Chip::pad_valid(opts.de_pin),
+    static_assert(!opts.driver_enable || opts.de_pin.valid(),
                   "brio Uart: the driver-enable signal comes out on the RTS pad, so it "
                   "needs one (RM0444 33.5.20)");
-    static_assert(!opts.rts || Chip::pad_valid(opts.rts_pin),
+    static_assert(!opts.rts || opts.rts_pin.valid(),
                   "brio Uart: RTS flow control needs the RTS pad");
-    static_assert(!opts.cts || Chip::pad_valid(opts.cts_pin),
+    static_assert(!opts.cts || opts.cts_pin.valid(),
                   "brio Uart: CTS flow control needs the CTS pad");
     static_assert(!(opts.driver_enable && opts.rts),
                   "brio Uart: DE and RTS are the SAME pad and the same driver (33.5.20) "
@@ -2249,7 +1955,7 @@ class UartTask {
     // The receive ring: without an engine a SkipRing, told by the handler
     // that it lost a character; the view over the channel's ring with one
     // (UartRxRing above).
-    using RxRing = UartRxRing<RxEngine::present, UartTask, rx_size, RxEngine,
+    using RxRing = UartRxRing<RxEngine::present, UsartV4Uart, rx_size, RxEngine,
                               typename Chip::Platform>;
     static_assert(!RxEngine::present || rx_size <= 0x8000u,
                   "brio Uart: the receive engine's ring is one circular block, and "
@@ -2313,7 +2019,7 @@ class UartTask {
     static inline volatile bool m_rx_drained = true;
 
 public:
-    constexpr UartTask() = default;
+    constexpr UsartV4Uart() = default;
 
     using Resource = S;
 
@@ -2356,8 +2062,8 @@ public:
         !RxEngine::present && fifo_mode && opts.rx_threshold != UartFifoThreshold::none;
 
     /// The receive engine's kick, where it applies: an engine over the
-    /// FIFO, on a family whose traits allow DMAR to drop under a running
-    /// ring (`Chip::rx_request_restart`: the STM32G0, not the STM32H5).
+    /// FIFO, on a family whose table allows DMAR to drop under a running
+    /// ring (`Chip::rx_request_restart`).
     /// Its watch is RXFT at seven eighths beside IDLE and the
     /// receive errors (the class comment's "The FIFO stays on under a
     /// receive engine"); without the FIFO there is no second entry to
@@ -2373,8 +2079,8 @@ public:
     /// engine's edge: the receiver time-out (33.5.16) for the paced
     /// receiver of an instance that has one, IDLE otherwise - an LPUART,
     /// and every receive engine, because a channel can sit on a basic
-    /// USART or an LPUART and IDLE is the flag both families' tables give
-    /// every instance. ISR and ICR carry each at the same position.
+    /// USART or an LPUART and IDLE is the flag the manuals give every
+    /// instance. ISR and ICR carry each at the same position.
     static constexpr uint32_t rx_tail =
         (RxEngine::present || !S::has_receiver_timeout) ? UsartFlag::idle : UsartFlag::rtof;
 
@@ -2383,8 +2089,8 @@ public:
     /// name. A compile-time constant with a static clock.
     template <typename Clock>
     static constexpr uint32_t kernel_hz() {
-        static_assert(StUsartChipClock<Chip, Clock>,
-                      "brio Uart: the family's traits do not say what its kernel clocks "
+        static_assert(UsartV4ChipClock<Chip, Clock>,
+                      "brio Uart: the family's table does not say what its kernel clocks "
                       "are worth for this clock type");
         return usart_kernel_hz(Chip::template kernel_clock_hz<Clock>(opts.kernel_clock),
                                opts.prescaler);
@@ -2409,7 +2115,7 @@ public:
     /// here and the rings are the task's own statics, cleared here).
     template <typename Clock>
     static bool init(Clock clock, uint32_t baud, const UartFormat& format = {}) {
-        static_assert(clock_follows<Clock, UartTask>(),
+        static_assert(clock_follows<Clock, UsartV4Uart>(),
                       "this Uart is initialized with a DynamicClock that does not "
                       "list it among its Users: it would keep the old baud after "
                       "a clock change");
@@ -2421,8 +2127,7 @@ public:
         // - asking the clock type itself for a kernel clock whose rate it
         // decides.
         const uint32_t sys_hz = clock_hz(clock);
-        const Divisor reg = plain ? Divisor{usart_brr(sys_hz, baud)}
-                                  : divisor_for(baud_clock_for<Clock>(sys_hz), baud);
+        const Divisor reg = divisor_for(baud_clock_for<Clock>(sys_hz), baud);
         if (!reg) {
             return false;
         }
@@ -2465,8 +2170,7 @@ public:
         m_data_mask = uart_data_mask(format);
 
         // The chapter options, all of them written with UE still clear -
-        // and every one of them elided when it is not asked for, which is
-        // what keeps a default Uart byte-identical.
+        // and every one of them elided when it is not asked for.
         if constexpr (opts.over8) {
             (void)S::oversampling(true);
         }
@@ -2517,21 +2221,23 @@ public:
             // 40 k internal one serves - or push-pull where the options
             // say the line has no other driver. The RX pad is not
             // claimed at all; it "is no longer used".
-            TxPin::function(Chip::pad_function(pins.tx),
-                            Chip::pad_single_wire(!opts.single_wire_push_pull, opts.tx_speed));
+            TxPin::function(pins.tx.function,
+                            {.pull = Chip::PinPull::up,
+                             .open_drain = !opts.single_wire_push_pull,
+                             .speed = opts.tx_speed});
         } else {
-            TxPin::function(Chip::pad_function(pins.tx), Chip::pad_output(opts.tx_speed));
-            RxPin::function(Chip::pad_function(pins.rx), Chip::pad_pulled());
+            TxPin::function(pins.tx.function, {.speed = opts.tx_speed});
+            RxPin::function(pins.rx.function, {.pull = Chip::PinPull::up});
         }
         if constexpr (opts.driver_enable) {
-            Chip::template Pad<opts.de_pin>::function(Chip::pad_function(opts.de_pin));
+            Chip::template Pad<opts.de_pin>::function(opts.de_pin.function);
         }
         if constexpr (opts.rts) {
-            Chip::template Pad<opts.rts_pin>::function(Chip::pad_function(opts.rts_pin));
+            Chip::template Pad<opts.rts_pin>::function(opts.rts_pin.function);
         }
         if constexpr (opts.cts) {
-            Chip::template Pad<opts.cts_pin>::function(Chip::pad_function(opts.cts_pin),
-                                                       Chip::pad_pulled());
+            Chip::template Pad<opts.cts_pin>::function(opts.cts_pin.function,
+                                                       {.pull = Chip::PinPull::up});
         }
 
         // The receiver time-out's ENABLE is UE-protected (33.8.3); its
@@ -2552,7 +2258,7 @@ public:
         }
 
         S::enable(true);
-        S::clear_flags(UsartBits::icr_orecf | UsartBits::icr_fecf | UsartBits::icr_necf | UsartBits::icr_pecf);
+        S::clear_flags(Icr::orecf | Icr::fecf | Icr::necf | Icr::pecf);
 
         if constexpr (has_rx_engine) {
             // NOT S::rxne_interrupt(true): the channel consumes RXNE -
@@ -2591,10 +2297,11 @@ public:
             S::rxne_interrupt(true);
         }
         if constexpr (has_tx_engine) {
-            // HIGH, a level below the receive ring: a transmit channel
+            // A level below the receive ring: a transmit channel
             // that waits leaves TXE standing and the line idle a while,
             // and loses nothing.
-            TxEngine::arm(S::tx_data_address(), S::dma_tx_request(), Chip::tx_dma_priority);
+            Chip::template arm_engine<TxEngine>(S::tx_data_address(), S::dma_tx_request(),
+                                                Chip::dma_level_waits, Chip::dma_irq_end);
         }
         // TXE is armed on demand by write_byte() when there is no engine.
 
@@ -2796,7 +2503,7 @@ public:
 
     /// A dynamic clock's user (util/clock.hpp's ClockUser), for an
     /// instance whose kernel clock follows the program's clock (the
-    /// traits' follows_core); one on HSI16, the HSI, the CSI or the LSE
+    /// table's follows_core); one on HSI16, the HSI, the CSI or the LSE
     /// is not moved by a switch and answers ready and commits nothing,
     /// which is what a program asks for when it puts a console there.
     /// serves() is true for every rate: the baud is a run-time value, so
@@ -2806,7 +2513,9 @@ public:
     /// Whether the clock may switch to `hz` now: `cannot` when no divisor
     /// makes this port's baud at `hz`, `busy` while a byte is in the ring,
     /// an engine's block or the transmitter (tx_idle() false: a switch
-    /// would cut a frame meant for the old rate), else `ready`; a port
+    /// would cut a frame meant for the old rate) or while the receiver
+    /// holds a character its handler or its channel has not taken
+    /// (rx_holds(): commit() would lose it), else `ready`; a port
     /// not running is always ready. Never waits, writes nothing; main
     /// context.
     static ClockReady prepare(uint32_t hz) {
@@ -2817,21 +2526,22 @@ public:
             if (!S::enabled()) {
                 return ClockReady::ready;
             }
-            const Divisor reg = plain ? Divisor{usart_brr(hz, m_baud)}
-                                      : divisor_for(baud_clock(hz), m_baud);
+            const Divisor reg = divisor_for(baud_clock(hz), m_baud);
             if (!reg) {
                 return ClockReady::cannot;
             }
-            return tx_idle() ? ClockReady::ready : ClockReady::busy;
+            return tx_idle() && !rx_holds() ? ClockReady::ready : ClockReady::busy;
         }
     }
 
     /// The clock has reached `hz`: load the divisor that keeps this
     /// port's baud. BRR is UE-protected, so the instance is stopped
-    /// around the write (a frame arriving in that window is lost, the
-    /// far end's to avoid). Never waits; a port not running, or a rate
-    /// prepare() would have answered `cannot` for, is left as it is.
-    /// Main context.
+    /// around the write, and that empties its receiver (33.8.1). Lost, and
+    /// counted by nothing: a frame arriving in that window, the far end's
+    /// to avoid, and the characters the receiver still holds, which are
+    /// none when prepare() has just answered `ready` and none has come
+    /// since. Never waits; a port not running, or a rate prepare() would
+    /// have answered `cannot` for, is left as it is. Main context.
     static void commit(uint32_t hz) {
         if constexpr (!follows_sysclk) {
             (void)hz;
@@ -2839,8 +2549,7 @@ public:
             if (!S::enabled()) {
                 return;
             }
-            const Divisor reg = plain ? Divisor{usart_brr(hz, m_baud)}
-                                      : divisor_for(baud_clock(hz), m_baud);
+            const Divisor reg = divisor_for(baud_clock(hz), m_baud);
             if (!reg) {
                 return;
             }
@@ -2850,8 +2559,10 @@ public:
         }
     }
     /// The forced commit after a crystal's failure (util/clock.hpp's
-    /// fail_over): no prepare() - what the transmitter held goes out at the
-    /// wrong rate, the far end's to discard - then the divisor for `hz`.
+    /// fail_over), over whatever the port was doing. What the transmitter
+    /// held is dropped or goes out at the wrong rate, the far end's to
+    /// discard; the characters the receiver held, nine at most in FIFO mode,
+    /// are lost and counted by nothing. Then the divisor for `hz`.
     /// False, and the port left as it was, when no divisor makes its baud
     /// at `hz` (prepare()'s `cannot`): the clock's follow_failure() then
     /// answers failed rather than leave a stale divisor unsaid. Main context.
@@ -2867,10 +2578,20 @@ public:
     /// Never waits (util/stream.hpp's BaudChange): `closed` when the
     /// instance is not running, `unreachable` when no divisor makes `baud`
     /// at this clock, `busy` while a byte is in the ring, an engine's
-    /// block or the transmitter (tx_idle() false), and nothing is written
+    /// block or the transmitter (tx_idle() false) or while the receiver
+    /// holds a character not yet in the ring, and nothing is written
     /// in any of the three; `done` once BRR is written, with the instance
     /// stopped around the write since BRR is UE-protected like every
     /// other frame field.
+    ///
+    /// The receiver is asked because stopping the instance empties it
+    /// ("all the USART_ISR status flags are reset", 33.8.1), and in FIFO
+    /// mode the handler leaves a burst's last characters there until its
+    /// end is told (the receiver time-out, ten bits; an LPUART's idle line,
+    /// a frame): asked again after that, the answer is `done` and the ring
+    /// has them. A stream with no pause gives the answer between an entry of
+    /// the handler and the next character. A frame still arriving when the
+    /// instance stops is lost.
     ///
     /// `hz` is the clock tag's rate (SYSCLK on the STM32G0, where PCLK
     /// equals it), the rate commit() takes; what the divisor divides is
@@ -2884,7 +2605,7 @@ public:
     /// and the caller owns the agreement with whatever is on the other
     /// end: a receiver still at the old rate reads noise.
     ///
-    /// A kernel clock whose rate the clock type decides (the traits'
+    /// A kernel clock whose rate the clock type decides (the table's
     /// fixed_kernel_hz is 0 for it: the STM32H5's HSI) has no answer
     /// from a rate alone, so this form does not compile for it; the
     /// form below, which takes the clock tag, does.
@@ -2892,8 +2613,7 @@ public:
         if (!S::enabled()) {
             return BaudChange::closed;
         }
-        const Divisor reg = plain ? Divisor{usart_brr(hz, baud)}
-                                  : divisor_for(baud_clock(hz), baud);
+        const Divisor reg = divisor_for(baud_clock(hz), baud);
         return write_baud(reg, baud);
     }
 
@@ -2908,8 +2628,7 @@ public:
             return BaudChange::closed;
         }
         const uint32_t hz = clock_hz(clock);
-        const Divisor reg = plain ? Divisor{usart_brr(hz, baud)}
-                                  : divisor_for(baud_clock_for<Clock>(hz), baud);
+        const Divisor reg = divisor_for(baud_clock_for<Clock>(hz), baud);
         return write_baud(reg, baud);
     }
 
@@ -2919,25 +2638,13 @@ public:
     /// `hz`; and the rate BRR produces now, at `hz`. Pure arithmetic
     /// (actual_baud() reads BRR), from any context.
     static constexpr uint32_t min_hz_for(uint32_t baud) {
-        if constexpr (opts.over8) {
-            return S::min_hz_for_over8(baud);
-        } else if constexpr (S::is_lpuart) {
-            return S::min_hz_for(baud);
-        } else {
-            return usart_min_hz(baud);
-        }
+        return opts.over8 ? S::min_hz_for_over8(baud) : S::min_hz_for(baud);
     }
     static constexpr bool can_baud(uint32_t hz, uint32_t baud) {
-        if constexpr (plain) {
-            return usart_brr(hz, baud).has_value();
-        } else {
-            return divisor_for(baud_clock(hz), baud).has_value();
-        }
+        return divisor_for(baud_clock(hz), baud).has_value();
     }
     static uint32_t actual_baud(uint32_t hz) {
-        if constexpr (plain) {
-            return usart_actual_baud(hz, S::brr());
-        } else if constexpr (opts.over8) {
+        if constexpr (opts.over8) {
             return S::baud_for_over8(baud_clock(hz), S::brr());
         } else {
             return S::baud_for(baud_clock(hz), S::brr());
@@ -2951,18 +2658,12 @@ public:
     template <typename Clock>
         requires requires { Clock::is_static; }
     static constexpr bool can_baud(Clock clock, uint32_t baud) {
-        if constexpr (plain) {
-            return usart_brr(clock_hz(clock), baud).has_value();
-        } else {
-            return divisor_for(baud_clock_for<Clock>(clock_hz(clock)), baud).has_value();
-        }
+        return divisor_for(baud_clock_for<Clock>(clock_hz(clock)), baud).has_value();
     }
     template <typename Clock>
         requires requires { Clock::is_static; }
     static uint32_t actual_baud(Clock clock) {
-        if constexpr (plain) {
-            return usart_actual_baud(clock_hz(clock), S::brr());
-        } else if constexpr (opts.over8) {
+        if constexpr (opts.over8) {
             return S::baud_for_over8(baud_clock_for<Clock>(clock_hz(clock)), S::brr());
         } else {
             return S::baud_for(baud_clock_for<Clock>(clock_hz(clock)), S::brr());
@@ -2991,7 +2692,7 @@ private:
     /// The instance's body, written once: isr() runs it through the
     /// task's placement.
     [[gnu::always_inline]] static bool isr_entry() {
-        typename Chip::Regs& r = S::regs();
+        auto& r = S::regs();
         const uint32_t st = r.ISR;
         bool edge = false;
 
@@ -3090,7 +2791,7 @@ private:
         }
         if constexpr (!has_rx_engine) {
             if ((st & UsartFlag::ore) != 0u) {
-                r.ICR = UsartBits::icr_orecf;   // or this handler re-enters for ever
+                r.ICR = Icr::orecf;   // or this handler re-enters for ever
                 bump(m_hw_overruns);
                 // Characters lost in the silicon (33.5.4): wherever in this
                 // entry's drain they fell, the consumer's next look skips
@@ -3134,12 +2835,12 @@ private:
                     }
                 }
             }
-        } else if ((st & UsartFlag::txe) != 0u && (r.CR1 & UsartBits::cr1_txeie_txfnfie) != 0u) {
+        } else if ((st & UsartFlag::txe) != 0u && (r.CR1 & Cr1::txeie) != 0u) {
             const auto v = m_tx.pop();
             if (v) {
                 r.TDR = *v;
             } else {
-                r.CR1 = r.CR1 & ~UsartBits::cr1_txeie_txfnfie;   // ring dry: TXE would re-fire
+                r.CR1 = r.CR1 & ~Cr1::txeie;   // ring dry: TXE would re-fire
                 m_tx_drained = true;                        // the transmit edge, tx_drained()'s
             }
         }
@@ -3158,13 +2859,11 @@ public:
      * false by trying again for ever, so a path that can leave the
      * transport unpoked stops the program - and the ring is full
      * precisely when nothing is draining it. The plain transport does not
-     * need it (a push that filled the ring already armed TXE, and TXE is
-     * a condition that cannot be missed), which is also why the
-     * engineless image is byte-identical to the one built before these
-     * slots existed.
+     * need it: a push that filled the ring already armed TXE, and TXE is
+     * a condition that cannot be missed.
      */
     static bool write_byte(uint8_t b) {
-        check_one_writer<UartTask>();   // debug builds: the claimed transport's one writer
+        check_one_writer<UsartV4Uart>();   // debug builds: the claimed transport's one writer
         if (!m_tx.push(b)) {
             if constexpr (has_tx_engine) {
                 pump_tx();
@@ -3218,7 +2917,7 @@ public:
     /// write_byte()'s refusal. With an engine the run is copied whole and
     /// the engine pumped once, a block being what it starts on.
     static uint32_t write_bulk(std::span<const uint8_t> src) {
-        check_one_writer<UartTask>();   // debug builds: the claimed transport's one writer
+        check_one_writer<UsartV4Uart>();   // debug builds: the claimed transport's one writer
         uint32_t queued = 0;
         if constexpr (!has_tx_engine) {
             // write_byte()'s two steps, spelled here so the run's path
@@ -3349,10 +3048,9 @@ public:
     /// is the one begun when the consumer next looks, which is the one the
     /// error cut when the consumer keeps up with its edges. An overrun
     /// counts one however many characters it cost - the receiver cannot
-    /// tell (measured on the STM32G0 by letter 6 of test_stm32_serial, a letter being one
-    /// command key of the suite's console and the verdicts it runs: 60916
-    /// frames lost at 6.4 Mbaud under a starved ring, the epoch moved
-    /// 20016 times, never fewer than the gaps).
+    /// tell (measured on the STM32G0: 60916 frames lost at 6.4 Mbaud under
+    /// a starved ring, the epoch moved 20016 times, never fewer than the
+    /// gaps).
     static uint32_t rx_skips() {
         if constexpr (has_rx_engine) {
             return m_rx.skips() + m_rx_lost;
@@ -3529,13 +3227,17 @@ public:
 private:
     static inline volatile uint8_t m_wakes = 0;
 
+    /// Whether the receiver holds a character on its way to the ring: the
+    /// handler's to take, or the channel's.
+    static bool rx_holds() { return S::flag(UsartFlag::rxne); }
+
     /// set_baud()'s tail, the instance known running: the refusals that
     /// write nothing, then BRR with the instance stopped around it.
     static BaudChange write_baud(const Divisor& reg, uint32_t baud) {
         if (!reg) {
             return BaudChange::unreachable;
         }
-        if (!tx_idle()) {
+        if (!tx_idle() || rx_holds()) {
             return BaudChange::busy;
         }
         S::enable(false);
@@ -3545,34 +3247,11 @@ private:
         return BaudChange::done;
     }
 
-    /// `Divisor{...}` around the plain arm is the C++ conditional
-    /// operator's doing and not a conversion anyone wants: for a USART
-    /// the two arms are already the same type and the braces are a copy
-    /// the compiler removes; for an LPUART, where `plain` is a constant
-    /// false, they are what stops optional<uint16_t> and
-    /// optional<uint32_t> from being an AMBIGUOUS composite type (each
-    /// converts to the other, so the operator has no answer).
-    ///
-    /// THE DEFAULT ARRANGEMENT, spelled out so that every
-    /// baud-arithmetic verb below can name one and the same expression
-    /// for it CHARACTER FOR CHARACTER. Folding `hz /
-    /// usart_prescaler_divisor(div1)` to `hz` gives the same value and
-    /// NOT the same code: an image moves by forty bytes. Byte identity
-    /// outranks API economy, and a `plain` branch costs nothing.
-    static constexpr bool plain = !S::is_lpuart &&
-                                  opts.kernel_clock == Chip::KernelClock::pclk &&
-                                  Chip::core_divisor(Chip::KernelClock::pclk) == 1u &&
-                                  opts.prescaler == UsartPrescaler::div1 &&
-                                  !opts.over8;
     /// Whether a change of the program's clock moves this instance's
-    /// divisor at all (the traits' follows_core).
+    /// divisor at all (the table's follows_core).
     static constexpr bool follows_sysclk = Chip::follows_core(opts.kernel_clock);
 
-    /// The divisor this instantiation's oversampling asks for. The
-    /// dispatch is `if constexpr` and the two arithmetics are SIBLING
-    /// verbs of the resource - not one verb with a bool - because a
-    /// defaulted third argument on usart_brr() moved a pre-existing
-    /// image by forty bytes with the folded code identical.
+    /// The divisor this instantiation's oversampling asks for.
     static constexpr Divisor divisor_for(uint32_t ker_hz, uint32_t baud) {
         if constexpr (opts.over8) {
             return S::brr_for_over8(ker_hz, baud);
@@ -3582,23 +3261,16 @@ private:
     }
 
     /// The clock tag's rate a caller hands in, turned into what the
-    /// divisor divides. Folds to the argument itself for the default
-    /// options, which is what keeps set_baud/can_baud/actual_baud
-    /// byte-identical.
+    /// divisor divides: the argument itself for the default options.
     static constexpr uint32_t baud_clock(uint32_t hz) {
         if constexpr (follows_sysclk) {
-            if constexpr (Chip::core_divisor(opts.kernel_clock) == 1u) {
-                return usart_kernel_hz(hz, opts.prescaler);
-            } else {
-                return usart_kernel_hz(hz / Chip::core_divisor(opts.kernel_clock),
-                                       opts.prescaler);
-            }
+            return usart_kernel_hz(hz, opts.prescaler);
         } else {
             (void)hz;
             constexpr uint32_t fixed_hz = Chip::fixed_kernel_hz(opts.kernel_clock);
             static_assert(fixed_hz != 0u,
                           "brio Uart: this kernel clock's rate is the clock type's to say "
-                          "(the traits' fixed_kernel_hz is 0 for it) - call the verb with "
+                          "(the table's fixed_kernel_hz is 0 for it) - call the verb with "
                           "the clock tag, set_baud(clock, baud), can_baud(clock, baud), "
                           "actual_baud(clock), rather than with a rate");
             return usart_kernel_hz(fixed_hz, opts.prescaler);
@@ -3606,10 +3278,9 @@ private:
     }
 
     /// baud_clock() for a caller that has the clock type in hand (init()
-    /// and the clock-tag forms of the baud verbs). It IS baud_clock() for
-    /// a kernel clock that follows the core or has a fixed rate - the
-    /// same expression, so those images do not move - and for one whose
-    /// fixed rate is 0 it asks the clock type (kernel_clock_hz<Clock>),
+    /// and the clock-tag forms of the baud verbs). It is baud_clock() for
+    /// a kernel clock that follows the core or has a fixed rate; for one
+    /// whose fixed rate is 0 it asks the clock type (kernel_clock_hz<Clock>),
     /// refusing at compile time a clock that does not run under it.
     template <typename Clock>
     static constexpr uint32_t baud_clock_for(uint32_t hz) {
@@ -3617,8 +3288,8 @@ private:
             return baud_clock(hz);
         } else {
             (void)hz;
-            static_assert(StUsartChipClock<Chip, Clock>,
-                          "brio Uart: the family's traits do not say what its kernel clocks "
+            static_assert(UsartV4ChipClock<Chip, Clock>,
+                          "brio Uart: the family's table does not say what its kernel clocks "
                           "are worth for this clock type");
             constexpr uint32_t ker_hz = Chip::template kernel_clock_hz<Clock>(opts.kernel_clock);
             static_assert(ker_hz != 0u,
@@ -3642,7 +3313,7 @@ private:
     /// `copy_crossover` bytes or more goes to memcpy whatever its
     /// alignment, the family's measured crossover (on the STM32G0's
     /// Cortex-M0+ at 64 MHz and two wait states, 24 bytes:
-    /// docs/st_usart/README.md, "What it costs"). The loop takes the rest:
+    /// docs/st/usart_v4.md, "What it costs"). The loop takes the rest:
     /// two pointers and no index, the test at the bottom, a load, a store,
     /// two steps and one branch a byte. `n` is at least one.
     static constexpr uint32_t copy_crossover = Chip::copy_crossover;
@@ -3689,7 +3360,7 @@ private:
     /// the same ISR bit, standing, and a clear after the pop takes the next
     /// entry's flag with it - measured from a foreign sender, six frames
     /// of the wrong parity drained from the FIFO counted three, every other
-    /// one delivered as good (test_stm32_serial letter 4); the clear first,
+    /// one delivered as good; the clear first,
     /// six of six.
     ///
     /// A character the ring refuses or FE or PE drops is reported to the
@@ -3697,7 +3368,7 @@ private:
     /// is nobody's business, since the consumer's look after it skips
     /// everything queued (util/ring.hpp's SkipRing), and nothing is kept
     /// across the loop for it.
-    [[gnu::always_inline]] static bool receive_fifo(typename Chip::Regs& r, uint32_t s) {
+    [[gnu::always_inline]] static bool receive_fifo(auto& r, uint32_t s) {
         const bool was_empty = m_rx.empty();
         for (;; s = r.ISR) {
             if ((s & UsartFlag::rxne) == 0u) {
@@ -3709,7 +3380,7 @@ private:
     }
 
     /// The character at the RXFIFO's head, `s` the ISR word read for it.
-    [[gnu::always_inline]] static void take(typename Chip::Regs& r, uint32_t s) {
+    [[gnu::always_inline]] static void take(auto& r, uint32_t s) {
         const uint32_t err = s & (UsartFlag::fe | UsartFlag::ne | UsartFlag::pe);
         if (err != 0u) [[unlikely]] {
             r.ICR = err;   // BEFORE the RDR read: the next entry's flags are its own
@@ -3766,7 +3437,7 @@ private:
     }
     static bool tx_armed() {
         if constexpr (tx_on_threshold) {
-            return (S::regs().CR3 & UsartBits::cr3_txftie) != 0u;
+            return (S::regs().CR3 & Cr3::txftie) != 0u;
         } else {
             return S::txe_interrupt();
         }
@@ -3838,8 +3509,7 @@ private:
 // are the main context's; a send() or drain() waits, polling a flag,
 // and gives up after `spins` turns rather than hanging the caller. A
 // ring-fed version of any of them is a Uart with the right options plus
-// that shape's own configure() call, which is what the bench suite does
-// where it wants both.
+// that shape's own configure() call.
 
 /**
  * SyncHost<n, pins, ck>: the synchronous master of 33.5.14 - the
@@ -3849,24 +3519,23 @@ private:
  * What is built and what is not. The master's CK generation, its
  * polarity, its phase and LBCL (the clock pulse on the last data bit)
  * are all here and are all observable on the CK pad with no peer at all.
- * The data path is declined and says so: a synchronous link needs
- * something at the other end to clock, and the bench it was written on
- * had one board. The
+ * The data path is declined: a synchronous link needs something at the
+ * other end to clock, and no such link has been run. The
  * slave half (CR2.SLVEN, DIS_NSS and the underrun flag UDR) is the same
  * story one step further - the register verbs exist on the resource, the
  * task does not, and neither is claimed to work.
  */
-template <StUsartChip C, uint8_t n, typename C::Pins pins, typename C::PinSel ck>
-struct StSyncHost {
-    using S = StUsart<C, n>;
+template <UsartV4Chip C, uint8_t n, UsartV4Pins<typename C::PinSel> pins, typename C::PinSel ck>
+struct UsartV4SyncHost {
+    using S = UsartV4<C, n>;
     static_assert(S::has_synchronous_mode,
                   "brio SyncHost: this instance has no synchronous mode (on the STM32G0 "
                   "every USART has it, RM0444 table 184 giving it to the FULL and the "
                   "BASIC column; on the STM32H5 only the full ones) - and no LPUART has "
                   "a CK output at all");
-    static_assert(C::pad_valid(ck), "brio SyncHost: the CK pad must be a real pin");
+    static_assert(ck.valid(), "brio SyncHost: the CK pad must be a real pin");
 
-    StSyncHost() = delete;
+    UsartV4SyncHost() = delete;
     using Resource = S;
 
     /// Up at `baud` with the clock output `sync` describes, on PCLK; the
@@ -3875,7 +3544,7 @@ struct StSyncHost {
     template <typename Clock>
     static bool init(Clock clock, uint32_t baud, const SyncConfig& sync,
                      const UartFormat& format = {}) {
-        static_assert(clock_follows<Clock, StSyncHost>(),
+        static_assert(clock_follows<Clock, UsartV4SyncHost>(),
                       "brio SyncHost: no commit() - a dynamic clock is refused");
         const std::optional<uint16_t> reg = usart_brr(clock_hz(clock), baud);
         if (!reg) {
@@ -3890,9 +3559,9 @@ struct StSyncHost {
         if (!S::synchronous(sync)) {
             return false;
         }
-        C::template Pad<pins.tx>::function(C::pad_function(pins.tx));
-        C::template Pad<pins.rx>::function(C::pad_function(pins.rx), C::pad_pulled());
-        C::template Pad<ck>::function(C::pad_function(ck));
+        C::template Pad<pins.tx>::function(pins.tx.function);
+        C::template Pad<pins.rx>::function(pins.rx.function, {.pull = C::PinPull::up});
+        C::template Pad<ck>::function(ck.function);
         S::enable(true);
         return true;
     }
@@ -3964,15 +3633,15 @@ struct IrdaInversion {
     bool rx = false;   ///< CR2.RXINV: the decoder reads a high pulse as a zero
 };
 
-template <StUsartChip C, uint8_t n, typename C::Pins pins>
-struct StIrdaLink {
-    using S = StUsart<C, n>;
+template <UsartV4Chip C, uint8_t n, UsartV4Pins<typename C::PinSel> pins>
+struct UsartV4IrdaLink {
+    using S = UsartV4<C, n>;
     static_assert(S::has_irda_mode,
                   "brio IrdaLink: this instance has no IrDA ENDEC (the family's "
                   "implementation table: a FULL instance's on the STM32G0, RM0444 table 184)");
-    static_assert(C::pins_valid(pins), "brio IrdaLink: two real, different pads");
+    static_assert(pins.valid(), "brio IrdaLink: two real, different pads");
 
-    StIrdaLink() = delete;
+    UsartV4IrdaLink() = delete;
     using Resource = S;
     using TxPin = typename C::template Pad<pins.tx>;
 
@@ -3982,13 +3651,13 @@ struct StIrdaLink {
     template <typename Clock>
     static bool init(Clock clock, uint32_t baud, const IrdaConfig& cfg,
                      UartParity parity = UartParity::none, IrdaInversion inv = {}) {
-        static_assert(clock_follows<Clock, StIrdaLink>(),
+        static_assert(clock_follows<Clock, UsartV4IrdaLink>(),
                       "brio IrdaLink: no commit() - a dynamic clock is refused");
         const std::optional<uint16_t> reg = usart_brr(clock_hz(clock), baud);
         if (!reg) {
             return false;
         }
-        TxPin::input(C::pad_hold(inv.tx));
+        TxPin::input(inv.tx ? C::PinPull::up : C::PinPull::down);
         S::bus_clock(true);
         S::reset();
         (void)S::kernel_clock(C::KernelClock::pclk);
@@ -4007,14 +3676,14 @@ struct StIrdaLink {
         if ((inv.tx || inv.rx) && !S::invert(inv.tx, inv.rx, false)) {
             return false;
         }
-        C::template Pad<pins.rx>::function(C::pad_function(pins.rx), C::pad_pulled());
+        C::template Pad<pins.rx>::function(pins.rx.function, {.pull = C::PinPull::up});
         S::enable(true);
         // TEACK: "set ... when the Transmit Enable value is taken into
         // account" (33.8.9); the bound only keeps a block that never
         // answers from hanging the call.
         for (uint32_t k = 100'000u; (S::status() & UsartFlag::teack) == 0u && k != 0u; --k) {
         }
-        TxPin::function(C::pad_function(pins.tx));
+        TxPin::function(pins.tx.function);
         return true;
     }
 
@@ -4087,15 +3756,15 @@ private:
  * the delimiter - UE cleared, arm(), UE set - so the sync field is what
  * the detector measures.
  */
-template <StUsartChip C, uint8_t n>
-struct StAutoBaud {
-    using S = StUsart<C, n>;
+template <UsartV4Chip C, uint8_t n>
+struct UsartV4AutoBaud {
+    using S = UsartV4<C, n>;
     static_assert(S::has_auto_baud_mode,
                   "brio AutoBaud: this instance has no automatic baud rate detection (the "
                   "family's implementation table: a FULL instance's on the STM32G0, RM0444 "
                   "table 184)");
 
-    StAutoBaud() = delete;
+    UsartV4AutoBaud() = delete;
     using Resource = S;
 
     /// Arm a mode. The instance must be disabled (CR2 is UE-protected)
@@ -4147,16 +3816,16 @@ struct StAutoBaud {
  * frequency on its pad, and the NACK - which is a caller pulling the
  * line low during the 1.5 stop bit, since a NACK is nothing more.
  */
-template <StUsartChip C, uint8_t n, typename C::PinSel pad,
+template <UsartV4Chip C, uint8_t n, typename C::PinSel pad,
           typename C::PinSel ck = typename C::PinSel{}>
-struct StSmartcard {
-    using S = StUsart<C, n>;
+struct UsartV4Smartcard {
+    using S = UsartV4<C, n>;
     static_assert(S::has_smartcard_mode,
                   "brio Smartcard: this instance has no smartcard mode (a FULL instance's "
-                  "on both families: RM0444 table 184, RM0481 table 625)");
-    static_assert(C::pad_valid(pad), "brio Smartcard: the single wire needs a real pad");
+                  "RM0444 table 184, RM0440 table 370, RM0481 table 625)");
+    static_assert(pad.valid(), "brio Smartcard: the single wire needs a real pad");
 
-    StSmartcard() = delete;
+    UsartV4Smartcard() = delete;
     using Resource = S;
 
     /// Up at `baud` as `cfg` says, on PCLK, the wire (and the CK pad, if
@@ -4164,7 +3833,7 @@ struct StSmartcard {
     /// refuses a write. A setup verb, after the clock task.
     template <typename Clock>
     static bool init(Clock clock, uint32_t baud, const SmartcardConfig& cfg) {
-        static_assert(clock_follows<Clock, StSmartcard>(),
+        static_assert(clock_follows<Clock, UsartV4Smartcard>(),
                       "brio Smartcard: no commit() - a dynamic clock is refused");
         const std::optional<uint16_t> reg = usart_brr(clock_hz(clock), baud);
         if (!reg) {
@@ -4185,9 +3854,9 @@ struct StSmartcard {
         }
         // One wire, open drain, pulled up - the card and the USART share
         // it and neither may drive it high.
-        C::template Pad<pad>::function(C::pad_function(pad), C::pad_open_drain_pulled());
-        if constexpr (C::pad_valid(ck)) {
-            C::template Pad<ck>::function(C::pad_function(ck));
+        C::template Pad<pad>::function(pad.function, {.pull = C::PinPull::up, .open_drain = true});
+        if constexpr (ck.valid()) {
+            C::template Pad<ck>::function(ck.function);
         }
         S::enable(true);
         return true;
@@ -4240,10 +3909,11 @@ struct StSmartcard {
         S::enable(false);
         S::reset();
         C::template Pad<pad>::release();
-        if constexpr (C::pad_valid(ck)) {
+        if constexpr (ck.valid()) {
             C::template Pad<ck>::release();
         }
         S::bus_clock(false);
     }
 };
+
 } // namespace brio

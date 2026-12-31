@@ -657,7 +657,7 @@ struct Report {
 /// on a gapless stream from a faster sender, now and then defers its
 /// report of a character from the end of its stop bit to some 7/16 of a
 /// bit after the next start edge - in a share of the frames that grows
-/// with the two rates' parting (docs/st_usart/README.md, "The receiver's
+/// with the two rates' parting (docs/st/usart_v4.md, "The receiver's
 /// deferred report"). A span read from the first stamp to the last
 /// carries it whole. So a ruler keeps its first three and last three
 /// stamps, aligns each to its end by the mean frame time, and takes the

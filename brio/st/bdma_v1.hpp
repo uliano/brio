@@ -1045,7 +1045,7 @@ private:
  * STOPPING A CIRCULAR CHANNEL HAS AN ORDER, and it is the owner's:
  * 10.4.5 asks for the peripheral's requests to be stopped FIRST and the
  * channel disabled after, a channel that never ends having no idle moment
- * of its own (the USART task's release(), st_usart/usart.hpp, disables the
+ * of its own (the USART task's release(), st/usart_v4.hpp, disables the
  * USART first).
  *
  * The two moments and the beat are DmaTxEngine's: arm() once, a start the

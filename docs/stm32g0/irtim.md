@@ -48,8 +48,9 @@ statement about the document, not a claim about the silicon. Driver:
 and no instances, since the part has one block - and
 `IrtimPad<PinSel>`); the per-part envelope instance comes from
 `stm32g0/device_tables.hpp` (`irtim_second_usart()`; the reserve: the table of what each part has, read off the device header).
-Bench suite: `test_stm32_serial` letter o (7 verdicts, wireless;
-a letter is one command key of the suite's console and the group of verdicts it runs). Family fixture `test/family_stm32g0/irtim.cpp`
+Bench suite: `test_stm32_irtim` (no wire; three letters, a letter being
+one command key of the suite's console and the group of verdicts it runs), not
+run yet: the findings below were counted by another program. Family fixture `test/family_stm32g0/irtim.cpp`
 plus one negative under `brio check stm32g0`.
 
 ## What the silicon does
@@ -132,10 +133,11 @@ brio::Usart<1>::write_data(0x00);      // nine bit times of carrier
 
 ## Bench findings
 
-Wireless. PB9 is the pad (proven free by its own pull first), and the
-counter is a DMAMUX request generator on EXTI line 9 driving a DMA
-channel - so the carrier's edges are counted with no CPU and no
-interrupt.
+No wire. PB9 is the pad (proven free by its own pull first), and the
+counter was a DMAMUX request generator on EXTI line 9 driving a DMA
+channel - so the carrier's edges were counted with no CPU and no
+interrupt. `test_stm32_irtim` counts them by an interrupt on the same line,
+which every part can.
 
 **The product is exactly the product.** A 38 kHz carrier at 50 % under a
 1 kHz 50 % envelope gave **1901 rising edges on PB9 in 100 ms**, where
@@ -176,24 +178,16 @@ multiplexer takes all three implemented codes and refuses the Reserved
 one, `irtim_second_usart()` is USART4 there as on the G0B1, and the
 high-sink driver on PB9 is the same one bit with two names.
 
-WHAT CANNOT BE MEASURED THERE IS THE PRODUCT. Both of letter `o`'s
-counting legs - the 38 kHz carrier under a 1 kHz envelope, and the USART
-envelope's active-low gate - weigh the pad with a DMAMUX request
-generator triggered by an EXTI line, and ES0418 2.2.4 breaks exactly that
-path (the mechanism and its numbers are in [usart.md](usart.md)). Both
-legs skip by name and claim nothing; the register half of the letter
-stands. PB9 is also the pad the desk's I2C pull-up hangs on, so the
-letter's precondition is DRIVABILITY and not the internal pull's
-authority - [port.md](port.md) carries the rule.
+THE PRODUCT WAS NOT MEASURED THERE: the counter used weighs the pad with a
+DMAMUX request generator triggered by an EXTI line, and ES0418 2.2.4 breaks
+exactly that path (the mechanism and its numbers are in [usart.md](usart.md)).
+`test_stm32_irtim` counts by an interrupt and does not need it.
 
 ## On the STM32G031K8
 
 The IRTIM's second envelope source follows the part: `irtim_second_usart()`
 is USART4 where the part has one and **USART2 here**, which is ch. 27's
 own rule read off presence rather than a copied table.
-`test_stm32_serial`'s letter `o` checks exactly that on the G031, and its
-carrier-and-envelope counts ride the same EXTI-to-DMAMUX path the boot
-probe judges.
 
 ## Not covered yet
 
@@ -203,6 +197,7 @@ here.
 Implemented, not bench-verified:
 - The high-sink driver's EFFECT (I2C_PB9_FMP is proven to stick; what it
   is worth in milliamps needs an LED and a meter).
+- `test_stm32_irtim` itself, on any board.
 - IR_MOD = 10, the second USART: selected and read back, never counted
   on the pad. It is USART4 here, and USART4 is a BASIC instance whose
   transmit line is the same signal USART1's is, so nothing new is

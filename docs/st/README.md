@@ -58,21 +58,20 @@ where the family has a driver for them (its `README.md` says).
 | I2C | v1; the FMPI2C is v2 | v2 | v2 | v3 |
 | IWDG | **[v1](iwdg_v1.md)** | **[v2](iwdg_v1.md)** | **[v2](iwdg_v1.md)** | **[v3](iwdg_v1.md)** |
 | LPTIM | - | **[v1b](lptim_v1b.md)** | **[v1b_g4](lptim_v1b.md)** | **[v2a](lptim_v2a.md)** |
+| LPUART | - | **[v4](lpuart_v4.md)** | **[v4](lpuart_v4.md)** | **[v4](lpuart_v4.md)** |
 | QUADSPI | v1 | - | v1 | - |
 | RNG | v1 | - | v1 | v3 |
 | RTC | v2 | v3_g0 | v3_g0 | v3_h5 |
 | SPI / I2S | v2 | **[v3](spi_v3.md)** | **[v3](spi_v3.md)** | **[v5](spi_v5.md)** |
 | TAMP | - | g0 | g4 | h5 |
 | timers | **[v1](timer_v1.md)** | **[v3](timer_v1.md)** | **[v2](timer_v1.md)** | **[v2](timer_v1.md)** |
-| USART | v2 | v4 | v4 | v4 |
+| USART | v2 | **[v4](usart_v4.md)** | **[v4](usart_v4.md)** | **[v4](usart_v4.md)** |
 | USB | OTG v1 | v4 | v3 | v4 |
 | VREFBUF | - | v1 | v2b | v2a2 |
 | WWDG | **[v1](wwdg_v1.md)** | **[v2](wwdg_v1.md)** | **[v2](wwdg_v1.md)** | **[v2](wwdg_v1.md)** |
 
 The STM32F4 alone has the DMA2D, DSI, LTDC and FMC blocks brio drives,
-each at one version bar the FMC (v1 and v2). One block is written once in
-a directory of its own: the USART v4 in
-[st_usart/](../st_usart/README.md).
+each at one version bar the FMC (v1 and v2).
 
 Where a version only adds to the one before it - a register, a field, an
 interrupt, nothing moved and nothing changed in meaning - the two are one

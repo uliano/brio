@@ -779,7 +779,7 @@ parameter, `InFlash` by default:
 
 - `SpiHost` - the polled transaction, ONE flattened instance under
   `InRam` ([../st/spi_v3.md](../st/spi_v3.md));
-- `UartTask` (`Uart`, `LpUart`, `Rs485`) - `isr()` and `dma_isr()`, each
+- The UART task (`Uart`, `LpUart`, `Rs485`) - `isr()` and `dma_isr()`, each
   one instance ([usart.md](usart.md)).
 
 ```cpp
@@ -875,8 +875,7 @@ byte of code in SRAM. The whole of `bench_stm32_ram` is 5808 bytes of
 SRAM above `bench_stm32`'s. On the STM32G031K8, where it counts, a
 console's `isr()` is 324 bytes (its USART2 is a BASIC instance, no FIFO)
 and every image of the stratum's suites with every eligible driver
-`InRam` grows by at least that: `test_stm32_serial`'s fourth image 3396
-to 6236 of 8192, and an image with an SPI host by its polled
+`InRam` grows by at least that, and an image with an SPI host by its polled
 transaction's 1736 bytes besides - which is why
 `bench_stm32_ram`, every driver placed at once, is not built there.
 

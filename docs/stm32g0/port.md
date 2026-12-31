@@ -314,12 +314,11 @@ drives a port-E pad, the LQFP64 bonding none of them.
 
 **A PAD WITH AN EXTERNAL PULL-UP IS NOT A PAD A SUITE CAN PULL-WALK**:
 PB8 and PB9, held up by the desk's 2.2 kOhm I2C pull-ups, sink when a
-push-pull output drives them low. `test_stm32_serial`'s letter `o`, whose
+push-pull output drives them low. `test_stm32_irtim`, whose
 IR_OUT pad is PB9 (PA13 being SWDIO, so there is no other), rests on that:
-the precondition
-is DRIVABILITY and not the internal pull's authority, because
-drivability is the electrical question an alternate-function output
-actually asks.
+the precondition is DRIVABILITY and not the internal pull's authority,
+because drivability is the electrical question an alternate-function
+output actually asks.
 
 ## On the STM32G0B1CB
 

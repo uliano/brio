@@ -371,12 +371,12 @@ board (I2C1 to I2C2), and a peer is a second board on the other end of a link.
 | `test_stm32_crc` | 32 | **27** | nothing - the one driver that needs no fact from the reserve |
 | `test_stm32_platform` | 71 (+ `i` 26, `j` 20) | **53** (+ `i` 26) | nothing; letters `w` and `k` (the idle contract) are measured on the G0B1RE alone ([platform.md](platform.md)) |
 | `test_stm32_sleep` | 50, before letters `i` and `j` joined it | **50** | nothing in `z`; letter `u` measures a different Shutdown wake ([pwr.md](pwr.md)) |
+| `test_stm32_irtim` | not run yet | not run yet | nothing: USART4 is the second envelope's source on both ([irtim.md](irtim.md)) |
 | `test_stm32_exti` | 94 | **89** | nothing; IMR1's reset value differs ([exti.md](exti.md)) |
 | `test_stm32_rtc` | 124 | **125** | nothing in `z`; two tamper inputs instead of three, and arming one does not take its pad ([rtc.md](rtc.md)) |
 | `test_stm32_tickless` | 47 | **45** | letter `i`'s awake-time meter needs TIM2's ETR taking MCO, which this part's ETRSEL has not got |
 | `test_stm32_clock` | 49, counted on the G0B1CB | **40** | letter `h` (`delay_us` at 20 us) needs that same 4 us wall; the rest runs on an LSE wall instead |
 | `test_stm32_analog` | 133 | **136** | COMP3's register block and its whole signal path |
-| `test_stm32_serial` | 121 (+ y/w/v/x; + `t` 172, the STM32F446RE as peer) | **112** (+ y/w/v) | LPUART2 (two verdicts), and four to ES0418 2.2.4 ([usart.md](usart.md)) |
 | `test_stm32_i2c` | 198 (+ `w` 35, the STM32F446RE as peer) | **54** (peer) | the self-link letters, as on the G0B1RE when its two I2C jumpers are not fitted, and the peer set's `s` and `t`, whose third node is the self-link's I2C2; I2C3 is absent and I2C2 has no independent clock |
 | `test_stm32_nvm` | 85 | - | one flash bank: no storage attic ([nvm.md](nvm.md)) |
 | `test_stm32_journal` | 46 | - | the same |
@@ -434,22 +434,19 @@ The same suites build for it as for the G071RB:
 | `test_stm32_crc` | 32 | 27 | **27** | nothing - the boards line is the whole change |
 | `test_stm32_platform` | 71 (+ `i` 26, `j` 20) | 53 (+ `i` 26) | **53** (+ `i` 26) | nothing; the LED moves to PC6 and LSI reads 31400 Hz; letters `w` and `k` are measured on the G0B1RE alone |
 | `test_stm32_sleep` | 50 (+ `s` 4, `u` 4), before letters `i` and `j` joined it | 50 (+ `s` 4, `u` 4) | **50** (+ `s` 4, `u` 4) | nothing; a Shutdown wake is a literal power-on reset here as on the G071 ([pwr.md](pwr.md)) |
+| `test_stm32_irtim` | not run yet | not run yet | not run yet | nothing: USART2 takes USART4's place as the second envelope ([irtim.md](irtim.md)) |
 | `test_stm32_exti` | 94 | 89 | **85** | IMR2's reset value (no second register group at all) and the user button (PC13 is not bonded) |
 | `test_stm32_rtc` | 124 (+ `w` 10, `v` 4) | 125 | **109** (+ `w` 11, `v` 4) | RTC_REFIN (PB15 unbonded), two tamper legs whose level is a board's, and the TAMPPUDIS contrast (a free pad that leans high) ([rtc.md](rtc.md)) |
 | `test_stm32_tickless` | 47 | 45 | **45** (+ `u` 1) | the awake-time meter, which needs TIM2's ETR taking MCO |
 | `test_stm32_clock` | 49, counted on the G0B1CB | 40 | **40** | letter `h`: the 4 us wall needs TIM2's ETR taking MCO, a G0B1 code; the LSE code is the wall here, as on the G071 ([clock.md](clock.md)) |
 | `test_stm32_analog` | 133 | 136 | **67** | the DAC's letters and the comparators' - this part has neither block, so eight of the eighteen letters are compiled out ([adc.md](adc.md)) |
-| `test_stm32_serial` | 121 (+ y/w/v) | 112 | **79** (+ `y` 1, `v` 2, `w` 0), counted on the one image it was before it outgrew the part and before its letters timed the wire | USART2 is a basic instance here (no kernel-clock multiplexer, no wake), LPUART1's only bonded pads are the console's, and there is no LPUART2 |
 | `test_stm32_i2c` | 198 (+ `w` 35) | 54 (peer) | **54** (peer), not re-counted on its group images | the self-link letters, skipped on the probe's answer like everywhere else - this package does bond I2C2's PA11/PA12, so what rules them out is the desk and not the plastic |
 | `test_stm32_nvm`, `test_stm32_journal` | 85, 46 | - | - | one flash bank: no storage attic |
 | `test_stm32_rubato` | 39 | - | - | built for the two G0B1 boards alone (its boards line); TIM2 and TIM14 exist on this part too |
 | `test_stm32_rubato_clock` | 4, counted on the G0B1CB | - | - | built for the two G0B1 boards alone (its boards line): its wall needs TIM2's ETR taking MCO |
 
 How the images fit: `brio check stm32g0` links each, `brio fit stm32g0`
-lists what each takes, and two suites do not fit whole.
-`test_stm32_serial` is built as five group images on the G031K8 (its
-groups line): 48.9, 43.1, 20.7, 51.8 and 42.7 KB, the tightest with 19 %
-left; on the G071RB as two (97.6 and 78.4 KB of its 128).
+lists what each takes, and one suite does not fit whole.
 `test_stm32_i2c` keeps every letter it has anywhere and builds as two, the
 self-link's and the peer's (its groups line: 55.0 and 28.0 KB).
 
@@ -486,7 +483,6 @@ the leg is compiled out and prints a SKIP line with its reason:
 
 | Suite | What moves on the LQFP48 | What is compiled out, and why |
 |---|---|---|
-| `test_stm32_serial` | LPUART1's single wire to PB11 (AF1), LPUART2's to PB6 (AF10) - PC6 is the LED | nothing |
 | `test_stm32_exti` | the port-D letter to PD1, line 1 and EXTI0_1; the user key read as pressed-high | the Nucleo's B1 verdict (a board pull-up), replaced by the key's own |
 | `test_stm32_analog` | the ADC pad walk's twelve rows to PA0, PA1, PA4..PA7, PB0..PB2 and PB10..PB12 (PC4/PC5 are not bonded) | COMP3's INPSEL 1 (PC1, unbonded); EXTI line 9 as the DAC trigger (PC9 unbonded, PA9 and PB9 the pair's wires); letter `e`, the LED dimmer, and letter `a`'s LD4 verdict (the LED is on PC6, no DAC output) |
 | `test_stm32_rtc` | the tamper letter's level from the precharge, as on the LQFP32 | the two legs that prove a board pull-up on PC13 (the key leaves it floating) |
@@ -494,29 +490,26 @@ the leg is compiled out and prints a SKIP line with its reason:
 THE PAIR. The board's partner on the desk is the STM32H523CE
 ([../stm32h5/README.md](../stm32h5/README.md)), over the Nucleo-64s' link
 pads: USART1 on PA9/PA10, SPI1 on PA15/PB3/PB4/PB5, I2C1 on PB8/PB9 and the
-MCO on PA8. The two-board sets of `test_stm32_serial`, `test_stm32_i2c`,
-`test_stm32_rubato_link` and `test_stm32_rubato_i2c` expect that board's peers
-(peer kind 0x0A, which each suite's ident verdict names); the four read the
-partner from the pair header beside them, `stm32g0/src/apps/stm32g0_pair.hpp`,
-keyed on the board type, which gives every board with no board file the
-STM32F446RE's peers. All four sets are judged against it, twenty runs of
-twenty ([i2c.md](i2c.md) and [usart.md](usart.md), "On the STM32G0B1CB"; the
-Rubato suites' sets the same way). The single-board letters that drive one of
-those pads - in `test_stm32_analog`, `test_stm32_serial` and
-`test_stm32_exti`, and the I2C self-link probe - drive
-the pair's wires as they do on the Nucleos, and run with the far board dark
-(held in reset, its pads analog); each suite's header names its pads.
+MCO on PA8. The two-board sets of `test_stm32_i2c`, `test_stm32_rubato_link`
+and `test_stm32_rubato_i2c` expect that board's peers (peer kind 0x0A, which
+each suite's ident verdict names); the three read the partner from the pair
+header beside them, `stm32g0/src/apps/stm32g0_pair.hpp`, keyed on the board
+type, which gives every board with no board file the STM32F446RE's peers. All
+three sets are judged against it, twenty runs of twenty ([i2c.md](i2c.md), "On
+the STM32G0B1CB"; the Rubato suites' sets the same way). The single-board
+letters that drive one of those pads - in `test_stm32_analog` and
+`test_stm32_exti`, and the I2C self-link probe - drive the pair's wires as
+they do on the Nucleos, and run with the far board dark (held in reset, its
+pads analog); each suite's header names its pads.
 
-`test_stm32_serial` builds as two images there, as on the G071RB, and
-`bench_stm32` and `bench_stm32_ram` carry their G0B1RE
-groups (their channel owners would collide in one image). The debug preset
-links every application but `test_stm32_i2c` and `test_stm32_serial-1`, which
-outgrow 128 KB at `-Og -fno-inline`, as the same two G071RB debug images do.
-Before writing an image over 64 KB to a unit other than the bench unit, read
-its DUAL_BANK option bit: OpenOCD erases the wrong pages when it is set
-([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md), "The DUAL_BANK option
-bit"). The HSE crystal on the board is not driven ([clock.md](clock.md), "Not
-covered yet").
+`bench_stm32` and `bench_stm32_ram` carry their G0B1RE groups there (their
+channel owners would collide in one image). The debug preset links every
+application but `test_stm32_i2c` and `test_st_usart_v4`, which outgrow 128 KB
+at `-Og -fno-inline`. Before writing an image over 64 KB to a unit other than
+the bench unit, read its DUAL_BANK option bit: OpenOCD erases the wrong pages
+when it is set ([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md), "The
+DUAL_BANK option bit"). The HSE crystal on the board is not driven
+([clock.md](clock.md), "Not covered yet").
 
 **Vector names across the boards.** The start-up code spells ST's own
 handler names, and a shared line's name changes with what shares it:

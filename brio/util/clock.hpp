@@ -60,7 +60,8 @@ namespace brio {
 /// A user's answer to a dynamic clock that asks whether it may switch
 /// (ClockUser's prepare): `ready`, nothing of the user's runs on the
 /// clock now and the switch may happen; `busy`, something does (a byte in
-/// a transmitter, a conversion, a transfer) and the switch must wait for
+/// a transmitter, a character not yet taken from a receiver that the switch
+/// empties, a conversion, a transfer) and the switch must wait for
 /// it, asked again later; `cannot`, the user cannot follow this rate at
 /// all (a divisor out of range), so asking again is pointless.
 enum class ClockReady : uint8_t { ready, busy, cannot };

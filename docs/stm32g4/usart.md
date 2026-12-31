@@ -2,14 +2,14 @@
 
 This document is for a programmer who needs a serial port on an STM32G4:
 a console to print to, a line-oriented link, a byte transport to
-another chip. The block is the one the `st_usart/` IP stratum is written
-over ([../st_usart/README.md](../st_usart/README.md)): RM0440 40.8
-describes the same twelve registers at the same offsets, bit for bit,
-and `brio/stm32g4/usart.hpp` supplies the STM32G4's facts - the
-instances, their clock gates and kernel-clock selections, their
-interrupt lines - under the public names every target's serial port
-has (`Uart`, `Lpuart`, `LpUart`, `Rs485`, `SyncHost`, `IrdaLink`,
-`AutoBaud`, `Smartcard`).
+another chip. The block is version 4 of ST's USART, with the low-power UART
+that comes with it, and their drivers and documents are the version's: **read
+[../st/usart_v4.md](../st/usart_v4.md) first**, and
+[../st/lpuart_v4.md](../st/lpuart_v4.md) for the LPUART, for what the silicon
+does, the types and verbs, the options and the suite that judges them. This
+page holds what the STM32G4 decides around the block - the instances, their
+clock gates and kernel clocks, their DMA requests - and what was measured on
+it.
 
 The console of the WeAct board, USART2 on PA2/PA3 at AF7 (DS12288
 table 13), the pads the board file names:
@@ -41,8 +41,8 @@ int main() {
 its kernel clock, writes the divisor for the clock's rate and arms the
 receive interrupt; `print()` writes into the transmit ring and returns
 once the bytes are in it; the interrupt body moves bytes between the
-rings and the FIFOs. Who may call what, and from where, is the IP's
-contract ([../st_usart/README.md](../st_usart/README.md)).
+rings and the FIFOs. Who may call what, and from where, is on the
+version's page.
 
 ## Documents of record
 
@@ -53,6 +53,14 @@ contract ([../st_usart/README.md](../st_usart/README.md)).
 - DS12288 Rev 6: table 13 (the alternate functions), table 56 (the
   output speeds).
 - ES0430 Rev 10: 2.16.1 to 2.16.4 (USART) and 2.17.1 (LPUART).
+
+Code: `stm32g4/usart.hpp`, the family's two tables of facts and the names, over
+`stm32g4/device_tables.hpp`, which reads what each part has off its device
+header. Family fixture: `test/family_stm32g4/usart.cpp` and the units that must
+not compile, under `brio check stm32g4`. Test suite: the version's,
+`test_st_usart_v4`, which no board has run
+([../st/usart_v4.md](../st/usart_v4.md), "The suite"); it joins USART3 (PB10,
+PB11, with PB13 and PB14) to USART1 (PA9, PA10).
 
 ## What the silicon does
 
@@ -96,22 +104,14 @@ declined:
   between three and four times the baud rate (a rate for `LpUart` to
   avoid).
 
-No difference between this block and the IP's register description was
-found that bends `st_usart/`: the STM32G4 is a third family over the same
-engine, its images and the other families' alike unchanged by it.
+## The names
 
-## Types and verbs
-
-The resource `Usart<n>`, the task `Uart<n, pins, ...>` and the
-personalities are the IP's; this family adds the traits
-`Stm32g4Usart`, the pads `UartPins`, the kernel clock `UsartClock`, and
-the reserve's probes - `stm32g4/device_tables.hpp`, the one file that
-reads the device header's macros and states what each part has -
-(`usart_present()`, `usart_bus_clock()`,
-`usart_clock_select_pos()`, `usart_irq()`, `usart_is_full()` and their
-LPUART twins, `stm32g4/device_tables.hpp`). Refused at compile time,
-each with a negative: an instance the header does not declare, TX and RX
-on one pad.
+`stm32g4/usart.hpp` gives the version's templates the names a program writes -
+`Usart<n>`, `Uart<n, pins, ...>`, `Lpuart<1>`, `LpUart<1, pins, ...>`, `Rs485`,
+`SyncHost`, `IrdaLink`, `AutoBaud`, `Smartcard`, `UartOptions` - with this
+family's vocabulary in them: the pads `UartPins`, the kernel clock
+`UsartClock`. Refused at compile time, each with a unit that proves it: an
+instance the device header does not declare, TX and RX on one pad.
 
 ## Bench findings
 
@@ -154,7 +154,13 @@ Implemented but not bench-verified:
 
 - **Every instance but USART2, every personality, the LPUART, the HSI16
   and LSE kernel clocks, the prescaler**: compiled on every header, not
-  run; the pair's USART1 wires and a peer program would measure them.
+  run; the version's suite on this chip would judge them.
+- **This driver's present form**: "Bench findings" was measured before the
+  registers were described and the suite written.
+- **The receive engine's kick** is stated for this family
+  (`rx_request_restart`) because its DMA controller and DMAMUX are the
+  STM32G0's; whether its receive FIFO wedges behind a starved channel is not
+  measured.
 - **The receive side's cost under a stream**: the letters that send a
   stream to the board need a peer.
 - **`copy_crossover`**, the run length from which the transport copies

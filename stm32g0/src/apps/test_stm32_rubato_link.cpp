@@ -5,9 +5,8 @@
 // Uart and its receive engine, run against the desk's Nucleo-F446RE and
 // its unchanged instruments (stm32f4/src/apps/spi_peer.cpp, usart_peer.cpp)
 // while an object of the highest priority preempts them at moments the
-// traffic does not choose. Every verdict is the traffic judged byte-exact,
-// as the Tenuto suite of the UART (test_stm32_serial's second all-key)
-// judges it; nothing here changes a driver or a service.
+// traffic does not choose. Every verdict is the traffic judged byte-exact;
+// nothing here changes a driver or a service.
 //
 // A test_<target>_<subject> suite in the bench grammar (util/testbench.hpp)
 // that runs inside the kernel it tests, as test_stm32_rubato does: the
@@ -42,8 +41,8 @@
 //   THE UART. Uart<1> on PA9/PA10 with the receive engine on DMA1 channel
 //   3, a circular ring of 1024 (HardwareRing): isr() takes IDLE, dma_isr()
 //   the half and full marks, and the RXFIFO stays on under the engine with
-//   RXFT at seven eighths, its kick counted by rx_kicks() (docs/stm32g0/
-//   usart.md, "The receive side"); the interrupt transmitter beside it.
+//   RXFT at seven eighths, its kick counted by rx_kicks() (docs/st/
+//   usart_v4.md, "The receive side"); the interrupt transmitter beside it.
 //   OVER16, the default: OVER8 buys this divisor no resolution - its BRR
 //   drops USARTDIV's lowest bit (33.5.7: BRR[2:0] = USARTDIV[3:0] >> 1),
 //   so 128 MHz / 139 is 128 MHz / 138, the same 64 MHz / 69 - and halves
@@ -59,11 +58,11 @@
 //   cycle - this core has no DWT (ARMv6-M); the pressure's timer and the
 //   ruler count one clock, so judge_pressure()'s arithmetic is exact.
 //   THE UART KEY'S COMMAND CHANNEL. USART1 on its polled resource at
-//   115200, FIFO on, between legs (test_stm32_serial's dut_link()): a
+//   115200, FIFO on, between legs: a
 //   character every 87 us, against a longest preemption of 3000 cycles
 //   (47 us) - the receive FIFO holds eight.
 //
-// THE WIRES, fixed on the desk (those of test_stm32_serial's two-board set
+// THE WIRES, fixed on the desk (USART1's two
 // and SPI1's four; the same fitting test_stm32f4_rubato_link runs on, the
 // roles exchanged):
 //   SPI1    SCK PB3 -> F446 PB13, MISO PB4 <- F446 PB14, MOSI PB5 -> F446
@@ -296,7 +295,7 @@ constexpr const char* bus_clock_name = "PCLK";
 
 constexpr UartPins uart_link_pins{.tx = {'A', 9, PinFunction::af1}, .rx = {'A', 10, PinFunction::af1}};
 constexpr UartOptions uart_link_opts{.tx_speed = PinSpeed::very_high};
-/// USART1_RX on DMA1 channel 3 (test_stm32_serial's LinkDma), a ring of
+/// USART1_RX on DMA1 channel 3, a ring of
 /// 1024: letter v's half lap of 512 (the header's arithmetic).
 using LinkRxEngine = DmaRxEngine<1, 3>;
 using LinkPort = Uart<1, uart_link_pins, 1024, 64, NoDmaEngine, LinkRxEngine, uart_link_opts>;
@@ -418,7 +417,7 @@ void flush() {
 /// The command channel, 8N1 at 115200 on the polled resource, the FIFO on:
 /// the block reset and programmed with the pads off it (PA9 an input on its
 /// pull-up, so the line stays high through TE's idle frame), then the pads
-/// handed over (test_stm32_serial's dut_link()).
+/// handed over.
 bool command_mode() {
     dec.reset();
     Nvic::disable(U1::irq());

@@ -121,7 +121,9 @@ struct PrintOutcome {
 /// nothing unless it answers `done`: `done`, the divisor for `baud` is
 /// written; `busy`, a byte is still in the transmit ring, the FIFO or the
 /// shift register (tx_idle() is false), so the change would cut a frame
-/// meant for the old rate - ask again once the transmitter is idle;
+/// meant for the old rate - ask again once the transmitter is idle - or,
+/// on a port whose receiver the change empties, characters received still
+/// wait there - ask again once the burst has ended (st/usart_v4.hpp);
 /// `unreachable`, no divisor makes `baud` at this clock; `closed`, the
 /// port is not running (never brought up, or released).
 enum class BaudChange : uint8_t { done, busy, unreachable, closed };

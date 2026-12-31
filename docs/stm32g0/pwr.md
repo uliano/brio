@@ -397,7 +397,9 @@ letters `s` and `u` sit outside it because they reboot the
 board). NOTHING IS WIRED: the RTC is the wake-up source and the wall
 clock, and the backstop is the IWDG, armed
 once at about 32 seconds and fed at the top of every letter - it cannot
-be turned off again (28.3.1), which is the point.
+be turned off again (28.3.1), which is the point. Letter `k`, outside `z`
+too, is the one that wants a wire, PB0 to PA10: a USART's start bit ends
+a Stop 0. No board has run it.
 
 **THE WALL CLOCK HAS TO BE THE RTC.** Every TIM of this family lives in
 the VCORE domain and stops in Stop; SysTick rides HCLK and stops with
@@ -531,10 +533,10 @@ run it over the present one ([../st/lptim_v1b.md](../st/lptim_v1b.md)).
 - **A deadline-less round places no alarm at all**, and a round that
   never slept advances kernel time by at most one tick.
 
-### The USART and the LPUART as Stop wake sources (test_stm32_serial w, v)
+### The USART and the LPUART as Stop wake sources
 
-The serial chapters' own suite sleeps too, and what it found belongs
-here beside the rest of the Stop story.
+Measured with the serial drivers before their present form; no suite repeats
+it today ("Not covered yet" of [../st/usart_v4.md](../st/usart_v4.md)).
 
 - **A serial port is a CLOCK-REQUEST peripheral and that is a different
   mechanism from HSIKERON.** 33.5.21: when `usart_pclk` is gated the
@@ -566,8 +568,8 @@ here beside the rest of the Stop story.
   Recorded as measured, not explained. **THE WAY ROUND IT IS THE
   KERNEL**: the same divided HSI with the USART kernel-clocked by the
   LSE wakes on the start bit and keeps every frame - measured with the
-  far chip as the sender on USART1 (`test_stm32_serial` letter `u`,
-  [usart.md](usart.md)), the HSI16 kernel failing the same leg. A
+  far chip as the sender on USART1
+  ([usart.md](usart.md)), the HSI16 kernel failing the same leg. A
   program that divides HSISYS and wants a USART wake puts that USART on
   the LSE; `Usart::wake_from_stop()`'s comment says the same where the
   wake is armed.
@@ -577,6 +579,15 @@ here beside the rest of the Stop story.
   wake counter frozen at one. The `Uart` task clears it when the
   wake option is named; anything arming the wake through the RESOURCE
   under a task that was not compiled for it owes the clear itself.
+
+LETTER `k` OF `test_stm32_sleep` JUDGES THE WAKE WITH NO SECOND CHIP; it has
+not run yet, and the figures above were read by other programs. LPTIM1, on
+the crystal, counts through the Stop and drives one low pulse on PB0,
+which a jumper takes to USART1's RX: a start bit and four zeros, so the
+character 0xF0. On the LSE at 2048 baud and on HSI16 at 9600 it judges
+that the Stop lasted until the pulse and not until the RTC's backstop,
+that `wakes()` moved by one and that the character is whole. The case of
+ES0548 2.2.4, HSI16 with HSISYS divided by 4, is printed and not judged.
 
 Three rules for a letter that measures a sleep: a console DRAIN placed
 between arming a deadline and stamping the wall puts tens of
@@ -696,7 +707,8 @@ placed, the round disarmed, a Stop armed with nothing waiting, the old
 compare's count waited past, the site judged still armed for a Stop); it has
 not run on a board.
 
-The serial wake's own gaps: USART3's EXTI line is published and never
+The serial wake's own gaps: letter `k` of `test_stm32_sleep`, its
+repeatable proof, has not run; USART3's EXTI line is published and never
 armed (USART2 woken from Stop 0 by a host's byte, USART1 from Stop 0 and
 Stop 1 by the far chip - [usart.md](usart.md)); an LPUART has
 been woken from Stop 1 alone; and nothing REFUSES a USART wake on an

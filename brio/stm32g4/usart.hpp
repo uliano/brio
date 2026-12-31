@@ -3,13 +3,11 @@
  *
  * The STM32G4's USART, UART and LPUART (RM0440 ch. 40 and 41) as a serial
  * port for a program: the console a program prints to, a line-oriented
- * link, a byte transport to another chip. The block is the IP the
- * `st_usart/` stratum is written over (brio/st_usart/usart.hpp, the
- * resource StUsart and the task UartTask; docs/st_usart/README.md): RM0440
- * 40.8 describes the same twelve registers at the same offsets, bit for
- * bit (USART_CR1 to USART_PRESC), and the same chapter text section by
- * section; this header is the STM32G4's facts and the public names an
- * application uses:
+ * link, a byte transport to another chip. The block is version 4 of ST's
+ * USART and the LPUART that comes with it: their drivers are
+ * brio/st/usart_v4.hpp and brio/st/lpuart_v4.hpp (docs/st/usart_v4.md),
+ * written once for every chip that carries them, and this header is the
+ * STM32G4's table of its instances and the names an application uses:
  *
  *  Usart<n>      the resource, USARTn (n = 1..3) or UARTn (n = 4, 5)
  *                where the part has it
@@ -22,7 +20,7 @@
  *                the same over LPUART1 (41: the same block with another
  *                baud generator)
  *  Rs485, SyncHost, IrdaLink, AutoBaud, Smartcard
- *                the IP's other personalities over this family's facts
+ *                the block's other personalities
  *
  * The smallest use, the console of the WeAct STM32G474 board (its board
  * file names the pads, USART2 on PA2/PA3 at AF7, DS12288 table 13):
@@ -45,8 +43,8 @@
  *       brio::print(serial, "hello", brio::crlf);
  *   }
  *
- * Who calls what, and from where, is the IP's contract and is stated
- * there (brio/st_usart/usart.hpp's header): init() and release() are
+ * Who calls what, and from where, is the driver's contract and is stated
+ * there (brio/st/usart_v4.hpp): init() and release() are
  * main-context setup verbs, isr() is the interrupt body the program's
  * vector calls, the transmit and receive verbs belong to the main context.
  *
@@ -82,10 +80,11 @@
  *    and 4 (LpUart's to avoid). docs/stm32g4/usart.md says what each
  *    means for a program.
  *
- * What this family does not give the IP yet, with its reason in
- * docs/stm32g4/usart.md: the wake from Stop (no Stop site). The Uart's two
- * engine slots take the engines of stm32g4/dma.hpp; both are empty by
- * default (NoDmaEngine).
+ * The Uart's two engine slots take the engines of stm32g4/dma.hpp; both are
+ * empty by default (NoDmaEngine).
+ *
+ * What this family does not state (docs/stm32g4/usart.md): the EXTI line
+ * of an instance, without which the wake from Stop is refused.
  */
 #pragma once
 
@@ -93,16 +92,16 @@
 
 #include "stm32g4xx.h"
 
-#include "kernel/platform.hpp"
-#include "st_usart/usart.hpp"
-#include "st_usart/lpuart.hpp"
+#include "st/lpuart_v4.hpp"
+#include "st/regs/lpuart_v4.hpp"
+#include "st/regs/usart_v4.hpp"
+#include "st/usart_v4.hpp"
+#include "stm32g4/chip.hpp"
 #include "stm32g4/clock.hpp"
 #include "stm32g4/device_tables.hpp"
 #include "stm32g4/dma_engine.hpp"
-#include "stm32g4/nvic.hpp"
-#include "stm32g4/pin.hpp"
-#include "stm32g4/platform.hpp"
 #include "util/placement.hpp"
+#include "util/register.hpp"
 
 namespace brio {
 
@@ -110,20 +109,10 @@ namespace brio {
 
 /// The two pads of a link, each with the AF the data sheet gives the
 /// signal on that pad (DS12288 table 13: AF7 for USART1..3 on their pads,
-/// another number per pad for UART4, UART5 and LPUART1). No header symbol
-/// can check the AF number: the data sheet is the authority, the bench
-/// the proof.
-struct UartPins {
-    PinSel tx;
-    PinSel rx;
-};
-
-constexpr bool uart_pins_valid(const UartPins& p) {
-    return p.tx.valid() && p.rx.valid() && !(p.tx.port == p.rx.port && p.tx.pin == p.rx.pin);
-}
-
-/// A single-wire link (half-duplex, the smartcard's wire): only the TX pad.
-constexpr bool uart_pins_valid_single(const UartPins& p) { return p.tx.valid(); }
+/// another number per pad for UART4, UART5 and LPUART1).
+using UartPins = UsartV4Pins<PinSel>;
+constexpr bool uart_pins_valid(const UartPins& p) { return p.valid(); }
+constexpr bool uart_pins_valid_single(const UartPins& p) { return p.valid_single(); }
 
 // ---- the kernel clock (7.4.26) --------------------------------------------------
 
@@ -161,209 +150,31 @@ constexpr uint32_t usart_kernel_clock_hz(UsartClock c) {
     return 0u;
 }
 
-// ---- the family's facts --------------------------------------------------------------
+// ---- the tables ----------------------------------------------------------------------
 
-/// The EXTI's mask verbs for a wake line, which the IP asks of an
-/// instance whose features name one. No instance names one on this
-/// stratum (no Stop site yet), so both verbs refuse.
-struct Stm32g4NoWake {
-    Stm32g4NoWake() = delete;
-    static bool interrupt(uint8_t, bool) { return false; }
-    static bool interrupt(uint8_t) { return false; }
-};
-
-/**
- * The STM32G4's answers to st_usart's StUsartChip contract, one traits
- * type for the USART/UART instances (kind usart, n = 1..5 where the part
- * has them) and LPUART1 (kind lpuart, n = 1). Every per-instance answer
- * reads stm32g4/device_tables.hpp, so an instance a part does not have
- * fails where the resource is named.
- */
-struct Stm32g4Usart {
-    Stm32g4Usart() = delete;
-
-    using Regs = USART_TypeDef;
-    using Irq = IRQn_Type;
-    using Interrupts = Nvic;
-    using Guard = InterruptGuard;
-    using Platform = Stm32g4Platform<>;
-    using Wake = Stm32g4NoWake;
-    using Pins = UartPins;
-    using PinSel = brio::PinSel;
-    using PinSpeed = brio::PinSpeed;
+/// What the USARTs and the LPUART of this family have in common: the pads'
+/// pull, the kernel clocks and what each is worth.
+struct Stm32g4UsartClocks : Stm32g4Chip {
+    using PinPull = brio::PinPull;
     using KernelClock = UsartClock;
-    using DmaRequest = uint8_t;
-    using DmaPriority = brio::DmaPriority;
-    using NoEngine = NoDmaEngine;
-    using Options = StUartOptions<Stm32g4Usart>;
 
-    /// The TX pad's slew class unless the options say otherwise: low
-    /// serves every console rate (DS12288 table 56: the low class reaches
-    /// 5 MHz into 50 pF at 2.7 V and above).
-    static constexpr PinSpeed default_tx_speed = PinSpeed::low;
-    /// The levels a receive and a transmit engine would arm at (DMA_CCRx.PL,
-    /// 12.6.3): a receive FIFO starved past its eight characters loses the
-    /// next one, so the top level; a transmit that waits loses nothing, so
-    /// the next. No engine exists on this stratum yet; the levels are
-    /// stated so the options compile.
-    static constexpr DmaPriority rx_dma_priority = DmaPriority::very_high;
-    static constexpr DmaPriority tx_dma_priority = DmaPriority::high;
-    /// Table 370: eight characters each way, every instance.
-    static constexpr uint8_t fifo_depth = 8;
     /// write_bulk()'s crossover to the runtime's memcpy: NOT measured on
     /// this family (docs/stm32g4/usart.md, "Not covered yet"); 8, the
     /// first length at which the runtime's copy moves two whole words.
     static constexpr uint32_t copy_crossover = 8;
-    /// No receive engine exists, so no kick.
-    static constexpr bool rx_request_restart = false;
+    /// The receive engine's kick, DMAR dropped and raised under a running
+    /// ring. The DMA controller and the DMAMUX that serve a request here
+    /// are the ones whose starved channel leaves a receive FIFO wedged on
+    /// the STM32G0 (RM0440 ch. 12 and 13, RM0444 ch. 10 and 11), and RM0440
+    /// 40.8.4 puts no condition on clearing DMAR: the cure is taken, on
+    /// that reading. Neither the wedge nor the cure was measured on this
+    /// family.
+    static constexpr bool rx_request_restart = true;
 
-    template <StUsartKind k, uint8_t n>
-    static constexpr bool present() {
-        return k == StUsartKind::usart ? usart_present(n) : lpuart_present(n);
-    }
-
-    template <StUsartKind k, uint8_t n>
-    [[gnu::always_inline]] static USART_TypeDef& regs() {
-        if constexpr (k == StUsartKind::usart) {
-            return *reinterpret_cast<USART_TypeDef*>(usart_base(n));
-        } else {
-            return *reinterpret_cast<USART_TypeDef*>(lpuart_base(n));
-        }
-    }
-
-    template <StUsartKind k, uint8_t n>
-    static constexpr IRQn_Type irq() {
-        if constexpr (k == StUsartKind::usart) {
-            return usart_irq(n);
-        } else {
-            return lpuart_irq(n);
-        }
-    }
-
-    /// Table 370 for one instance: a full USART every row, a basic UART
-    /// every row but the synchronous and smartcard modes, the LPUART the
-    /// FIFO, the prescaler and the multiplexer. No instance states a wake
-    /// line (above).
-    template <StUsartKind k, uint8_t n>
-    static constexpr StUsartFeatures features() {
-        if constexpr (k == StUsartKind::usart) {
-            constexpr bool full = usart_is_full(n);
-            return StUsartFeatures{
-                .full = full,
-                .fifo = true,
-                .prescaler = true,
-                .clock_select = usart_clock_select_pos(n) != 0xFFu,
-                .synchronous = full,
-                .smartcard = full,
-                .irda = true,
-                .lin = true,
-                .receiver_timeout = true,
-                .auto_baud = true,
-                .exti_line = 0xFF,
-            };
-        } else {
-            return StUsartFeatures{
-                .full = false,
-                .fifo = true,
-                .prescaler = true,
-                .clock_select = lpuart_clock_select_pos(n) != 0xFFu,
-                .exti_line = 0xFF,
-            };
-        }
-    }
-
-    /// The device header's instance macros, at run time - the second
-    /// opinion a suite compares the feature table and the silicon against.
-    template <StUsartKind k, uint8_t n, StUsartHeaderFact f>
-    [[gnu::always_inline]] static bool header_has() {
-        USART_TypeDef* const r = &regs<k, n>();   // the macros take one argument, and a template id has a comma
-        if constexpr (f == StUsartHeaderFact::fifo) {
-            return IS_UART_FIFO_INSTANCE(r) != 0;
-        } else if constexpr (f == StUsartHeaderFact::auto_baud) {
-            return IS_USART_AUTOBAUDRATE_DETECTION_INSTANCE(r) != 0;
-        } else if constexpr (f == StUsartHeaderFact::lin) {
-            return IS_UART_LIN_INSTANCE(r) != 0;
-        } else if constexpr (f == StUsartHeaderFact::irda) {
-            return IS_IRDA_INSTANCE(r) != 0;
-        } else if constexpr (f == StUsartHeaderFact::smartcard) {
-            return IS_SMARTCARD_INSTANCE(r) != 0;
-        } else if constexpr (f == StUsartHeaderFact::half_duplex) {
-            return IS_UART_HALFDUPLEX_INSTANCE(r) != 0;
-        } else if constexpr (f == StUsartHeaderFact::flow_control) {
-            return IS_UART_HWFLOW_INSTANCE(r) != 0;
-        } else if constexpr (f == StUsartHeaderFact::driver_enable) {
-            return IS_UART_DRIVER_ENABLE_INSTANCE(r) != 0;
-        } else if constexpr (f == StUsartHeaderFact::wake_from_stop) {
-            return IS_UART_WAKEUP_FROMSTOP_INSTANCE(r) != 0;
-        } else {
-            return IS_USART_INSTANCE(r) != 0;
-        }
-    }
-
-    /// The bus clock gate (RCC_APB1ENR1, APB1ENR2, APB2ENR).
-    template <StUsartKind k, uint8_t n>
-    [[gnu::always_inline]] static void bus_clock(bool on) {
-        constexpr UsartBusClock bc = k == StUsartKind::usart ? usart_bus_clock(n) : lpuart_bus_clock(n);
-        if constexpr (bc.bus == UsartBus::apb2) {
-            Rcc::apb2_clock(bc.mask, on);
-        } else if constexpr (bc.bus == UsartBus::apb1r2) {
-            Rcc::apb1r2_clock(bc.mask, on);
-        } else {
-            Rcc::apb1r1_clock(bc.mask, on);
-        }
-    }
-
-    /// The reset pulse in the matching RSTR: the reset bits sit at the
-    /// positions of the enable bits (7.4.11 to 7.4.13 against 7.4.17 to
-    /// 7.4.19).
-    template <StUsartKind k, uint8_t n>
-    [[gnu::always_inline]] static void reset() {
-        constexpr UsartBusClock bc = k == StUsartKind::usart ? usart_bus_clock(n) : lpuart_bus_clock(n);
-        if constexpr (bc.bus == UsartBus::apb2) {
-            Rcc::apb2_reset(bc.mask);
-        } else if constexpr (bc.bus == UsartBus::apb1r2) {
-            Rcc::apb1r2_reset(bc.mask);
-        } else {
-            Rcc::apb1r1_reset(bc.mask);
-        }
-    }
-
-    /// The kernel-clock selector field, written and read.
-    template <StUsartKind k, uint8_t n>
-    [[gnu::always_inline]] static bool select_kernel_clock(UsartClock c) {
-        if (!usart_kernel_clock_offered(c)) {
-            return false;
-        }
-        constexpr uint8_t pos = k == StUsartKind::usart ? usart_clock_select_pos(n) : lpuart_clock_select_pos(n);
-        Rcc::kernel_clock(pos, static_cast<uint32_t>(c));
-        return true;
-    }
-    template <StUsartKind k, uint8_t n>
-    [[gnu::always_inline]] static UsartClock kernel_clock() {
-        constexpr uint8_t pos = k == StUsartKind::usart ? usart_clock_select_pos(n) : lpuart_clock_select_pos(n);
-        return static_cast<UsartClock>(Rcc::kernel_clock(pos));
-    }
-
-    /// The instance's two DMAMUX requests (RM0440 table 93): the receive
-    /// one, and the transmit one after it. No device header declares them.
-    template <StUsartKind k, uint8_t n>
-    static constexpr uint8_t dma_rx_request() {
-        static_assert(k == StUsartKind::usart ? n >= 1u && n <= 5u : n == 1u,
-                      "brio Usart: no DMA request is known for this instance (RM0440 table 93)");
-        return k == StUsartKind::usart ? static_cast<uint8_t>(22u + 2u * n) : uint8_t{34};
-    }
-    template <StUsartKind k, uint8_t n>
-    static constexpr uint8_t dma_tx_request() {
-        return static_cast<uint8_t>(dma_rx_request<k, n>() + 1u);
-    }
-
-    /// The kernel clocks: PCLK and SYSCLK follow the clock task's rate;
-    /// the HSI16 and the LSE are fixed rates. The HSI16 and the LSE keep
-    /// running in Stop for a peripheral that asks (RM0440 6.3.6), the core
-    /// clocks do not; nothing reaches survives_stop on this stratum yet,
-    /// the wake from Stop being declined (Stm32g4NoWake).
+    /// PCLK and SYSCLK follow the clock task's rate; the HSI16 and the LSE
+    /// are fixed rates, and the two that keep running in Stop for a
+    /// peripheral that asks (RM0440 6.3.6).
     static constexpr bool follows_core(UsartClock c) { return c == UsartClock::pclk || c == UsartClock::sysclk; }
-    static constexpr uint32_t core_divisor(UsartClock) { return 1u; }
     static constexpr uint32_t fixed_kernel_hz(UsartClock c) {
         return c == UsartClock::hsi16 ? hsi_hz : (c == UsartClock::lse ? lse_hz : 0u);
     }
@@ -384,52 +195,149 @@ struct Stm32g4Usart {
         return usart_kernel_clock_hz<Clock>(c);
     }
 
-    static constexpr bool pins_valid(const UartPins& p) { return uart_pins_valid(p); }
-    static constexpr bool pins_valid_single(const UartPins& p) { return uart_pins_valid_single(p); }
-    static constexpr bool pad_valid(const brio::PinSel& s) { return s.valid(); }
-
-    /// One pad is the family's own pin (stm32g4/pin.hpp).
-    template <brio::PinSel sel>
-    using Pad = Pin<sel.port, sel.pin>;
-    static constexpr PinFunction pad_function(const brio::PinSel& s) { return s.function; }
-    /// TX, CK, DE, RTS: push-pull at a slew class.
-    static constexpr PinConfig pad_output(brio::PinSpeed s) { return {.speed = s}; }
-    /// RX, CTS: the pull-up, so an unconnected input reads idle.
-    static constexpr PinConfig pad_pulled() { return {.pull = PinPull::up}; }
-    /// The half-duplex wire: the pull-up, open drain or push-pull.
-    static constexpr PinConfig pad_single_wire(bool open_drain, brio::PinSpeed s) {
-        return {.pull = PinPull::up, .open_drain = open_drain, .speed = s};
-    }
-    /// The smartcard's wire: open drain with the pull-up.
-    static constexpr PinConfig pad_open_drain_pulled() { return {.pull = PinPull::up, .open_drain = true}; }
-    /// Held at a level by a pull, off the block.
-    static constexpr PinPull pad_hold(bool high) { return high ? PinPull::up : PinPull::down; }
-
-    template <typename Tx, typename Rx>
-    static constexpr bool engines_distinct() {
-        if constexpr (Tx::present && Rx::present) {
-            return Tx::controller != Rx::controller || Tx::channel != Rx::channel;
+protected:
+    /// The bus clock gate (RCC_APB1ENR1, APB1ENR2, APB2ENR) and the reset
+    /// pulse (the matching RSTR, 7.4.11 to 7.4.13, whose bits sit at the
+    /// positions of the gates') of one instance, and its kernel-clock field,
+    /// from the row of device_tables.hpp.
+    template <UsartBusClock bc>
+    [[gnu::always_inline]] static void gate(bool on) {
+        if constexpr (bc.bus == UsartBus::apb2) {
+            Rcc::apb2_clock(bc.mask, on);
+        } else if constexpr (bc.bus == UsartBus::apb1r2) {
+            Rcc::apb1r2_clock(bc.mask, on);
         } else {
-            return true;
+            Rcc::apb1r1_clock(bc.mask, on);
         }
     }
-    template <typename Engine, typename Owner>
-    static consteval bool engine_claimed() {
-        return dma_engine_claim<Engine, Owner>();
+    template <UsartBusClock bc>
+    [[gnu::always_inline]] static void pulse_reset() {
+        if constexpr (bc.bus == UsartBus::apb2) {
+            Rcc::apb2_reset(bc.mask);
+        } else if constexpr (bc.bus == UsartBus::apb1r2) {
+            Rcc::apb1r2_reset(bc.mask);
+        } else {
+            Rcc::apb1r1_reset(bc.mask);
+        }
+    }
+    template <uint8_t pos>
+    [[gnu::always_inline]] static bool select(UsartClock c) {
+        if (!usart_kernel_clock_offered(c)) {
+            return false;
+        }
+        Rcc::kernel_clock(pos, static_cast<uint32_t>(c));
+        return true;
+    }
+    template <uint8_t pos>
+    [[gnu::always_inline]] static UsartClock selected() {
+        return static_cast<UsartClock>(Rcc::kernel_clock(pos));
     }
 };
 
-static_assert(StUsartChip<Stm32g4Usart>);
+/// USART1..USART3, UART4 and UART5 as the driver asks for them
+/// (st/usart_v4.hpp's UsartV4Chip). Every answer reads
+/// stm32g4/device_tables.hpp, so an instance a part does not have fails
+/// where the resource is named.
+struct Stm32g4Usart : Stm32g4UsartClocks {
+    using Options = UsartV4Options<Stm32g4UsartClocks>;
+
+    template <uint8_t n>
+    static constexpr bool present() { return usart_present(n); }
+    template <uint8_t n>
+    [[gnu::always_inline]] static UsartV4Regs::Block<Word>& regs() {
+        return block_at<UsartV4Regs::Block<Word>>(usart_base(n));
+    }
+    template <uint8_t n>
+    static constexpr IRQn_Type irq() { return usart_irq(n); }
+
+    /// Table 370: a full USART every row, a basic UART every row but the
+    /// synchronous and smartcard modes. No instance states a wake line
+    /// (above).
+    template <uint8_t n>
+    static constexpr UsartV4Features features() {
+        constexpr bool full = usart_is_full(n);
+        return UsartV4Features{
+            .full = full,
+            .fifo = true,
+            .prescaler = true,
+            .clock_select = usart_clock_select_pos(n) != 0xFFu,
+            .synchronous = full,
+            .smartcard = full,
+            .irda = true,
+            .lin = true,
+            .receiver_timeout = true,
+            .auto_baud = true,
+            .exti_line = 0xFF,
+        };
+    }
+
+    template <uint8_t n>
+    static void bus_clock(bool on) { gate<usart_bus_clock(n)>(on); }
+    template <uint8_t n>
+    static void reset() { pulse_reset<usart_bus_clock(n)>(); }
+    template <uint8_t n>
+    static bool select_kernel_clock(UsartClock c) { return select<usart_clock_select_pos(n)>(c); }
+    template <uint8_t n>
+    static UsartClock kernel_clock() { return selected<usart_clock_select_pos(n)>(); }
+
+    /// The instance's two DMAMUX requests (RM0440 table 93: USART1_RX at 24,
+    /// USART1_TX at 25, and so on to UART5_TX at 33); no device header
+    /// spells them.
+    template <uint8_t n>
+    static constexpr uint8_t dma_rx_request() {
+        static_assert(n >= 1u && n <= 5u, "brio Usart: no DMA request is known for this instance (RM0440 table 93)");
+        return static_cast<uint8_t>(22u + 2u * n);
+    }
+    template <uint8_t n>
+    static constexpr uint8_t dma_tx_request() { return static_cast<uint8_t>(dma_rx_request<n>() + 1u); }
+};
+
+/// LPUART1, in the same words: table 370's low-power column.
+struct Stm32g4Lpuart : Stm32g4UsartClocks {
+    using Options = UsartV4Options<Stm32g4UsartClocks>;
+
+    template <uint8_t n>
+    static constexpr bool present() { return lpuart_present(n); }
+    template <uint8_t n>
+    [[gnu::always_inline]] static LpuartV4Regs::Block<Word>& regs() {
+        return block_at<LpuartV4Regs::Block<Word>>(lpuart_base(n));
+    }
+    template <uint8_t n>
+    static constexpr IRQn_Type irq() { return lpuart_irq(n); }
+    template <uint8_t n>
+    static constexpr UsartV4Features features() {
+        return UsartV4Features{.fifo = true, .prescaler = true, .clock_select = true};
+    }
+    template <uint8_t n>
+    static void bus_clock(bool on) { gate<lpuart_bus_clock(n)>(on); }
+    template <uint8_t n>
+    static void reset() { pulse_reset<lpuart_bus_clock(n)>(); }
+    template <uint8_t n>
+    static bool select_kernel_clock(UsartClock c) { return select<lpuart_clock_select_pos(n)>(c); }
+    template <uint8_t n>
+    static UsartClock kernel_clock() { return selected<lpuart_clock_select_pos(n)>(); }
+    /// RM0440 table 93: LPUART1_RX at 34, LPUART1_TX at 35.
+    template <uint8_t n>
+    static constexpr uint8_t dma_rx_request() {
+        static_assert(n == 1u, "brio Lpuart: no DMA request is known for this instance (RM0440 table 93)");
+        return 34;
+    }
+    template <uint8_t n>
+    static constexpr uint8_t dma_tx_request() { return static_cast<uint8_t>(dma_rx_request<n>() + 1u); }
+};
+
+static_assert(UsartV4Chip<Stm32g4Usart>);
+static_assert(UsartV4Chip<Stm32g4Lpuart>);
 
 // ---- the public names ----------------------------------------------------------------
 
-/// USARTn or UARTn, the resource: st_usart's StUsart over this family's facts.
+/// USARTn or UARTn, the resource.
 template <uint8_t n>
-struct Usart : StUsart<Stm32g4Usart, n> {};
+using Usart = UsartV4<Stm32g4Usart, n>;
 
-/// The task's options, the IP's struct over this family's facts: every
-/// member and default is StUartOptions' (brio/st_usart/usart.hpp).
-using UartOptions = StUartOptions<Stm32g4Usart>;
+/// The task's options: every member and default is UsartV4Options'
+/// (brio/st/usart_v4.hpp).
+using UartOptions = Stm32g4Usart::Options;
 
 /// A copy of `base` with the RS-485 driver enable filled in.
 constexpr UartOptions uart_with_driver_enable(UartOptions base, PinSel de, uint8_t assertion = 0,
@@ -453,35 +361,35 @@ template <uint8_t n, UartPins pins, uint32_t rx_size = 64, uint32_t tx_size = 25
           typename TxEngine = NoDmaEngine, typename RxEngine = NoDmaEngine,
           UartOptions opts = UartOptions{}, typename Placement = InFlash>
     requires(usart_kernel_clock_offered(opts.kernel_clock))
-using Uart = UartTask<Usart<n>, pins, rx_size, tx_size, TxEngine, RxEngine, opts, Placement>;
+using Uart = UsartV4Uart<Usart<n>, pins, rx_size, tx_size, TxEngine, RxEngine, opts, Placement>;
 
 /// RS-485: a Uart with the driver enable on the RTS pad.
 template <uint8_t n, UartPins pins, PinSel de_pin, uint8_t assertion = 0, uint8_t deassertion = 0,
           uint32_t rx_size = 64, uint32_t tx_size = 256, UartOptions base = UartOptions{},
           typename Placement = InFlash>
     requires(usart_kernel_clock_offered(base.kernel_clock))
-using Rs485 = UartTask<Usart<n>, pins, rx_size, tx_size, NoDmaEngine, NoDmaEngine,
+using Rs485 = UsartV4Uart<Usart<n>, pins, rx_size, tx_size, NoDmaEngine, NoDmaEngine,
                        uart_with_driver_enable(base, de_pin, assertion, deassertion), Placement>;
 
-/// The four polled personalities (brio/st_usart/usart.hpp has each one's
+/// The four polled personalities (brio/st/usart_v4.hpp has each one's
 /// comment).
 template <uint8_t n, UartPins pins, PinSel ck>
-using SyncHost = StSyncHost<Stm32g4Usart, n, pins, ck>;
+using SyncHost = UsartV4SyncHost<Stm32g4Usart, n, pins, ck>;
 template <uint8_t n, UartPins pins>
-using IrdaLink = StIrdaLink<Stm32g4Usart, n, pins>;
+using IrdaLink = UsartV4IrdaLink<Stm32g4Usart, n, pins>;
 template <uint8_t n>
-using AutoBaud = StAutoBaud<Stm32g4Usart, n>;
+using AutoBaud = UsartV4AutoBaud<Stm32g4Usart, n>;
 template <uint8_t n, PinSel pad, PinSel ck = PinSel{}>
-using Smartcard = StSmartcard<Stm32g4Usart, n, pad, ck>;
+using Smartcard = UsartV4Smartcard<Stm32g4Usart, n, pad, ck>;
 
 /// LPUART1, the resource, and the task over it.
 template <uint8_t n>
-struct Lpuart : StLpuart<Stm32g4Usart, n> {};
+using Lpuart = LpuartV4<Stm32g4Lpuart, n>;
 
 template <uint8_t n, UartPins pins, uint32_t rx_size = 64, uint32_t tx_size = 256,
           typename TxEngine = NoDmaEngine, typename RxEngine = NoDmaEngine,
           UartOptions opts = UartOptions{}, typename Placement = InFlash>
     requires(usart_kernel_clock_offered(opts.kernel_clock))
-using LpUart = UartTask<Lpuart<n>, pins, rx_size, tx_size, TxEngine, RxEngine, opts, Placement>;
+using LpUart = UsartV4Uart<Lpuart<n>, pins, rx_size, tx_size, TxEngine, RxEngine, opts, Placement>;
 
 } // namespace brio

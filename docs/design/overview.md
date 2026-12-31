@@ -189,7 +189,7 @@ from its includes.
 | `devices/` | `kernel/`, `util/`, `gfx/` | what sits off the chip and is reached over a link the chip provides: the DCS vocabulary, a traits type per display controller, the panel driver over a link concept ([gfx.md](gfx.md), "The command tier") |
 | `cortexm/` | `util/`, and the CMSIS-Core symbols a family's device header brings (the family includes that header first) | what every Cortex-M family shares whatever the vendor: the interrupt controller and its guard, the SysTick ticker, the microsecond delay, the cycle counter |
 | `qingke/` | `kernel/`, `util/`, and the names a QingKe family's device header and its facts define (the family includes them first) | what the three QingKe families share: the interrupt controller and its guard, the vector bindings, the STK ticker, the microsecond delay, the platform over the family's chip traits, the V4's scheduling request ([../qingke/README.md](../qingke/README.md)) |
-| `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/` | `kernel/`, `util/` | peripheral blocks licensed to more than one vendor (ARM's PrimeCell UART and SSP, Synopsys's DesignWare I2C) or carried unchanged across one vendor's families (ST's USART and LPUART), written once over a traits type each family supplies |
+| `pl011/`, `pl022/`, `dw_apb_i2c/` | `kernel/`, `util/` | peripheral blocks licensed to more than one vendor (ARM's PrimeCell UART and SSP, Synopsys's DesignWare I2C), written once over a traits type each family supplies |
 | `st/` | `kernel/`, `util/` | the drivers of ST's peripherals, one per version of a block and not per family, each over a table of facts the family supplies ([../st/README.md](../st/README.md)) |
 | `avrxt/`, `samc21/`, `stm32g0/`, `stm32f4/`, `stm32h5/`, `stm32g4/`, `ch32v00x/`, `ch32vx03/`, `ch32x035/`, `rp2040/`, `rp2350/` | `kernel/`, `util/`, `cortexm/` or `qingke/`, an IP stratum or `st/` where the family carries the block | one stratum per family: everything that knows the family's device header, the platform type, the clock, the pins and every peripheral driver |
 | `host/` | `kernel/`, `util/`, `gfx/`, `devices/` | the native target: the host platform, the chips made of RAM, the shared-memory display, the graphics reference renderer |
@@ -374,20 +374,12 @@ layers above, not what the peripheral is.
   sleep entry), and the vector bindings' alignment, measured on all
   three, given to every vector ([../qingke/README.md](../qingke/README.md)).
 - **An IP stratum sits in the same place, for a peripheral.** A block
-  dropped register for register into more than one family - licensed
-  by more than one vendor, or one vendor's own design carried across
-  its lines - earns a directory of its own, named for the design and
-  not for a silicon (`pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/`),
+  dropped register for register into more than one family, licensed
+  by more than one vendor, earns a directory of its own, named for the
+  design and not for a silicon (`pl011/`, `pl022/`, `dw_apb_i2c/`),
   above `util/` and below the families, under exactly the core
   stratum's rule: born at the second family that carries it, with both
-  copies in hand, gated by the images. `st_usart/` was factored at the
-  STM32H5, the second family whose USART and LPUART are the STM32G0's
-  word for word (the same twelve registers at the same offsets, every
-  bit at the same position), with every STM32G0 release image
-  byte-identical across the fold; where the two reference manuals give
-  an instance class different features, the family states each
-  feature per instance in its traits type
-  ([../st_usart/README.md](../st_usart/README.md)). What earns one is a register
+  copies in hand, gated by the images. What earns one is a register
   description that is not merely similar between the chips but
   identical, the same names, offsets and bits, so there is nothing to
   reconcile and nothing to gain by writing it twice. A peripheral that
@@ -395,8 +387,8 @@ layers above, not what the peripheral is.
   names, say) does not qualify and stays one file per family. An IP
   file knows no chip and includes nothing of a family. What a family
   owes it is stated as a concept and satisfied by a traits type of the
-  family's own (a small type whose members state the family's facts): where the registers are, the reset, the interrupt line
-  and its controller, the critical section, which pads are legal,
+  family's own (a small type whose members state the family's facts):
+  where the registers are, the reset, the interrupt line and its controller, the critical section, which pads are legal,
   which rate clocks it, which DMA requests it raises. The family's own
   header keeps the public names an application writes. The claim "this
   driver knows no chip" is itself proved by a second realization with

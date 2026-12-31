@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""brio stress - the host end of test_samc_uart and of the STM32G0 serial suites.
+"""brio stress - the host end of the suites whose console is the wire under test.
 
 The suite's own console is the wire under test, so every streaming letter
 needs a peer that can pump a known pattern, verify what comes back, and
@@ -13,7 +13,8 @@ THE PROTOCOL, printed by the board and parsed here:
       op       echo | sink | source | burst | poke | sink_bursts
       mode     0 irqTX+irqRX, 1 dmaTX+irqRX, 3 dmaTX+dmaRX - the board's
                transport shape, carried into the leg's result and not acted
-               on (test_samc_uart announces 0 and 1, test_stm32_serial 0)
+               on (test_samc_uart announces 0 and 1, the CH32 suites 0,
+               the DMA suites of the STM32F4, the RP2040 and the RP2350 3)
       baud     the rate the board is about to switch to
       format   e.g. 8N1, 8E1, 7O2 - bits, parity, stop bits
       window   how long the board's window lasts, in milliseconds
@@ -28,19 +29,18 @@ window - the wire must be quiet before the board speaks again, or its
 report is read as payload - then goes back to 115200 8N1 and keeps reading
 the console.
 
-`sink_bursts` is the shape of the DMA study's lost message
-(test_stm32_serial's letter x): the same stream as `sink`, cut into
-bursts of `count` bytes with `gap_us` of idle between them - each burst
-scheduled at its own instant (its wire time at the announced frame plus
-the gap, from the pump's start), so a late write does not stretch every
-later one. The board verifies the stream run on across bursts, a lost
-burst a jump.
+`sink_bursts` is the shape of the DMA study's lost message: the same
+stream as `sink`, cut into bursts of `count` bytes with `gap_us` of idle
+between them - each burst scheduled at its own instant (its wire time at
+the announced frame plus the gap, from the pump's start), so a late write
+does not stretch every later one. The board verifies the stream run on
+across bursts, a lost burst a jump.
 
-`poke` is the STM32G0 suite's addition and the one op whose TIMING is the
-point: the script waits out HALF the window, sends `count` bytes at the
-announced rate, and then waits out the rest. It is what a board that is
-ASLEEP needs - the bytes have to arrive while it is in Stop, not before
-it gets there and not after it has given up.
+`poke` is the one op whose TIMING is the point: the script waits out HALF
+the window, sends `count` bytes at the announced rate, and then waits out
+the rest. It is what a board that is ASLEEP needs - the bytes have to
+arrive while it is in Stop, not before it gets there and not after it has
+given up.
 
 THE LEGS STOP AT THE BRIDGE'S CEILING. A USB-serial bridge carries only
 what it carries: a Nucleo's ST-LINK virtual COM port is byte-exact
@@ -101,13 +101,6 @@ USE
 
     brio stress --board <board> --letters h --repeat 5
     brio stress --port /dev/ttyUSB0 --letters k
-
-ON THE STM32G0 (test_stm32_serial), whose console is the
-ST-LINK's own virtual COM port and is therefore addressed by-id:
-
-    brio flash <board> test_stm32_serial
-    brio stress --letters ywv --board <board>
-    brio stress --letters x --board <board>     # ten minutes: back to back, then bursts
 """
 import argparse
 import re
@@ -254,10 +247,8 @@ class Board:
         # window started when it printed the HOST line, so that is what
         # this clock is set by, and every phase below stops at it.
         #
-        # (test_stm32_serial repairs this from the FIRMWARE side, by
-        # waiting out the window plus nine hundred milliseconds before it
-        # speaks. A suite that does not would lose its closing tally to
-        # exactly this, so it is mended here for every one.)
+        # Mended here, for every suite: one that speaks as soon as its window
+        # ends would lose its closing tally to exactly this.
         if t_host is None:
             t_host = time.time()
         deadline = t_host + window_ms / 1000.0
@@ -534,8 +525,7 @@ def main():
                     help="the console device, when it is not a manifest board's")
     ap.add_argument("--letters", default="efhijklmnp",
                     help="which suite letters to drive, in order (the "
-                         "default is the SAM's test_samc_uart; the STM32G0's "
-                         "test_stm32_serial wants 'ywv')")
+                         "default is the SAM's test_samc_uart's set)")
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--ceiling", type=int, default=None,
                     help="the highest rate this bridge is trusted to carry "

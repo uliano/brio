@@ -127,7 +127,7 @@
 //      (the print spins in write_blocking, the drain spins on the flags);
 //      irq and isr are the transport's shape. USART2 is a FULL instance,
 //      so the default Uart runs it in FIFO mode (stm32g0/usart.hpp's
-//      UartTask::fifo_mode) and paces the transmitter on TXFT at "TXFIFO
+//      Uart::fifo_mode) and paces the transmitter on TXFT at "TXFIFO
 //      becomes empty": one USART2 interrupt per eight bytes, each refill
 //      taking the ring as a run, plus two at the print's start - the
 //      first byte goes straight through the idle FIFO into the shift
@@ -214,7 +214,7 @@
 //      and the G071 and G031 have one bank.
 //
 //   u  THE SERIAL TRANSPORT ON A LOOP OF ITS OWN (stm32g0/usart.hpp's
-//      UartTask): USART1 on PA9, a vector of its own (`loop_meter`) and
+//      Uart): USART1 on PA9, a vector of its own (`loop_meter`) and
 //      DMA1 channels 2 and 3 for its engines. uart.tx: 256 and 4096
 //      bytes through write_bulk() at 115200, 1 M and 2 Mbaud, full duplex
 //      with the receiver on PA10's pull-up, through the interrupt
@@ -1419,7 +1419,7 @@ void te_host() {
 
 // =============================================================================
 // u - the serial transport on a loop of its own: USART1 on PA9
-//     (stm32g0/usart.hpp's UartTask over design/serial.md)
+//     (stm32g0/usart.hpp's Uart over design/serial.md)
 // =============================================================================
 /// USART1_TX on PA9 and USART1_RX on PA10, AF1 (DS13560 table 13): two pads
 /// nothing on the Nucleo-64s drives. The TRANSMIT ops run full duplex with

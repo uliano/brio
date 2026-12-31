@@ -1,5 +1,5 @@
 // LPUART family smoke TU (RM0444 ch. 34): the Lpuart<n> resource, the
-// shared UartTask above it under the name LpUart, and the baud
+// shared task above it under the name LpUart, and the baud
 // arithmetic between them - on LPUART1, which every G0x1 has and no
 // G0x0 does (the value line's headers declare no LPUART at all, and on
 // them this file is the absence check and nothing else); LPUART2 is
@@ -175,16 +175,6 @@ void lpuart_verbs() {
     L::set_brr(0x369);
     L::enable(true);
     (void)L::enabled();
-    (void)L::has_fifo();
-    (void)L::has_half_duplex();
-    (void)L::has_flow_control();
-    (void)L::has_driver_enable();
-    (void)L::has_wake_from_stop();
-    (void)L::has_autobaud();
-    (void)L::has_lin();
-    (void)L::has_irda();
-    (void)L::has_smartcard();
-    (void)L::has_synchronous();
     (void)L::oversampling(false);
     (void)L::oversampling();
     (void)L::fifo(true);

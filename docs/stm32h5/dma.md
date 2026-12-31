@@ -19,7 +19,7 @@ optional engine includes `stm32h5/dma_engine.hpp` in its place, which holds
 | Document | Revision | Sections used |
 |----------|----------|---------------|
 | RM0481, STM32H52x/53x/56x/57x reference manual | Rev 6 | 16.3.1 and 16.3.2 (the two controllers, table 140), 16.3.4 (table 142, the requests), 16.3.6 (table 144), 16.3.7 (table 146, the triggers); 2.1.5 and 2.1.7 (the masters' buses, the bus matrix); 9.3 (what the data cache caches); 11.8.19 and 11.8.26 (the gate and reset); 56.5.20 (the USART under DMA) |
-| ES0565, STM32H562/563/573 errata | Rev 9, revision X | 2.2.2 (a trigger wired to the RTC's wake-up interrupt: triggers are not used here); 2.16.2 and 2.17.1 (DMAT cleared and set again: st_usart sets it once) |
+| ES0565, STM32H562/563/573 errata | Rev 9, revision X | 2.2.2 (a trigger wired to the RTC's wake-up interrupt: triggers are not used here); 2.16.2 and 2.17.1 (DMAT cleared and set again: the USART's driver sets it once) |
 | ES0621, STM32H523/533 errata | Rev 3, revision A | 2.2.2, 2.15.2 and 2.16.1, ES0565's 2.2.2, 2.16.2 and 2.17.1 word for word |
 
 Code: `stm32h5/dma.hpp`, the family's table of facts and the names, over
@@ -296,8 +296,7 @@ None of these comes from the version's suite.
   neither the console's nor the loop's (USART2, UART4, UART5, USART6,
   UART7, UART8, UART9, USART10, USART11, UART12, LPUART1); no pad is
   driven.
-- **The receive ring under a peer's stream** (`test_stm32h5_serial`
-  letters s and g, USART2 between two STM32H562 boards, ten runs
+- **The receive ring under a peer's stream** (USART2 between two STM32H562 boards, ten runs
   in each orientation): 65536 numbered frames at 10 Mbaud, every one in
   its place, 128 channel entries, alone and under thirteen copies at the
   ring's level; with a consumer that stops and with the USART's vector

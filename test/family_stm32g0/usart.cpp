@@ -14,6 +14,9 @@ static_assert(usart_present(1) && usart_present(2));
 static_assert(!usart_present(7) && !usart_present(0));
 static_assert(usart_bus_clock(1).apb2 && usart_bus_clock(1).mask == RCC_APBENR2_USART1EN);
 static_assert(!usart_bus_clock(2).apb2 && usart_bus_clock(2).mask == RCC_APBENR1_USART2EN);
+// The instances' DMAMUX requests, RM0444 table 55.
+static_assert(Stm32g0Usart::dma_rx_request<1>() == 50 && Stm32g0Usart::dma_tx_request<4>() == 57);
+static_assert(Stm32g0Usart::dma_rx_request<5>() == 74 && Stm32g0Usart::dma_tx_request<6>() == 77);
 static_assert(usart_has_clock_select(1));
 static_assert(!usart_has_clock_select(6));
 
@@ -229,16 +232,6 @@ void usart_tail_verbs() {
     Rs485Link::release();
 
     using U = Usart<1>;
-    (void)U::has_fifo();
-    (void)U::has_autobaud();
-    (void)U::has_lin();
-    (void)U::has_irda();
-    (void)U::has_smartcard();
-    (void)U::has_half_duplex();
-    (void)U::has_flow_control();
-    (void)U::has_driver_enable();
-    (void)U::has_wake_from_stop();
-    (void)U::has_synchronous();       // IS_USART_INSTANCE, the header's own
     (void)U::kernel_clock();
     (void)U::stop_bits(UartStop::one_and_half);
     (void)U::oversampling(true);

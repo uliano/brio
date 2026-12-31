@@ -282,7 +282,7 @@ once, refusing a running channel, and CxSR once, for a transfer error the last
 block left. No start masks interrupts, and of the other verbs `abandon()` and
 a transmit engine's `stop()` alone do, for the stores that take the block's
 end; `claim()` is the test-and-set a transport with two starting contexts
-masks itself (st_usart masks it, the critical section four instructions long).
+masks itself (the USART's transport masks it, the critical section four instructions long).
 `service()` is called from the channel's own vector and nowhere else.
 
 ## The engines against the chapter

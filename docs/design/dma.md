@@ -421,7 +421,7 @@ modes).
 and the STOP's entry settling a receive channel still counting); no level option on the UART |
 | rp2350 | the RP2040's arrangement (`rp2350/dma.hpp`) | as the RP2040 |
 | pl011, pl022, dw_apb_i2c | the IP strata's engine parameters, each level named at the call as the family's one bit | as the RP2040; the PL022 host's receive binds once, `arm_rx_engine()` |
-| st_usart | the family's two levels as members of its traits type (`rx_dma_priority`, `tx_dma_priority`), the options' `rx_priority` ranking the receive engine | the UART's ring at `rx_priority`, its transmit at the family's transmit level |
+| st/usart_v4 | the family's two levels as members of its table (`rx_dma_priority`, `tx_dma_priority`), the options' `rx_priority` ranking the receive engine | the UART's ring at `rx_priority`, its transmit at the family's transmit level |
 | host | none: no DMA controller is simulated | |
 
 What a family adds beyond the contract and the sections above:

@@ -10,7 +10,8 @@
 // meant to keep passing through every later restructuring of the code
 // under it.
 //
-// NOTHING TO WIRE. The RTC is the wake-up source and the wall clock, the
+// NOTHING TO WIRE, but for letter k, which is not in `z`: one jumper from
+// PB0 to PA10. The RTC is the wake-up source and the wall clock, the
 // console is the Nucleo's own ST-LINK virtual COM port, and no flash is
 // written and no option byte touched.
 //
@@ -65,6 +66,15 @@
 //      met on the wall with the RTC left to the application, and the
 //      compare a disarm leaves behind
 //      Neither drives a pad: LPTIM1's input and output stay unrouted.
+//
+//   k  (by name only) A USART AS THE WAKE (RM0444 33.5.21): a character
+//      ends a Stop 0 and is received whole, on the LSE and on HSI16. The
+//      character is one low pulse of LPTIM1, which runs through the Stop.
+//      WIRE: PB0 (LPTIM1_OUT, AF5) to PA10 (USART1 RX, AF1), one jumper;
+//      PA9 (USART1 TX) idles high and stays unconnected. The console is on
+//      PA2 and PA3 on every board of this suite. Where PA9 and PA10 reach
+//      another board (the STM32G0B1CB's pair), that one is held in reset.
+//      It needs the crystal and skips without it, or without the jumper.
 //
 //   s  (by name only) STANDBY. The VCORE domain is powered off and the
 //      wake comes back THROUGH THE RESET VECTOR, so this letter reboots
@@ -1629,6 +1639,180 @@ void ti_lptim_stop() {
 }
 
 // =============================================================================
+// k - a USART as the wake
+// =============================================================================
+
+constexpr UartPins wake_pins{
+    .tx = {'A', 9, PinFunction::af1},
+    .rx = {'A', 10, PinFunction::af1},
+};
+constexpr PinSel pulse_pad{'B', 0, PinFunction::af5};   // LPTIM1_OUT
+
+/// USART1 on a kernel clock a Stop leaves to it, woken by a start bit.
+template <UsartClock source>
+using WakePort = Uart<1, wake_pins, 32, 32, NoDmaEngine, NoDmaEngine,
+                      UartOptions{.kernel_clock = source, .wake_from_stop = UsartWakeSource::start_bit}>;
+
+/// What USART1's vector runs, and the wall at its first entry: the sleep's end.
+void (*volatile wake_body)() = nullptr;
+volatile uint32_t wake_entries = 0;
+volatile uint32_t wake_wall = 0;
+
+struct Woken {
+    bool up = false;           ///< the port and the pulse were ready
+    bool usart = false;        ///< USART1's vector ended the Stop, not the RTC's
+    uint32_t ticks = 0;        ///< the Stop's length on the wall
+    uint32_t wakes = 0;
+    uint32_t received = 0;
+    uint8_t byte = 0;
+    uint32_t errors = 0;
+};
+
+/// How far ahead the pulse is placed and the RTC's wake behind it, in
+/// periods of the crystal: half a second and a second and a half.
+constexpr uint32_t pulse_ahead = 16'384;
+constexpr uint32_t backstop_ahead = 49'152;
+
+/// One Stop 0 with the port listening and a low pulse `width` crystal periods
+/// long on its way to it. `hsidiv` divides HSISYS first (ES0548 2.2.4).
+template <UsartClock source>
+Woken sleep_for_a_character(uint32_t baud, uint16_t width, uint8_t hsidiv) {
+    using Port = WakePort<source>;
+    Woken w{};
+    feed();
+    // The timer first, its output resting high: high until CNT passes CMP, low
+    // to the ARR match, once (26.4.10).
+    L1::init();
+    L1::kernel_clock(LptimClock::lse);
+    const bool timer = lptim_v1b_bring_up<L1>({.output_inverted = true}, static_cast<uint16_t>(pulse_ahead + width),
+                                              static_cast<uint16_t>(pulse_ahead));
+    LptimPad<pulse_pad>::claim();
+    wake_body = [] { (void)Port::isr(); };
+    w.up = timer && Port::init(clock, baud);
+    // 33.5.21 wants the receiver acknowledged (REACK) and no transfer under way
+    // before the Stop. The transmitter's preamble is a frame: twenty bits.
+    w.up = w.up && brio::wait_until<Ruler>([] { return Usart<1>::flag(UsartFlag::reack) && Port::tx_idle(); },
+                                          20'000'000u / baud + 1000u);
+    uint8_t b = 0;
+    while (Port::read_byte(b)) {
+    }
+    Port::clear_errors();
+    const uint8_t before = static_cast<uint8_t>(Port::wakes());
+    timed_round = false;
+    Nvic::clear_pending(Rtc::irq());
+    Nvic::enable(Rtc::irq());
+    w.up = w.up && Rtc::set_wakeup(RtcWakeupClock::div16, backstop_ahead / 16u, true);
+    Nvic::clear_pending(Rtc::irq());
+    console_drain();
+    if (hsidiv != 0u) {
+        Rcc::sysclk_select(SysclkSource::hsisys);
+        (void)Rcc::sysclk_wait(SysclkSource::hsisys);
+        Rcc::hsi_div(hsidiv);
+    }
+    if (w.up) {
+        Ticker::pause();
+        wake_entries = 0;
+        const uint32_t rtc_before = rtc_wakes;
+        const uint32_t from = wall();
+        (void)L1::start_single();
+        (void)Pwr::arm(PwrMode::stop0);
+        __DSB();
+        __WFI();
+        const uint32_t by_rtc = rtc_wakes - rtc_before;
+        const uint32_t back = wall();
+        w.usart = wake_entries != 0u && by_rtc == 0u;
+        w.ticks = wall_delta(from, w.usart ? wake_wall : back);
+        (void)Pwr::arm(PwrMode::sleep);
+    }
+    if (hsidiv != 0u) {
+        Rcc::hsi_div(0);
+        (void)SysClock::init();
+    } else {
+        (void)Site::resume_clock();
+    }
+    if (w.up) {
+        Ticker::resume();
+        // The rest of the character, and the time-out that ends its burst (ten
+        // bits more), twice over.
+        (void)brio::wait_until<Ruler>([] { return Port::rx_pending() != 0u; }, 40'000'000u / baud + 1000u);
+    }
+    Rtc::clear_wakeup();
+    Nvic::disable(Rtc::irq());
+    w.wakes = static_cast<uint8_t>(Port::wakes() - before);
+    w.received = Port::rx_pending();
+    (void)Port::read_byte(w.byte);
+    w.errors = Port::frame_errors() + Port::noise_errors() + Port::hw_overruns();
+    Port::release();
+    wake_body = nullptr;
+    LptimPad<pulse_pad>::release();
+    quiet_lptim();
+    return w;
+}
+
+void show(const char* name, const Woken& w) {
+    print(serial, "  ", name, ": the Stop lasted ", w.ticks, " periods of the crystal, ended by ",
+          w.usart ? "USART1" : "the RTC", "; wakes ", w.wakes, ", ", w.received, " byte(s), the first ", hex(w.byte),
+          ", errors ", w.errors, crlf);
+}
+
+/// Whether a Stop ended with the character: at the pulse and not at the
+/// backstop, the wake counted once, the character whole.
+///
+/// The pulse falls pulse_ahead periods after the start, and up to 4 more for
+/// the start to cross into the crystal's domain and the comparison to reach the
+/// pad; the wall is read a few microseconds before the start, to a period, and
+/// at the wake to another. WUF is the start bit's: it rises by the time the bit
+/// is confirmed, 10/16 of `bit` (33.5.6). A character's end would be nine bits
+/// and a half after the fall. The oscillator, the regulator and the vector's
+/// entry take some tens of microseconds, 4 periods at most.
+bool ended_by_the_character(const Woken& w, uint32_t bit) {
+    return w.up && w.usart && w.ticks + 2u >= pulse_ahead && w.ticks <= pulse_ahead + 10u + bit && w.wakes == 1u &&
+           w.received == 1u && w.byte == 0xF0u && w.errors == 0u;
+}
+
+void tk_usart_wake() {
+    (void)wall_up();
+    if (!wall_ready || !wall_on_lse) {
+        bench.skip("the pulse and the wall both run on the crystal, and none starts on this board");
+        return;
+    }
+    // The jumper: PA10 follows PB0 against its own pull, both ways.
+    using From = Pin<'B', 0>;
+    using To = Pin<'A', 10>;
+    To::input(PinPull::up);
+    From::output(false);
+    brio::spin_us<Ruler>(20);
+    const bool low = !To::read();
+    To::input(PinPull::down);
+    From::output(true);
+    brio::spin_us<Ruler>(20);
+    const bool high = To::read();
+    From::release();
+    To::release();
+    if (!low || !high) {
+        bench.skip("PB0 does not reach PA10: the letter wants that jumper");
+        return;
+    }
+    // THE CHARACTER IS A PULSE: a start bit and four zeros low, then ones to
+    // the stop bit, 0xF0 least significant bit first. On the LSE at 2048 baud a
+    // bit is 16 periods of the crystal and the pulse 80 of them.
+    const Woken slow = sleep_for_a_character<UsartClock::lse>(2048, 80, 0);
+    show("LSE, 2048 baud", slow);
+    bench.verdict("a start bit ends the Stop, on the LSE, and its character is received whole",
+                  ended_by_the_character(slow, 16));
+    // At 9600 baud a bit is 3.41 periods: 17 of them are five bits less 0.4 %,
+    // and a period either way still leaves the fifth and the sixth bit's
+    // samples, 4.5 and 5.5 bits in (15.4 and 18.8), on their own sides.
+    const Woken quick = sleep_for_a_character<UsartClock::hsi16>(9600, 17, 0);
+    show("HSI16, 9600 baud", quick);
+    bench.verdict("and on HSI16, which the block asks for in the Stop", ended_by_the_character(quick, 4));
+    // ES0548 2.2.4: with HSIDIV not zero a block that has to ask for HSI16 does
+    // not wake the part. An erratum is printed and not judged.
+    const Woken divided = sleep_for_a_character<UsartClock::hsi16>(9600, 17, 2);
+    show("HSI16 with HSISYS divided by 4 (ES0548 2.2.4: no wake)", divided);
+}
+
+// =============================================================================
 // j - the LPTIM site
 // =============================================================================
 
@@ -2089,7 +2273,7 @@ void tu_shutdown() { deep_leg(PwrMode::shutdown, "Shutdown", 2); }
 
 void banner() {
     print(serial, crlf,
-          "test_stm32_sleep - PWR and the three sleep sites (no wires)",
+          "test_stm32_sleep - PWR and the three sleep sites (no wires, but letter k's)",
           crlf);
     bench.menu();
     print(serial, "  z  run them all", crlf);
@@ -2099,6 +2283,15 @@ void banner() {
 
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 extern "C" void BRIO_STM32G0_USART2_HANDLER() { (void)Serial::isr(); }
+extern "C" void USART1_IRQHandler() {
+    if (wake_entries == 0u) {
+        wake_wall = wall();
+    }
+    wake_entries = wake_entries + 1u;
+    if (wake_body != nullptr) {
+        wake_body();
+    }
+}
 extern "C" void RTC_TAMP_IRQHandler() {
     rtc_wakes = rtc_wakes + 1u;
     if (timed_round) {
@@ -2205,6 +2398,8 @@ int main() {
                  ti_lptim_stop);
     bench.letter('j', "THE LPTIM SITE: the deadline met with the RTC left alone",
                  tj_lptim_site);
+    bench.letter('k', "a USART's start bit ends a Stop 0 (jumper PB0 to PA10)",
+                 tk_usart_wake, false);
     bench.letter('s', "STANDBY: off the ladder, back through the reset vector",
                  ts_standby, false);
     bench.letter('u', "SHUTDOWN: the same, one rung deeper", tu_shutdown,

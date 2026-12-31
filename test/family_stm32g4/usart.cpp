@@ -12,7 +12,7 @@ using namespace brio;
 using SysClock = Clock<ClockSource::hsi, 16'000'000>;   // the reset state: every header has it
 constexpr SysClock sys;
 
-static_assert(StUsartChip<Stm32g4Usart>);
+static_assert(UsartV4Chip<Stm32g4Usart> && UsartV4Chip<Stm32g4Lpuart>);
 static_assert(usart_present(1) && usart_present(2) && lpuart_present(1));
 static_assert(!usart_present(0) && !usart_present(6) && !lpuart_present(2));
 static_assert(usart_bus_clock(1).bus == UsartBus::apb2 && usart_bus_clock(1).mask == RCC_APB2ENR_USART1EN);
@@ -21,6 +21,10 @@ static_assert(lpuart_bus_clock(1).bus == UsartBus::apb1r2);
 static_assert(usart_clock_select_pos(1) == 0 && usart_clock_select_pos(2) == 2 && lpuart_clock_select_pos(1) == 10);
 static_assert(usart_irq(1) == USART1_IRQn && lpuart_irq(1) == LPUART1_IRQn);
 static_assert(usart_is_full(1) && usart_is_full(2) && !usart_is_full(4));
+// The instances' DMAMUX requests, RM0440 table 93.
+static_assert(Stm32g4Usart::dma_rx_request<1>() == 24 && Stm32g4Usart::dma_tx_request<1>() == 25);
+static_assert(Stm32g4Usart::dma_rx_request<5>() == 32 && Stm32g4Usart::dma_tx_request<5>() == 33);
+static_assert(Stm32g4Lpuart::dma_rx_request<1>() == 34 && Stm32g4Lpuart::dma_tx_request<1>() == 35);
 #if defined(USART3_BASE)
 static_assert(usart_present(3) && usart_is_full(3) && usart_clock_select_pos(3) == 4);
 #endif

@@ -296,7 +296,7 @@ held off past half a lap - a masked section, a long handler at the same
 level - from one served in time: a flag latches any number of wraps, so
 a handler held a lap and more finds one transfer-complete flag for two,
 and the ring would be a lap low and hand out bytes written over as the
-stream. The engine's `count_marks(f)`, which `st_usart`'s transport calls,
+stream. The engine's `count_marks(f)`, which the USART's transport calls,
 counts the marks of one entry with `util/ring.hpp`'s
 `ring_laps_of_marks()`: both at once count two laps, one
 more than they prove, and the view's next look counts an overrun and

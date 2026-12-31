@@ -24,6 +24,11 @@
  * starves a channel; a block's last beat is told to the peripheral; a
  * transfer error stops its channel and raises its flag.
  *
+ * A receive channel can also run in a ring: armed over an array it fills it
+ * lap after lap, raises a flag at the half and at the end of each lap, and
+ * its count is the producer's position a consumer reads (util/ring.hpp's
+ * RingCounter), as on the controllers of a serial receiver.
+ *
  * fail(channel, beats) makes the channel's next block die after that many
  * beats; hold(channel, on) suspends one and lets it go. Static and
  * single-threaded, like the rest.
@@ -38,8 +43,10 @@
 #include <cstring>
 #include <map>
 #include <span>
+#include <utility>
 
 #include "host/sim_bus.hpp"
+#include "util/ring.hpp"
 
 namespace brio {
 
@@ -76,6 +83,7 @@ struct DmaChannel {
     volatile void* port = nullptr;
     uint8_t* memory = nullptr;
     uint32_t left = 0;
+    uint32_t lap = 0;         ///< a ring's length in elements, 0 for a block
     uint32_t fail_after = whole;
     uint64_t beats = 0;
 
@@ -208,6 +216,15 @@ private:
         if (last) {
             c.flags |= flag_complete;
         }
+        if (c.lap != 0u) {
+            if (c.left == c.lap / 2u) {
+                c.flags |= flag_half;
+            }
+            if (last) {
+                c.memory -= static_cast<size_t>(c.lap) * c.width;
+                c.left = c.lap;
+            }
+        }
     }
 
     // ---- the engines' side ---------------------------------------------------
@@ -218,6 +235,7 @@ private:
         SimBus::idle();
         c.on = false;
         c.flags = 0;
+        c.lap = 0;
         c.port = port;
         c.id = id;
         c.to_peripheral = to_peripheral;
@@ -239,6 +257,11 @@ private:
         c.width = width;
         c.increment = increment;
         c.on = true;
+    }
+    static void start_ring(uint8_t n, void* storage, uint32_t length, uint8_t width) {
+        channel_[n].lap = length;
+        channel_[n].armed = flag_half | flag_complete | flag_error;
+        start(n, storage, length, width, true);
     }
     static void stop(uint8_t n) {
         SimBus::idle();
@@ -298,6 +321,14 @@ public:
         return length_;
     }
     static bool busy() { return busy_; }
+    /// The channel taken by a caller that has yet to find what to send, and
+    /// given back when there was nothing; launch() starts the claimed one.
+    static bool claim() { return !std::exchange(busy_, true); }
+    static void unclaim() {
+        busy_ = false;
+        length_ = 0;
+    }
+    static bool launch(std::span<const uint8_t> run) { return go(run.data(), run.size(), true); }
     static bool abandon() {
         if (!busy_) {
             return false;
@@ -317,7 +348,11 @@ private:
     template <typename T>
     static bool begin(const T* memory, size_t length, bool increment) {
         static_assert(sizeof(T) <= sizeof(Elem), "a beat wider than the engine's element");
-        if (busy_ || !SimDma::run_ok(memory, length, sizeof(T))) {
+        return !busy_ && go(memory, length, increment);
+    }
+    template <typename T>
+    static bool go(const T* memory, size_t length, bool increment) {
+        if (!SimDma::run_ok(memory, length, sizeof(T))) {
             return false;
         }
         busy_ = true;
@@ -349,6 +384,36 @@ public:
                     SimDmaIrq irq = SimDmaIrq::complete_and_error) {
         SimDma::bind(n, data, request, false, priority, irq);
         length_ = 0;
+    }
+    /// The ring: every start() runs over `storage` from its first element.
+    template <size_t size>
+    static void arm(volatile void* data, uint8_t request, Elem (&storage)[size],
+                    SimDmaPriority priority = SimDmaPriority::very_high) {
+        SimDma::bind(n, data, request, false, priority, SimDmaIrq::complete_and_error);
+        ring_ = storage;
+        length_ = static_cast<uint16_t>(size);
+        laps_ = 0;
+    }
+    static bool start() {
+        if (ring_ == nullptr) {
+            return false;
+        }
+        laps_ = 0;
+        SimDma::start_ring(n, ring_, length_, sizeof(Elem));
+        return true;
+    }
+    static bool idle() {
+        SimBus::idle();
+        return !SimDma::running(n);
+    }
+    /// The ring's position, for util/ring.hpp's HardwareRing.
+    static uint32_t remaining() {
+        SimBus::idle();
+        return SimDma::channel_[n].left;
+    }
+    static uint32_t laps() { return laps_; }
+    static void count_marks(uint8_t f) {
+        laps_ += ring_laps_of_marks((f & flag_half) != 0u, (f & flag_complete) != 0u);
     }
     static bool start(std::span<uint8_t> run) { return begin(run.data(), run.size(), true); }
     static bool start(std::span<uint16_t> run) { return begin(run.data(), run.size(), true); }
@@ -382,6 +447,8 @@ private:
 
     static inline uint16_t length_ = 0;
     static inline uint32_t faults_ = 0;
+    static inline Elem* ring_ = nullptr;
+    static inline uint32_t laps_ = 0;
 };
 
 } // namespace brio

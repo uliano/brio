@@ -746,7 +746,7 @@ void ts_console() {
     bench.verdict("the span is the frames' time at the actual baud (within -1 bit .. +1 frame)",
                   span + bit_cycles >= frames_cycles && span <= frames_cycles + 10u * bit_cycles);
     // The 8-deep transmit FIFO refilled at its threshold, the transport's
-    // default "TXFIFO empty" (st_usart/usart.hpp, tx_on_threshold): every
+    // default "TXFIFO empty" (st/usart_v4.hpp, tx_on_threshold): every
     // entry while the block streams finds eight places free and the ring,
     // filled far faster than the wire drains it, holding more than eight, so
     // n / 8 = 32 entries refill; one more where the threshold's interrupt is

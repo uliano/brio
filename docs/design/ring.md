@@ -478,7 +478,7 @@ consumer below the handler; a consumer that runs while the handler is
 held off (its line disabled, or the consumer at a higher priority) can
 still be handed a lap the count never had, and is outside it. The
 STM32G0's and the STM32H5's receive engines carry the rule as
-`count_marks()`, which `st_usart`'s transport calls ([serial.md](serial.md))
+`count_marks()`, which the USART's transport (`st/usart_v4.hpp`) calls ([serial.md](serial.md))
 and the handlers those families' pages teach, and so do the three WCH
 families' receive engines, which their transports call (measured on the
 CH32V203C8T6, whose ring lost a whole lap uncounted while it counted the

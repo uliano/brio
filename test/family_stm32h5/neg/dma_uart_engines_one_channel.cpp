@@ -1,5 +1,5 @@
 // A channel moves one way: a Uart whose two engines name one channel is
-// refused (Stm32h5Usart::engines_distinct).
+// refused (uart_engines_distinct, st/usart_v4.hpp).
 // mcu: stm32h562xx
 #include "stm32h5/clock.hpp"
 #include "stm32h5/dma.hpp"
