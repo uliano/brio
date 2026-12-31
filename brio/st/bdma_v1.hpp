@@ -6,16 +6,18 @@
  * one bus read and one bus write an item. The STM32G0 (RM0444 chapter 10)
  * and the STM32G4 (RM0440 chapter 12) carry it; the two chapters agree
  * word for word, so section numbers below are RM0444's, and RM0440's 12.n
- * is 10.n. The registers are brio/st/regs/bdma_v1.hpp, the document
- * docs/st/bdma_v1.md.
+ * is 10.n. WCH's CH32V00x, CH32V203, CH32V303 and CH32X035 carry the same
+ * registers, and what is different there is a member of the chip's table
+ * (BdmaV1Book below). The registers are brio/st/regs/bdma_v1.hpp, the
+ * document docs/st/bdma_v1.md.
  *
  * What a program does with it: a serial port's or a bus's blocks, a
  * waveform played into a converter for ever, a stream captured into two
  * buffers in turn, a memory copy. Most programs meet it only by naming an
  * engine in a transport's template (the Uart, the SpiHost and the I2cHost
  * take a transmit and a receive engine as optional slots). A program never
- * names the types below: its family's dma.hpp (brio/stm32g0/dma.hpp,
- * brio/stm32g4/dma.hpp) binds them to the chip and calls them
+ * names the types below: its family's dma.hpp (brio/stm32g0/dma.hpp and its
+ * siblings) binds them to the chip and calls them
  *
  *   Dma<n>                  the block: its bus clock, its reset, the two
  *                           flag registers every channel reports into,
@@ -40,8 +42,9 @@
  *                           memory, or fill one from a cell, in the
  *                           controller's memory-to-memory mode.
  *
- * and those names are used from here on. The smallest use, a copy with no
- * peripheral and no request:
+ * and those names are used from here on. On a CH32 they stand for
+ * wch/dma_engines.hpp's classes: these, with the verbs its programs call.
+ * The smallest use, a copy with no peripheral and no request:
  *
  *     using Copy = brio::DmaCopyEngine<1, 1>;       // DMA1, channel 1
  *     Copy::arm();                                  // the clock, the channel, its word
@@ -157,6 +160,64 @@
 namespace brio {
 
 /**
+ * The answers of a chip whose controller is the chapter's, no more
+ * and no less: its table derives from this. Each costs such a chip nothing,
+ * for the driver asks it while it compiles. A chip that answers otherwise
+ * hides the member with its own:
+ *
+ *   dma_apart<n, ch>()    true for a channel whose registers and flags do
+ *                         not stand in the block at their number's place.
+ *                         The table then has a type `DmaApart<n, ch>` that
+ *                         says where they do: regs(), status(), clear() and
+ *                         `shift`, as BdmaV1Place below spells them;
+ *   dma_page_bytes<n>()   a power of two when the address counters of
+ *                         controller n wrap inside a page of that size,
+ *                         instead of carrying into the next: every verb
+ *                         then refuses a block that crosses a page's end;
+ *   dma_tells_running     true when somebody has to know which channels
+ *                         run (a core whose sleep stops the bus): the
+ *                         table's `dma_running<n, ch>(bool)` is told before
+ *                         EN rises and after it falls, once or more for
+ *                         one change, and an engine whose block is over
+ *                         lowers EN, which the chapter leaves standing.
+ *
+ * Four more are of no use to the driver, whose verbs are the same either way;
+ * they are the block's behaviour on the chip, which its suite judges
+ * (test/st/bdma_v1_suite.hpp) and a program that mixes copies and transports
+ * has to know:
+ *
+ *   dma_copies_give_way   a memory-to-memory channel that was served gives
+ *                         way to any other that asks (10.4.4). False where
+ *                         the order of level and number is all, so that a
+ *                         channel a copy outranks waits for the copy's end;
+ *   dma_error_holds       EN cannot be set again while the error's flag
+ *                         stands (10.4.7). False where the manual does not
+ *                         say it;
+ *   dma_held_fields       the fields of CCR a write leaves as they were while
+ *                         EN is set (10.6.3 says "read-only" of each): a mask
+ *                         of what the chip's own manual names;
+ *   dma_holds_addresses   the same of CPAR and CMAR. 10.6.5 and 10.6.6 only
+ *                         forbid the write.
+ */
+struct BdmaV1Book {
+    template <uint8_t n, uint8_t ch>
+    static constexpr bool dma_apart() {
+        return false;
+    }
+    template <uint8_t n>
+    static constexpr uint32_t dma_page_bytes() {
+        return 0;
+    }
+    static constexpr bool dma_tells_running = false;
+    static constexpr bool dma_copies_give_way = true;
+    static constexpr bool dma_error_holds = true;
+    static constexpr uint32_t dma_held_fields = BdmaV1Regs::Ccr::dir | BdmaV1Regs::Ccr::pinc | BdmaV1Regs::Ccr::minc |
+                                                BdmaV1Regs::Ccr::psize | BdmaV1Regs::Ccr::msize | BdmaV1Regs::Ccr::pl |
+                                                BdmaV1Regs::Ccr::mem2mem;
+    static constexpr bool dma_holds_addresses = false;
+};
+
+/**
  * What the driver asks of a chip beyond StChip (st/chip.hpp): the
  * controllers it has, numbered from 1 as the manual numbers them, their
  * channels, and how a peripheral's request reaches one. A controller the
@@ -181,6 +242,15 @@ concept BdmaV1Chip = StChip<C> && requires(bool on, uint8_t request, const volat
     C::template dma_route<1, 1>(request);
     /// An address as CPAR and CMAR hold it.
     { C::dma_address(at) } -> std::same_as<uint32_t>;
+    /// What a maker adds to the chapter or takes from it. BdmaV1Book
+    /// answers for a controller that is the chapter's and no more.
+    { C::template dma_apart<1, 1>() } -> std::same_as<bool>;
+    { C::template dma_page_bytes<1>() } -> std::same_as<uint32_t>;
+    { C::dma_tells_running } -> std::convertible_to<bool>;
+    { C::dma_copies_give_way } -> std::convertible_to<bool>;
+    { C::dma_error_holds } -> std::convertible_to<bool>;
+    { C::dma_held_fields } -> std::convertible_to<uint32_t>;
+    { C::dma_holds_addresses } -> std::convertible_to<bool>;
 } && static_cast<uint8_t>(C::dma_level_copy) == 0u && static_cast<uint8_t>(C::dma_level_waits) == 2u &&
     static_cast<uint8_t>(C::dma_level_loses) == 3u;   // DmaPriority's codes are CCR.PL's
 
@@ -376,6 +446,40 @@ struct BdmaV1 {
     static constexpr typename C::Irq irq(uint8_t ch) { return C::template dma_irq<n>(ch); }
 };
 
+/// Where channel ch of controller n has its registers and its four flags: in
+/// the controller's block at its number's place (10.6), or where the chip's
+/// table says.
+template <typename C, uint8_t n, uint8_t ch, bool apart = C::template dma_apart<n, ch>()>
+struct BdmaV1Place {
+    /// The channel's four registers.
+    [[gnu::always_inline]] static auto& regs() { return C::template dma_regs<n>().channel[ch - 1u]; }
+    /// The status register its flags are in, read, and the one that clears
+    /// them, written.
+    [[gnu::always_inline]] static uint32_t status() { return C::template dma_regs<n>().ISR; }
+    [[gnu::always_inline]] static void clear(uint32_t word) { C::template dma_regs<n>().IFCR = word; }
+    /// How far its group of four stands from the lowest bit of both.
+    static constexpr uint32_t shift = BdmaV1<C, n>::flag_shift(ch);
+};
+template <typename C, uint8_t n, uint8_t ch>
+struct BdmaV1Place<C, n, ch, true> : C::template DmaApart<n, ch> {};
+
+namespace bdma_v1_detail {
+
+/// Whether `items` of `bytes` each from `at` on stay inside one page of
+/// controller n; always, on a controller whose addresses carry.
+template <typename C, uint8_t n>
+[[gnu::always_inline]] inline bool in_page(const volatile void* at, uint32_t items, uint32_t bytes) {
+    if constexpr (C::template dma_page_bytes<n>() != 0u) {
+        constexpr uint32_t page = C::template dma_page_bytes<n>();
+        static_assert((page & (page - 1u)) == 0u, "a page of the address counters is a power of two");
+        return (C::dma_address(at) & (page - 1u)) + items * bytes <= page;
+    } else {
+        return true;
+    }
+}
+
+}  // namespace bdma_v1_detail
+
 // ---- the channel --------------------------------------------------------------
 
 /**
@@ -404,8 +508,16 @@ class BdmaV1Channel {
                   "numbered from ONE, and how many there are is the part's "
                   "(Dma<n>::channels)");
 
-    using Block = BdmaV1<C, n>;
+    using Place = BdmaV1Place<C, n, ch>;
     using Ccr = BdmaV1Regs::Ccr;
+
+    /// Tell the chip that the channel runs, or no longer does, where the
+    /// chip asks for it (BdmaV1Book).
+    [[gnu::always_inline]] static void tell(bool on) {
+        if constexpr (C::dma_tells_running) {
+            C::template dma_running<n, ch>(on);
+        }
+    }
 
 public:
     BdmaV1Channel() = delete;
@@ -418,9 +530,7 @@ public:
     static constexpr uint8_t index = ch;
 
     /// The channel's four registers.
-    [[gnu::always_inline]] static BdmaV1Regs::Channel<typename C::Word>& regs() {
-        return Block::regs().channel[ch - 1u];
-    }
+    [[gnu::always_inline]] static auto& regs() { return Place::regs(); }
 
     static constexpr typename C::Irq irq() { return C::template dma_irq<n>(ch); }
 
@@ -440,10 +550,16 @@ public:
     static bool enable(bool on) {
         if (!on) {
             regs().CCR = regs().CCR & ~Ccr::en;
+            tell(false);
             return true;
         }
+        tell(true);
         regs().CCR = regs().CCR | Ccr::en;
-        return enabled();
+        const bool up = enabled();
+        if (!up) {
+            tell(false);
+        }
+        return up;
     }
 
     // -- configuration -----------------------------------------------------
@@ -501,7 +617,7 @@ public:
     /// controller asks for the channel completely set up and NOT enabled
     /// before its own channel is written (11.4.3).
     static bool prepare(const Transfer& t) {
-        if (!bdma_v1_transfer_valid(t)) {
+        if (!bdma_v1_transfer_valid(t) || !in_page(t)) {
             return false;
         }
         (void)enable(false);
@@ -514,8 +630,18 @@ public:
         return set_count(t.count);
     }
 
+    /// Whether both ends of a block stay inside one page of a controller
+    /// whose address counters wrap (BdmaV1Book); always, on any other.
+    static bool in_page(const Transfer& t) {
+        const auto end_ok = [&t](const volatile void* at, bool moves, DmaWidth w) {
+            return !moves || bdma_v1_detail::in_page<C, n>(at, t.count, dma_width_bytes(w));
+        };
+        return end_ok(t.peripheral, t.config.peripheral_increment, t.config.peripheral_width) &&
+               end_ok(t.memory, t.config.memory_increment, t.config.memory_width);
+    }
+
     /// The IFCR word that clears this channel's three flags - never CGIFx.
-    static constexpr uint32_t clear_word = DmaFlag::all << Block::flag_shift(ch);
+    static constexpr uint32_t clear_word = DmaFlag::all << Place::shift;
 
     /**
      * THE PER-BLOCK RESTART of a channel whose configuration word its
@@ -543,9 +669,10 @@ public:
     [[gnu::always_inline]] static void restart(uint32_t ccr, const volatile void* memory, uint16_t count) {
         auto& c = regs();
         c.CCR = ccr;
-        Block::regs().IFCR = clear_word;
+        Place::clear(clear_word);
         c.CMAR = C::dma_address(memory);
         c.CNDTR = count;
+        tell(true);
         c.CCR = ccr | Ccr::en;
     }
 
@@ -555,23 +682,42 @@ public:
                                                const volatile void* memory, uint16_t count) {
         auto& c = regs();
         c.CCR = ccr;
-        Block::regs().IFCR = clear_word;
+        Place::clear(clear_word);
         c.CPAR = C::dma_address(peripheral);
         c.CMAR = C::dma_address(memory);
         c.CNDTR = count;
+        tell(true);
         c.CCR = ccr | Ccr::en;
+    }
+
+    /// The block is over, its flag taken: on a chip that has to know which
+    /// channels run (BdmaV1Book), EN lowered by the word its owner keeps and
+    /// the chip told. Nothing at all on any other: a channel whose count is
+    /// zero serves no request, EN set or not (10.6.4).
+    [[gnu::always_inline]] static void retire(uint32_t ccr) {
+        if constexpr (C::dma_tells_running) {
+            regs().CCR = ccr;
+            tell(false);
+        } else {
+            (void)ccr;
+        }
     }
 
     // -- flags and interrupts ----------------------------------------------
 
-    /// This channel's four bits, shifted down to DmaFlag's positions.
-    static uint32_t flags() { return (Block::flags() >> Block::flag_shift(ch)) & 0xFu; }
+    /// This channel's four bits in a word read from its status register,
+    /// shifted down to DmaFlag's positions.
+    static constexpr uint32_t flags_in(uint32_t word) { return (word >> Place::shift) & 0xFu; }
+    /// The status register's word: every flag of the channels that share it.
+    [[gnu::always_inline]] static uint32_t flags_word() { return Place::status(); }
+    /// This channel's four bits, now.
+    static uint32_t flags() { return flags_in(flags_word()); }
     static bool flag(uint32_t mask) { return (flags() & mask) != 0u; }
 
     /// Clear this channel's flags. The global bit is masked out and there
     /// is no way to ask for it (the file header's last paragraph); clearing
     /// all three specific bits clears GIFx anyway (10.6.2).
-    static void clear(uint32_t mask) { Block::regs().IFCR = (mask & DmaFlag::all) << Block::flag_shift(ch); }
+    static void clear(uint32_t mask) { Place::clear((mask & DmaFlag::all) << Place::shift); }
 
     /// CCR's three interrupt enables, with the channel disabled (10.6.3).
     /// Read-modify-write under a guard: the handler touches the same
@@ -637,19 +783,26 @@ public:
 
     /// Stop the channel and put its flags and interrupt enables back.
     /// What a mid-block disable leaves in CNDTR is not to be trusted
-    /// (10.4.5) - which is why nothing here reports it. Disabled before it
-    /// is disarmed: 10.4.5's "stop and abort a channel" names no flag
-    /// (TCIF rises when the count reaches zero) - a reading, not measured;
-    /// were one raised, the engine's stop() and the hosts have dropped
-    /// their block first, so it would complete nothing. Neither store can
-    /// enable the channel again: the disable's read-modify-write writes EN
-    /// only as zero, and the hardware clears EN on a transfer error alone
-    /// (10.6.3), after which software cannot set it before TEIF is
-    /// cleared - so a stale read written back re-enables nothing.
+    /// (10.4.5) - which is why nothing here reports it. Disabled and
+    /// disarmed by ONE store: 10.4.5's "stop and abort a channel" names no
+    /// flag (TCIF rises when the count reaches zero) - a reading, not
+    /// measured; were one raised, no enable is left to interrupt on it, and
+    /// the engine's stop() and the hosts have dropped their block first, so
+    /// it would complete nothing. The store writes EN only as zero, so a
+    /// stale read written back enables nothing.
     static void stop() {
-        (void)enable(false);
-        arm(DmaFlag::all, false);
+        regs().CCR = regs().CCR & ~(Ccr::en | Ccr::tcie | Ccr::htie | Ccr::teie);
+        tell(false);
         clear(DmaFlag::all);
+    }
+
+    /// The engines' stop(): the same with nothing loaded and the
+    /// configuration put down with the rest. An engine writes its channel's
+    /// whole word at every block, so nothing of it is worth reading back.
+    [[gnu::always_inline]] static void halt() {
+        regs().CCR = 0;
+        tell(false);
+        Place::clear(clear_word);
     }
 };
 
@@ -689,19 +842,18 @@ namespace bdma_v1_detail {
 template <typename C, uint8_t n, uint8_t ch>
 void bind(volatile void* peripheral, uint8_t request) {
     BdmaV1<C, n>::bus_clock(true);
-    BdmaV1Channel<C, n, ch>::stop();
+    BdmaV1Channel<C, n, ch>::halt();
     C::template dma_route<n, ch>(request);
     BdmaV1Channel<C, n, ch>::set_peripheral(peripheral);
 }
 
-/// The interrupt enables an engine's choice of events stands for: TEIE
-/// always, TCIE unless the owner proves the completion otherwise.
-template <typename C>
-constexpr uint32_t enables(typename C::DmaIrq irq) {
-    using Ccr = BdmaV1Regs::Ccr;
-    return irq == C::dma_irq_error ? static_cast<uint32_t>(Ccr::teie) : (Ccr::tcie | Ccr::teie);
-}
-/// The same choice as the flag bits service() reports.
+/// An interrupt enable of CCR sits at the place of its flag in ISR's group
+/// (10.6.1, 10.6.3), so one mask names the events an engine arms, the bits
+/// it writes and the flags service() reports.
+static_assert(DmaFlag::complete == BdmaV1Regs::Ccr::tcie && DmaFlag::half == BdmaV1Regs::Ccr::htie &&
+              DmaFlag::error == BdmaV1Regs::Ccr::teie);
+/// The events an engine's choice stands for: the error always, the end of a
+/// block unless the owner proves it otherwise.
 template <typename C>
 constexpr uint8_t armed(typename C::DmaIrq irq) {
     return static_cast<uint8_t>(irq == C::dma_irq_error ? DmaFlag::error : (DmaFlag::complete | DmaFlag::error));
@@ -709,21 +861,25 @@ constexpr uint8_t armed(typename C::DmaIrq irq) {
 
 /// The ISR body every engine folds in: this channel's flags masked by
 /// what the ENGINE armed (its own record, not a read of CCR), cleared,
-/// handed back. One ISR load and, when something is pending, one IFCR
-/// store.
+/// handed back. `word` is the status register's, one load - of the engine's
+/// own, or one its owner made for two engines whose flags share it - and,
+/// when something is pending, one IFCR store follows.
 template <typename C, uint8_t n, uint8_t ch>
-[[gnu::always_inline]] inline uint8_t service(uint8_t armed) {
-    const uint32_t pending = BdmaV1Channel<C, n, ch>::flags() & armed;
+[[gnu::always_inline]] inline uint8_t service(uint32_t word, uint8_t armed) {
+    const uint32_t pending = BdmaV1Channel<C, n, ch>::flags_in(word) & armed;
     if (pending != 0u) {
         BdmaV1Channel<C, n, ch>::clear(pending);
     }
     return static_cast<uint8_t>(pending);
 }
 
-/// A run the counter can carry, from memory aligned for its beat.
-template <typename C, typename T>
+/// A run the counter can carry, from memory aligned for its beat and, where
+/// the controller's addresses wrap in a page, inside one. One cell
+/// (`increment` false) crosses nothing.
+template <typename C, uint8_t n, bool increment, typename T>
 [[gnu::always_inline]] inline bool run_ok(const volatile T* memory, size_t length) {
-    return memory != nullptr && length != 0u && length <= 0xFFFFu && C::beat_aligned(memory, sizeof(T));
+    return memory != nullptr && length != 0u && length <= 0xFFFFu && C::beat_aligned(memory, sizeof(T)) &&
+           (!increment || in_page<C, n>(memory, static_cast<uint32_t>(length), sizeof(T)));
 }
 
 /// The CCR bits of one beat type and one increment, both constants.
@@ -802,7 +958,7 @@ public:
      * only the owner can see its peripheral's state.
      */
     [[gnu::always_inline]] static uint8_t service() {
-        return bdma_v1_detail::service<C, n, ch>(armed_);
+        return bdma_v1_detail::service<C, n, ch>(Channel::flags_word(), armed_);
     }
 
     /// Bind the channel to a peripheral: `data` is the register the runs
@@ -815,14 +971,7 @@ public:
     static void arm(volatile void* data, uint8_t request,
                     typename C::DmaPriority priority = C::dma_level_waits,
                     typename C::DmaIrq irq = C::dma_irq_end) {
-        bdma_v1_detail::bind<C, n, ch>(data, request);
-        ccr_ = bdma_v1_ccr<typename C::DmaPriority>({.direction = DmaDirection::memory_to_peripheral,
-                               .memory_increment = false,
-                               .priority = priority}) |
-               bdma_v1_detail::enables<C>(irq);
-        armed_ = bdma_v1_detail::armed<C>(irq);
-        busy_ = false;
-        in_flight_ = 0;
+        arm_events(data, request, priority, bdma_v1_detail::armed<C>(irq));
         C::Interrupts::enable(Channel::irq());
     }
 
@@ -884,6 +1033,7 @@ public:
         if (!busy_ || ending_) {
             return 0;
         }
+        Channel::retire(ccr_);
         busy_ = false;
         const uint16_t moved = in_flight_;
         in_flight_ = 0;
@@ -923,7 +1073,7 @@ public:
             ending_ = true;
             faults_ = faults_ + 1u;
         }
-        Channel::stop();
+        Channel::halt();
         in_flight_ = 0;
         ending_ = false;
         busy_ = false;
@@ -938,30 +1088,42 @@ public:
     /// standing for the next start(). The owner's verb when it puts its
     /// peripheral away (10.4.5: the peripheral's requests stopped
     /// first). The block in flight is dropped before the channel stops,
-    /// as abandon() takes its end: masked for the two stores, the engine
-    /// marked busy and its end taken, so a completion pended before the
-    /// disarm reports nothing through complete() and no claim starts a
-    /// block under the stop; both come down once the channel has stopped.
+    /// as abandon() takes its end: its end taken, then the engine marked
+    /// busy, so a completion pended before the disarm reports nothing
+    /// through complete() and no claim starts a block under the stop; both
+    /// come down once the channel has stopped. In that order no mask is
+    /// needed: a claim that comes between the two stores is one that came
+    /// before them, and its block is stopped with the rest.
     static void stop() {
-        {
-            typename C::Guard guard;
-            busy_ = true;
-            ending_ = true;
-        }
-        Channel::stop();
+        ending_ = true;
+        busy_ = true;
+        Channel::halt();
         in_flight_ = 0;
         ending_ = false;
         busy_ = false;
     }
 
-private:
+protected:
+    /// arm() by the events themselves, a mask of DmaFlag's bits: the binding
+    /// and no interrupt line, which is the caller's to enable.
+    static void arm_events(volatile void* data, uint8_t request, typename C::DmaPriority priority, uint8_t events) {
+        bdma_v1_detail::bind<C, n, ch>(data, request);
+        ccr_ = bdma_v1_ccr<typename C::DmaPriority>({.direction = DmaDirection::memory_to_peripheral,
+                               .memory_increment = false,
+                               .priority = priority}) |
+               events;
+        armed_ = events;
+        busy_ = false;
+        in_flight_ = 0;
+    }
+
     template <typename T, bool increment>
     static bool begin(const T* memory, size_t length) {
         static_assert(sizeof(T) <= sizeof(Elem),
                       "brio DmaTxEngine: a beat wider than the engine's element - the "
                       "binding's register does not take it (name the engine with the "
                       "wider element if the register does)");
-        if (busy_ || !bdma_v1_detail::run_ok<C>(memory, length)) {
+        if (busy_ || !bdma_v1_detail::run_ok<C, n, increment>(memory, length)) {
             return false;
         }
         busy_ = true;
@@ -973,7 +1135,7 @@ private:
     static bool go(const T* memory, size_t length) {
         static_assert(sizeof(T) <= sizeof(Elem),
                       "brio DmaTxEngine: a beat wider than the engine's element");
-        if (!bdma_v1_detail::run_ok<C>(memory, length)) {
+        if (!bdma_v1_detail::run_ok<C, n, increment>(memory, length)) {
             return false;
         }
         program<T, increment>(memory, static_cast<uint16_t>(length));
@@ -1076,7 +1238,7 @@ public:
 
     /// The channel's ISR BODY folded into the engine (DmaTxEngine's).
     [[gnu::always_inline]] static uint8_t service() {
-        return bdma_v1_detail::service<C, n, ch>(armed_);
+        return bdma_v1_detail::service<C, n, ch>(Channel::flags_word(), armed_);
     }
 
     /// Bind the channel to a peripheral, ONE-SHOT (DmaTxEngine::arm()'s
@@ -1087,15 +1249,7 @@ public:
     static void arm(volatile void* data, uint8_t request,
                     typename C::DmaPriority priority = C::dma_level_loses,
                     typename C::DmaIrq irq = C::dma_irq_end) {
-        bdma_v1_detail::bind<C, n, ch>(data, request);
-        ccr_ = bdma_v1_ccr<typename C::DmaPriority>({.direction = DmaDirection::peripheral_to_memory,
-                               .memory_increment = false,
-                               .priority = priority}) |
-               bdma_v1_detail::enables<C>(irq);
-        armed_ = bdma_v1_detail::armed<C>(irq);
-        oneshot_armed_ = armed_;
-        capacity_ = 0;
-        taken_ = 0;
+        arm_events(data, request, priority, bdma_v1_detail::armed<C>(irq));
         C::Interrupts::enable(Channel::irq());
     }
 
@@ -1118,7 +1272,9 @@ public:
      * through service(); a start(run) is a one-shot run on the same
      * binding that replaces the ring until the next start(), with the
      * one-shot's own flags. `very_high` by default, the one-shot shape's
-     * level.
+     * level. A storage that is not aligned for its beat, or that crosses a
+     * page of a controller whose addresses wrap (BdmaV1Book), is no ring:
+     * start() then answers false.
      */
     template <typename T, size_t N>
     static void arm(volatile void* data, uint8_t request, T (&storage)[N],
@@ -1132,11 +1288,7 @@ public:
                       "brio DmaRxEngine: a ring of 2..65535 elements - CNDTR is the "
                       "count every lap reloads, and it is sixteen bits (10.6.4)");
         arm(data, request, priority, C::dma_irq_end);
-        ring_ccr_ = ccr_ | Ccr::circ | Ccr::htie |
-                    bdma_v1_detail::beat_bits<T, true, Ccr::minc>();
-        ring_ = &storage[0];
-        ring_length_ = static_cast<uint16_t>(N);
-        laps_ = 0;
+        (void)bind_ring(&storage[0], static_cast<uint16_t>(N));
     }
 
     /// True while the channel is not running a block at all - it was
@@ -1244,7 +1396,7 @@ public:
     /// DmaTxEngine::abandon()'s reason.
     [[gnu::noinline, gnu::cold]] static bool abandon() {
         increment_masked<typename C::Guard>(faults_);   // a handler counts here too
-        Channel::stop();
+        Channel::halt();
         capacity_ = 0;
         taken_ = 0;
         return true;
@@ -1260,19 +1412,45 @@ public:
     /// circular channel); called where no completion of this engine can
     /// run under it.
     static void stop() {
-        Channel::stop();
+        Channel::halt();
         capacity_ = 0;
         taken_ = 0;
     }
 
-private:
+protected:
+    /// arm() by the events themselves (DmaTxEngine's).
+    static void arm_events(volatile void* data, uint8_t request, typename C::DmaPriority priority, uint8_t events) {
+        bdma_v1_detail::bind<C, n, ch>(data, request);
+        ccr_ = bdma_v1_ccr<typename C::DmaPriority>({.direction = DmaDirection::peripheral_to_memory,
+                               .memory_increment = false,
+                               .priority = priority}) |
+               events;
+        armed_ = events;
+        oneshot_armed_ = events;
+        capacity_ = 0;
+        taken_ = 0;
+    }
+
+    /// The ring's half of a binding arm_events() made. False, and no ring
+    /// bound, for a storage the channel cannot run.
+    template <typename T>
+    static bool bind_ring(T* storage, uint16_t length) {
+        const bool good = bdma_v1_detail::run_ok<C, n, true>(storage, length);
+        ring_ccr_ = ccr_ | Ccr::circ | Ccr::htie |
+                    bdma_v1_detail::beat_bits<T, true, Ccr::minc>();
+        ring_ = good ? storage : nullptr;
+        ring_length_ = length;
+        laps_ = 0;
+        return good;
+    }
+
     template <typename T, bool increment>
     static bool begin(T* memory, size_t length) {
         static_assert(sizeof(T) <= sizeof(Elem),
                       "brio DmaRxEngine: a beat wider than the engine's element - the "
                       "binding's register does not give it (name the engine with the "
                       "wider element if the register does)");
-        if (!bdma_v1_detail::run_ok<C>(memory, length)) {
+        if (!bdma_v1_detail::run_ok<C, n, increment>(memory, length)) {
             return false;
         }
         capacity_ = static_cast<uint16_t>(length);
@@ -1357,7 +1535,7 @@ public:
 
     /// The channel's ISR BODY folded into the engine (DmaTxEngine's).
     [[gnu::always_inline]] static uint8_t service() {
-        return bdma_v1_detail::service<C, n, ch>(armed_);
+        return bdma_v1_detail::service<C, n, ch>(Channel::flags_word(), armed_);
     }
 
     /// Bind the channel, MEM2MEM. `low` by default: no request paces a
@@ -1368,15 +1546,7 @@ public:
     /// (DmaPriority's rule).
     static void arm(typename C::DmaPriority priority = C::dma_level_copy,
                     typename C::DmaIrq irq = C::dma_irq_end) {
-        bdma_v1_detail::bind<C, n, ch>(nullptr, dma_request_none);
-        ccr_ = bdma_v1_ccr<typename C::DmaPriority>({.direction = DmaDirection::peripheral_to_memory,
-                               .memory_to_memory = true,
-                               .memory_increment = false,
-                               .priority = priority}) |
-               bdma_v1_detail::enables<C>(irq);
-        armed_ = bdma_v1_detail::armed<C>(irq);
-        busy_ = false;
-        items_ = 0;
+        arm_events(priority, bdma_v1_detail::armed<C>(irq));
         C::Interrupts::enable(Channel::irq());
     }
 
@@ -1406,6 +1576,7 @@ public:
         if (!busy_) {
             return 0;
         }
+        Channel::retire(ccr_);
         busy_ = false;
         return items_;
     }
@@ -1416,6 +1587,7 @@ public:
     static bool poll() {
         if (busy_ && Channel::flag(DmaFlag::complete)) {
             Channel::clear(DmaFlag::complete);
+            Channel::retire(ccr_);
             busy_ = false;
         }
         return !busy_;
@@ -1433,7 +1605,7 @@ public:
             return false;
         }
         faults_ = faults_ + 1u;
-        Channel::stop();
+        Channel::halt();
         busy_ = false;
         return true;
     }
@@ -1445,19 +1617,32 @@ public:
     /// the block had moved is in place, the rest is not. Called where no
     /// completion of this engine can run under it.
     static void stop() {
-        Channel::stop();
+        Channel::halt();
         busy_ = false;
     }
 
-private:
+protected:
+    /// arm() by the events themselves (DmaTxEngine's).
+    static void arm_events(typename C::DmaPriority priority, uint8_t events) {
+        bdma_v1_detail::bind<C, n, ch>(nullptr, dma_request_none);
+        ccr_ = bdma_v1_ccr<typename C::DmaPriority>({.direction = DmaDirection::peripheral_to_memory,
+                               .memory_to_memory = true,
+                               .memory_increment = false,
+                               .priority = priority}) |
+               events;
+        armed_ = events;
+        busy_ = false;
+        items_ = 0;
+    }
+
     template <typename T, bool increment>
     static bool begin(T* dst, const T* src, uint32_t count) {
         static_assert(std::is_same_v<T, uint8_t> || std::is_same_v<T, uint16_t> ||
                           std::is_same_v<T, uint32_t>,
                       "brio DmaCopyEngine: the element is the beat - uint8_t, uint16_t or "
                       "uint32_t (CCR.PSIZE/MSIZE have no other code)");
-        if (busy_ || dst == nullptr || !bdma_v1_detail::run_ok<C>(src, count) ||
-            !C::beat_aligned(dst, sizeof(T))) {
+        if (busy_ || dst == nullptr || !bdma_v1_detail::run_ok<C, n, increment>(src, count) ||
+            !C::beat_aligned(dst, sizeof(T)) || !bdma_v1_detail::in_page<C, n>(dst, count, sizeof(T))) {
             return false;
         }
         busy_ = true;
@@ -1531,7 +1716,7 @@ public:
      * because only the owner can see its peripheral's state.
      */
     [[gnu::always_inline]] static uint8_t service() {
-        return bdma_v1_detail::service<C, n, ch>(DmaFlag::complete | DmaFlag::error);
+        return bdma_v1_detail::service<C, n, ch>(Channel::flags_word(), DmaFlag::complete | DmaFlag::error);
     }
 
     /// Bind the channel: `data` is the register the table is played
@@ -1555,7 +1740,7 @@ public:
                                .peripheral_width = width,
                                .memory_width = width,
                                .priority = priority}) |
-               bdma_v1_detail::enables<C>(C::dma_irq_end);
+               DmaFlag::complete | DmaFlag::error;
         C::Interrupts::enable(Channel::irq());
     }
 
@@ -1570,7 +1755,7 @@ public:
      * A plain array converts for free.
      */
     static bool start(const volatile Elem* table, uint16_t length) {
-        if (table == nullptr || length == 0u) {
+        if (table == nullptr || length == 0u || !bdma_v1_detail::in_page<C, n>(table, length, sizeof(Elem))) {
             return false;
         }
         table_ = table;
@@ -1603,6 +1788,7 @@ public:
     static void fail() {
         faults_ = faults_ + 1u;
         running_ = false;
+        Channel::retire(ccr_);
     }
 
     static uint32_t laps() { return laps_; }
@@ -1632,11 +1818,11 @@ public:
     /// Stop at the end of nothing - immediately. What the current lap had
     /// already moved is in the peripheral; the rest is not sent.
     static void stop() {
-        Channel::stop();
+        Channel::halt();
         running_ = false;
     }
 
-private:
+protected:
     /// The table from its start: DmaChannel::restart()'s five stores, the
     /// restart disabling whatever the channel was doing first (an
     /// abandon()'s case) - CIRC's own reload does the rest for ever.
@@ -1746,7 +1932,7 @@ public:
      * because only the owner can see its peripheral's state.
      */
     [[gnu::always_inline]] static uint8_t service() {
-        return bdma_v1_detail::service<C, n, ch>(DmaFlag::complete | DmaFlag::error);
+        return bdma_v1_detail::service<C, n, ch>(Channel::flags_word(), DmaFlag::complete | DmaFlag::error);
     }
 
     /// Bind the channel: `data` is the peripheral's data register,
@@ -1765,7 +1951,7 @@ public:
                                .peripheral_width = width,
                                .memory_width = width,
                                .priority = priority}) |
-               bdma_v1_detail::enables<C>(C::dma_irq_end);
+               DmaFlag::complete | DmaFlag::error;
         C::Interrupts::enable(Channel::irq());
     }
 
@@ -1780,7 +1966,9 @@ public:
      * hands back a volatile pointer for the same reason.
      */
     static bool start(volatile Elem* first, volatile Elem* second, uint16_t length) {
-        if (first == nullptr || second == nullptr || first == second || length == 0u) {
+        if (first == nullptr || second == nullptr || first == second || length == 0u ||
+            !bdma_v1_detail::in_page<C, n>(first, length, sizeof(Elem)) ||
+            !bdma_v1_detail::in_page<C, n>(second, length, sizeof(Elem))) {
             return false;
         }
         buffer_[0] = first;
@@ -1816,10 +2004,12 @@ public:
             overruns_ = overruns_ + 1u;
             stalled_ = true;
             running_ = false;
+            Channel::retire(ccr_);
             return length_;
         }
         if (!launch()) {
             running_ = false;
+            Channel::retire(ccr_);
         }
         return length_;
     }
@@ -1828,6 +2018,7 @@ public:
     static void fail() {
         faults_ = faults_ + 1u;
         running_ = false;
+        Channel::retire(ccr_);
     }
 
     /// The buffer that is full and waiting for the caller, or nullptr.
@@ -1909,7 +2100,7 @@ public:
     static void stop() {
         running_ = false;
         stalled_ = false;
-        Channel::stop();
+        Channel::halt();
         pending_ = 0;
         length_ = 0;
     }

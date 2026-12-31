@@ -2265,7 +2265,7 @@ void tr_priority_load() {
 // THE OVERRUN WITH NOTHING TO TAKE (rx_overrun_probe) and THE STALL BOUND
 // (rx_stall_entries), each staged by a block ARMED ABOVE THE RING - channel 5,
 // a lower number than the ring's 8, at the ring's own very_high: the tie it
-// wins (9.2.1; test_x035_dma letter j) - copying one word cell onto another,
+// wins (9.2.1; docs/ch32x035/dma.md) - copying one word cell onto another,
 // six HCLK cycles an item, while the far chip's burst of eight frames at
 // 115200 (86.8 us a frame, 4170 cycles) lands. The block starts once the
 // ring holds four frames.
@@ -2274,7 +2274,7 @@ volatile uint32_t starve_src = 0x5A5A5A5Au;
 volatile uint32_t starve_dst = 0;
 // A copy by hand on channel 5, in the name of the copy engine that owns the
 // channel in this image (CopyLoad; one owner a channel, util/dma_owner.hpp).
-using Starve = DmaChannel<5, DmaCopyOwner<5>>;
+using Starve = DmaChannel<5, DmaCopyOwner<1, 5>>;
 
 void starve_start(uint16_t items) {
     Starve::stop();

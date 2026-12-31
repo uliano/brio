@@ -2830,7 +2830,7 @@ void stalls_and_holes() {
                   good_after_fault == 6u);
 
     // 5. THE REST OF THE MAP: a real request whose buffer sits on a hole
-    // (test_x035_dma letter d's five, read and written), and for reading two more
+    // (the five of docs/ch32x035/dma.md, read and written), and for reading two more
     // classes - the closed gate of TIM1 and the end of the flash. Printed, and
     // judged for what must hold either way: a block ends.
     HoleSurvey holes{};

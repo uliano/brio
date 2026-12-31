@@ -4286,8 +4286,8 @@ struct Channels {
     bool operator==(const Channels&) const = default;
 };
 Channels channels_now() {
-    return Channels{DmaChannel<6>::regs().CFGR, DmaChannel<6>::regs().CNTR, DmaChannel<7>::regs().CFGR,
-                    DmaChannel<7>::regs().CNTR};
+    return Channels{DmaChannel<6>::regs().CCR, DmaChannel<6>::regs().CNDTR, DmaChannel<7>::regs().CCR,
+                    DmaChannel<7>::regs().CNDTR};
 }
 
 /// Arm a counting serve at the peer and hand the vectors to the DMA host.

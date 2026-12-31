@@ -429,7 +429,7 @@ struct DmaLine {
  * Request numbers 1 to 4 are the generators'; a test gives the others their
  * sources.
  */
-struct SimDmaChip : SimChip {
+struct SimDmaChip : SimChip, BdmaV1Book {
     static constexpr uint8_t dma1_channels = 8;
     static constexpr uint8_t dma2_channels = 4;
     static constexpr uint8_t line_first = 9;

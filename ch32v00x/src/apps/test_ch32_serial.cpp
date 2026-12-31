@@ -2451,7 +2451,7 @@ void tl_release_reinit() {
 // request it raised outlive the CPU's read of DATAR, so that the receive
 // channel still stores its byte? Staged with the bare resource and a
 // one-shot channel 7 from DATAR (DMAR set, no USART interrupt): a fill on
-// channel 1 at very_high - the tie it wins (8.2.1, test_ch32_dma letter i) -
+// channel 1 at very_high - the tie it wins (8.2.1, docs/ch32v00x/dma.md) -
 // starves channel 7 while ONE frame is banged in at 115200; the CPU then
 // reads STATR and DATAR, the fill still running, and channel 7's count is
 // read once the fill has ended. The control leaves DATAR to the channel.

@@ -8,16 +8,13 @@
 // only, no main(), no hardware.
 //
 // One owner a channel (util/dma_owner.hpp): every use of a channel here
-// that is not the Uart's names the fixture's owner of that channel,
-// `Fix<ch>`, and the hand-programmed channels 4 and 5 name the Uart's
-// own requests, the owners its engines claim those channels for.
+// that is not the Uart's names the owner of a copy engine on that channel,
+// `Fix<ch>`, and the hand-programmed channels 4 and 5 name the Uart's own
+// requests, the owners its engines claim those channels for.
 //
-// The vocabulary's compile-time arithmetic is re-stated here (the
-// vector per channel, the flag nibble, the width of an element, the
-// one config the chapter forbids, the configuration word and the
-// alignment rule) because a wrong vector is a silent default_handler
-// spin, a wrong nibble a flag read off the neighbour channel and a
-// wrong word a block that moves the wrong way.
+// What is the family's own is stated: the channels, their vectors, the
+// clock gate. The registers and what the driver writes into them are the
+// version's (test/st/bdma_v1_suite.hpp, test/st_registers).
 #include <span>
 
 #include "ch32v00x/clock.hpp"
@@ -32,9 +29,9 @@ using namespace brio;
 using P = Ch32v00xPlatform<>;
 using SysClock = Clock<ClockSource::pll, 48'000'000>;
 
-/// The fixture's owner of channel `ch`: one tag a channel.
+/// The one owner of channel `ch` here: the copy engine's.
 template <uint8_t ch>
-struct Fix {};
+using Fix = DmaCopyOwner<1, ch>;
 using Usart1Tx = DmaOwner<DmaPeriph::usart, 1, DmaSignal::tx>;
 using Usart1Rx = DmaOwner<DmaPeriph::usart, 1, DmaSignal::rx>;
 
@@ -43,9 +40,6 @@ static_assert(dma_channel_count == 7);
 static_assert(dma_channel_irq(1) == Irq::dma1_channel1 && dma_channel_irq(7) == Irq::dma1_channel7);
 static_assert(static_cast<uint8_t>(Irq::dma1_channel7) == static_cast<uint8_t>(Irq::dma1_channel1) + 6u,
               "the seven vectors are consecutive (table 3-2)");
-static_assert(DmaChannel<1>::flag_shift == 0 && DmaChannel<7>::flag_shift == 24,
-              "four flag bits per channel, channel 1 at the bottom");
-static_assert(DmaFlag::all == 0xF);
 static_assert(dma_width_of<uint8_t>() == DmaWidth::byte && dma_width_of<uint16_t>() == DmaWidth::half &&
               dma_width_of<uint32_t>() == DmaWidth::word);
 static_assert(dma_channel_config_valid(DmaChannelConfig{}));
@@ -53,17 +47,6 @@ static_assert(!dma_channel_config_valid(DmaChannelConfig{.circular = true, .memo
               "RM 8.2.1: circular mode is not for memory-to-memory");
 static_assert(dma_channel_config_valid(DmaChannelConfig{.circular = true}));
 static_assert(!dma_transfer_valid(DmaTransfer{}), "a transfer needs both ends and a count");
-static_assert(dma_cfgr_of(DmaChannelConfig{}) == dma_cfgr_minc, "the default: read the peripheral, MINC");
-static_assert(dma_cfgr_of({.direction = DmaDirection::memory_to_peripheral, .memory_increment = false,
-                           .peripheral_width = DmaWidth::half, .memory_width = DmaWidth::word,
-                           .priority = DmaPriority::very_high}) == (dma_cfgr_dir | (1u << 8) | (2u << 10) | (3u << 12)));
-static_assert(dma_cfgr_beat<uint8_t>() == 0u && dma_cfgr_beat<uint16_t>() == 0x500u &&
-              dma_cfgr_beat<uint32_t>() == 0xA00u, "PSIZE and MSIZE both follow the beat");
-static_assert(dma_aligned(0x20000001u, DmaWidth::byte) && !dma_aligned(0x20000001u, DmaWidth::half) &&
-              dma_aligned(0x20000002u, DmaWidth::half) && !dma_aligned(0x20000002u, DmaWidth::word),
-              "8.3.6: a 16- or 32-bit access ignores the address's low bits");
-static_assert(dma_beat_fits<uint8_t, uint16_t> && dma_beat_fits<uint16_t, uint16_t> &&
-              !dma_beat_fits<uint32_t, uint16_t>);
 static_assert(dma_engines_distinct<NoDmaEngine, NoDmaEngine>() &&
               dma_engines_distinct<DmaTxEngine<4>, NoDmaEngine>() &&
               dma_engines_distinct<DmaTxEngine<4>, DmaRxEngine<5>>() &&
@@ -73,9 +56,12 @@ static_assert(dma_engines_distinct<NoDmaEngine, NoDmaEngine>() &&
 template <uint8_t ch, typename Owner>
 void channel_verbs(uint8_t* buf) {
     using C = DmaChannel<ch, Owner>;
-    static_assert(C::number == ch);
+    static_assert(C::controller == 1 && C::index == ch);
     static_assert(C::irq() == dma_channel_irq(ch));
     Dma::open();
+    (void)Dma::is_open();
+    (void)Dma::any_working();
+    Dma::reset();
     (void)Dma::flags();
     (void)C::regs();
     (void)C::enabled();
@@ -182,9 +168,9 @@ void all_engines() {
     static uint8_t r8[8];
     static uint16_t r16[8];
     static uint32_t r32[8];
-    engines<1, uint8_t>(&dma()->channel[0].CNTR, r8, r16, r32);
-    engines<2, uint16_t>(&dma()->channel[0].CNTR, r8, r16, r32);
-    engines<7, uint32_t>(&dma()->channel[0].CNTR, r8, r16, r32);
+    engines<1, uint8_t>(&dma_block().channel[0].CNDTR, r8, r16, r32);
+    engines<2, uint16_t>(&dma_block().channel[0].CNDTR, r8, r16, r32);
+    engines<7, uint32_t>(&dma_block().channel[0].CNDTR, r8, r16, r32);
 }
 
 // ---- the copy engine, every beat --------------------------------------------
@@ -196,8 +182,8 @@ void copier() {
     static uint16_t b16[16];
     static uint32_t b32[16];
     static const uint32_t cell = 0x5A5A5A5Au;
-    C::template arm<Fix<ch>>();
-    C::template arm<Fix<ch>>(DmaPriority::high, false);
+    C::arm();
+    C::arm(DmaPriority::high, false);
     (void)C::copy(b8, b8 + 8, 8u);
     (void)C::fill(b8, reinterpret_cast<const uint8_t*>(&cell), 16u);
     if constexpr (sizeof(Elem) >= 2u) {

@@ -52,7 +52,7 @@
 namespace brio {
 
 /// The STM32G0's instances of the two blocks (BdmaV1Chip, DmamuxV1Chip).
-struct Stm32g0Dma : Stm32g0Chip {
+struct Stm32g0Dma : Stm32g0Chip, BdmaV1Book {
     template <uint8_t n>
     static constexpr uint8_t dma_channels() {
         return dma_present(n) ? brio::dma_channels(n) : uint8_t{0};

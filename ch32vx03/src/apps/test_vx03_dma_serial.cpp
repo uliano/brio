@@ -7,8 +7,8 @@
 // tail, and where UART4 is the pair's link UART4's engines on the second
 // controller.
 //
-// One of three suites over the chapter: test_vx03_dma walks every channel
-// memory to memory, test_vx03_dma_paced takes the timers' requests. A
+// One of three suites over the chapter: test_st_bdma_v1 judges the
+// controller and its driver, test_vx03_dma_paced takes the timers' requests. A
 // channel has one owner for the whole image (docs/design/dma.md, "The
 // ownership rule"), and here DMA1's channels 6 and 7 are USART2's, channel
 // 3 the copy engine's and, on the CH32V203, channel 1 the fourth port's
@@ -407,7 +407,7 @@ void all_off() {
 // ---------------------------------------------------------------------------
 
 /// An address that refuses a channel's write at every width: the SRAM
-/// region's top, far past either part's SRAM (test_vx03_dma's letter d
+/// region's top, far past either part's SRAM (docs/ch32vx03/dma.md,
 /// measures it, read and written).
 constexpr uint32_t refused_address = 0x2FFF'F000UL;
 
@@ -631,9 +631,9 @@ void ring_on_a_banged_line() {
         auto& r = LoopRxChannel::regs();
         {
             P::CriticalSection cs;
-            r.CFGR = r.CFGR & ~dma_cfgr_en;   // EN down by hand: the ledger keeps its count
-            r.MADDR = into;
-            r.CFGR = r.CFGR | dma_cfgr_en;
+            r.CCR = r.CCR & ~BdmaV1Regs::Ccr::en; // EN down by hand: the ledger keeps its count
+            r.CMAR = into;
+            r.CCR = r.CCR | BdmaV1Regs::Ccr::en;
         }
         bang(src + 600, 1);
         spin_us<Ruler>(200);
@@ -643,7 +643,7 @@ void ring_on_a_banged_line() {
         const uint8_t masters_dropped = BusActivity::active();
         (void)Loop::harvest();   // the consumer's next look
         const bool running = !LoopRx::idle() && LoopRxChannel::remaining() == 128u &&
-                             r.MADDR != into && BusActivity::active() == 1u;
+                             r.CMAR != into && BusActivity::active() == 1u;
         bang(src + 610, 24);
         bool again_in_order = false;
         const uint16_t again = read_all(src + 610, 24, again_in_order);
@@ -1549,7 +1549,7 @@ void tq_priority() {
 
         // The defaults the transport arms: the ring at very_high, its
         // transmit channel at high (DmaPriority's rule).
-        // The transmit engine writes its word into CFGR with its first
+        // The transmit engine writes its word into CCR with its first
         // block, and a block's end leaves it there without EN.
         fat_mode = 1;
         (void)Fat::init(clock, 115200);
@@ -1568,7 +1568,7 @@ void tq_priority() {
         const DmaPriority low_level = LoopRxChannel::configuration().priority;
         FatLow::release();
         fat_mode = 0;
-        print(serial, "  CFGR.PL: the ring ", static_cast<uint8_t>(ring_level), ", its transmit ",
+        print(serial, "  CCR.PL: the ring ", static_cast<uint8_t>(ring_level), ", its transmit ",
               static_cast<uint8_t>(tx_level), ", the ring told rx_priority = low ",
               static_cast<uint8_t>(low_level), crlf);
         bench.verdict("a Uart arms its receive ring at very_high and its transmit engine at high "
@@ -2408,7 +2408,7 @@ void tq_far_priority() {
         const DmaPriority low_level = F::RxChannel::configuration().priority;
         F::PortLow::release();
         far_mode = 0;
-        print(serial, "  CFGR.PL of UART4's ring on DMA2: ", static_cast<uint8_t>(ring_level),
+        print(serial, "  CCR.PL of UART4's ring on DMA2: ", static_cast<uint8_t>(ring_level),
               ", told rx_priority = low ", static_cast<uint8_t>(low_level), crlf);
         bench.verdict("a Uart arms its receive ring at very_high by default on DMA2 too, and rx_priority moves it",
                       ring_level == DmaPriority::very_high && low_level == DmaPriority::low);

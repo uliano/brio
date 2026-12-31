@@ -1,5 +1,4 @@
-// DMA family smoke TU (RM ch. 9): the controller's map against table 9-2,
-// the request table against figure 9-1 on every part, the channel's
+// DMA family smoke TU (RM ch. 9): the channels and their vectors, the request table against figure 9-1 on every part, the channel's
 // one-shot verbs on all eight channels, the three engines with every beat
 // they take, and the serial transport with its two engines on every
 // instance the part offers - each instance's branch asked of device:: (a
@@ -22,10 +21,10 @@ using SysClock = Clock<ClockSource::internal, 48'000'000>;
 
 // One owner a channel (util/dma_owner.hpp): a channel a USART's engines
 // bind below is programmed by hand for that USART's request, the others
-// for the fixture's owner of the channel, `Fix<ch>`, which the engines and
-// the copies on them name too.
+// for the owner of a copy engine on the channel, `Fix<ch>`, which the engines
+// on them name too.
 template <uint8_t ch>
-struct Fix {};
+using Fix = DmaCopyOwner<1, ch>;
 template <uint8_t ch>
 using HandOwner = std::conditional_t<
     ch == 1, DmaOwner<DmaPeriph::usart, 4, DmaSignal::tx>,
@@ -39,28 +38,13 @@ using HandOwner = std::conditional_t<
                                    std::conditional_t<ch == 8, DmaOwner<DmaPeriph::usart, 4, DmaSignal::rx>,
                                                       Fix<ch>>>>>>>;
 
-// ---- the map (table 9-2) ------------------------------------------------------
-static_assert(offsetof(DmaRegs, INTFR) == 0x00 && offsetof(DmaRegs, INTFCR) == 0x04);
-static_assert(offsetof(DmaRegs, channel) == 0x08 && sizeof(DmaChannelRegs) == 0x14);
-static_assert(offsetof(DmaRegs, channel) + 7 * sizeof(DmaChannelRegs) == 0x94);   // CFGR8
-static_assert(offsetof(DmaChannelRegs, CNTR) == 0x04 && offsetof(DmaChannelRegs, PADDR) == 0x08 &&
-              offsetof(DmaChannelRegs, MADDR) == 0x0c);
+// ---- the channels and their vectors -------------------------------------------
 static_assert(dma_channel_count == 8);
 // The vectors (table 7-1): 22..28, and 44 for the eighth.
 static_assert(dma_channel_irq(1) == Irq::dma1_channel1 && dma_channel_irq(7) == Irq::dma1_channel7);
 static_assert(dma_channel_irq(8) == Irq::dma1_channel8 && static_cast<uint8_t>(Irq::dma1_channel8) == 44);
 static_assert(static_cast<uint8_t>(dma_channel_irq(4)) == 25);
-// CFGR's fields (9.3.3).
-static_assert(dma_cfgr_of(DmaChannelConfig{.direction = DmaDirection::memory_to_peripheral,
-                                           .circular = true,
-                                           .memory_increment = true,
-                                           .peripheral_width = DmaWidth::half,
-                                           .memory_width = DmaWidth::word,
-                                           .priority = DmaPriority::very_high}) ==
-              ((1u << 4) | (1u << 5) | (1u << 7) | (1u << 8) | (2u << 10) | (3u << 12)));
 static_assert(!dma_channel_config_valid(DmaChannelConfig{.circular = true, .memory_to_memory = true}));
-static_assert(dma_cfgr_beat<uint16_t>() == ((1u << 8) | (1u << 10)));
-static_assert(dma_aligned(0x20000002u, DmaWidth::half) && !dma_aligned(0x20000002u, DmaWidth::word));
 
 // ---- the request table (figure 9-1) ------------------------------------------
 static_assert(dma_request_channel(DmaRequest::adc1) == 1);
@@ -170,8 +154,8 @@ void engine_verbs() {
 
     static uint32_t w[8];
     static const uint32_t cell = 7;
-    Copy::arm<Fix<3>>();
-    Copy::arm<Fix<3>>(DmaPriority::high, false);
+    Copy::arm();
+    Copy::arm(DmaPriority::high, false);
     (void)Copy::copy(w, w + 4, 4);
     (void)Copy::copy(reinterpret_cast<uint8_t*>(w), reinterpret_cast<const uint8_t*>(w + 4), 16);
     (void)Copy::fill(w, &cell, 8);
@@ -179,7 +163,7 @@ void engine_verbs() {
     (void)Copy::abandon();
     (void)Copy::isr();
     (void)Copy::faults();
-    Copy8::arm<Fix<2>>(DmaPriority::low);
+    Copy8::arm(DmaPriority::low);
     (void)Copy8::copy(in8, b8, 4);
 }
 
@@ -247,6 +231,7 @@ void everything() {
     default_column_engines<1>();
     (void)Dma::any_working();
     (void)Dma::is_open();
+    Dma::reset();
 }
 
 // Vector bindings, as an app writes them - the console's placed in SRAM as

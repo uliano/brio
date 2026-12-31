@@ -8,12 +8,10 @@
 // and a part that could not raise the request would fail on the line
 // that asked.
 //
-// WHAT THE TWO SHAPES ARE. The player rides the controller's CIRCULAR
-// mode - CNTR reloads itself, the lap interrupt only counts - and the
-// source does NOT, because "skip rather than tear" cannot be decided
-// after the edge on a channel that never stops (design/block-stream.md,
-// and the same decision on the STM32G0). So the source
-// stops at every block and the handler re-arms the other buffer.
+// WHAT THE TWO SHAPES ARE. Both ride the controller's CIRCULAR mode, whose
+// count reloads itself: the player's lap interrupt only counts, and the
+// source's one channel walks both buffers and never stops
+// (wch/dma_circular_source.hpp).
 #include "ch32vx03/adc.hpp"
 #include "ch32vx03/dma.hpp"
 #include "ch32vx03/platform.hpp"
@@ -125,7 +123,6 @@ void player_verbs() {
     (void)Player::running();
     (void)Player::length();
     (void)Player::progress().done;
-    (void)Player::kick();
     Player::stop();
 }
 

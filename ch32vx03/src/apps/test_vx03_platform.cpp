@@ -1296,7 +1296,7 @@ void tm_bus_in_sleep() {
     uint16_t awake_left = 0;
     {
         P::CriticalSection cs;
-        (void)SleepDma::trigger();
+        (void)SleepDma::enable(true);
         const uint32_t c0 = cycles_now();
         uint32_t spun = 0, last = c0;
         while (spun < span) {
@@ -1322,7 +1322,7 @@ void tm_bus_in_sleep() {
     uint8_t masters = 0;
     {
         P::CriticalSection cs;
-        (void)SleepDma::trigger();
+        (void)SleepDma::enable(true);
         masters = P::bus_masters_active();
         const uint32_t c0 = cycles_now();
         to_compare = stk()->CMPLR + 1u - c0;
@@ -1350,7 +1350,7 @@ void tm_bus_in_sleep() {
         stk()->CMPLR = span - 1u;
         stk()->CTLR = stk_ste | stk_stie | stk_stclk | stk_stre;
         Pfic::clear_pending(Irq::systick);
-        (void)SleepDma::trigger();
+        (void)SleepDma::enable(true);
         at_sleep = SleepDma::remaining();
         BusActivity::left();
         const uint32_t c0 = cycles_now();

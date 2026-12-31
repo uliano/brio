@@ -151,6 +151,7 @@ here is the roster alone.
 | `cortexm/`, `qingke/` | the CORE strata a Cortex-M or QingKe family includes after its device header |
 | `pl011/`, `pl022/`, `dw_apb_i2c/` | the IP STRATA: a peripheral design written once over a traits type the family supplies; born at the SECOND family whose register description is IDENTICAL |
 | `st/` | ST's peripherals BY VERSION of the block, one driver each over a table every family writes; which blocks are here is the table of docs/st/README.md |
+| `wch/` | the same for WCH: a version only its CH32 carry, and what those families add to a version of `st/`, which drives every CH32 block that is ST's |
 | `avrxt/` | AVR DA, DB and EA over the AVRxt core; bench chips AVR128DB48, AVR128DB64, AVR128DA48, AVR64EA48 |
 | `samc21/` | SAM C21, Cortex-M0+; bench chip ATSAMC21J18A |
 | `stm32g0/` | STM32G0, Cortex-M0+; bench chips STM32G0B1RE and STM32G0B1CBT6; compiles on all twelve G0 headers |
@@ -541,7 +542,7 @@ IS THE COMPILER (two toolchain files, two configures of the same sources).
 | `boards/` | the board files `boards/<type>/board.hpp`: the assembly's facts as constants in namespace `board`; above the target strata, never included from `brio/`; an application outside the tree names its type with `BRIO_BOARD` |
 | `cmake/` | `brio.cmake`, the entry point of an application kept OUTSIDE the tree (docs/learn/own-application.md); `probe.cmake`, the probe an `-upload` target programs through |
 | `host/` | the host's own programs, which RUN rather than run and exit (first: `supply_panel`) |
-| `test/` | the host test project (native g++, non-recovering UBSan): one ctest entry per `test_*/main.cpp`, Python cases, the family fixtures `family_<stratum>/` with `neg/` TUs, `external_app/` and `vector_needs/`; `st/` the one suite of each version of an ST peripheral, run by `test_st_<version>/` on the model and by the app `test_st_<version>` on a chip; `partner/` the roles of the harness's fixed board, an RP2350B, judged on its PIO's model by `test_partner/`; `st_registers/` the descriptions held against ST's headers and SVD files |
+| `test/` | the host test project (native g++, non-recovering UBSan): one ctest entry per `test_*/main.cpp`, Python cases, the family fixtures `family_<stratum>/` with `neg/` TUs, `external_app/` and `vector_needs/`; `st/` the one suite of each version of an ST peripheral, run by `test_st_<version>/` on the model and by the app `test_st_<version>` on a chip; `partner/` the roles of the harness's fixed board, an RP2350B, judged on its PIO's model by `test_partner/`; `st_registers/` the descriptions held against ST's headers and SVD files; `wch/` and `wch_registers/` the same two things for the CH32, WCH's headers read from `$BRIO_WCH_HEADERS`, outside the tree |
 | `third_party/` | vendored, licensed: doctest, the SAM C21 DFP, ST's cmsis-device-g0 and -f4, ARM's CMSIS-Core, the pico-sdk's device descriptions - never the SDK runtime |
 | `bin/brio`, `cli/` | THE ONE COMMAND of the bench and the repository; `cli/bench/` the verbs that need a board |
 | `experiments/` | one self-contained directory per cross-cutting bench experiment; `docs/` never references one |

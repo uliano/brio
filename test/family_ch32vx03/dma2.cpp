@@ -25,26 +25,18 @@ using SysClock = Clock<ClockSource::pll, 48'000'000>;
 static_assert(device::dma_controller_count == 2u);
 static_assert(Dma<2>::channel_count == 11 && dma_channels_of(2) == 11);
 static_assert(Dma<1>::channel_count == 7);
-static_assert(Dma<2>::has_extended_flags && !Dma<1>::has_extended_flags);
-static_assert(Dma<2>::gate == rcc_hb_dma2 && Dma<1>::gate == rcc_hb_dma1);
-static_assert(dma_base_for(2) == 0x4002'0400UL);
+static_assert(Ch32vx03Dma::dma_gate<2> == rcc_hb_dma2 && Ch32vx03Dma::dma_gate<1> == rcc_hb_dma1);
+static_assert(dma2_base == 0x4002'0400UL);
 // Channels 1..7 at twenty bytes from 0x08, 8..11 at sixteen from 0x90
-// (table 11-8, 11.3.7..11.3.10).
-static_assert(dma_channel_address(2, 1) == 0x4002'0408UL);
-static_assert(dma_channel_address(2, 5) == 0x4002'0458UL);
-static_assert(dma_channel_address(2, 7) == 0x4002'0480UL);
-static_assert(dma_channel_address(2, 8) == 0x4002'0490UL);
-static_assert(dma_channel_address(2, 9) == 0x4002'04A0UL);
-static_assert(dma_channel_address(2, 10) == 0x4002'04B0UL);
-static_assert(dma_channel_address(2, 11) == 0x4002'04C0UL);
-// The flags: channels 1..7 in INTFR at 4 x (ch - 1), 8..11 in the
-// extended pair at 4 x (ch - 8).
-static_assert(!DmaChannel<2, 7>::extended && DmaChannel<2, 7>::flag_shift == 24);
-static_assert(DmaChannel<2, 8>::extended && DmaChannel<2, 8>::flag_shift == 0);
-static_assert(DmaChannel<2, 11>::extended && DmaChannel<2, 11>::flag_shift == 12);
-static_assert(DmaChannel<2, 4>::slot == DmaSlot{2, 4});
+// (table 11-8, 11.3.7..11.3.10), their flags in the extended pair at
+// 4 x (ch - 8).
+static_assert(BdmaV1ExtendRegs::at == 0x90u && BdmaV1ExtendRegs::per_channel.stride == 0x10u &&
+              BdmaV1ExtendRegs::Isr::reg.offset + BdmaV1ExtendRegs::at == 0xD0u);
+static_assert(!Ch32vx03Dma::dma_apart<2, 7>() && Ch32vx03Dma::dma_apart<2, 8>() &&
+              Ch32vx03Dma::dma_apart<2, 11>());
+static_assert(Ch32vx03Dma::DmaApart<2, 8>::shift == 0u && Ch32vx03Dma::DmaApart<2, 11>::shift == 12u);
 // DMA2 has "no restriction" (11.2.3's note (3)); DMA1 of this class does.
-static_assert(!DmaChannel<2, 1>::bounded_to_64k && DmaChannel<1, 1>::bounded_to_64k);
+static_assert(!DmaRxEngine<2, 1>::bounded_to_64k && DmaRxEngine<1, 1>::bounded_to_64k);
 
 // ---- the vectors: 72..76 and 98..103 (the crt's table) --------------------
 static_assert(dma_channel_irq(2, 1) == Irq::dma2_channel1);
@@ -128,7 +120,7 @@ using Source = DmaPingPongEngine<2, 5, uint16_t>;
 using Tx = DmaTxEngine<2, 4, uint16_t>;
 using Rx = DmaRxEngine<2, 9>;
 static_assert(BlockPlayer<Player> && BlockSource<Source>);
-static_assert(Player::slot == DmaSlot{2, 3} && Player::controller == 2);
+static_assert(dma_engine_slot<Player>() == DmaSlot{2, 3});
 static_assert(dma_engine_slot<Rx>() == DmaSlot{2, 9});
 static_assert(dma_engines_distinct<DmaTxEngine<1, 5>, DmaRxEngine<2, 5>>());
 static_assert(!dma_engines_distinct<DmaTxEngine<2, 5>, DmaRxEngine<2, 5>>());
@@ -145,8 +137,7 @@ void channel_verbs() {
     using C = DmaChannel<2, ch>;
     C::stop();
     (void)C::controller;
-    (void)C::number;
-    (void)C::extended;
+    (void)C::index;
     (void)C::irq();
     (void)C::regs();
     (void)C::enabled();
@@ -154,17 +145,15 @@ void channel_verbs() {
                                         .peripheral_increment = true,
                                         .peripheral_width = DmaWidth::half,
                                         .memory_width = DmaWidth::half});
-    (void)C::configuration();
+    (void)C::control();
     (void)C::set_count(4);
-    (void)C::remaining();
+    (void)C::count();
     (void)C::set_peripheral(src);
     (void)C::set_memory(dst);
-    (void)C::accepts(DmaTransfer{.peripheral = src, .memory = dst, .count = 16,
-                                 .config = {.memory_to_memory = true}});
     (void)C::prepare(DmaTransfer{.peripheral = src, .memory = dst, .count = 16,
                                  .config = {.memory_to_memory = true,
                                             .peripheral_increment = true}});
-    (void)C::trigger();
+    (void)C::enable(true);
     (void)C::load(DmaTransfer{.peripheral = src, .memory = dst, .count = 16,
                               .config = {.memory_to_memory = true,
                                          .peripheral_increment = true}});
@@ -185,9 +174,6 @@ void dma2_verbs() {
     (void)Dma<2>::opened();
     (void)Dma<2>::regs();
     (void)Dma<2>::flags();
-    Dma<2>::clear(0xFFFFFFFFUL);
-    (void)Dma<2>::extended_flags();
-    Dma<2>::clear_extended(0xFFFFUL);
     (void)Dma<2>::enabled_channels();
     (void)Dma<2>::any_enabled();
     Dma<2>::stop_all();
@@ -211,7 +197,6 @@ void engine_verbs() {
     Player::lap();
     Player::fail();
     (void)Player::laps();
-    (void)Player::kick();
     (void)Player::service();
     Player::stop();
 

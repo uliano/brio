@@ -84,6 +84,9 @@ line, and a line has ONE driver, named for the oldest version it drives:
 a description of its own, the chip's table says which version it carries,
 and what a version does not have is refused at compile time.
 
+The CH32's DMA is the BDMA v1 as well: [bdma_v1.md](bdma_v1.md), "On a
+CH32".
+
 RCC, PWR, FLASH, SYSCFG, DBGMCU and EXTI are not in the table: they
 describe the chip itself, hardly two families have them alike, and each
 family drives its own.
@@ -212,5 +215,5 @@ changing the driver on purpose in the places a person gets wrong.
   is a generic one: it proves that a driver asks its engines the right
   thing, not that a family's DMA driver does it. The basic DMA and the
   GPDMA have models of their own (`brio/host/sim_bdma_v1.hpp`,
-  `brio/host/sim_gpdma_v1.hpp`), which `test_st_bdma_v1` and
-  `test_st_gpdma_v1` run on.
+  `brio/host/sim_gpdma_v1.hpp`): `test_st_bdma_v1`, `test_wch_dma_one` and
+  `test_wch_dma_two` run on the first, `test_st_gpdma_v1` on the second.

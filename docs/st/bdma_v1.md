@@ -6,11 +6,14 @@ a converter for ever, a stream captured into two buffers in turn, a memory
 copy. The block is version 1 of ST's basic DMA controller: up to eight
 channels, each moving one block of items between two addresses, one bus read
 and one bus write an item, no FIFO and no burst. The STM32G0 and the STM32G4
-carry it, and one driver, `brio/st/bdma_v1.hpp`, serves both
-([README.md](README.md) says what a version is and how its description is
-proven). Section numbers 10.n on this page are RM0444's, the STM32G0's manual;
-section 12.n of RM0440, the STM32G4's, is the same section, word for word bar
-the implementation table (10.3.1, 12.3.1).
+carry it, and so do WCH's CH32V003, CH32V006, CH32V203, CH32V303 and CH32X035,
+whose controller has the same registers; one driver, `brio/st/bdma_v1.hpp`,
+serves them all ([README.md](README.md) says what a version is and how its
+description is proven). Section numbers 10.n on this page are RM0444's, the
+STM32G0's manual; section 12.n of RM0440, the STM32G4's, is the same section,
+word for word bar the implementation table (10.3.1, 12.3.1). **On a CH32 read
+"On a CH32", below, beside the rest**: five things are otherwise there, and the
+engines have a few verbs more.
 
 Most programs meet the DMA only by naming an engine in a transport's template
 (`Uart`, `SpiHost` and `I2cHost` take `DmaTxEngine` and `DmaRxEngine` as
@@ -23,10 +26,12 @@ the family's table of facts, and a program names neither.
 
 What a chip decides around the block - how many controllers and channels, their
 clock gates, their interrupt lines, and how a request reaches a channel - is on
-the family's page: [the STM32G0's](../stm32g0/dma.md) and
-[the STM32G4's](../stm32g4/dma.md). On both a request multiplexer stands in
-front of the controllers, a block with a page of its own,
-[dmamux_v1.md](dmamux_v1.md).
+the family's page: [the STM32G0's](../stm32g0/dma.md),
+[the STM32G4's](../stm32g4/dma.md), [the CH32V00x's](../ch32v00x/dma.md),
+[the CH32V203's and the CH32V303's](../ch32vx03/dma.md) and
+[the CH32X035's](../ch32x035/dma.md). On the two STM32 a request multiplexer
+stands in front of the controllers, a block with a page of its own,
+[dmamux_v1.md](dmamux_v1.md); on a CH32 each request is wired to one channel.
 
 The smallest use, a memory-to-memory copy with no peripheral and no
 request:
@@ -68,18 +73,21 @@ starve anything below them.
 |---|---|
 | RM0444 Rev 6, chapter 10 (STM32G0) | the block; the section numbers of this page |
 | RM0440 Rev 9, chapter 12 (STM32G4) | the same chapter |
+| CH32V003 manual V1.9, chapter 8; CH32V00X manual V1.5, chapter 8; CH32X035 manual V1.8, chapter 9; CH32F/V20x_V30x_V31x manual V2.3, chapter 11 | the same registers under WCH's names, and what is otherwise ("On a CH32") |
 | ES0548 Rev 3, 2.4.1 (STM32G0B1/C1); ES0418, the same number (STM32G071/081); ES0487, 2.3.1 (STM32G031/041) | the one item on the block ("Errata" below) |
 
 The STM32G4's errata sheet, ES0430, has not been read for this block.
 
 Driver: `brio/st/bdma_v1.hpp`, over the register description
 `brio/st/regs/bdma_v1.hpp`; the family's names in `stm32g0/dma.hpp` and in
-`stm32g4/dma.hpp`. The words a transport needs to name an engine without
-including the controller (`DmaPriority`, `DmaIrq`, `NoDmaEngine`) are in each
-family's `dma_engine.hpp`.
+`stm32g4/dma.hpp`, and for the CH32 in `ch32v00x/dma.hpp`, `ch32vx03/dma.hpp`
+and `ch32x035/dma.hpp` over `brio/wch/dma_engines.hpp`. The words a transport
+needs to name an engine without including the controller (`DmaPriority`,
+`NoDmaEngine`, an STM32's `DmaIrq`) are in each family's `dma_engine.hpp`.
 
 Test suite: `test/st/bdma_v1_suite.hpp`, one for every chip that carries the
-block ("The suite" below). `bench_stm32` measures the costs on the STM32G0B1.
+block ("The suite" below), and `test/wch/dma_engines_suite.hpp`, the same with
+the letters a CH32 adds. `bench_stm32` measures the costs on the STM32G0B1.
 
 ## What the silicon does
 
@@ -87,9 +95,9 @@ block ("The suite" below). `bench_stm32` measures the costs on the STM32G0B1.
 the direction, the circular and memory-to-memory bits, the two
 increments, the two access widths, the priority and the three interrupt
 enables; CNDTR the number of data items; CPAR and CMAR the two ends.
-Everything in CCR but the interrupt enables is READ-ONLY while EN is set
-(10.6.3), and CNDTR "must not be written when the channel is enabled"
-(10.6.4) - so `configure()` and `set_count()` refuse rather than store
+CCR's configuration and CNDTR are READ-ONLY while EN is set (10.6.3,
+10.6.4), all but CIRC, which like the interrupt enables "must not be
+written" then - so `configure()` and `set_count()` refuse rather than store
 into a register the silicon ignores.
 
 **Suspend and resume is not a thing.** 10.4.5 is explicit: disabling an
@@ -118,7 +126,7 @@ other, and a channel ranked below them waits for the pair.
 
 **How a request reaches a channel is not the block's.** A channel has one
 request input. What feeds it is the chip's: a multiplexer on the STM32G0 and
-the STM32G4, wires on a chip that has none. An engine takes the number its
+the STM32G4, wires on a CH32. An engine takes the number its
 peripheral publishes and hands it to the family's table; 0 is no request.
 
 ## Errata
@@ -128,8 +136,8 @@ simultaneous transfer error and global flag clear" (ES0548 2.4.1, ES0418 2.4.1,
 ES0487 2.3.1): a write of CGIFx that coincides with a transfer error loses both
 TEIFx and the automatic disabling of the channel. The driver cannot write
 CGIFx: `DmaFlag::all` does not contain the global bit and `clear()` masks it
-out. Clearing the three specific flags clears GIFx anyway (10.6.2), so it costs
-nothing.
+out, on a CH32 too. Clearing the three specific flags clears GIFx anyway
+(10.6.2), so it costs nothing.
 
 ## Types and verbs
 
@@ -458,7 +466,9 @@ check. Who claims, all at compile time through
   does.
 
 What a part's channel count leaves room for is on [the STM32G0's
-page](../stm32g0/dma.md); the STM32G4 has at least twelve channels.
+page](../stm32g0/dma.md); the STM32G4 has at least twelve channels. On a CH32
+the wiring decides more than the count, and each family's page has the table of
+what excludes what.
 
 ## The block stream
 
@@ -522,6 +532,95 @@ about BLOCKS and not about DMA, and the proof is that the same two
 concepts are met by a controller whose natural streaming mode is the one
 the contract cannot use.
 
+## On a CH32
+
+The controller of WCH's CH32V003, CH32V006, CH32V203, CH32V303 and CH32X035 is
+this one: the registers, their places and their bits are the ones described
+above, the STM32F1's map, under other names (CFGR, CNTR, PADDR, MADDR, INTFR and
+INTFCR for CCR, CNDTR, CPAR, CMAR, ISR and IFCR). This page and the driver write
+ST's names. The description is held against WCH's device headers by
+`test/wch_registers/compare.py`, which reads them from the directory
+`$BRIO_WCH_HEADERS` names, for they may not be kept here, and is skipped without
+it. What a CH32 does otherwise is asked of the chip's table while the program
+compiles (`BdmaV1Book`, `brio/st/bdma_v1.hpp`), so an STM32's code carries none
+of it.
+
+### What is otherwise
+
+| the question | the STM32G0 and the STM32G4 | a CH32 |
+|---|---|---|
+| how a request reaches a channel | a multiplexer, any to any | wired: a transport refuses, while the program compiles, an engine on another channel than its request's |
+| `dma_copies_give_way`: does a memory copy share the bus? | after every item, with any channel that asks (10.4.4) | no: what the copy outranks, by level and then by number, moves nothing until the copy ends. Measured on every family |
+| `dma_error_holds`: does TEIF hold EN down? | yes (10.4.7) | the manuals say that an error clears EN and no more; the driver clears the flag first on both |
+| `dma_held_fields`, `dma_holds_addresses`: what a write leaves as it was while EN is set | every field of CCR but CIRC and the interrupt enables, and the count (10.6.3, 10.6.4); a write to the addresses is forbidden and no more (10.6.5, 10.6.6) | DIR, CIRC, PINC, MINC, the count and both addresses, which can be written only while the channel is off (CH32V003 8.2.1, CH32FV2x_V3x 11.2.1, CH32X035 9.2.1, the note after the configuration steps). Of PSIZE, MSIZE, PL and MEM2MEM the manuals say nothing, and the driver changes none of them while a block runs |
+| `dma_page_bytes`: do the addresses wrap? | no | on the CH32V303's DMA1, at 64 KB: a block, a ring or a table that crosses is refused |
+| `dma_apart`: channels past the eighth | none | the CH32V303's DMA2 has eleven, the last four in registers and flags of their own |
+| `dma_tells_running`: must somebody know which channels run? | no, a channel runs in Sleep | on the CH32V203 and the CH32V303, where Sleep stops the DMA: the table is told before EN rises and after it falls, and keeps the core awake between the two. The CH32V003 and the CH32X035 ask the registers instead (`brio/wch/dma_working.hpp`) |
+| the controller's reset | a bit in RCC | none: every register written back to its reset value |
+| an address nobody owns | not measured | most end as a block like any other, no error; which, and where an error does come, is on each family's page |
+
+**On a part whose table is told, a block that ends is put down.** EN stays set
+after a block on this controller. Where the core must stay awake for a running
+channel that would hold it awake for ever, so there the engines' `complete()`
+stops the channel, one store more. A program that programs a `DmaChannel` by
+hand calls its `stop()`.
+
+### The engines' names, and their verbs
+
+A CH32 program names `DmaChannel`, `DmaTxEngine`, `DmaRxEngine` and
+`DmaCopyEngine`, and on the CH32V203 and the CH32V303 `DmaLoopEngine` and
+`DmaPingPongEngine` too. They are the classes of this page with the verbs
+WCH's families call on top, `brio/wch/dma_engines.hpp`:
+
+- **`arm(data, events, level)`** takes the events that interrupt as a mask of
+  the engine's own names (`flag_complete`, `flag_error`), none to leave the
+  channel's line off, and no request number. It answers false, the channel
+  stopped, for a data register out of step with the engine's element. The
+  form with no mask interrupts on both.
+- **The claim can be written in `arm()`**: `arm<Owner>(...)` claims the channel
+  ("One owner a channel", above). What stands there by default is the family's.
+- **`service(word)`** answers from a flag register's word that `block_flags()`
+  has read: one load for a transport's two engines.
+- **A ring** is bound by `arm(data, storage, level)` or bound and started by
+  `arm_ring(...)`; false for a storage the channel cannot run round.
+- **`launch()` marks the engine busy itself**, so an owner whose own state says
+  that nothing of its is in flight (an I2C host) needs no claim, and `abandon()`
+  ends its block like any other; a refused one leaves the engine free.
+  `complete()` on the receive
+  engine ends a one-shot run, and `harvest()` says how much of it has come.
+- **`DmaCopyEngine` ends its own block.** Its `service()` - `isr()` is the same
+  body - does `complete()`'s or `abandon()`'s work before it answers, and so
+  does a `busy()` that finds the end before the vector does: each block is
+  ended once, by whichever comes first, and the other answers nothing. So a
+  poll of `busy()` ends with interrupts masked too.
+- **`DmaLoopEngine::start()`** is refused while a table plays, and its mark in
+  the vector is `lap()`.
+
+A copy on a CH32, complete:
+
+```cpp
+using Copy = brio::DmaCopyEngine<1, 1>;       // DmaCopyEngine<1> on a one-controller part
+Copy::arm();                                  // low level, interrupting
+(void)Copy::copy(dst_words, src_words, 512);
+BRIO_CH32_VECTOR(dma1_channel1_handler) { (void)Copy::service(); }
+```
+
+### A block source that never stops
+
+`DmaPingPongEngine` on the CH32V203 and the CH32V303 is
+`brio/wch/dma_circular_source.hpp`'s: ONE CIRCULAR CHANNEL over both buffers, its
+half and full marks the two blocks' ends. "The block stream", above, says why
+the version's own source is not circular, and the reason holds: a circular
+channel cannot skip a block, so a block held too long is overwritten. Those
+parts' converters decide it the other way. They run free with no overrun flag,
+so an item lost while a channel is stopped is lost in silence and every later
+block starts on another channel of the scanned sequence. This source therefore
+counts the tear: a block held past one block's time is written under its holder,
+`overruns()` counts it, and its `release()` answers false. `start()` first takes
+a request that already stands into a cell nobody reads, so that the first block
+begins with the stream's first item, and answers a `DmaStreamStart` that says
+what it found. It voids every loan of the stream before.
+
 ## The suite
 
 One suite judges the driver for every chip that carries the block,
@@ -532,28 +631,49 @@ which flags stand, and where a handler has to keep up with a stream the suite
 measures first what a look at the block costs this core and sets the stream's
 rate from it. **No board has run it: it has run on the block's model only.**
 
-It needs no wire. Most letters move memory to memory; those that need a
+On an STM32 it needs no wire. Most letters move memory to memory; those that need a
 peripheral's requests take them from a USART in single-wire mode, whose frames
 come back on its own receiver inside the chip. A letter is one group of
 verdicts, and on a board one command key of the console:
 
 | Letter | What it judges |
 |---|---|
-| `a` | the registers of every channel: the reset values, a word of its own in each and its complement, the controller's reset; with EN set, the count and CCR's read-only fields written and found as they were |
+| `a` | the registers of every channel: the reset values, a word of its own in each and its complement, the controller's reset; with EN set, the count and whatever else the chip's manual names written and found as they were; on a CH32 the fields its manual does not name are written too, and what became of them is printed |
 | `b` | a channel's verbs: what each writes and takes back, and what is refused |
 | `c` | every channel of every controller moves a block, and raises its own flags and its own interrupt line and no other |
 | `d` | the nine pairs of access widths and both increments, from either side, against 10.4.6's table |
 | `e` | the copy engine at its three widths: `copy()` and `fill()`, the end asked for by `poll()`, `stop()` in mid-copy and the next copy; a run misaligned or empty refused, and an `abandon()` with nothing running |
-| `f` | the arbiter: four levels, the channel's number between equals, a memory copy that takes turns whatever its level |
+| `f` | the arbiter: four levels, the channel's number between equals, a memory copy that takes turns whatever its level, or on a CH32 one that keeps the bus: there what it outranks may move an item for each access of the core to the controller between two readings, three, against more than 64 of the first |
 | `g` | a transfer error: the channel down, held down while TEIF stands, up again after it is cleared; what each engine tells of it, and the next block of the copy and of the transmitter |
-| `h` | the transmit and the receive engine, a run at a time: the three widths, a cell in place of a run, the claim, the refusals |
+| `h` | the transmit and the receive engine, a run at a time: the three widths, a cell in place of a run, the claim, the refusals. Of a beat wider than the requester's data register the bytes above the register are printed and not judged |
 | `i` | the receive engine's ring: the laps against the count register, two marks at one entry, a restart |
 | `j` | one table played for ever: its laps, its place, a table of one element, a fault and the start in phase after it |
 | `k` | two buffers in turn: every block whole and in order, both held, the stall counted and the way back |
-| `l` | a transmit block given up at 64 moments: one end each, `complete()` or `abandon()`; what the wire carried is the run's beginning, and the whole of a run that ended; nothing moves after; the next block is whole |
+| `l` | a transmit block given up at 64 moments: one end each, `complete()` or `abandon()`; what the wire carried is the run's beginning, and the whole of a run that ended; nothing moves after; the next block is whole; and `stop()` at many moments around a block's end, some before it and some after, against a handler that starts the next one: nothing is left running on an engine that says it is free |
 | `m` | a requester that stops asking in the middle of a block: the channel waits where it was, and goes on from there |
 | `n` | flags nobody armed, and two channels on one vector |
 | `o` | two controllers at once, where the chip has two |
+| `p` | where the table is told of running channels: told before every enable and after every end, by each engine's way out |
+| `q` | where the addresses wrap: a block, a ring and a table across the page's end refused; a block that ends there, one that begins there and a cell before it moved; the same span moved whole by a controller that does not wrap |
+
+`p` and `q` do not exist on a chip whose table answers neither. A CH32 runs the
+same suite with these letters after it (`test/wch/dma_engines_suite.hpp`):
+
+| Letter | What it judges |
+|---|---|
+| `r` | a transport's two engines by the verbs above: the mask of events, `arm()`'s refusals, the claim given back, a launch with no claim given up like any other, the two forms of `start()`, the levels |
+| `s` | the copy that ends itself, by its vector and by a poll of `busy()`, and by the two at once, the poll put from before the end to after it |
+| `t` | the player, refused while it plays |
+| `u` | a channel by hand: the gate it opens, the configuration read back, an address out of step refused |
+| `v` | whether any channel works |
+| `w` | two buffers under one circular channel, on the parts that have that source |
+| `x` | a block to and from a hole of the memory map |
+| `y` | the platform's idle with a channel at work, on a board alone |
+
+There the requester is SPI1 as a host, whose requests are wired to channels 2
+and 3 of the first controller on every one of these parts, and it hears itself
+through **one wire from its MOSI to its MISO**: a CH32V006's USART in
+single-wire mode does not receive what it sends.
 
 **On a PC** the suite runs on a model of the block
 (`brio/host/sim_bdma_v1.hpp`), written from the manual, at five core speeds.
@@ -563,22 +683,34 @@ interrupt at every instant of the races between a verb and the handler, and how
 long interrupts stay masked. What this proves is the driver against the
 description, not the silicon.
 
-The suite's own strength was measured by breaking the driver on purpose: of 114
+The suite's own strength was measured by breaking the driver on purpose: of 115
 changes, each in a place a person gets wrong, the suite and those cases tell
-110. One of the other four changes nothing but a register read. Three open a
-window between two instructions that touch memory alone - a guard taken away
-from `DmaTxEngine::abandon()` and from `DmaPingPongEngine::release()`, the
-player's flag raised after its channel - where the model, which interrupts at
-the accesses to a register, cannot step in.
+110. One of the other five changes nothing but a register read. Four open a
+window where the model, which interrupts at the accesses to a register and at
+once, cannot step in: a guard taken away from `DmaTxEngine::abandon()` and from
+`DmaPingPongEngine::release()`, the player's flag raised after its channel, the
+two buffers' stream put down after its channel.
 
 ```bash
 (cd test && cmake --preset host && cmake --build --preset host --target test_st_bdma_v1)
 build-cmake/host/test_st_bdma_v1
 ```
 
+The CH32's letters and the version's own run on models of two of its shapes,
+`test_wch_dma_one` (one controller of seven channels, nobody told) and
+`test_wch_dma_two` (two controllers, the last four channels apart, the page, the
+table told), with the races between a poll and a vector, and between the table's
+count and a block given up, staged at every instant. `sim_dma_wch.hpp` has their
+rules. Of 140 changes to what a CH32 adds, the larger chip's program tells 137.
+The other three are a guard taken away from the circular source's `release()`,
+the same blind spot; CIRC not looked at by the question whether a channel works,
+the count of a circular channel never being seen at zero; and the table left told
+after an enable the silicon refused, which no manual of these parts describes.
+
 **On a board** the suite is the application `test_st_bdma_v1` of the family's
-project, whose source names the USART and its pad. `brio flash` writes it, and
-`brio run <board> z` runs every letter and counts the verdicts.
+project, whose source names the USART and its pad, or SPI1's two pads on a CH32.
+`brio flash` writes it, and `brio run <board> z` runs every letter and counts
+the verdicts.
 
 **What it leaves out**: the costs, which `bench_stm32` measures; the engines
 inside a transport, which are that transport's to judge; `BlockRelay` in a
@@ -588,8 +720,8 @@ Stop; the errata.
 ## Bench findings
 
 Measured on the STM32G0B1RE at 64 MHz unless a line names another chip, with no
-wires. No figure here is an STM32G4's, and none comes from the suite above,
-which no board has run.
+wires. No figure here is an STM32G4's or a CH32's - the CH32's are on their
+families' pages - and none comes from the suite above, which no board has run.
 
 **A REQUEST IS A LEVEL SERVED ON ENABLE, NOT AN EDGE LATCHED ON THE
 RISE** - the reason this driver has no `kick()`, on any peripheral: the engined SPI host
@@ -850,6 +982,9 @@ has run it:
   were measured on the STM32G0 with the family's own driver, whose engines this
   one carries.
 - **the STM32G4.** Every figure on this page is another chip's.
+- **the CH32 with this driver.** The figures on their pages were measured with
+  a driver of each family's own, which writes the same registers with the same
+  32-bit accesses.
 - **`count_marks()` finding two marks at one entry**, the ring at a half-word or
   a word beat, and the ring's restart after a transfer error: the suite's
   letters `g` and `i` judge the first two, on the model alone so far; the third

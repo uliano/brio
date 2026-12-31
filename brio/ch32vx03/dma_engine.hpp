@@ -11,7 +11,7 @@
  * engine) defaults to; the two checks a transport makes on a named
  * engine; and `DmaPriority`, the level an engine arms at. The smallest
  * use names the requests rather than their numbers, as
- * docs/ch32vx03/dma.md's "How to use it" writes a console on both
+ * docs/ch32vx03/dma.md's "The requests" writes a console on both
  * engines (`P` the program's platform type, platform.hpp):
  *
  *     using Tx = brio::DmaRequestOf<brio::DmaRequest::usart2_tx>;

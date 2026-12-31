@@ -26,10 +26,17 @@
  *         static void against_the_rules(F);  // rules broken: call it, and list none
  *         struct Port {                      // the requester, one byte a frame of ten bits
  *             static constexpr uint32_t shortest_bit;       // in cycles
+ *             static uint32_t nearest(uint32_t bit_cycles); // optional: the shortest bit it can
+ *                                            // keep that is no shorter than this one
+ *             static constexpr uint8_t register_bytes;      // how wide the data registers are:
+ *                                            // what a wider read finds above is nobody's promise
  *             static bool open(uint32_t bit_cycles);        // both ways on, no request asked
  *             static void close();
  *             static volatile void* tx(), rx();             // the data registers
  *             static uint8_t tx_request(), rx_request();    // as the chip's route takes them
+ *             static constexpr uint8_t tx_channel, rx_channel;   // optional: the channels of the
+ *                                            // first controller, among 2 and 3, that its requests
+ *                                            // are wired to, on a chip with no multiplexer
  *             static void ask_tx(bool), ask_rx(bool);       // let the flags ask the DMA
  *             static bool sent();                           // the transmitter at rest
  *             static bool overrun();                        // a frame was lost
@@ -39,6 +46,10 @@
  *                                            // interrupts masked for long do not stop
  *         static void idle();                // one turn of a wait with no register in it
  *         static void clear_pending(Chip::Irq);
+ *         template <uint8_t n, uint8_t ch>   // on a chip that has to know which channels run:
+ *         static bool told();                // what the driver last told its table
+ *         static const uint8_t* across();    // on a chip whose address counters wrap: a page's
+ *                                            // end with 64 readable bytes on either side
  *         using Console = ...;               // where print() goes
  *         static inline ... bench;           // a TestBench, or anything with its verdicts' verbs
  *     };
@@ -63,6 +74,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <span>
 #include <utility>
 
@@ -76,7 +88,8 @@
 namespace brio {
 
 template <typename Desk>
-class BdmaV1Suite : SuiteTools<Desk> {
+class BdmaV1Suite : protected SuiteTools<Desk> {
+protected:
     using Tools = SuiteTools<Desk>;
     using Tools::pause;
     using Tools::say;
@@ -93,10 +106,17 @@ class BdmaV1Suite : SuiteTools<Desk> {
     // The channels, all of the first controller: the smallest part has five.
     // What the suite programs by hand it claims by a tag of its own; the last
     // channel is the copy engine's, which claims it itself.
-    static constexpr uint8_t tx_channel = 2;
-    static constexpr uint8_t rx_channel = 3;
+    static constexpr uint8_t tx_channel = [] {
+        if constexpr (requires { Port::tx_channel; }) {
+            return Port::tx_channel;
+        } else {
+            return uint8_t{2};
+        }
+    }();
+    static constexpr uint8_t rx_channel = 5u - tx_channel;
     static constexpr uint8_t copy_channel = C::template dma_channels<1>();
     static_assert(copy_channel > 4u);
+    static_assert(tx_channel == 2u || tx_channel == 3u, "the requester's channels are 2 and 3, either way round");
     struct TxTag {};
     struct RxTag {};
     static_assert(dma_claim<DmaSlotId<1, tx_channel>, TxTag> && dma_claim<DmaSlotId<1, rx_channel>, RxTag>);
@@ -135,6 +155,12 @@ public:
         b.letter('m', "a requester that stops asking in the middle of a block", released);
         b.letter('n', "flags nobody armed, and two channels on one vector", vectors);
         b.letter('o', "two controllers at once", controllers_together);
+        if constexpr (C::dma_tells_running) {
+            b.letter('p', "the table told of every channel that runs", told_of);
+        }
+        if constexpr (C::template dma_page_bytes<1>() != 0u) {
+            b.letter('q', "a block across the end of a page", across_a_page);
+        }
     }
 
     /// Every vector of the DMA channels.
@@ -146,7 +172,7 @@ public:
         }
     }
 
-private:
+protected:
     // =============================================================================
     // The instruments
     // =============================================================================
@@ -252,6 +278,19 @@ private:
                            .memory_width = DmaWidth::word}};
     }
 
+    /// EN after an engine has taken its block's end: it stands, unless the chip
+    /// has to know which channels run (BdmaV1Book).
+    static constexpr uint32_t ended_en = C::dma_tells_running ? 0u : Ccr::en;
+
+    /// The word a start has written, read before the handler can take the
+    /// block's end: where EN is lowered there, the fields go with it or stay,
+    /// and no manual says which. 0 for a start refused.
+    template <typename Ch, typename F>
+    static uint32_t word_of(F start) {
+        typename C::Guard guard;
+        return start() ? Ch::control() : 0u;
+    }
+
     // ---- the interrupts ---------------------------------------------------------------
 
     static inline void (*volatile vector_)() = nullptr;
@@ -298,6 +337,18 @@ private:
             filled_ = true;
         }
     }
+    static std::span<const uint8_t> next() { return {from_.data(), 4}; }
+    /// The end of a block sent starts the next, and so does the end of a copy
+    /// on an engine it finds free.
+    static void on_next() {
+        const uint8_t t = Tx::service();
+        const uint8_t c = Copy::service();
+        note(static_cast<uint32_t>(t) | c);
+        if (((t & Tx::flag_complete) != 0u && Tx::complete() != 0u) ||
+            ((c & Copy::flag_complete) != 0u && Copy::complete() != 0u)) {
+            (void)Tx::start(next());
+        }
+    }
     static inline volatile bool filled_ = false;
 
     /// Writes the manual forbids and says what becomes of: a desk whose block
@@ -325,8 +376,64 @@ private:
     /// The bit of a Port a handler and a reader keep up with: a frame, ten of
     /// them, is forty looks - an entry, a dozen accesses and the code around
     /// them, twice.
-    static uint32_t tempo() { return std::max(Port::shortest_bit, 4u * turn()); }
+    static uint32_t tempo() {
+        const uint32_t bit = std::max(Port::shortest_bit, 4u * turn());
+        if constexpr (requires { Port::nearest(bit); }) {
+            return Port::nearest(bit);
+        } else {
+            return bit;
+        }
+    }
     static uint32_t frame(uint32_t bit) { return 10u * bit; }
+
+    /**
+     * An instant put from before the end of a block to after it, in steps of a
+     * few cycles of the core. pause() alone would not do: it ends at a turn
+     * of a loop that reads the desk's counter, a hundred instructions and more
+     * on a small core, so its instants would be few and the same. What is left
+     * after the coarse pause is counted in turns of a loop that does nothing.
+     *
+     *     const Sweep s = sweep(start, end);       // measured by the caller
+     *     for (uint32_t i = 0; i < s.steps; ++i) { start(); reach(s, i); ... }
+     */
+    struct Sweep {
+        uint32_t coarse = 0;   ///< cycles of pause() before the count, 0 for none
+        uint32_t steps = 0;
+    };
+    static void spin(uint32_t turns) {
+        for (uint32_t i = 0; i < turns; ++i) {
+            Desk::idle();
+            asm volatile("nop");
+        }
+    }
+    static void reach(const Sweep& s, uint32_t i) {
+        if (s.coarse != 0u) {
+            pause(s.coarse);
+        }
+        spin(i);
+    }
+    /// `start`: the cycles of the call that starts the block. `end`: from the
+    /// same instant to a wait's answer that the handler has taken its end.
+    static Sweep sweep(uint32_t start, uint32_t end) {
+        uint32_t t0 = Desk::cycles();
+        pause(1);
+        const uint32_t turn = Desk::cycles() - t0;
+        constexpr uint32_t spun = 1024;
+        t0 = Desk::cycles();
+        spin(spun);
+        const uint32_t step = std::max<uint32_t>((Desk::cycles() - t0) / spun, 1u);
+        // The first instant must come before the end. It is late by the start
+        // and by the turn that ends the pause, start + turn; the end came
+        // before `end` by what the handler took and the turn of the wait that
+        // saw it. A handler here asks two engines for their flags, ends a
+        // block and may start another, each of the four no dearer than a
+        // start. So 5 starts and 2 turns, and a start for the spread of the
+        // measure.
+        const uint32_t early = 6u * start + 2u * turn;
+        // The last must come after it: `early` again, in whole steps, and 64
+        // more, for the instants after the end are looked at too.
+        return {.coarse = end > early ? end - early : 0u, .steps = early / step + 64u};
+    }
 
     /// The Port open, the engines of a transport bound to it, both its
     /// requests asked: what is started from here on runs.
@@ -379,28 +486,41 @@ private:
             channels<n>([&]<uint8_t ch> { zero &= read<n, ch>() == Four{}; });
             Desk::bench.verdict("reset() brings every one back, controller ", digit(n), zero);
 
-            // The channel enabled with no request, so that nothing moves: CCR's
-            // read-only fields and the count written against 10.6.3 and 10.6.4.
+            // The channel enabled with no request, so that nothing moves: what
+            // the chip's manual holds under EN (BdmaV1Book), written.
             bool still = true;
             channels<n>([&]<uint8_t ch> {
-                using Ch = BdmaV1Channel<C, n, ch>;
-                Transfer t = words(8);
-                t.config.memory_to_memory = false;
-                still &= Ch::load(t);
-                const Four before = read<n, ch>();
-                constexpr uint32_t held = Ccr::dir | Ccr::pinc | Ccr::minc | Ccr::psize.of(3) | Ccr::msize.of(3) | Ccr::pl.of(3) |
-                                          Ccr::mem2mem;
+                const Four before = waits_for_a_request<n, ch>();
                 against_the_rules([&] {
-                    auto& r = Ch::regs();
-                    r.CCR = before.ccr ^ held;
+                    auto& r = BdmaV1Channel<C, n, ch>::regs();
+                    r.CCR = before.ccr ^ C::dma_held_fields;
                     r.CNDTR = 0x5A5;
+                    if constexpr (C::dma_holds_addresses) {
+                        r.CPAR = before.cpar ^ 0xFCu;
+                        r.CMAR = before.cmar ^ 0xFCu;
+                    }
                 });
                 still &= (before.ccr & Ccr::en) != 0u && read<n, ch>() == before;
-                Ch::stop();
+                BdmaV1Channel<C, n, ch>::stop();
             });
-            Desk::bench.verdict("EN set holds the count and CCR's read-only fields, controller ", digit(n), still);
+            Desk::bench.verdict("EN set holds the count and the fields the manual names, controller ", digit(n), still);
         });
+        if constexpr ((C::dma_held_fields & unsaid) != unsaid) {
+            // The rest of CCR, of which this chip's manual does not say what
+            // becomes: told, and nothing judged. MEM2MEM, if it lands, starts
+            // the block, from memory of the suite's to memory of the suite's.
+            say("with EN set PSIZE ", lands(Ccr::psize.of(3)), ", MSIZE ", lands(Ccr::msize.of(3)), ", PL ", lands(Ccr::pl.of(3)),
+                ", MEM2MEM ", lands(Ccr::mem2mem));
+        }
         quiet();
+    }
+    static constexpr uint32_t unsaid = Ccr::psize | Ccr::msize | Ccr::pl | Ccr::mem2mem;
+    static const char* lands(uint32_t bits) {
+        const uint32_t before = waits_for_a_request<1, 1>().ccr;
+        against_the_rules([&] { One::regs().CCR = before ^ bits; });
+        const uint32_t after = One::control();
+        One::stop();
+        return after == before ? "stays" : after == (before ^ bits) ? "changes" : "changes in part";
     }
     struct Four {
         uint32_t ccr = 0;
@@ -413,6 +533,15 @@ private:
     static Four read() {
         auto& r = BdmaV1Channel<C, n, ch>::regs();
         return {r.CCR, r.CNDTR, r.CPAR, r.CMAR};
+    }
+    /// Eight words to move and no request that asks for them: the four
+    /// registers as they stand, EN with them.
+    template <uint8_t n, uint8_t ch>
+    static Four waits_for_a_request() {
+        Transfer t = words(8);
+        t.config.memory_to_memory = false;
+        (void)BdmaV1Channel<C, n, ch>::load(t);
+        return read<n, ch>();
     }
     /// EN low, no reserved width, CIRC and MEM2MEM never together (10.6.3).
     static constexpr Four pattern(uint8_t ch, bool other) {
@@ -510,7 +639,6 @@ private:
 
     static void every_channel() {
         controllers([]<uint8_t n> {
-            using D = BdmaV1<C, n>;
             bool landed = true;
             bool own_flags = true;
             bool own_line = true;
@@ -525,9 +653,9 @@ private:
                 const bool ok = done && copied(4, 32) && Ch::count() == 0u;
                 // The complete flag went with the handler; the half flag, which
                 // nobody armed, stands, and the global one with it (10.6.1).
-                const uint32_t standing = D::flags();
-                const bool flags = flags_ == DmaFlag::complete && entries_ == 1u &&
-                                   standing == (DmaFlag::half | DmaFlag::global) << D::flag_shift(ch);
+                const uint32_t standing = Ch::flags_word();
+                const bool flags = flags_ == DmaFlag::complete && entries_ == 1u && std::popcount(standing) == 2 &&
+                                   Ch::flags() == (DmaFlag::half | DmaFlag::global);
                 if (!ok || !flags || strays_ != 0u) {
                     say("channel ", ch, ": ISR ", hex(standing), ", reported ", hex(static_cast<uint32_t>(flags_)));
                 }
@@ -624,7 +752,8 @@ private:
         b.verdict("copy() and fill(), words", copies<uint32_t>("words"));
 
         using LastCh = Channel<copy_channel>;
-        b.equals("the word of a fill: the level of a copy, its end and its error armed: CCR", LastCh::control(),
+        const uint32_t word = word_of<LastCh>([] { return Copy::fill(at<uint32_t>(to_), at<uint32_t>(from_), 8); });
+        b.equals("the word of a fill: the level of a copy, its end and its error armed: CCR", word,
                  Ccr::en | Ccr::tcie | Ccr::teie | Ccr::mem2mem | Ccr::minc | Ccr::psize.of(2) | Ccr::msize.of(2));
         quiet();
         Copy::arm();
@@ -680,37 +809,126 @@ private:
                                              .priority = static_cast<Priority>(level)}});
     }
 
+    /// Three endless copies of these levels for a while: what each moved.
+    static bool contend(const std::array<uint8_t, 3>& l, std::array<uint32_t, 3>& moved) {
+        quiet();
+        uint32_t t0 = Desk::cycles();
+        (void)counts();
+        const uint32_t reading = Desk::cycles() - t0 + 1u;
+        const uint32_t while_ = std::max(us(50), 64u * reading);
+        const bool up = endless<1>(l[0]) && endless<2>(l[1]) && endless<3>(l[2]);
+        moved = moved_in(while_);
+        return up;
+    }
+    static std::array<uint32_t, 3> moved_in(uint32_t cycles) {
+        const Counts first = counts();
+        pause(cycles);
+        const Counts then = counts();
+        std::array<uint32_t, 3> moved{};
+        for (size_t i = 0; i < 3u; ++i) {
+            moved[i] = first.of[i] - then.of[i];
+        }
+        return moved;
+    }
+
+    static constexpr std::array<std::array<uint8_t, 3>, 9> levels{{{0, 0, 0}, {0, 0, 1}, {0, 1, 0}, {1, 2, 3},
+                                                                   {3, 2, 1}, {2, 3, 2}, {2, 2, 3}, {0, 3, 3},
+                                                                   {3, 0, 1}}};
+
     static void arbiter() {
+        if constexpr (C::dma_copies_give_way) {
+            copies_in_turn();
+        } else {
+            copies_in_order();
+        }
+        quiet();
+    }
+
+    /// What an outranked channel may move between two readings of its count,
+    /// on a chip where a copy gives way to nobody: an item for each access of
+    /// the core to the controller meanwhile, for such an access lets one
+    /// through (docs/ch32x035/dma.md, "The arbiter is strict": four to eight
+    /// items in 512 under a core that polls INTFR). counts() reads the three in
+    /// a row, so between a channel's reading in one and its reading in the next
+    /// there are the two others' and its own: 3.
+    static constexpr uint32_t slips = 3;
+
+    /// Where a copy gives way to nobody: the first in the order moves alone
+    /// until it is over, and what is below it waits, a transport too.
+    static void copies_in_order() {
+        auto& b = Desk::bench;
+        bool alone = true;
+        bool next = true;
+        for (const auto& l : levels) {
+            std::array<uint32_t, 3> moved{};
+            const bool up = contend(l, moved);
+            uint8_t first = 0;
+            for (uint8_t i = 1; i < 3u; ++i) {
+                if (l[i] > l[first]) {
+                    first = i;
+                }
+            }
+            const uint8_t one = first == 0u ? 1u : 0u;
+            const uint8_t other = first == 2u ? 1u : 2u;
+            const uint8_t second = l[other] > l[one] ? other : one;
+            const uint8_t third = second == one ? other : one;
+            alone &= up && moved[first] > 64u && moved[second] <= slips && moved[third] <= slips;
+            [&]<uint8_t... i>(std::integer_sequence<uint8_t, i...>) {
+                ((i == first ? Channel<i + 1u>::stop() : void()), ...);
+            }(std::make_integer_sequence<uint8_t, 3>{});
+            const std::array<uint32_t, 3> after = moved_in(us(50));
+            next &= after[first] == 0u && after[second] > 64u && after[third] <= slips;
+            if (!alone || !next) {
+                say("levels ", l[0], " ", l[1], " ", l[2], ": moved ", moved[0], " ", moved[1], " ", moved[2], ", then ",
+                    after[0], " ", after[1], " ", after[2]);
+            }
+        }
+        b.verdict("of three copies the first in level, then in number, moves alone", alone);
+        b.verdict("and the second in the order when it stops, not the third", next);
+
+        quiet();
+        const bool open = link(Port::shortest_bit);
+        bool ok = open && endless<1>(0) && endless<4>(1);
+        ok &= Rx::start(std::span<uint8_t>(to_.data() + 32, 32)) && Tx::start(std::span<const uint8_t>(from_.data(), 32));
+        ok &= wait([] { return static_cast<bool>(filled_); }) && !Port::overrun();
+        ok &= std::equal(from_.begin(), from_.begin() + 32, to_.begin() + 32) && Channel<4>::count() != 0u;
+        b.verdict("a transport above two copies loses nothing", ok);
+
+        Channel<4>::stop();
+        One::stop();
+        ok = wait([] { return Port::sent() && !Tx::busy(); });
+        Tx::arm(Port::tx(), Port::tx_request(), C::dma_level_copy);
+        Rx::arm(Port::rx(), Port::rx_request(), C::dma_level_copy);
+        filled_ = false;
+        ok &= endless<1>(3);
+        ok &= Rx::start(std::span<uint8_t>(to_.data() + 32, 8)) && Tx::start(std::span<const uint8_t>(from_.data() + 32, 8));
+        pause(4u * frame(Port::shortest_bit));
+        // Two accesses since the channel could ask: the store that set its EN,
+        // and this reading.
+        const bool starved = TxCh::count() + 2u >= 8u && One::count() != 0u;
+        One::stop();
+        ok &= wait([] { return static_cast<bool>(filled_); });
+        b.verdict("below one copy it waits for all of it", starved);
+        b.verdict("and moves when it stops", ok && std::equal(from_.begin() + 32, from_.begin() + 40, to_.begin() + 32));
+    }
+
+    static void copies_in_turn() {
         auto& b = Desk::bench;
         // 10.4.4: the highest level first, the lower channel between equals,
         // asked again after every single transfer; a memory-to-memory channel
         // that was served gives way to the next. So of three that always ask,
         // the first two in the order take turns and the third waits.
-        static constexpr std::array<std::array<uint8_t, 3>, 9> levels{{{0, 0, 0}, {0, 0, 1}, {0, 1, 0}, {1, 2, 3},
-                                                                       {3, 2, 1}, {2, 3, 2}, {2, 2, 3}, {0, 3, 3},
-                                                                       {3, 0, 1}}};
         bool waits = true;
         bool turns = true;
         for (const auto& l : levels) {
-            quiet();
-            uint32_t t0 = Desk::cycles();
-            (void)counts();
-            const uint32_t reading = Desk::cycles() - t0 + 1u;
-            const uint32_t while_ = std::max(us(50), 64u * reading);
-            const bool up = endless<1>(l[0]) && endless<2>(l[1]) && endless<3>(l[2]);
-            const Counts first = counts();
-            pause(while_);
-            const Counts then = counts();
+            std::array<uint32_t, 3> moved{};
+            const bool up = contend(l, moved);
             channels<1>([]<uint8_t ch> { Channel<ch>::stop(); });
             uint8_t third = 0;
             for (uint8_t i = 1; i < 3u; ++i) {
                 if (l[i] <= l[third]) {
                     third = i;
                 }
-            }
-            std::array<uint32_t, 3> moved{};
-            for (size_t i = 0; i < 3u; ++i) {
-                moved[i] = first.of[i] - then.of[i];
             }
             const uint32_t x = moved[third == 0u ? 1u : 0u];
             const uint32_t y = moved[third == 2u ? 1u : 2u];
@@ -753,7 +971,6 @@ private:
         Channel<4>::stop();
         b.verdict("below two it waits for them", starved);
         b.verdict("and moves when one stops", ok && std::equal(from_.begin() + 32, from_.begin() + 40, to_.begin() + 32));
-        quiet();
     }
 
     // =============================================================================
@@ -776,11 +993,16 @@ private:
             One::set_peripheral(from_.data());
             One::set_memory(to_.data());
             (void)One::set_count(8);
-            const bool held = !One::enable(true) && !One::enabled();
+            bool held = true;
+            if constexpr (C::dma_error_holds) {
+                held = !One::enable(true) && !One::enabled();
+            }
             One::clear(DmaFlag::error);
             const bool cleared = One::flags() == 0u;
             const bool again = One::enable(true) && wait([] { return One::flag(DmaFlag::complete); }) && copied(0, 32);
-            b.verdict("EN stays down while TEIF stands, and the block runs once it is cleared", held && cleared && again);
+            b.verdict(C::dma_error_holds ? "EN stays down while TEIF stands, and the block runs once it is cleared"
+                                         : "the flag cleared, the block runs",
+                      held && cleared && again);
         }
 
         // prepare(), and an engine's start, clear a standing error themselves.
@@ -829,22 +1051,23 @@ private:
               wait([] { return static_cast<bool>(filled_); }) && copied(0, 8);
         b.verdict("the transmit engine: the same", ok);
 
-        // The receive engine from a register that is not there, paced by the
-        // transmitter's request, which stands while nothing is written.
+        // The receive engine from a register that is not there, asked once by a
+        // frame that comes back.
         (void)wait([] { return Port::sent(); });
         faults = Rx::faults();
-        Tx::stop();
-        C::template dma_route<1, tx_channel>(dma_request_none);
-        Rx::arm(const_cast<volatile void*>(nowhere), Port::tx_request());
+        Rx::arm(const_cast<volatile void*>(nowhere), Port::rx_request());
         ok = Rx::idle() && Rx::start(std::span<uint8_t>(to_.data(), 8)) &&
+             Tx::start(std::span<const uint8_t>(from_.data(), 1)) &&
              wait([&] { return Rx::faults() != faults; }) && Rx::idle() && Rx::faults() == faults + 1u;
         b.verdict("the receive engine: idle() tells of it", ok);
+        ok = wait([] { return Port::sent() && !Tx::busy(); });
         Rx::stop();
+        Port::drain();
 
         vector_ = &on_loop;
         faults = Loop::faults();
         Loop::arm(Port::tx(), Port::tx_request());
-        ok = Loop::start(static_cast<const volatile uint8_t*>(nowhere), 8) &&
+        ok &= Loop::start(static_cast<const volatile uint8_t*>(nowhere), 8) &&
              wait([&] { return Loop::faults() != faults; }) && !Loop::running() && Loop::laps() == 0u &&
              Loop::complete() == 0u;
         b.verdict("the player: no longer running, and no lap counted", ok);
@@ -861,8 +1084,10 @@ private:
 
         vector_ = &on_pong;
         faults = Pong::faults();
-        Pong::arm(const_cast<volatile void*>(nowhere), Port::tx_request());
-        ok = Pong::start(to_.data(), to_.data() + 32, 8) && wait([&] { return Pong::faults() != faults; }) &&
+        Tx::arm(Port::tx(), Port::tx_request());
+        Pong::arm(const_cast<volatile void*>(nowhere), Port::rx_request());
+        ok = Pong::start(to_.data(), to_.data() + 32, 8) && Tx::start(std::span<const uint8_t>(from_.data(), 1)) &&
+             wait([&] { return Pong::faults() != faults; }) &&
              !Pong::running() && Pong::ready() == nullptr && Pong::laps() == 0u;
         b.verdict("the two buffers: neither handed over", ok);
         Pong::stop();
@@ -874,7 +1099,9 @@ private:
     // =============================================================================
 
     /// A run of `items` of T through the Port and back, compared: a frame is
-    /// the element's lower byte, and what comes back is it with zeros above.
+    /// the element's lower byte, and what comes back is it with zeros above,
+    /// as far as the Port's register goes. Of a beat wider than the register
+    /// the bytes above it are told and not judged.
     template <typename T>
     static bool there_and_back(uint16_t items) {
         fill();
@@ -885,8 +1112,15 @@ private:
                   Tx::start(std::span<const T>(static_cast<const T*>(at<T>(from_)), items));
         ok &= Rx::capacity() == items;
         ok &= wait([] { return filled_ && !Tx::busy(); }) && moved_ == items;
+        if constexpr (sizeof(T) > Port::register_bytes) {
+            say("a beat of ", sizeof(T), " from a register of ", static_cast<uint32_t>(Port::register_bytes), " bytes: ",
+                hex(static_cast<uint32_t>(*at<T>(to_, 8))));
+        }
         for (size_t i = 0; i < room; ++i) {
             const bool in = i >= 8u && i < 8u + last;
+            if (in && (i - 8u) % sizeof(T) >= Port::register_bytes) {
+                continue;
+            }
             const uint8_t due = !in ? untouched(i) : (i - 8u) % sizeof(T) == 0u ? byte(i - 8u) : uint8_t{0};
             if (to_[i] != due) {
                 say("beats of ", sizeof(T), ", byte ", i, ": ", hex(to_[i]), " for ", hex(due));
@@ -894,6 +1128,17 @@ private:
             }
         }
         return ok && !Port::overrun();
+    }
+
+    /// Two beats of T from one cell and into one, the width's code in each
+    /// channel's word and no increment.
+    template <typename T>
+    static bool cells(uint32_t code) {
+        const uint32_t rx = word_of<RxCh>([] { return Rx::start_discard(at<T>(to_, 4), 2); });
+        const uint32_t tx = word_of<TxCh>([] { return Tx::start_fixed(static_cast<const T*>(at<T>(from_, 4)), 2); });
+        return (rx & (Ccr::en | Ccr::msize | Ccr::minc)) == (Ccr::en | Ccr::msize.of(code)) &&
+               (tx & (Ccr::en | Ccr::psize | Ccr::minc)) == (Ccr::en | Ccr::psize.of(code)) &&
+               wait([] { return filled_ && !Tx::busy(); });
     }
 
     static void one_shot() {
@@ -906,9 +1151,12 @@ private:
         // The transmitter's request has stood since link(): enabling the
         // channel is what serves it (10.4.3).
         pause(frame(Port::shortest_bit));
-        b.verdict("a request that stood before the channel is served: 24 bytes", there_and_back<uint8_t>(24));
-        const uint32_t tx = TxCh::control();
-        const uint32_t rx = RxCh::control();
+        b.verdict("a request that stood before the channel is served: 24 bytes",
+                  there_and_back<uint8_t>(24) && TxCh::enabled() == (ended_en != 0u));
+        filled_ = false;
+        const uint32_t rx = word_of<RxCh>([] { return Rx::start(std::span<uint8_t>(to_.data(), 8)); });
+        const uint32_t tx = word_of<TxCh>([] { return Tx::start(std::span<const uint8_t>(from_.data(), 8)); });
+        ok = wait([] { return filled_ && !Tx::busy(); });
         b.equals("the transmit channel's word", tx, Ccr::en | Ccr::tcie | Ccr::teie | Ccr::dir | Ccr::minc | Ccr::pl.of(2));
         b.equals("the receive channel's", rx, Ccr::en | Ccr::tcie | Ccr::teie | Ccr::minc | Ccr::pl.of(3));
         b.verdict("half-word beats", there_and_back<uint16_t>(12));
@@ -917,7 +1165,7 @@ private:
         // One cell sent, one cell received into.
         fill();
         filled_ = false;
-        ok = Rx::start(std::span<uint8_t>(to_.data(), 8)) && Tx::start_fixed(from_.data() + 5, 8) &&
+        ok &= Rx::start(std::span<uint8_t>(to_.data(), 8)) && Tx::start_fixed(from_.data() + 5, 8) &&
              wait([] { return static_cast<bool>(filled_); });
         for (size_t i = 0; i < 16u; ++i) {
             ok &= to_[i] == (i < 8u ? byte(5) : untouched(i));
@@ -934,13 +1182,9 @@ private:
         // The two wider cells, by the width the channel is given.
         ok = wait([] { return !Tx::busy(); });
         filled_ = false;
-        ok &= Rx::start_discard(at<uint32_t>(to_, 4), 2) && (RxCh::control() & (Ccr::msize | Ccr::minc)) == Ccr::msize.of(2);
-        ok &= Tx::start_fixed(static_cast<const uint32_t*>(at<uint32_t>(from_, 4)), 2) &&
-              (TxCh::control() & (Ccr::psize | Ccr::minc)) == Ccr::psize.of(2) && wait([] { return filled_ && !Tx::busy(); });
+        ok &= cells<uint32_t>(2);
         filled_ = false;
-        ok &= Rx::start_discard(at<uint16_t>(to_, 4), 2) && (RxCh::control() & (Ccr::msize | Ccr::minc)) == Ccr::msize.of(1);
-        ok &= Tx::start_fixed(static_cast<const uint16_t*>(at<uint16_t>(from_, 4)), 2) &&
-              (TxCh::control() & (Ccr::psize | Ccr::minc)) == Ccr::psize.of(1) && wait([] { return filled_ && !Tx::busy(); });
+        ok &= cells<uint16_t>(1);
         b.verdict("and with the wider beats", ok);
 
         claims();
@@ -1388,7 +1632,7 @@ private:
             pause(m * step);
             const bool taken = Tx::abandon();
             // One end, and one alone: the program's or the handler's.
-            ok &= !Tx::busy() && Tx::complete() == 0u && !TxCh::enabled() == taken;
+            ok &= !Tx::busy() && Tx::complete() == 0u && TxCh::enabled() == (!taken && ended_en != 0u);
             ok &= taken ? moved_ == 0u : moved_ == bytes && entries_ == entries + 1u;
             ++(taken ? given_up : ended);
             // What had moved is on the wire, and comes back: the run's first
@@ -1414,6 +1658,62 @@ private:
         ok = Rx::start(std::span<uint8_t>(to_.data(), 16)) && Tx::start(std::span<const uint8_t>(from_.data(), 16)) &&
              wait([] { return static_cast<bool>(filled_); }) && copied(0, 16);
         b.verdict("and the next block is whole", ok);
+
+        // stop() against a handler that starts the next block at the end of
+        // the last, and against another context that starts one on an engine
+        // it finds free. stop() is put from before the end to after it
+        // (Sweep): a block started inside stop() would be left running on an
+        // engine that says it is free.
+        Port::ask_rx(false);
+        Rx::stop();
+        vector_ = &on_next;
+        Copy::arm();
+        // Every start on a wire at rest, so that its block ends when the
+        // measured one did.
+        const auto measured = [](auto start) {
+            (void)wait([] { return Port::sent(); });
+            const uint32_t before = entries_;
+            const uint32_t t0 = Desk::cycles();
+            start();
+            const uint32_t started = Desk::cycles() - t0;
+            (void)wait([&] { return entries_ != before; });
+            const uint32_t taken = Desk::cycles() - t0;
+            Tx::stop();
+            return sweep(started, taken);
+        };
+        bool both = true;
+        const auto put_down = [&both](const Sweep& s, auto start) {
+            uint32_t earlier = 0;
+            bool down = true;
+            for (uint32_t i = 0; i < s.steps; ++i) {
+                (void)wait([] { return Port::sent(); });
+                const uint32_t before = entries_;
+                start();
+                reach(s, i);
+                earlier += entries_ == before ? 1u : 0u;
+                Tx::stop();
+                {
+                    // Free and down, or a block started since, which is whole.
+                    typename C::Guard guard;
+                    down &= Tx::busy() == TxCh::enabled();
+                }
+                (void)wait([] { return !Copy::busy(); });
+                Tx::stop();
+            }
+            // The first of them before the end, the last after it (sweep()).
+            say("stop() ", earlier, " times before the end, ", s.steps - earlier, " after");
+            both &= earlier != 0u && earlier != s.steps;
+            return down;
+        };
+        const auto sends = [] { (void)Tx::start(next()); };
+        const auto copies = [] {
+            // Long enough to outlast the return from the call that starts it.
+            (void)Copy::copy(at<uint32_t>(to_), static_cast<const uint32_t*>(at<uint32_t>(from_)), room / 4u);
+        };
+        b.verdict("stop() puts down a stream its own handler feeds", put_down(measured(sends), sends));
+        b.verdict("and lets nobody start a block inside it", put_down(measured(copies), copies));
+        b.verdict("each time from before the end of the block to after it", both);
+        Copy::stop();
         quiet();
     }
 
@@ -1484,11 +1784,13 @@ private:
         C::Interrupts::enable(Channel<3>::irq());
         ok &= wait([] { return seen_two_ != 0u && seen_three_ != 0u; });
         b.verdict("a handler that asks both bodies serves both",
-                  ok && seen_two_ == DmaFlag::complete && seen_three_ == (DmaFlag::complete | DmaFlag::half) && strays_ == 0u);
+                  ok && seen_two_ == DmaFlag::complete && seen_three_ == (DmaFlag::complete | DmaFlag::half));
         if (Channel<2>::irq() == Channel<3>::irq()) {
-            b.equals("one entry for the two, on the vector they share", static_cast<uint32_t>(entries_), 1u);
+            b.verdict("one entry for the two, on the vector they share", entries_ == 1u && strays_ == 0u);
         } else {
-            b.equals("an entry each, on two vectors", static_cast<uint32_t>(entries_), 2u);
+            // The second vector may have been pending before the first entry
+            // served its channel: it then finds nothing.
+            b.verdict("no more than an entry each, on two vectors", entries_ + strays_ <= 2u);
         }
         quiet();
     }
@@ -1522,6 +1824,199 @@ private:
             Desk::bench.skip("this part has one controller");
         }
     }
+
+    // =============================================================================
+    // p, q: what some chips add
+    // =============================================================================
+
+    /// What the driver told the chip's table, against the channels.
+    template <uint8_t ch>
+    static bool told() {
+        return Desk::template told<1, ch>();
+    }
+
+    static void told_of() {
+        if constexpr (C::dma_tells_running) {
+            auto& b = Desk::bench;
+            quiet();
+            controllers([]<uint8_t n> {
+                bool ok = true;
+                channels<n>([&]<uint8_t ch> {
+                    using Ch = BdmaV1Channel<C, n, ch>;
+                    Transfer t = words(8);
+                    t.config.memory_to_memory = false;
+                    ok &= !Desk::template told<n, ch>() && Ch::prepare(t) && !Desk::template told<n, ch>();
+                    ok &= Ch::enable(true) && Desk::template told<n, ch>();
+                    ok &= Ch::enable(false) && !Desk::template told<n, ch>();
+                    ok &= Ch::load(t) && Desk::template told<n, ch>();
+                    Ch::stop();
+                    ok &= !Desk::template told<n, ch>();
+                    ok &= Ch::load(t) && Ch::prepare(t) && !Desk::template told<n, ch>();
+                });
+                Desk::bench.verdict("each channel by hand, up and down, controller ", digit(n), ok);
+            });
+
+            quiet();
+            vector_ = &on_copy;
+            Copy::arm();
+            bool ok = !told<copy_channel>() && Copy::copy(at<uint32_t>(to_), static_cast<const uint32_t*>(at<uint32_t>(from_)), 8);
+            ok &= wait([] { return !Copy::busy(); }) && !told<copy_channel>() && !Channel<copy_channel>::enabled();
+            ok &= Copy::copy(at<uint32_t>(to_), static_cast<const uint32_t*>(const_cast<const void*>(Desk::reserved())), 8);
+            ok &= wait([] { return !Copy::busy(); }) && !told<copy_channel>();
+            Copy::arm(C::dma_level_copy, C::dma_irq_error);
+            ok &= Copy::copy(at<uint32_t>(to_), static_cast<const uint32_t*>(at<uint32_t>(from_)), 8) &&
+                  wait([] { return Copy::poll(); }) && !told<copy_channel>() && !Channel<copy_channel>::enabled();
+            b.verdict("a copy: down when its end, its error or poll() is over", ok);
+
+            quiet();
+            ok = link(tempo());
+            Port::ask_tx(false);
+            ok &= !told<tx_channel>() && !told<rx_channel>() && Rx::start(std::span<uint8_t>(to_.data(), 8)) &&
+                  Tx::start(std::span<const uint8_t>(from_.data(), 8)) && told<tx_channel>() && told<rx_channel>();
+            Port::ask_tx(true);
+            ok &= wait([] { return filled_ && !Tx::busy(); }) && !told<tx_channel>() && !TxCh::enabled();
+            Rx::stop();
+            ok &= !told<rx_channel>();
+            Port::ask_tx(false);
+            ok &= Tx::start(std::span<const uint8_t>(from_.data(), 8)) && told<tx_channel>() && Tx::abandon() &&
+                  !told<tx_channel>();
+            ok &= Rx::start(std::span<uint8_t>(to_.data(), 8)) && told<rx_channel>() && Rx::abandon() && !told<rx_channel>();
+            b.verdict("a transport: the end of a run sent, abandon() and stop()", ok);
+
+            vector_ = &on_loop;
+            Loop::arm(Port::tx(), Port::tx_request());
+            uint32_t faults = Loop::faults();
+            ok = !told<tx_channel>() && Loop::start(from_.data(), 8) && told<tx_channel>();
+            Loop::stop();
+            ok &= !told<tx_channel>() && Loop::start(static_cast<const volatile uint8_t*>(Desk::reserved()), 8);
+            Port::ask_tx(true);
+            ok &= wait([&] { return Loop::faults() != faults; }) && !told<tx_channel>();
+            Loop::stop();
+            b.verdict("the player: stop(), and an error", ok);
+
+            vector_ = &on_pong;
+            Port::close();
+            ok = Port::open(tempo());
+            Port::drain();
+            Tx::arm(Port::tx(), Port::tx_request());
+            Pong::arm(Port::rx(), Port::rx_request());
+            ok &= Pong::start(to_.data(), to_.data() + 32, 4) && told<rx_channel>();
+            Port::ask_rx(true);
+            Port::ask_tx(true);
+            ok &= Tx::start(std::span<const uint8_t>(from_.data(), 8)) && wait([] { return Pong::stalled(); }) &&
+                  !told<rx_channel>() && !RxCh::enabled();
+            ok &= Pong::release() && told<rx_channel>();
+            Pong::stop();
+            ok &= !told<rx_channel>();
+            faults = Pong::faults();
+            Pong::arm(const_cast<volatile void*>(Desk::reserved()), Port::rx_request());
+            ok &= Pong::start(to_.data(), to_.data() + 32, 4) && Tx::start(std::span<const uint8_t>(from_.data(), 1)) &&
+                  wait([&] { return Pong::faults() != faults; }) && !told<rx_channel>();
+            Pong::stop();
+            b.verdict("the two buffers: both held, stop(), and an error", ok);
+        }
+        quiet();
+    }
+
+    static void across_a_page() {
+        if constexpr (C::template dma_page_bytes<1>() != 0u) {
+            auto& b = Desk::bench;
+            constexpr uint32_t page = C::template dma_page_bytes<1>();
+            const uint8_t* const edge = Desk::across();
+            uint8_t* const at_edge = const_cast<uint8_t*>(edge);   // for what is refused before anything is written
+            quiet();
+            b.equals("the desk's address is a page's end", C::dma_address(edge) % page, 0u);
+
+            // Eight words from `from`, as the core reads them.
+            const auto moves = [](auto channel, const uint8_t* from, bool fixed) {
+                using Ch = decltype(channel);
+                fill();
+                Transfer t = words(8);
+                t.peripheral = const_cast<uint8_t*>(from);
+                t.config.peripheral_increment = !fixed;
+                bool ok = Ch::Of::load(t) && wait([] { return Ch::Of::flag(DmaFlag::complete); });
+                fence();
+                for (size_t i = 0; i < 32u; ++i) {
+                    ok &= to_[i] == from[fixed ? i % 4u : i];
+                }
+                return ok;
+            };
+            Transfer t = words(8);
+            t.peripheral = at_edge - 16;
+            bool ok = !One::prepare(t) && !One::load(t) && !One::enabled();
+            t.peripheral = at_edge - 28;
+            ok &= !One::prepare(t);
+            t = words(8);
+            t.memory = at_edge - 28;
+            ok &= !One::prepare(t) && !One::enabled();
+            b.verdict("prepare() refuses a block that crosses it, by either end", ok);
+            // Eight items, a byte wide at one end and a word at the other:
+            // each end reaches as far as its own width takes it.
+            const auto unequal = [at_edge](uint32_t before, DmaWidth source, DmaWidth target, bool target_there) {
+                Transfer u = words(8);
+                (target_there ? u.memory : u.peripheral) = at_edge - before;
+                u.config.peripheral_width = source;
+                u.config.memory_width = target;
+                return One::prepare(u);
+            };
+            ok = unequal(8, DmaWidth::byte, DmaWidth::word, false) && !unequal(8, DmaWidth::word, DmaWidth::byte, false) &&
+                 unequal(8, DmaWidth::word, DmaWidth::byte, true) && !unequal(8, DmaWidth::byte, DmaWidth::word, true);
+            b.verdict("each end by its own width", ok);
+            b.verdict("one that ends there moves", moves(Of1<1>{}, edge - 32, false));
+            b.verdict("and one that begins there", moves(Of1<1>{}, edge, false));
+            b.verdict("and one cell before it, read eight times", moves(Of1<1>{}, edge - 4, true));
+
+            quiet();
+            vector_ = &on_copy;
+            Copy::arm();
+            uint32_t* const dst = at<uint32_t>(to_);
+            const uint32_t* const crossing = reinterpret_cast<const uint32_t*>(edge - 28);
+            ok = !Copy::copy(dst, crossing, 8) && !Copy::busy() &&
+                 !Copy::copy(const_cast<uint32_t*>(crossing), static_cast<const uint32_t*>(at<uint32_t>(from_)), 8) &&
+                 !Copy::fill(const_cast<uint32_t*>(crossing), static_cast<const uint32_t*>(at<uint32_t>(from_)), 8) && !Copy::busy();
+            fill();
+            ok &= Copy::fill(dst, reinterpret_cast<const uint32_t*>(edge - 4), 8) &&
+                  wait([] { return !Copy::busy(); }) && to_[0] == edge[-4] && to_[31] == edge[-1];
+            Copy::stop();
+            b.verdict("the copy engine refuses it, source or target, and fills from a cell before it", ok);
+
+            ok = link(tempo());
+            Port::ask_tx(false);
+            Port::ask_rx(false);
+            const std::span<const uint8_t> run(edge - 7, 8);
+            ok &= !Tx::start(run) && !Tx::busy() && Tx::claim() && !Tx::launch(run) &&
+                  Tx::launch(std::span<const uint8_t>(edge - 8, 8));
+            Tx::stop();
+            ok &= !Rx::start(std::span<uint8_t>(at_edge - 7, 8)) && Rx::idle();
+            RingRx::arm(Port::rx(), Port::rx_request(), *reinterpret_cast<uint8_t(*)[ring_size]>(at_edge - ring_size + 1));
+            ok &= !RingRx::start() && RingRx::idle();
+            RingRx::arm(Port::rx(), Port::rx_request(), ring_);
+            Rx::arm(Port::rx(), Port::rx_request());
+            b.verdict("the engines of a transport refuse a run or a ring that crosses it", ok);
+
+            Loop::arm(Port::tx(), Port::tx_request());
+            ok = !Loop::start(edge - 7, 8) && !Loop::running() && Loop::start(edge - 8, 8);
+            Loop::stop();
+            Pong::arm(Port::rx(), Port::rx_request());
+            ok &= !Pong::start(at_edge - 7, to_.data(), 8) && !Pong::start(to_.data(), at_edge - 7, 8) && !Pong::running();
+            Pong::stop();
+            b.verdict("and so do the player and the two buffers", ok);
+
+            if constexpr (two_controllers && C::template dma_page_bytes<2>() == 0u) {
+                BdmaV1<C, 2>::bus_clock(true);
+                b.verdict("the second controller, which has no such page, moves it whole", moves(Of2<1>{}, edge - 16, false));
+            }
+        }
+        quiet();
+    }
+    template <uint8_t ch>
+    struct Of1 {
+        using Of = BdmaV1Channel<C, 1, ch>;
+    };
+    template <uint8_t ch>
+    struct Of2 {
+        using Of = BdmaV1Channel<C, 2, ch>;
+    };
 };
 
 } // namespace brio

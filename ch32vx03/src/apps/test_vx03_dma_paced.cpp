@@ -7,8 +7,8 @@
 // and l, registered on the part that has it and compiled out of every
 // other image.
 //
-// One of three suites over the chapter: test_vx03_dma walks every channel
-// memory to memory, test_vx03_dma_serial takes the USARTs' requests. A
+// One of three suites over the chapter: test_st_bdma_v1 judges the
+// controller and its driver, test_vx03_dma_serial takes the USARTs' requests. A
 // channel has one owner for the whole image (docs/design/dma.md, "The
 // ownership rule"), and here DMA1's channel 2 is TIM2's update's and
 // channel 1 TIM4's first compare's (letter w's held channel); on the
@@ -168,9 +168,9 @@ void note(uint8_t index, uint32_t flags) {
 /// Poll a channel's completion for at most `budget_us`: a wedge must end
 /// the letter, not the session. The default, 200 ms, is twenty-five times
 /// the longest transfer it waits for (sixteen updates 500 us apart).
-bool wait_complete(uint32_t shift, uint32_t budget_us = 200'000u) {
-    return wait_until<Ruler>(
-        [shift] { return ((Dma<1>::flags() >> shift) & DmaFlag::complete) != 0u; }, budget_us);
+template <typename Ch>
+bool wait_complete(uint32_t budget_us = 200'000u) {
+    return wait_until<Ruler>([] { return Ch::flag(DmaFlag::complete); }, budget_us);
 }
 
 /// Every channel, every line and both timers back to reset, at the top
@@ -317,7 +317,7 @@ void te_request() {
     });
     Pacer::interrupts(tim_ude, true);
     Pacer::enable(true);
-    const bool sampled = wait_complete(Ch::flag_shift);
+    const bool sampled = wait_complete<Ch>();
     Pacer::enable(false);
     Datum::enable(false);
 
@@ -371,7 +371,7 @@ void te_request() {
     });
     Pacer::interrupts(tim_ude, true);
     Pacer::enable(true);
-    const bool burst_done = wait_complete(Ch::flag_shift);
+    const bool burst_done = wait_complete<Ch>();
     Pacer::enable(false);
 
     const uint32_t got[4] = {Pacer::compare(0), Pacer::compare(1), Pacer::compare(2),
@@ -528,8 +528,8 @@ void to_ring() {
     ring_mode = true;
     const bool armed = RingRx::arm(Datum::cnt_address(), ring_storage, DmaPriority::high);
     // arm() keeps the ring's word in the engine and leaves the channel
-    // stopped; start() is the store that puts it in CFGR.
-    const uint32_t before_start = RingRxChannel::regs().CFGR;
+    // stopped; start() is the store that puts it in CCR.
+    const uint32_t before_start = RingRxChannel::regs().CCR;
     RingView::clear();
     RingView::clear_overruns();   // the letter's own stalls, a run before in this session
     const bool started = RingRx::start();
@@ -537,7 +537,7 @@ void to_ring() {
     const uint32_t irqs = RingRxChannel::armed();
     const uint32_t first_count = RingRx::remaining();
     const uint8_t masters_running = BusActivity::active();
-    print(serial, "  CFGR after arm() ", hex(before_start), "; after start(): ",
+    print(serial, "  CCR after arm() ", hex(before_start), "; after start(): ",
           cfg.circular ? "circular" : "ONE-SHOT", cfg.memory_increment ? ", memory increment" : "",
           ", interrupts ", hex(irqs), ", count ", first_count, " of ", ring_length,
           ", bus masters ", masters_before, " -> ", masters_running, crlf);

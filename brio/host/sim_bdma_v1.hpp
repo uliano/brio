@@ -39,6 +39,12 @@
  * remaining data transfers"). The half flag of an odd count is not
  * documented: it is raised here when no more than half is left.
  *
+ * WHERE A PART DIFFERS from the manual's controller, SimBdmaKind says how:
+ * WCH's CH32 parts, by what was measured on them (docs/st/bdma_v1.md, "On a
+ * CH32"). A second controller of theirs has channels past the eighth, whose
+ * registers and flags are elsewhere: this model has them all in one arbiter
+ * and leaves the second place to the chip's (sim_dma_wch.hpp).
+ *
  * AN ADDRESS IS 32 BITS and a PC's pointer is not. SimAddresses keeps the
  * pointer behind each number the driver wrote; a number it never gave, or
  * one in the range of `hole`, is a reserved address, whose access is a
@@ -72,6 +78,9 @@ struct SimAddresses {
     /// bus error.
     static constexpr uintptr_t hole = 0x3000'0000u;
     static constexpr uintptr_t hole_bytes = 0x1000'0000u;
+    /// Nor here, but nobody says so: zeros read, a write lost, no error. The
+    /// holes of a CH32's map are so (docs/st/bdma_v1.md).
+    static constexpr uintptr_t silence = 0x5000'0000u;
 
     static void reset() { known_.clear(); }
 
@@ -90,23 +99,70 @@ struct SimAddresses {
         return entry == known_.end() ? 0u : entry->second;
     }
     static bool reserved(uintptr_t at) { return at < 0x1000u || at - hole < hole_bytes; }
+    static bool silent(uintptr_t at) { return at - silence < hole_bytes; }
 
 private:
     static inline std::map<uint32_t, uintptr_t> known_{};
 };
 
+/// What a part's controller does otherwise than the manual says of ST's.
+struct SimBdmaKind {
+    /// A memory-to-memory channel that was served gives way to any other that
+    /// asks (10.4.4). Where it does not, the order of level and number is all.
+    bool copies_give_way = true;
+    /// EN cannot be set again while the error's flag stands (10.4.7).
+    bool error_holds = true;
+    /// The fields of CCR a write leaves as they were while EN is set
+    /// (10.6.3). A write that tries to change another of its configuration
+    /// lands, and is a breach all the same: nobody says what the block under
+    /// way makes of it.
+    uint32_t held = BdmaV1Regs::Ccr::dir | BdmaV1Regs::Ccr::pinc | BdmaV1Regs::Ccr::minc | BdmaV1Regs::Ccr::psize |
+                    BdmaV1Regs::Ccr::msize | BdmaV1Regs::Ccr::pl | BdmaV1Regs::Ccr::mem2mem;
+    /// CPAR and CMAR are left as they were too (10.6.5, 10.6.6: no more than
+    /// forbidden).
+    bool holds_addresses = false;
+    /// A power of two of bytes the address counters wrap in, 0 for counters
+    /// that do not. A block that runs into the wrap is a breach.
+    uint32_t page = 0;
+    /// How many of the channels, the last ones, are not in the map of
+    /// st/regs/bdma_v1.hpp: read_beyond() and its fellows reach them.
+    uint8_t apart = 0;
+};
+
 class SimBdmaV1 {
     using R = BdmaV1Regs;
-    using Ccr = R::Ccr;
-    static constexpr uint32_t read_only = Ccr::dir | Ccr::pinc | Ccr::minc | Ccr::psize | Ccr::msize | Ccr::pl |
-                                          Ccr::mem2mem;
+    /// The storage: the description's channel registers, for as many channels
+    /// as a controller here can have, twelve.
+    struct Wide {
+        static constexpr uint8_t most = 12;
+        static constexpr Repeat each{most, R::per_channel.stride, 1};
+        static constexpr Register ccr{"CCR", R::Ccr::reg.offset, 0, R::Ccr::fields, each};
+        static constexpr Register cndtr{"CNDTR", R::Cndtr::reg.offset, 0, R::Cndtr::fields, each};
+        static constexpr Register cpar{"CPAR", R::Cpar::reg.offset, 0, R::Cpar::fields, each};
+        static constexpr Register cmar{"CMAR", R::Cmar::reg.offset, 0, R::Cmar::fields, each};
+        static constexpr Register registers[]{R::Isr::reg, R::Ifcr::reg, ccr, cndtr, cpar, cmar};
+        static constexpr RegisterBlock block{"bdma_v1", R::Ccr::reg.offset + most * R::per_channel.stride, registers};
+    };
+    struct Ccr : R::Ccr {
+        static constexpr const Register& reg = Wide::ccr;
+    };
+    struct Cndtr : R::Cndtr {
+        static constexpr const Register& reg = Wide::cndtr;
+    };
+    struct Cpar : R::Cpar {
+        static constexpr const Register& reg = Wide::cpar;
+    };
+    struct Cmar : R::Cmar {
+        static constexpr const Register& reg = Wide::cmar;
+    };
 
 public:
     using Level = bool (*)(const void*);
     using Served = void (*)(void*);
     using Active = void (*)(void*, bool);
 
-    SimBdmaV1(std::string name, uint8_t channels) : count_(channels), regs_(R::block, std::move(name)) {}
+    SimBdmaV1(std::string name, uint8_t channels, const SimBdmaKind& kind = {})
+        : count_(channels), kind_(kind), regs_(Wide::block, std::move(name)) {}
 
     R::Block<SimWord> block;
 
@@ -129,7 +185,6 @@ public:
             channel_[i] = Channel{};
             channel_[i].wire = w;
         }
-        flags_ = 0;
         last_ = none;
         due_ = SimBus::never;
         regs_.reset();
@@ -165,16 +220,9 @@ public:
             return 0;
         }
         if (offset == R::Isr::reg.offset) {
-            uint32_t word = 0;
-            for (uint8_t i = 0; i < count_; ++i) {
-                word |= group(i) << (R::flags_each * i);
-            }
-            return word;
+            return groups(0, mapped());
         }
-        if (is(offset, R::Cndtr::reg)) {
-            return channel_[channel_of(offset)].left;
-        }
-        return regs_.software_read(offset);
+        return value_at(offset);
     }
 
     void write(uint32_t offset, uint32_t value, uint8_t bytes) {
@@ -182,32 +230,27 @@ public:
             return;
         }
         if (offset == R::Ifcr::reg.offset) {
-            const uint32_t mine = count_ >= R::channels_most ? 0xFFFF'FFFFu : (1u << (R::flags_each * count_)) - 1u;
-            if ((value & ~mine) != 0u) {
-                regs_.breach("IFCR written for a channel the controller has not");
-            }
-            for (uint8_t i = 0; i < count_; ++i) {
-                const uint32_t clear = (value >> (R::flags_each * i)) & 0xFu;
-                const uint32_t which = (clear & R::Isr::gif) != 0u ? 0xFu : clear;
-                flags_ &= ~(which << (R::flags_each * i));
-            }
+            clear(0, mapped(), value);
             return;
         }
-        if (is(offset, Ccr::reg)) {
-            control(channel_of(offset), offset, value);
-            return;
+        put_at(offset, value, bytes);
+    }
+
+    /// The channels that are not in the map, for the second place that has
+    /// them: register `which` of the first's four (CCR, CNDTR, CPAR, CMAR) of
+    /// channel mapped() + `i` + 1, and their flags, the first one's lowest.
+    uint32_t read_beyond(uint8_t i, uint8_t which, uint8_t bytes) {
+        return touched("read", bytes) ? value_at(place(mapped() + i, which)) : 0u;
+    }
+    void write_beyond(uint8_t i, uint8_t which, uint32_t value, uint8_t bytes) {
+        if (touched("written", bytes)) {
+            put_at(place(mapped() + i, which), value, bytes);
         }
-        const uint8_t i = channel_of(offset);
-        const bool on = regs_.has(Ccr::reg, Ccr::en, i);
-        const uint32_t held = regs_.get(R::Cndtr::reg, i);
-        regs_.software_write(offset, value, bytes);
-        if (is(offset, R::Cndtr::reg)) {
-            if (on) {
-                regs_.put(R::Cndtr::reg, held, i);   // read-only while the channel is enabled
-                return;
-            }
-            channel_[i].left = static_cast<uint16_t>(value);
-            channel_[i].stale = false;
+    }
+    uint32_t flags_beyond(uint8_t bytes) { return touched("read", bytes) ? groups(mapped(), count_) : 0u; }
+    void clear_beyond(uint32_t value, uint8_t bytes) {
+        if (touched("written", bytes)) {
+            clear(mapped(), count_, value);
         }
     }
 
@@ -224,7 +267,7 @@ public:
         const uint8_t i = first_ready();
         if (i != none) {
             transfer(i);
-            last_ = regs_.has(Ccr::reg, Ccr::mem2mem, i) ? i : none;
+            last_ = kind_.copies_give_way && regs_.has(Ccr::reg, Ccr::mem2mem, i) ? i : none;
         }
     }
 
@@ -242,6 +285,7 @@ private:
         uint16_t left = 0;       ///< CNDTR as it runs
         uintptr_t peripheral = 0;
         uintptr_t memory = 0;    ///< the two internal current addresses
+        uint32_t flags = 0;      ///< tcif, htif, teif as they stand
         bool stale = false;      ///< stopped in mid-block, no count written since
         uint64_t beats = 0;
     };
@@ -252,7 +296,7 @@ private:
     static uint8_t channel_of(uint32_t offset) {
         return static_cast<uint8_t>((offset - Ccr::reg.offset) / R::per_channel.stride);
     }
-    bool touched(const char* how, uint32_t offset, uint8_t bytes) const {
+    bool touched(const char* how, uint8_t bytes) const {
         if (!gate_) {
             regs_.breach(std::string(how) + " with its clock gate closed");
             return false;
@@ -260,21 +304,78 @@ private:
         if (bytes != 4u) {
             regs_.breach(std::string(how) + " by less than a word (10.6)");
         }
-        if (offset >= Ccr::reg.offset && channel_of(offset) >= count_) {
+        return true;
+    }
+    bool touched(const char* how, uint32_t offset, uint8_t bytes) const {
+        if (!touched(how, bytes)) {
+            return false;
+        }
+        if (offset >= Ccr::reg.offset && channel_of(offset) >= mapped()) {
             regs_.breach(std::string(how) + " at a channel the controller has not");
             return false;
         }
         return true;
     }
 
+    /// The channels st/regs/bdma_v1.hpp's map has.
+    uint8_t mapped() const { return static_cast<uint8_t>(count_ - kind_.apart); }
+    static uint32_t place(uint32_t copy, uint8_t which) {
+        return R::Ccr::reg.offset + copy * R::per_channel.stride + 4u * which;
+    }
+    uint32_t value_at(uint32_t offset) const {
+        return is(offset, Cndtr::reg) ? channel_[channel_of(offset)].left : regs_.software_read(offset);
+    }
+    void put_at(uint32_t offset, uint32_t value, uint8_t bytes) {
+        if (is(offset, Ccr::reg)) {
+            control(channel_of(offset), offset, value);
+            return;
+        }
+        const uint8_t i = channel_of(offset);
+        const bool on = regs_.has(Ccr::reg, Ccr::en, i);
+        const uint32_t held = regs_.get(Cndtr::reg, i);
+        const uint32_t before = regs_.software_read(offset);
+        regs_.software_write(offset, value, bytes);
+        if (on && kind_.holds_addresses && !is(offset, Cndtr::reg)) {
+            regs_.put(is(offset, Cpar::reg) ? Cpar::reg : Cmar::reg, before, i);
+            return;
+        }
+        if (is(offset, Cndtr::reg)) {
+            if (on) {
+                regs_.put(Cndtr::reg, held, i);   // read-only while the channel is enabled
+                return;
+            }
+            channel_[i].left = static_cast<uint16_t>(value);
+            channel_[i].stale = false;
+        }
+    }
+
+    /// The groups of channels `from` to before `to`, the first lowest.
+    uint32_t groups(uint8_t from, uint8_t to) const {
+        uint32_t word = 0;
+        for (uint8_t i = from; i < to; ++i) {
+            word |= group(i) << (R::flags_each * (i - from));
+        }
+        return word;
+    }
+    void clear(uint8_t from, uint8_t to, uint32_t value) {
+        for (uint8_t i = from; i < to; ++i) {
+            const uint32_t bits = value & 0xFu;
+            value >>= R::flags_each;
+            channel_[i].flags &= ~((bits & R::Isr::gif) != 0u ? 0xFu : bits);
+        }
+        if (value != 0u) {
+            regs_.breach("IFCR written for a channel the controller has not");
+        }
+    }
+
     uint32_t group(uint8_t i) const {
-        const uint32_t g = (flags_ >> (R::flags_each * i)) & (DmaRaised::any);
+        const uint32_t g = channel_[i].flags & (DmaRaised::any);
         return g != 0u ? g | R::Isr::gif : 0u;
     }
     struct DmaRaised {
         static constexpr uint32_t any = R::Isr::tcif | R::Isr::htif | R::Isr::teif;
     };
-    void raise(uint8_t i, uint32_t flag) { flags_ |= flag << (R::flags_each * i); }
+    void raise(uint8_t i, uint32_t flag) { channel_[i].flags |= flag; }
 
     // ---- EN and the configuration ------------------------------------------------
 
@@ -284,7 +385,7 @@ private:
         const bool wanted = (value & Ccr::en) != 0u;
         if (was && wanted) {
             regs_.software_write(offset, value, 4);   // each lock it breaks is a breach
-            regs_.put(Ccr::reg, (regs_.get(Ccr::reg, i) & ~read_only) | (held & read_only), i);
+            regs_.put(Ccr::reg, (regs_.get(Ccr::reg, i) & ~kind_.held) | (held & kind_.held), i);
             return;
         }
         if (was) {
@@ -292,10 +393,10 @@ private:
                 transfer(i);
             }
             stop(i);
-            regs_.software_write(offset, (value & ~read_only) | (held & read_only), 4);
+            regs_.software_write(offset, (value & ~kind_.held) | (held & kind_.held), 4);
             return;
         }
-        if (wanted && (flags_ & (static_cast<uint32_t>(R::Isr::teif) << (R::flags_each * i))) != 0u) {
+        if (wanted && kind_.error_holds && (channel_[i].flags & R::Isr::teif) != 0u) {
             regs_.software_write(offset, value & ~Ccr::en, 4);   // 10.4.7: EN stays down
             return;
         }
@@ -317,12 +418,12 @@ private:
         if (c.stale) {
             say(i, "enabled again after a stop in mid-block, its count not written");
         }
-        const uint32_t cpar = regs_.get(R::Cpar::reg, i);
-        const uint32_t cmar = regs_.get(R::Cmar::reg, i);
+        const uint32_t cpar = regs_.get(Cpar::reg, i);
+        const uint32_t cmar = regs_.get(Cmar::reg, i);
         if (cpar % width(Ccr::psize.in(ccr)) != 0u || cmar % width(Ccr::msize.in(ccr)) != 0u) {
             say(i, "enabled with an address not aligned to its width");
         }
-        regs_.put(R::Cndtr::reg, c.left, i);   // what a circular channel reloads
+        regs_.put(Cndtr::reg, c.left, i);   // what a circular channel reloads
         c.peripheral = SimAddresses::behind(cpar);
         c.memory = SimAddresses::behind(cmar);
         if (c.wire.active != nullptr) {
@@ -391,9 +492,14 @@ private:
         if ((ccr & Ccr::mem2mem) == 0u && c.wire.served != nullptr) {
             c.wire.served(c.wire.self);
         }
-        c.peripheral += (ccr & Ccr::pinc) != 0u ? psize : 0u;
-        c.memory += (ccr & Ccr::minc) != 0u ? msize : 0u;
-        const uint16_t whole = static_cast<uint16_t>(regs_.get(R::Cndtr::reg, i));
+        const uintptr_t peripheral = moved(c.peripheral, (ccr & Ccr::pinc) != 0u ? psize : 0u);
+        const uintptr_t memory = moved(c.memory, (ccr & Ccr::minc) != 0u ? msize : 0u);
+        if (!last && (peripheral < c.peripheral || memory < c.memory)) {
+            say(i, "ran across a page its address counters wrap in");
+        }
+        c.peripheral = peripheral;
+        c.memory = memory;
+        const uint16_t whole = static_cast<uint16_t>(regs_.get(Cndtr::reg, i));
         --c.left;
         if (c.left == whole / 2u) {
             raise(i, R::Isr::htif);
@@ -402,14 +508,23 @@ private:
             raise(i, R::Isr::tcif);
             if ((ccr & Ccr::circ) != 0u) {
                 c.left = whole;
-                c.peripheral = SimAddresses::behind(regs_.get(R::Cpar::reg, i));
-                c.memory = SimAddresses::behind(regs_.get(R::Cmar::reg, i));
+                c.peripheral = SimAddresses::behind(regs_.get(Cpar::reg, i));
+                c.memory = SimAddresses::behind(regs_.get(Cmar::reg, i));
             }
         }
+    }
+    /// An address counted on, within its page where the counters wrap.
+    uintptr_t moved(uintptr_t at, uint8_t by) const {
+        const uintptr_t within = kind_.page - 1u;
+        return kind_.page == 0u ? at + by : (at & ~within) | ((at + by) & within);
     }
     static bool load(uintptr_t at, uint8_t bytes, bool last, uint32_t& value) {
         if (SimAddresses::reserved(at)) {
             return false;
+        }
+        if (SimAddresses::silent(at)) {
+            value = 0;
+            return true;
         }
         const void* const from = reinterpret_cast<const void*>(at & ~static_cast<uintptr_t>(bytes - 1u));
         if (SimBus::mapped(from)) {
@@ -425,6 +540,9 @@ private:
         if (SimAddresses::reserved(at)) {
             return false;
         }
+        if (SimAddresses::silent(at)) {
+            return true;
+        }
         void* const to = reinterpret_cast<void*>(at & ~static_cast<uintptr_t>(bytes - 1u));
         if (SimBus::mapped(to)) {
             SimBus::dma_write(to, bytes == 4u ? value : value & ((1u << (8u * bytes)) - 1u), bytes, last);
@@ -435,9 +553,9 @@ private:
     }
 
     uint8_t count_;
+    SimBdmaKind kind_;
     SimRegisters regs_;
-    std::array<Channel, R::channels_most> channel_{};
-    uint32_t flags_ = 0;
+    std::array<Channel, Wide::most> channel_{};
     uint8_t last_ = none;    ///< the memory-to-memory channel served last
     bool gate_ = false;
     SimDmaPace pace_{};

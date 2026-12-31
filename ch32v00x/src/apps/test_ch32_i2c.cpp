@@ -1918,12 +1918,12 @@ void tr_restart() {
 /// The two channels' configuration word and count, read together: what a
 /// tenure that touches no channel leaves exactly as it found.
 struct Channels {
-    uint32_t cfgr6, cntr6, cfgr7, cntr7;
+    uint32_t ccr6, cndtr6, ccr7, cndtr7;
     bool operator==(const Channels&) const = default;
 };
 Channels channels_now() {
-    return Channels{DmaChannel<6>::regs().CFGR, DmaChannel<6>::regs().CNTR, DmaChannel<7>::regs().CFGR,
-                    DmaChannel<7>::regs().CNTR};
+    return Channels{DmaChannel<6>::regs().CCR, DmaChannel<6>::regs().CNDTR, DmaChannel<7>::regs().CCR,
+                    DmaChannel<7>::regs().CNDTR};
 }
 
 /// Arm a counting serve at the peer and hand the vectors to the DMA host.

@@ -17,7 +17,7 @@
  *
  * and naming an engine means including ch32v00x/dma.hpp as well and
  * naming the channel RM table 8-2 gives the request
- * (docs/ch32v00x/dma.md, "How to use it"):
+ * (docs/ch32v00x/dma.md):
  *
  *     using Serial = brio::Uart<1, P, 64, 128, brio::DmaTxEngine<4>, brio::DmaRxEngine<5>>;
  *
@@ -110,10 +110,10 @@ enum class DmaPriority : uint8_t { low = 0, medium = 1, high = 2, very_high = 3 
 
 /// The owners of a channel no request is named for (the file header), one
 /// tag a channel and a kind of user: `DmaChannel<ch>`'s verbs that program
-/// it, a `DmaCopyEngine` on it, a transmit or a receive engine a program
-/// arms itself. Two of them on one channel are two owners, refused.
+/// it, a transmit or a receive engine a program arms itself. A
+/// `DmaCopyEngine` claims its own by the driver's DmaCopyOwner<1, ch>
+/// (st/bdma_v1.hpp). Two of them on one channel are two owners, refused.
 template <uint8_t ch> struct DmaHandOwner {};
-template <uint8_t ch> struct DmaCopyOwner {};
 template <uint8_t ch> struct DmaTxOwner {};
 template <uint8_t ch> struct DmaRxOwner {};
 

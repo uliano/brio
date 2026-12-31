@@ -20,6 +20,7 @@ namespace brio {
 
 struct SimEchoPort {
     static constexpr uint32_t shortest_bit = 16;
+    static constexpr uint8_t register_bytes = 4;
 
     /// After SimDmaChip::reset(): the device on the bus, its requests wired.
     static void attach() {

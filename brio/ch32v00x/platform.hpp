@@ -56,7 +56,7 @@
 #include <stdint.h>
 
 #include "ch32v00x/device.hpp"
-#include "ch32v00x/dma.hpp"
+#include "ch32v00x/dma_working.hpp"
 #include "ch32v00x/exti.hpp"
 #include "ch32v00x/pfic.hpp"
 #include "ch32v00x/ticker.hpp"
@@ -73,7 +73,7 @@ struct Ch32v00xQingke {
     /// CH32V006, where the answer is a constant and the question
     /// compiles to nothing. Idle path only.
     [[gnu::always_inline]] static bool bus_masters_working() {
-        return device::sleep_stops_bus_masters && Dma::any_working();
+        return device::sleep_stops_bus_masters && dma_channels_working();
     }
 
     /// The CH32V003's sleep entry runs masked from SRAM (its part table).

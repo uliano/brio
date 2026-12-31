@@ -106,8 +106,7 @@ channels in [dma_engine.hpp](../../brio/ch32x035/dma_engine.hpp) and the
 engines in [dma.hpp](../../brio/ch32x035/dma.hpp) ([dma.md](dma.md)); the
 reference suite is `test_x035_usart` (a suite's letter, below, is one
 command key of its console and the group of verdicts it runs; `z` is
-the key that runs the single-board set and `y` the two-board set), and
-`test_x035_dma` runs its own console on the engines.
+the key that runs the single-board set and `y` the two-board set).
 
 ## What the silicon does
 

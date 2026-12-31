@@ -137,6 +137,34 @@ if(BRIO_PYTHON3)
     target_compile_options(st_registers_dump PRIVATE -std=gnu++23 -Wall -Wextra -Werror)
     add_test(NAME st_registers
         COMMAND ${BRIO_PYTHON3} -B ${CMAKE_CURRENT_SOURCE_DIR}/st_registers/compare.py $<TARGET_FILE:st_registers_dump>)
+    # The descriptions a CH32 is driven by, WCH's own (brio/wch/regs/) and
+    # ST's, held against WCH's device headers, which are not in the tree: the
+    # comparison reads them from $BRIO_WCH_HEADERS and is skipped without it.
+    set(_wch_includes "${_includes}")
+    set(_wch_blocks "${_blocks}")
+    file(GLOB _descriptions CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../brio/wch/regs/*.hpp")
+    foreach(_description IN LISTS _descriptions)
+        get_filename_component(_version "${_description}" NAME_WE)
+        string(REPLACE "_" ";" _words "${_version}")
+        set(_type "")
+        foreach(_word IN LISTS _words)
+            string(SUBSTRING "${_word}" 0 1 _first)
+            string(SUBSTRING "${_word}" 1 -1 _rest)
+            string(TOUPPER "${_first}" _first)
+            string(APPEND _type "${_first}${_rest}")
+        endforeach()
+        string(APPEND _wch_includes "#include \"wch/regs/${_version}.hpp\"\n")
+        string(APPEND _wch_blocks " X(brio::${_type}Regs)")
+    endforeach()
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/wch_registers/st_registers_list.hpp"
+        CONTENT "${_wch_includes}#define ST_REGISTER_BLOCKS(X)${_wch_blocks}\n" @ONLY)
+    add_executable(wch_registers_dump ${CMAKE_CURRENT_SOURCE_DIR}/st_registers/dump.cpp)
+    target_include_directories(wch_registers_dump PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../brio
+        ${CMAKE_CURRENT_BINARY_DIR}/wch_registers)
+    target_compile_options(wch_registers_dump PRIVATE -std=gnu++23 -Wall -Wextra -Werror)
+    add_test(NAME wch_registers
+        COMMAND ${BRIO_PYTHON3} -B ${CMAKE_CURRENT_SOURCE_DIR}/wch_registers/compare.py $<TARGET_FILE:wch_registers_dump>)
+    set_tests_properties(wch_registers PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 # A suite's refusals: every test_*/neg/*.cpp is a TU that must FAIL to

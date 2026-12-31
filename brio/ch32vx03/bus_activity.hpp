@@ -41,17 +41,19 @@
  * how they say it, once, in a place both they and the platform can
  * reach without either including the other.
  *
- * Who counts. A DMA channel while it is enabled: ch32vx03/dma.hpp's
- * controller ledger (`Dma<c>::count()` and `uncount()`, one byte a
- * channel) takes the count when a verb sets EN and gives it back when a
- * verb clears it, and every such verb goes through it -
- * `DmaChannel::enable()` and `stop()`, the engines' block start and end,
- * `Dma<c>::stop_all()` - so a channel holds one count at most whichever
- * engine or task drives it. And a USB controller from the moment its
- * pull-up goes up to the moment it comes down - the device controller
- * through ch32vx03/usb.hpp's `Usbd::connect()`, the host/device
- * controller through ch32vx03/usbfs.hpp's `Usbfs::connect()`. Nothing
- * else on this part is a bus master.
+ * Who counts. A DMA channel while it is enabled: the driver
+ * (st/bdma_v1.hpp) tells its chip's table before EN rises and after it
+ * falls, `Ch32vx03Dma::dma_running<n, ch>()`, and the table's ledger
+ * (`Ch32vx03DmaLedger` in ch32vx03/dma.hpp, one byte a channel) takes the
+ * count at the first and gives it back at the second, in `change()`. Every
+ * verb that writes EN tells - `DmaChannel::enable()` and `stop()`, the
+ * engines' block start and end, `Dma<c>::stop_all()` - so a channel holds
+ * one count at most whichever engine or task drives it. And a USB
+ * controller from the moment its pull-up goes up to the moment it comes
+ * down - the device controller through ch32vx03/usb.hpp's
+ * `Usbd::connect()`, the host/device controller through
+ * ch32vx03/usbfs.hpp's `Usbfs::connect()`. Nothing else on this part is a
+ * bus master.
  *
  * What a channel that has finished counts as. EN stays set when a
  * non-circular block completes on this silicon - only software clears
@@ -61,8 +63,8 @@
  * says what the registers say, and `Dma<1>::any_enabled()` asked of the
  * silicon would say the same - but for a transfer error, which clears
  * EN in hardware while the ledger keeps the count until a verb takes the
- * channel down (the ledger's comment in dma.hpp). The engines of dma.hpp
- * disable at completion, so a transport pays nothing for it.
+ * channel down. The engines of dma.hpp disable at completion, so a
+ * transport pays nothing for it.
  *
  * What is bought with it. The rule "a program that uses USB never
  * idles" is not prose a program has to keep: it is a mechanism. A

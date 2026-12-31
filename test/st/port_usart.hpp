@@ -25,6 +25,8 @@ template <typename U, typename Pad, PinFunction function>
 struct UsartPort {
     /// Twice the least BRR takes (16): a pad and a pull, and no clean edge.
     static constexpr uint32_t shortest_bit = 32;
+    /// RDR and TDR are 32-bit registers, their bits above the ninth reserved.
+    static constexpr uint8_t register_bytes = 4;
 
     static bool open(uint32_t bit) {
         U::bus_clock(true);

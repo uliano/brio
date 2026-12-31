@@ -535,8 +535,8 @@ out there.
   1001 at 115200 and, moved live by `set_baud()`, in 1000 at 9600.
   The console's own USART1 through its transmit engine, on the
   CH32V006K8U6 and the CH32V003F4P6 alike: 272 frames at 115200 in
-  1001 (`test_ch32_dma` letter e; BRR 417 for 416.7 is 0.8 thousandths
-  slow), where the host reading the console would take a divisor a few
+  1001 (by a program of its own, no suite's letter; BRR 417 for 416.7 is
+  0.8 thousandths slow), where the host reading the console would take a divisor a few
   per cent off without a sign. On the CH32V003F4P6 those two engines
   carry the whole of that suite (34 verdicts), every command typed
   arriving through the receive engine's ring.

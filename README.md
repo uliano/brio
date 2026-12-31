@@ -156,6 +156,7 @@ and no target include leaves the target strata.
 | `qingke/` | what every WCH QingKe core shares: the interrupt controller and its guard, the vector bindings, the STK timebase, the microsecond delay, the platform, the preemptive kernel's request | `kernel/`, `util/` and the family's device header |
 | `pl011/`, `pl022/`, `dw_apb_i2c/` | peripheral blocks carried by more than one family (ARM's UART and SSP and Synopsys's I2C, licensed to several vendors), written once over a traits type each family supplies | `kernel/`, `util/` |
 | `st/` | the drivers of ST's peripherals, one per version of a block and not per family, over a table of facts each family supplies ([docs/st/](docs/st/README.md)) | `kernel/`, `util/` |
+| `wch/` | WCH's peripherals by version, where a CH32 has a block ST has not, and what the CH32 families add to a version of `st/` | `kernel/`, `util/`, `st/` |
 | `avrxt/`, `samc21/`, `stm32g0/`, `stm32f4/`, `stm32h5/`, `stm32g4/`, `ch32v00x/`, `ch32vx03/`, `ch32x035/`, `rp2040/`, `rp2350/` | one stratum per family: the platform type, the clock, the pins and every peripheral driver of that family | `kernel/`, `util/`, `cortexm/` or `qingke/`, an IP stratum or `st/` where the family carries the block |
 | `host/` | the native target: the host platform, simulated chips and devices, the graphics reference renderer | `kernel/`, `util/`, `gfx/`, `devices/` |
 

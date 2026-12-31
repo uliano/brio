@@ -24,7 +24,7 @@
  * Sleep of RM 2.3.2 the DMA controller moves nothing - measured on the
  * CH32X035F8U6 (docs/ch32x035/dma.md) - the CH32V203's and the
  * CH32V303's answer (brio/ch32vx03/bus_activity.hpp). So idle() asks
- * the controller first, `Dma::any_working()` - a channel enabled and
+ * the controller first, `dma_channels_working()` - a channel enabled and
  * circular or with items left - and returns at once, unmasked, while one
  * is. The silicon's own registers are the answer, read in the idle path
  * alone: one load with the controller's gate closed, two a channel with
@@ -49,7 +49,7 @@
 #include <stdint.h>
 
 #include "ch32x035/device.hpp"
-#include "ch32x035/dma.hpp"
+#include "ch32x035/dma_working.hpp"
 #include "ch32x035/pfic.hpp"
 #include "ch32x035/schedule.hpp"
 #include "ch32x035/ticker.hpp"
@@ -64,9 +64,9 @@ struct Ch32x035Qingke {
 
     /// Whether a bus master other than the core is working, which the
     /// Sleep would stall (the file header) - here a DMA channel,
-    /// `Dma::any_working()`, the controller's own registers. Idle path
+    /// `dma_channels_working()`, the controller's own registers. Idle path
     /// only; one load with the gate closed, two a channel with it open.
-    [[gnu::always_inline]] static bool bus_masters_working() { return Dma::any_working(); }
+    [[gnu::always_inline]] static bool bus_masters_working() { return dma_channels_working(); }
 };
 
 } // namespace brio

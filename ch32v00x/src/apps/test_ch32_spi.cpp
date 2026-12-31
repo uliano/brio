@@ -2819,7 +2819,7 @@ void th_stalled() {
                   good_after_fault == 3u);
 
     // 5. THE REST OF THE MAP: a real request whose buffer sits on a hole
-    // (test_ch32_dma letter d's five, read and written), and for reading three
+    // (the five of docs/ch32v00x/dma.md, read and written), and for reading three
     // more classes - a core-private address, the closed gate of TIM1 and the end
     // of the flash. Printed, and judged for what must hold either way: a block
     // ends.

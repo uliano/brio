@@ -132,7 +132,7 @@
  * a DMA block starts or ends - those three verbs, and the vectors as a
  * block starts or completes - a channel taken into or given back from
  * the count of active bus masters is counted under an InterruptGuard of
- * a few instructions (ch32vx03/dma.hpp's count() and uncount(),
+ * a few instructions (Ch32vx03DmaLedger::change() in ch32vx03/dma.hpp,
  * ch32vx03/bus_activity.hpp). init(), unstick() and recover() turn the
  * instance's two PFIC lines off while they work, release() turns them
  * off for good, and an init() that answers false leaves them off. A
@@ -1482,16 +1482,14 @@ public:
                     // block's end (I2cHost's comment). A launch the
                     // engine refuses (I2cHost's comment) leaves DMAEN down
                     // and the half to the event vector below - ADDR not yet
-                    // cleared, SCL still held. The busy flag and the launch
-                    // are spelt as two verbs, not one call: in start()'s
-                    // shape gcc took the launch out of this entry on the
-                    // CH32V303's images, a call and four saved registers a
-                    // tenure (a write of 16's ADDR entry 194 cycles,
-                    // measured on the CH32V303VCT6, against 164 inline),
-                    // where these two stay inline. (A launch that refuses
-                    // takes the flag down itself.)
+                    // cleared, SCL still held. It is launch() and not
+                    // start(), whose test of busy() has nothing to find
+                    // here: in that shape gcc took the launch out of this
+                    // entry on the CH32V303's images, a call and four saved
+                    // registers a tenure (a write of 16's ADDR entry 194
+                    // cycles, measured on the CH32V303VCT6, against 164
+                    // inline), where this one stays inline.
                     if (t_.dma) {
-                        TxEngine::mark_busy();
                         if (TxEngine::launch(std::span<const uint8_t>(t_.tx, t_.tx_left))) {
                             S::control2(t_.freq, idle_enables | i2c_dmaen);
                             (void)S::status2();

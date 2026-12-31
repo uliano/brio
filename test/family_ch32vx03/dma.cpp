@@ -16,6 +16,7 @@
 // as a literal where the part decides: it asks the table, and a neg TU
 // proves that a request the part cannot raise is refused on the line
 // that asked.
+#include <stddef.h>
 #include <stdint.h>
 
 #include <span>
@@ -29,56 +30,28 @@ using namespace brio;
 using P = Ch32vx03Platform<>;
 using SysClock = Clock<ClockSource::pll, 48'000'000>;
 
-// ---- the widths and their alignment ---------------------------------------
-static_assert(dma_width_of<uint8_t>() == DmaWidth::byte);
-static_assert(dma_width_of<uint16_t>() == DmaWidth::half);
-static_assert(dma_width_of<uint32_t>() == DmaWidth::word);
-static_assert(dma_width_bytes(DmaWidth::byte) == 1 && dma_width_bytes(DmaWidth::word) == 4);
-static_assert(dma_width_mask(DmaWidth::byte) == 0u && dma_width_mask(DmaWidth::half) == 1u);
-static_assert(dma_width_mask(DmaWidth::word) == 3u);
-
-// ---- the one configuration the chapter forbids ----------------------------
-static_assert(dma_channel_config_valid(DmaChannelConfig{}));
-static_assert(dma_channel_config_valid(DmaChannelConfig{.circular = true}));
-static_assert(dma_channel_config_valid(DmaChannelConfig{.memory_to_memory = true}));
-static_assert(!dma_channel_config_valid(
-    DmaChannelConfig{.circular = true, .memory_to_memory = true}));
-
-// ---- a transfer's shape, at compile time ----------------------------------
-static_assert(!dma_transfer_valid(DmaTransfer{}));
-static_assert(!dma_transfer_valid(DmaTransfer{.peripheral = nullptr, .memory = nullptr,
-                                              .count = 4, .config = {}}));
-
 // ---- the 64 KB rule of the CH32V303's DMA1 (11.2.3's note) ----------------
-static_assert(!dma_span_crosses_64k(0x2000'0000UL, 16384, DmaWidth::word, true));
-static_assert(dma_span_crosses_64k(0x2000'FFF0UL, 8, DmaWidth::word, true));
-static_assert(!dma_span_crosses_64k(0x2000'FFF0UL, 8, DmaWidth::word, false));
-static_assert(!dma_span_crosses_64k(0x0801'0000UL, 0, DmaWidth::byte, true));
 static_assert(dma1_bounded_to_64k == (device::device_class == DeviceClass::v30x_d8));
-static_assert(DmaChannel<1, 1>::bounded_to_64k == dma1_bounded_to_64k);
+static_assert(Ch32vx03Dma::dma_page_bytes<1>() == (dma1_bounded_to_64k ? 0x1'0000u : 0u));
+static_assert(DmaRxEngine<1, 1>::bounded_to_64k == dma1_bounded_to_64k);
 
-// ---- the block, the addresses and the vectors -----------------------------
+// ---- the block, its place and the vectors ---------------------------------
 // DMA1's channels twenty bytes apart from 0x08, the eighth included where
-// there is one; seven vectors consecutive from the table's entry 27 and
-// the eighth, where there is one, on the tail this DEVICE CLASS has.
-static_assert(dma_base_for(1) == 0x4002'0000UL);
-static_assert(dma_channel_address(1, 1) == 0x4002'0008UL);
-static_assert(dma_channel_address(1, 7) == 0x4002'0080UL);
-static_assert(dma_channel_address(1, 8) == 0x4002'0094UL);
+// there is one (table 11-7); seven vectors consecutive from the table's entry
+// 27 and the eighth, where there is one, on the tail this DEVICE CLASS has.
+static_assert(hb_base == 0x4002'0000UL);
+static_assert(offsetof(BdmaV1Regs::Block<Ch32vx03Dma::Word>, channel[7]) == 0x94u);
 static_assert(dma_channel_irq(1, 1) == Irq::dma1_channel1);
 static_assert(dma_channel_irq(1, 7) == Irq::dma1_channel7);
 static_assert(dma_channel_irq(1, 8) == Irq::dma1_channel8);
 static_assert(static_cast<uint8_t>(Irq::dma1_channel8) == irq_by_class(62, 67, irq_none));
-static_assert(DmaChannel<1, 1>::flag_shift == 0 && DmaChannel<1, 7>::flag_shift == 24);
-static_assert(DmaChannel<1, 3>::slot == DmaSlot{1, 3});
-static_assert(!DmaChannel<1, 7>::extended);
+static_assert(!Ch32vx03Dma::dma_apart<1, 7>());
 static_assert(Dma<1>::channel_count == device::dma1_channel_count);
 static_assert(Dma<1>::channel_count == (device::dma_controller_count == 2u ? 7 : 8));
 static_assert(dma_channels_of(1) == Dma<1>::channel_count);
 static_assert(dma_channels_of(2) == (device::dma_controller_count == 2u ? 11 : 0));
 static_assert(dma_channels_of(3) == 0);
 static_assert(dma_channel_exists(1, 7) && !dma_channel_exists(1, 9) && !dma_channel_exists(1, 0));
-static_assert(!Dma<1>::has_extended_flags);
 
 // ---- the slot -------------------------------------------------------------
 static_assert(!DmaSlot{}.present());
@@ -184,7 +157,7 @@ static_assert(DmaTxEngine<1, 7>::width == DmaWidth::half);
 static_assert(DmaTxEngine<1, 7, uint8_t>::width == DmaWidth::byte);
 static_assert(DmaRxEngine<1, 6, uint16_t>::width == DmaWidth::half);
 static_assert(DmaTxEngine<1, 7, uint32_t>::width == DmaWidth::word);
-static_assert(DmaTxEngine<1, 7>::controller == 1 && DmaTxEngine<1, 7>::slot == DmaSlot{1, 7});
+static_assert(DmaTxEngine<1, 7>::controller == 1 && DmaTxEngine<1, 7>::channel == 7);
 
 // ---- the transport with both slots ----------------------------------------
 // USART2, the instance every part has, on its own two channels.
@@ -215,8 +188,7 @@ void channel_verbs() {
     using C = DmaChannel<1, ch>;
     C::stop();
     (void)C::controller;
-    (void)C::number;
-    (void)C::slot;
+    (void)C::index;
     (void)C::irq();
     (void)C::regs();
     (void)C::enabled();
@@ -225,19 +197,17 @@ void channel_verbs() {
                                         .peripheral_width = DmaWidth::word,
                                         .memory_width = DmaWidth::word,
                                         .priority = DmaPriority::very_high});
-    (void)C::configuration();
+    (void)C::control();
     (void)C::set_count(4);
-    (void)C::remaining();
+    (void)C::count();
     (void)C::set_peripheral(src);
     (void)C::set_memory(dst);
-    (void)C::accepts(DmaTransfer{.peripheral = src, .memory = dst, .count = 16,
-                                 .config = {.memory_to_memory = true}});
     (void)C::prepare(DmaTransfer{.peripheral = src,
                                  .memory = dst,
                                  .count = 16,
                                  .config = {.memory_to_memory = true,
                                             .peripheral_increment = true}});
-    (void)C::trigger();
+    (void)C::enable(true);
     C::enable(false);
     (void)C::load(DmaTransfer{.peripheral = src,
                               .memory = dst,
@@ -245,7 +215,7 @@ void channel_verbs() {
                               .config = {.memory_to_memory = true,
                                          .peripheral_increment = true}});
     (void)C::flags();
-    (void)C::flag(DmaFlag::complete | DmaFlag::half | DmaFlag::error | DmaFlag::global);
+    (void)C::flag(DmaFlag::complete | DmaFlag::half | DmaFlag::error);
     C::clear(DmaFlag::all);
     C::arm(DmaFlag::complete | DmaFlag::error, true);
     (void)C::armed();
@@ -269,11 +239,8 @@ void dma_verbs() {
     (void)Dma<1>::opened();
     (void)Dma<1>::regs();
     (void)Dma<1>::flags();
-    Dma<1>::clear(0xFFFFFFFFUL);
     (void)Dma<1>::enabled_channels();
     (void)Dma<1>::any_enabled();
-    (void)dma_enabled_channels(1);
-    (void)dma_enabled_channels(2);   // the empty mask where there is no DMA2
     Dma<1>::stop_all();
 
     channel_verbs<1>();
@@ -284,16 +251,6 @@ void dma_verbs() {
     channel_verbs<6>();
     channel_verbs<7>();
     channel_verbs_if_present<8>();
-
-    // The alignment rule: the same buffer refused at its odd byte.
-    (void)dma_transfer_aligned(DmaTransfer{.peripheral = src,
-                                           .memory = dst + 1,
-                                           .count = 2,
-                                           .config = {.memory_to_memory = true,
-                                                      .peripheral_width = DmaWidth::half,
-                                                      .memory_width = DmaWidth::half}});
-    (void)dma_transfer_crosses_64k(DmaTransfer{.peripheral = src, .memory = dst, .count = 2,
-                                               .config = {.memory_to_memory = true}});
 }
 
 alignas(4) uint16_t half_src[8];
@@ -310,7 +267,6 @@ void engine_verbs() {
     (void)Tx::present;
     (void)Tx::controller;
     (void)Tx::channel;
-    (void)Tx::slot;
     // The beat is the run's element: bytes and half-words through one
     // binding, a span or a pointer and a length.
     (void)Tx::start(src, 8);
@@ -329,7 +285,6 @@ void engine_verbs() {
     (void)Tx::launch(std::span<const uint8_t>(src, 8));
     (void)Tx::start_fixed(src, 8);
     (void)Tx::start_fixed(half_src, 8);
-    (void)Tx::kick(src, 8);
     (void)Tx::busy();
     (void)Tx::in_flight();
     (void)Tx::progress();
@@ -348,7 +303,6 @@ void engine_verbs() {
     (void)Rx::start_discard(dst, 8);
     (void)Rx::start_discard(half_dst, 8);
     Rx::complete();
-    (void)Rx::kick(dst, 8);
     (void)Rx::take();
     (void)Rx::harvest();
     (void)Rx::full();
@@ -381,7 +335,7 @@ void engine_verbs() {
     (void)Copier::faults();
     Copier::clear_faults();
     Copier::stop();
-    static_assert(Copier::slot == DmaSlot{1, 2} && Copier::present);
+    static_assert(dma_engine_slot<Copier>() == DmaSlot{1, 2} && Copier::present);
 }
 
 void transport_verbs() {

@@ -34,6 +34,10 @@ public:
     static constexpr uint32_t rxne = 1u << 2;
     static constexpr uint32_t ore = 1u << 3;
 
+    /// The data register is a half-word wide: a word read finds the frame in
+    /// both its halves.
+    bool half_word = false;
+
     void power_on(uint32_t frame) {
         frame_ = frame;
         control_ = 0;
@@ -41,10 +45,10 @@ public:
         ends_ = SimBus::never;
     }
 
-    uint32_t read(uint32_t offset, uint8_t) {
+    uint32_t read(uint32_t offset, uint8_t bytes) {
         if (offset == 0u) {
             waiting_ = false;
-            return received_;
+            return half_word && bytes > 2u ? received_ * 0x1'0001u : received_;
         }
         if (offset == 4u) {
             return control_;
