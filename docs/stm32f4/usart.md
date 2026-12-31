@@ -152,8 +152,8 @@ the instance's cells of the request mapping, an engine on a part class
 whose manual was not read, a receive ring longer than one lap of the
 stream's count, a receive level on a port with no receive engine, the
 parity option on a port with a receive engine, and one pad twice. Bench: the console apps
-and the platform suite on the four boards, the engined console in
-`test_stm32f4_dma`, the transport on USART6's single-wire loop in
+and the platform suite on the four boards, the transport on USART6's
+single-wire loop, its engines included, in
 `test_stm32f4_serial` (the Nucleo-F446RE; a letter of a suite is one
 command key of its console and the group of verdicts it runs, `z` the
 key that runs them all) - and, under its second all-key `t`, USART1
@@ -561,8 +561,7 @@ verbs on the same instance.
   rates from 180 MHz down to the 16 MHz HSI and back, the bus divider
   changing from /4 to /1 under it, every line legible
   ([clock.md](clock.md), `test_stm32f4_power` letter f).
-- The engined console (`test_stm32f4_dma` letters l, m, n and u, the
-  F446's USART2 on DMA1 streams 6 and 5): 575 bytes leave through the
+- The engined console (the F446's USART2 on DMA1 streams 6 and 5): 575 bytes leave through the
   transmit stream in 50 ms where the line's own time is 49, no block
   thrown away. A block start masks the run-time `claim()` alone - from the `cpsid` to
   the `msr PRIMASK` twelve instructions, the ring's indices, the engine's
@@ -580,13 +579,13 @@ verbs on the same instance.
   128 of 128 where the run returned 127, with no flag for the missing one.
 - `harvest()` costs 57 core cycles with nothing new and 84 with bytes
   waiting: the restart flag, one look of the view and the gate, no
-  register of the USART. The vectors' edge is measured both ways in
-  `test_stm32f4_dma` letter n: the first bytes reported, not again to a
+  register of the USART. The vectors' edge was measured both ways on
+  that console: the first bytes reported, not again to a
   consumer that has not drained, `harvest()` asked after them answering
   false, and the next bytes reported once the consumer has drained; a
   consumer asleep for three laps is told once, finds one overrun counted
   at its first look, nothing offered, and the bytes after it whole. And
-  `brio stress` (letter u) with the consumer looking at most once a
+  `brio stress` with the consumer looking at most once a
   millisecond and only after an edge reads every byte at 115200, 460800
   and 921600: 10688, 30820 and 32200 of as many.
 

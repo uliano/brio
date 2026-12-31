@@ -5168,7 +5168,7 @@ void run_load(uint8_t copies) {
 
 /// The copies in flight let finish and none restarted. A 4 KB block of words
 /// takes about 21000 cycles with four copies sharing the controller's memory
-/// port (test_stm32f4_dma's figure), 210 us at 100 MHz; the time-out is 10 ms.
+/// port (a measured figure), 210 us at 100 MHz; the time-out is 10 ms.
 /// False when one did not finish: it is abandoned.
 bool end_load() {
     const bool drained = brio::wait_until<Ruler>(

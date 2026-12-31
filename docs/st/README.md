@@ -53,7 +53,7 @@ where the family has a driver for them (its `README.md` says).
 | CRC | **[v1](crc_v1.md)** | **[v3](crc_v3.md)** | **[v3](crc_v3.md)** | **[v3](crc_v3.md)** |
 | CRS | - | **[v1](crs_v1.md)** | **[v1](crs_v1.md)** | **[v1](crs_v1.md)** |
 | DAC | v2 | v4 | v7 | v6 |
-| DMA | v2 | **[BDMA v1](bdma_v1.md)**, **[DMAMUX v1](dmamux_v1.md)** | **[BDMA v1](bdma_v1.md)**, **[DMAMUX v1](dmamux_v1.md)** | **[GPDMA v1](gpdma_v1.md)** |
+| DMA | **[v2](dma_v2.md)** | **[BDMA v1](bdma_v1.md)**, **[DMAMUX v1](dmamux_v1.md)** | **[BDMA v1](bdma_v1.md)**, **[DMAMUX v1](dmamux_v1.md)** | **[GPDMA v1](gpdma_v1.md)** |
 | GPIO | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** |
 | I2C | v1; the FMPI2C is v2 | v2 | v2 | v3 |
 | IWDG | **[v1](iwdg_v1.md)** | **[v2](iwdg_v1.md)** | **[v2](iwdg_v1.md)** | **[v3](iwdg_v1.md)** |
