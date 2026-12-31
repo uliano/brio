@@ -156,6 +156,7 @@ struct SimBus {
         masked_most_ = 0;
         storm_ = 0;
         last_beat_ = false;
+        from_dma_ = false;
         devices_.clear();
         for (Line& l : line_) {
             l = Line{};
@@ -255,15 +256,19 @@ struct SimBus {
     static uint32_t dma_read(const volatile void* at, uint8_t bytes, bool last) {
         const Device& d = owner(at);
         last_beat_ = last;
+        from_dma_ = true;
         const uint32_t value = d.read(d.self, offset(d, at), bytes);
         last_beat_ = false;
+        from_dma_ = false;
         return value;
     }
     static void dma_write(volatile void* at, uint32_t value, uint8_t bytes, bool last) {
         const Device& d = owner(at);
         last_beat_ = last;
+        from_dma_ = true;
         d.write(d.self, offset(d, at), value, bytes);
         last_beat_ = false;
+        from_dma_ = false;
     }
     /// Whether an address is a model's register, for a channel whose two ends
     /// may each be one or plain memory.
@@ -272,6 +277,8 @@ struct SimBus {
         return std::any_of(devices_.begin(), devices_.end(), [a](const Device& d) { return a - d.at < d.bytes; });
     }
     static bool last_beat() { return last_beat_; }
+    /// The access that runs is a DMA channel's and not the core's.
+    static bool from_dma() { return from_dma_; }
     /// A peripheral's request level, asked by a channel whose next beat is
     /// its `last` or not.
     static bool asked(bool (*level)(const void*), const void* self, bool last) {
@@ -446,6 +453,7 @@ private:
     static inline uint64_t masked_most_ = 0;
     static inline uint32_t storm_ = 0;
     static inline bool last_beat_ = false;
+    static inline bool from_dma_ = false;
     static inline std::vector<Device> devices_{};
     static inline std::array<Line, lines> line_{};
     static inline std::vector<uint8_t> wired_{};   // the lines with a source, in their order

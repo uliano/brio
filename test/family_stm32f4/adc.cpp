@@ -1,12 +1,11 @@
-// The analog-to-digital converters' family smoke TU (RM0090 ch. 13, RM0390
-// ch. 13, RM0383 ch. 11); the digital-to-analog converter's is dac.cpp.
+// The ADC on every STM32F4 (RM0090 ch. 13, RM0390 ch. 13, RM0383 ch. 11): the
+// family's table, brio/stm32f4/adc.hpp, under the driver of version 1 of the
+// block, brio/st/adc_v1.hpp.
 //
-// What differs across the family here is bigger than in most chapters:
-// one converter or three, and a trigger space whose codes die with the
-// timers behind them. So this TU is mostly about the RESERVE's
-// derivations, and it asks the header the same question twice wherever two
-// independent symbols can be made to agree - which is what a family
-// fixture is for.
+// What differs across the family is one converter or three, and a trigger
+// space whose codes die with the timers behind them. So this unit is mostly
+// about the table's derivations, and it asks the header the same question
+// twice wherever two independent symbols can be made to agree.
 #include "stm32f4/adc.hpp"
 #include "stm32f4/dma.hpp"
 #include "stm32f4/dma_engine.hpp"
@@ -25,12 +24,12 @@ static_assert(adc_instances() == (adc_present(2) ? 3u : 1u));
 
 // THE COMMON BLOCK IS ASKED FOR TWICE. The pack names its base macro
 // after the converters that share it - ADC1_COMMON_BASE where there is
-// one, ADC123_COMMON_BASE where there are three - and 13.14's register
+// one, ADC123_COMMON_BASE where there are three - and 13.13.18's register
 // map puts it at ADC1's base + 0x300 either way. Two derivations, one
 // answer.
 static_assert(adc_common_base() != 0u);
 static_assert(adc_common_base() == adc_base(1) + 0x300u,
-              "13.14: the common block sits at ADC1's base + 0x300");
+              "13.13.18: the common block sits at ADC1's base + 0x300");
 
 // One enable bit per converter, and ONE reset line for all of them.
 static_assert(adc_clock_mask(1) != 0u);
@@ -151,15 +150,15 @@ static_assert(adc_config_valid(default_cfg));
 static_assert(adc_result_steps(default_cfg) == 4096);
 
 constexpr AdcConfig both_discontinuous{.discontinuous = true, .injected_discontinuous = true};
-static_assert(!adc_config_valid(both_discontinuous), "13.3.11: never both groups");
+static_assert(!adc_config_valid(both_discontinuous), "13.3.10: never both groups");
 
 constexpr AdcConfig auto_and_disc{.discontinuous = true, .auto_injected = true};
-static_assert(!adc_config_valid(auto_and_disc), "13.3.10's own note");
+static_assert(!adc_config_valid(auto_and_disc), "13.3.9's own note");
 
 constexpr AdcConfig auto_and_trigger{.auto_injected = true,
                                      .injected_trigger_edge = AdcEdge::rising};
 static_assert(!adc_config_valid(auto_and_trigger),
-              "13.3.10: an auto-injected group takes no external trigger");
+              "13.3.9: an auto-injected group takes no external trigger");
 
 constexpr AdcConfig disc_nine{.discontinuous = true, .discontinuous_count = 9};
 static_assert(!adc_config_valid(disc_nine), "DISCNUM is three bits");
@@ -182,13 +181,20 @@ static_assert(!adc_multi_valid(static_cast<AdcMulti>(0x03)), "13.13.16 leaves 00
 static_assert(!adc_multi_valid(static_cast<AdcMulti>(0x1F)));
 static_assert(AdcCommon::multi_valid(AdcMulti::dual_regular) == (adc_instances() >= 2u));
 static_assert(AdcCommon::instances == adc_instances());
+// 13.9: the transfer mode follows the conversion mode.
+static_assert(adc_multi_dma_valid(AdcMulti::dual_regular, AdcMultiDma::mode2));
+static_assert(!adc_multi_dma_valid(AdcMulti::dual_regular, AdcMultiDma::mode1));
+static_assert(adc_multi_dma_valid(AdcMulti::triple_regular, AdcMultiDma::mode1));
+static_assert(!adc_multi_dma_valid(AdcMulti::triple_regular, AdcMultiDma::mode2));
+static_assert(adc_multi_dma_valid(AdcMulti::triple_interleaved, AdcMultiDma::mode3));
+static_assert(!adc_multi_dma_valid(AdcMulti::independent, AdcMultiDma::mode2));
 
 // ---- the flags ----------------------------------------------------------------------
 
 static_assert(AdcFlag::interrupting ==
               (AdcFlag::watchdog | AdcFlag::converted | AdcFlag::injected_converted |
                AdcFlag::overrun),
-              "table 89: four of the six can interrupt");
+              "13.12: four of the six can interrupt");
 static_assert((AdcFlag::all & (AdcFlag::started | AdcFlag::injected_started)) != 0u);
 
 // ---- where the DMA requests sit --------------------------------------------------------
@@ -216,6 +222,7 @@ using WrongStream = DmaRxEngine<2, 1, 0, uint16_t>;
 static_assert(Adc<1>::engine_placed<NoDmaEngine>());
 static_assert(Adc<1>::engine_placed<AdcStream>() == adc_dma_placements(1).known);
 static_assert(!Adc<1>::engine_placed<WrongStream>());
+
 // ---- the reference --------------------------------------------------------------------
 
 static_assert(ref_mv(Ref::vref_pin) == 3300, "the boards' rail, and the caller may say another");
@@ -313,7 +320,7 @@ void adc_verbs() {
     (void)Adc1::read(v, 16);
     (void)Adc1::read(16);
     (void)Adc1::read_settled(2, 16);
-    Adc1::stop(16);
+    Adc1::stop();
 
     (void)Adc1::result_steps();
     (void)Adc1::vdda_mv(1500);
@@ -339,13 +346,27 @@ void adc_verbs() {
     Adc1::release();
 }
 
+// The streams: a ring on the converter's own cell, and a block's requests
+// renewed.
+void adc_streams() {
+    if constexpr (adc_dma_placements(1).known) {
+        static uint16_t ring[8];
+        (void)Adc1::claim_stream<AdcStream>(ring);
+        (void)Adc1::claim_stream<AdcStream>(ring, DmaPriority::high);
+        (void)Adc1::restart_stream<AdcStream>(ring);
+    }
+    (void)Adc1::request_block();
+}
+
 // The slaves exist only where the header says so, and the ONLY thing that
 // differs about them is that they are not the master.
 #if defined(ADC2_BASE)
 static_assert(!Adc<2>::is_master && !Adc<3>::is_master);
+static_assert(Adc<2>::input_code(AdcInput::vrefint) == 0xFFu, "13.3.3: the internal inputs are ADC1's alone");
+static_assert(Adc<2>::input_code(In4{}) == 4);
 static_assert(Adc<2>::irq() == Adc<1>::irq(), "one vector for all three");
 static_assert(adc_base(2) == adc_base(1) + 0x100u && adc_base(3) == adc_base(1) + 0x200u,
-              "13.14's global register map");
+              "13.13.18: the global register map");
 
 void adc_slave_verbs() {
     Adc<2>::bus_clock(true);

@@ -4,8 +4,8 @@
  * ST's ADC, version 3, made of RAM: a model of one converter on the
  * simulated bus (brio/host/sim_bus.hpp), written from the manual (RM0481
  * chapter 28, section numbers below), a model of the registers a block
- * shares, the voltages both convert, and SimAdc, the simulated chip's table
- * for the driver (AdcV3Chip, brio/st/adc_v3.hpp).
+ * shares, and SimAdc, the simulated chip's table for the driver (AdcV3Chip,
+ * brio/st/adc_v3.hpp).
  *
  *     using Adc1 = brio::AdcV3<brio::SimAdc, 1>;
  *     brio::SimAdc::reset({.access = 8});                 // time zero: pads, DMA, three converters
@@ -29,8 +29,9 @@
  * regular one (the data sheets give 2 to 3 and 3 to 4), and conversions
  * that follow each other do so with nothing in between (28.4.16).
  *
- * A VOLTAGE is SimAnalog's, in microvolts. A conversion reads it at the END
- * of its sampling, into a capacitor that keeps the last channel's charge:
+ * A VOLTAGE is SimAnalog's (brio/host/sim_analog.hpp), in microvolts. A
+ * conversion reads it at the END of its sampling, into a capacitor that keeps
+ * the last channel's charge:
  * a source of high impedance sampled for too short reads in between. The
  * datum has the converter's own error on it: an offset that the
  * calibration factor removes, exactly when it is the one the calibration
@@ -71,6 +72,7 @@
 #include <string>
 #include <utility>
 
+#include "host/sim_analog.hpp"
 #include "host/sim_bus.hpp"
 #include "host/sim_chip.hpp"
 #include "host/sim_dma.hpp"
@@ -83,69 +85,11 @@
 
 namespace brio {
 
-namespace sim_detail {
-/// A pad's voltage on its way from one level to another.
-struct AnalogPad {
-    uint32_t from = 0;
-    uint32_t to = 0;
-    uint64_t begun = 0;
-    uint32_t settle = 0;
-};
-} // namespace sim_detail
-
-/// The voltages of the simulated board, in microvolts.
-struct SimAnalog {
-    SimAnalog() = delete;
-
-    static inline uint32_t vref_uv = 3'300'000;       ///< VREF+, which is VDDA
-    static inline uint32_t battery_uv = 3'000'000;
-    static inline uint32_t core_uv = 1'350'000;
-    static inline int32_t celsius = 27;
-    static inline uint32_t noise = 1;                 ///< counts of 4096, either way
-
-    /// The reference's voltage, and the sensor's line: 760 mV at 30 C, 2.5 mV
-    /// a degree.
+/// The internal sources of the simulated chip: the reference, and the
+/// sensor's line, 760 mV at 30 C and 2.5 mV a degree.
+struct SimAdcV3Sources {
     static constexpr uint32_t vrefint_uv = 1'212'000;
-    static constexpr uint32_t sensor_uv(int32_t c) {
-        return static_cast<uint32_t>(760'000 + 2'500 * (c - 30));
-    }
-
-    static void reset() {
-        vref_uv = 3'300'000;
-        battery_uv = 3'000'000;
-        core_uv = 1'350'000;
-        celsius = 27;
-        noise = 1;
-        pad_ = {};
-    }
-
-    /// A source on a pad moves to `uv`, in a straight line over `settle`
-    /// cycles: an amplifier's output.
-    static void drive(SimPadName pad, uint32_t uv, uint32_t settle = 0) {
-        Pad& p = pad_[index(pad)];
-        p.from = pad_uv(pad);
-        p.to = uv;
-        p.begun = SimBus::now();
-        p.settle = settle;
-    }
-    /// The same in 4096ths of VREF+.
-    static void drive_code(SimPadName pad, uint32_t code, uint32_t settle = 0) {
-        drive(pad, static_cast<uint32_t>(static_cast<uint64_t>(vref_uv) * code / 4096u), settle);
-    }
-    static uint32_t pad_uv(SimPadName pad) {
-        const Pad& p = pad_[index(pad)];
-        const uint64_t gone = SimBus::now() - p.begun;
-        if (gone >= p.settle) {
-            return p.to;
-        }
-        const int64_t step = static_cast<int64_t>(p.to) - static_cast<int64_t>(p.from);
-        return static_cast<uint32_t>(static_cast<int64_t>(p.from) + step * static_cast<int64_t>(gone) / p.settle);
-    }
-
-private:
-    using Pad = sim_detail::AnalogPad;
-    static constexpr size_t index(SimPadName pad) { return static_cast<size_t>(pad.port - 'A') * 16u + pad.pin; }
-    static inline std::array<Pad, 128> pad_{};
+    static constexpr uint32_t sensor_uv(int32_t c) { return static_cast<uint32_t>(760'000 + 2'500 * (c - 30)); }
 };
 
 /// What a channel of a converter is joined to.
@@ -946,10 +890,10 @@ private:
                 }
                 break;
             case SimAdcSource::Kind::vrefint:
-                uv = internal(AdcCommonV3Regs::Ccr::vrefen, SimAnalog::vrefint_uv, 5, 4);
+                uv = internal(AdcCommonV3Regs::Ccr::vrefen, SimAdcV3Sources::vrefint_uv, 5, 4);
                 break;
             case SimAdcSource::Kind::temperature:
-                uv = internal(AdcCommonV3Regs::Ccr::tsen, SimAnalog::sensor_uv(SimAnalog::celsius), 26, 5);
+                uv = internal(AdcCommonV3Regs::Ccr::tsen, SimAdcV3Sources::sensor_uv(SimAnalog::celsius), 26, 5);
                 break;
             case SimAdcSource::Kind::battery:
                 uv = internal(AdcCommonV3Regs::Ccr::vbaten, SimAnalog::battery_uv / 4u, 1, 9);
@@ -1375,9 +1319,9 @@ struct SimAdc : SimChip {
         static constexpr uint16_t code(uint32_t uv) {
             return static_cast<uint16_t>((uint64_t{uv} * 4096u + 1'650'000u) / 3'300'000u);
         }
-        static constexpr uint16_t vrefint_cal() { return code(SimAnalog::vrefint_uv); }
-        static constexpr uint16_t ts_cal1() { return code(SimAnalog::sensor_uv(30)); }
-        static constexpr uint16_t ts_cal2() { return code(SimAnalog::sensor_uv(130)); }
+        static constexpr uint16_t vrefint_cal() { return code(SimAdcV3Sources::vrefint_uv); }
+        static constexpr uint16_t ts_cal1() { return code(SimAdcV3Sources::sensor_uv(30)); }
+        static constexpr uint16_t ts_cal2() { return code(SimAdcV3Sources::sensor_uv(130)); }
     };
 
     template <typename Engine, typename T, size_t N>
