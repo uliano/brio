@@ -6,7 +6,8 @@
 // STM32G0B1RE and its unchanged instruments (stm32g0/src/apps/spi_peer.cpp,
 // usart_peer.cpp) while an object of the highest priority preempts them at
 // moments the traffic does not choose. Every verdict is the traffic judged
-// byte-exact, as under Tenuto; nothing here changes a driver or a service.
+// byte-exact, the measure that holds under Tenuto, the cooperative kernel;
+// nothing here changes a driver or a service.
 //
 // A test_<target>_<subject> suite in the bench grammar (util/testbench.hpp)
 // that runs inside the kernel it tests, as test_stm32f4_rubato does: the
@@ -22,8 +23,7 @@
 // pressure on TIM2's update interrupt, the DWT ruler, the command channel
 // of the UART key on USART1's polled resource, the letters and the vectors.
 //
-// THE WIRES, fixed on the desk (the SPI's and test_stm32f4_serial's
-// two-board sets):
+// THE WIRES, fixed on the desk:
 //   SPI2   SCK PB13 -> G0 PB3, MISO PB14 <- G0 PB4, MOSI PB15 -> G0 PB5,
 //          NSS PB12 (a GPIO select) -> G0 PA15; SCK and MOSI at medium (the
 //          measured classes for these jumper wires, docs/stm32f4/spi.md)
@@ -208,8 +208,7 @@ constexpr const char* bus_clock_name = "PCLK1";
 
 constexpr UartPins uart_link_pins{.tx = {'A', 9, PinFunction::af7}, .rx = {'A', 10, PinFunction::af7}};
 constexpr UartOptions uart_link_opts{.tx_speed = PinSpeed::very_high};
-/// USART1_RX on DMA2 stream 2 channel 4 (RM0390 table 29): test_stm32f4_serial's
-/// LinkDma, its ring and its transmit ring.
+/// USART1_RX on DMA2 stream 2 channel 4 (RM0390 table 29).
 using LinkRxEngine = DmaRxEngine<2, 2, 4>;
 using LinkPort = Uart<1, uart_link_pins, 2048, 64, NoDmaEngine, LinkRxEngine, uart_link_opts>;
 /// The Uart task owns USART1's two vectors only while a leg runs.
@@ -326,8 +325,7 @@ void flush() {
 }
 
 /// The command channel, 8N1 at 115200 on the polled resource: the block
-/// reset and programmed with the pads off it, then the pads handed over
-/// (test_stm32f4_serial's dut_link()).
+/// reset and programmed with the pads off it, then the pads handed over.
 bool command_mode() {
     dec.reset();
     U1Tx::input(PinPull::up);

@@ -168,6 +168,7 @@
 #include "kernel/platform.hpp"
 #include "st/chip.hpp"
 #include "st/regs/usart_v4.hpp"
+#include "st/usart_words.hpp"
 #include "util/clock.hpp"
 #include "util/dma_owner.hpp"
 #include "util/placement.hpp"
@@ -185,8 +186,6 @@ enum class UartBits : uint8_t {
     eight = 8,
     nine = 9,
 };
-
-enum class UartParity : uint8_t { none, even, odd };
 
 /// The frame the two ends agree on. Defaults to 8N1.
 struct UartFormat {
@@ -214,11 +213,6 @@ static_assert(uart_data_mask({}) == 0xFFu &&
               uart_data_mask({.bits = UartBits::eight, .parity = UartParity::even}) == 0x7Fu &&
               uart_data_mask({.bits = UartBits::seven, .parity = UartParity::odd}) == 0x3Fu &&
               uart_data_mask({.bits = UartBits::seven}) == 0x7Fu);
-
-/// CR2.STOP, all four codes - 0.5 and 1.5 belong to smartcard mode
-/// (33.5.17) and cannot be reached through UartFormat, which speaks
-/// the shared asynchronous vocabulary alone.
-enum class UartStop : uint8_t { one = 0, half = 1, two = 2, one_and_half = 3 };
 
 // ---- the prescaler (33.8.14) -----------------------------------------------------
 
@@ -260,21 +254,8 @@ constexpr uint32_t usart_kernel_hz(uint32_t ker_hz, UsartPrescaler p) {
 
 // ---- baud arithmetic (33.5.7) --------------------------------------------------
 
-/// BRR for `baud` at kernel clock `hz` (already through the prescaler),
-/// with OVER8 = 0: USARTDIV = hz / baud and BRR = USARTDIV, USARTDIV in
-/// 16..65535. Rounded to nearest; nothing when the rate is unreachable.
-constexpr std::optional<uint16_t> usart_brr(uint32_t hz, uint32_t baud) {
-    if (hz == 0u || baud == 0u) {
-        return std::nullopt;
-    }
-    const uint32_t div = (hz + baud / 2u) / baud;
-    if (div < 16u || div > 0xFFFFu) {
-        return std::nullopt;
-    }
-    return static_cast<uint16_t>(div);
-}
-
-/// The same with OVER8 = 1 - and the register is NOT the divisor:
+/// BRR for `baud` at kernel clock `hz` (already through the prescaler) with
+/// OVER8 = 1 - and the register is NOT the divisor:
 /// USARTDIV = 2 x hz / baud (still >= 16), BRR[15:4] = USARTDIV[15:4],
 /// BRR[2:0] = USARTDIV[3:0] >> 1, BRR[3] kept clear (33.5.7).
 ///
@@ -292,22 +273,12 @@ constexpr std::optional<uint16_t> usart_brr_over8(uint32_t hz, uint32_t baud) {
     return static_cast<uint16_t>((div & 0xFFF0u) | ((div & 0x000Fu) >> 1));
 }
 
-/// What the generator really produces for a BRR value.
-constexpr uint32_t usart_actual_baud(uint32_t hz, uint16_t brr) {
-    return brr == 0u ? 0u : hz / brr;
-}
-
-/// The same read back through the OVER8 encoding above.
+/// What the generator really produces, read back through the OVER8 encoding above.
 constexpr uint32_t usart_actual_baud_over8(uint32_t hz, uint16_t brr) {
     const uint32_t div = (static_cast<uint32_t>(brr) & 0xFFF0u) |
                          ((static_cast<uint32_t>(brr) & 0x0007u) << 1);
     return div == 0u ? 0u : (2u * hz) / div;
 }
-
-/// The lowest kernel clock that still reaches `baud` (USARTDIV >= 16).
-constexpr uint32_t usart_min_hz(uint32_t baud) { return baud * 16u; }
-/// Half of it, which is what OVER8 buys.
-constexpr uint32_t usart_min_hz_over8(uint32_t baud) { return baud * 8u; }
 
 // ---- the rest of the chapter's vocabulary --------------------------------------
 
@@ -354,9 +325,6 @@ enum class AutoBaudMode : uint8_t {
     off = 0xFF,
 };
 
-/// CR1.WAKE (33.5.10): how a muted receiver comes back.
-enum class MuteWake : uint8_t { idle_line = 0, address_mark = 1 };
-
 /// Mute mode: MME + WAKE + ADDM7 + CR2.ADD (33.5.10). `address` is the
 /// 4- or 7-bit address the receiver answers to under address-mark
 /// wake-up; under idle-line wake-up it is not consulted.
@@ -379,16 +347,6 @@ struct DriverEnableConfig {
 constexpr bool driver_enable_valid(const DriverEnableConfig& c) {
     return c.assertion <= 31u && c.deassertion <= 31u;
 }
-
-/// LIN mode (33.5.13): LINEN plus the break-detection length. The
-/// chapter FORBIDS company here - STOP, CLKEN, SCEN, HDSEL and IREN must
-/// all be clear - and 8-bit words are the only legal frame, so lin()
-/// refuses anything else rather than writing a combination the silicon
-/// does not define.
-struct LinConfig {
-    bool break_11bit = false;   ///< LBDL: 11-bit detection instead of 10
-    bool break_interrupt = false;
-};
 
 /// Synchronous master (33.5.14): the CK output beside TX.
 struct SyncConfig {

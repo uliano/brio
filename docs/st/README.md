@@ -69,7 +69,7 @@ where the family has a driver for them (its `README.md` says).
 | SPI / I2S | **[v2](spi_v2.md)** | **[v3](spi_v3.md)** | **[v3](spi_v3.md)** | **[v5](spi_v5.md)** |
 | TAMP | in the RTC | **[g0](rtc_v2.md)** | **[g4](rtc_v2.md)** | **[h5](rtc_v2.md)** |
 | timers | **[v1](timer_v1.md)** | **[v3](timer_v1.md)** | **[v2](timer_v1.md)** | **[v2](timer_v1.md)** |
-| USART | v2 | **[v4](usart_v4.md)** | **[v4](usart_v4.md)** | **[v4](usart_v4.md)** |
+| USART | **[v2](usart_v2.md)** | **[v4](usart_v4.md)** | **[v4](usart_v4.md)** | **[v4](usart_v4.md)** |
 | USB | OTG v1 | **[v4](usb_v4.md)** | v3 | **[v4](usb_v4.md)** |
 | VREFBUF | - | **[v1](vrefbuf_v1.md)** | **[v2b](vrefbuf_v1.md)** | **[v2a2](vrefbuf_v1.md)** |
 | WWDG | **[v1](wwdg_v1.md)** | **[v2](wwdg_v1.md)** | **[v2](wwdg_v1.md)** | **[v2](wwdg_v1.md)** |

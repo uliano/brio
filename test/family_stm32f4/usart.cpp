@@ -2,8 +2,8 @@
 // the Uart task, on every header. USART1 and USART2 exist on every F4;
 // the others are asked of the header (USART6 is missing from the 36-pin
 // F410Tx alone). Every verb of the resource is called once, the
-// FULL-only ones on USART1 (full everywhere) and, where the part has it,
-// refused on UART4.
+// ones not every instance has on USART1 (full everywhere) and, where the
+// part has it, shown absent on UART4.
 #include "stm32f4/clock.hpp"
 #include "stm32f4/dma.hpp"
 #include "stm32f4/usart.hpp"
@@ -220,19 +220,35 @@ void resource_verbs() {
     (void)U::data_address();
 }
 
-// A basic instance where the header has one: the FULL-only verbs answer
-// false and write nothing, and the half stop bits are refused.
+// A basic instance where the header has one: the verbs of a feature the
+// instance has not got are not there to be called, their questions answer
+// false, and what every instance has is there. The half stop bits are a
+// run-time value, so accepts() is what says they are refused.
+template <typename U>
+concept DrivesACard = requires { U::smartcard(SmartcardConfig{}); U::smartcard_off(); };
+template <typename U>
+concept GivesAClock = requires { U::synchronous(UsartSyncConfig{}); U::synchronous_off(); };
+template <typename U>
+concept HoldsTheLine = requires { U::flow_control(true, true); };
+template <typename U>
+concept TellsOfCts = requires { U::cts_interrupt(true); };
+static_assert(DrivesACard<Usart<1>> && GivesAClock<Usart<1>> && HoldsTheLine<Usart<1>> && TellsOfCts<Usart<1>>);
+static_assert(Usart<1>::accepts({.stop = UartStop::half}) && Usart<1>::accepts({.stop = UartStop::one_and_half}));
 #if defined(UART4_BASE)
 using U4 = Usart<4>;
-static_assert(!U4::is_full && !U4::on_apb2);
+static_assert(!U4::is_full && U4::has.over8 && U4::has.one_bit);
+static_assert(!DrivesACard<U4> && !GivesAClock<U4> && !HoldsTheLine<U4> && !TellsOfCts<U4>);
+static_assert(!U4::accepts({.stop = UartStop::half}) && !U4::accepts({.stop = UartStop::one_and_half}) &&
+              U4::accepts({.stop = UartStop::two}));
 void basic_instance() {
     U4::bus_clock(true);
     (void)U4::configure(UartFormat{}, 391);
-    (void)U4::stop_bits(UartStop::half);        // false
-    (void)U4::smartcard(SmartcardConfig{});     // false
-    (void)U4::synchronous(UsartSyncConfig{});   // false
-    (void)U4::flow_control(true, true);         // false
-    (void)U4::lin(LinConfig{});                 // LIN is every instance's
+    (void)U4::stop_bits(UartStop::half);   // false
+    (void)U4::oversampling8(true);
+    U4::one_bit_sampling(true);
+    (void)U4::smartcard_enabled();
+    (void)U4::synchronous_enabled();
+    (void)U4::lin(LinConfig{});
     (void)U4::irda(IrdaConfig{});
     (void)U4::half_duplex(true);
 }

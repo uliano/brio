@@ -39,9 +39,9 @@ keyed on the device-select define); `stm32f4/dma_engine.hpp`, the words a
 driver with engine parameters needs without the controller. Family fixture:
 `test/family_stm32f4/dma.cpp` and `dma_owner.cpp`, and the units that must not
 compile (`neg/dma*.cpp`), under `brio check stm32f4`. Test suite: the
-version's, `test_st_dma_v2`, built for the four bench boards;
-`test_stm32f4_serial` letter `g` for a receive ring against copies on its own
-controller.
+version's, `test_st_dma_v2`, built for the four bench boards. A receive ring
+against copies on its own controller is measured on [usart.md](usart.md),
+"Bench findings".
 
 ## The controllers
 
@@ -266,7 +266,7 @@ running asks later, as a handler or a poll would anyway. `Dma<n>::init()`
 is the way back for a stream a read-back wedged.
 
 **What a copy can starve: one or two copies nothing, three a ring armed
-low, nothing a ring at very_high.** `test_stm32f4_serial` letter g on
+low, nothing a ring at very_high.** Measured on
 the STM32F446RE: USART6's receive ring on DMA2's stream 1 at 5.625 and
 11.25 Mbaud (a frame every 320 and 160 cycles), fed by the thread one
 frame at a time, beside copies of 4 KB restarted the moment they end on
@@ -351,7 +351,7 @@ differ. All on the STM32F446RE, each row a count of stops of the kind the second
 |---|---|---|---|
 | FMPI2C1's receive, DMA1 stream 2 (its enable let up and EN cleared in the next store) | ahead of the DMA request | 1500 of 1500 | 0 of 1500 |
 | the same, under a load past what APB1 takes | over a DMA request not yet granted | 300 of 300, seen as the next read wrong under `i2c_ok`, the host's order changed for a control | 0 of 1500 |
-| USART6's receive, DMA2 stream 1 (`test_stm32f4_serial` letter `i`) | any time before the frame's end | 98839 of 98839, a frame left in DR each | 0 of 98559 |
+| USART6's receive, DMA2 stream 1 | any time before the frame's end | 98839 of 98839, a frame left in DR each | 0 of 98559 |
 | I2C1's receive, DMA1 stream 0 (`test_stm32f4_i2c` letter `p`) | ahead of the DMA request | 0 of 1500 | 0 of 1500 |
 
 A transfer under way does finish before EN falls, and a DMA request being served is one
@@ -544,7 +544,8 @@ Implemented but not bench-verified, each with what would measure it:
   `z` stops at 2120. That load repeated under the independent watchdog, with
   the probe reading what stands at its reset, would measure it.
 - The stray beat on the SPI hosts: the order above is read from the code. The orders of
-  `test_stm32f4_serial` letter `i` on an SPI's receive stream would measure whether that peripheral
+  the USART's measurement ([usart.md](usart.md), "A frame over a stopped
+  stream") on an SPI's receive stream would measure whether that peripheral
   remembers a DMA request as FMPI2C1 does.
 
 - **FEIF and DMEIF.** Both are implemented (the flag, the enable, the ISR

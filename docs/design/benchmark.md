@@ -685,7 +685,7 @@ line and the warm one behind it each carry one entry of the transport's
 transmit handler, counted by letter j around each line (the most over
 16 runs: 1, 1, 0, 0 for the cold, the warm, the masked and the split
 line, in every pass; the kernel tick fell inside a line in six passes
-of the ten, once in five of them and twice in one). The mechanism, from `stm32f4/usart.hpp`'s transmit
+of the ten, once in five of them and twice in one). The mechanism, from `st/usart_v2.hpp`'s transmit
 path: a run that starts an idle transmitter pushes its first byte and
 arms the transmit interrupt, which fires at once and hands the
 transmitter that byte, inside the cold line; the transmitter takes the

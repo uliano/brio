@@ -435,7 +435,7 @@ constexpr uint32_t tx_wait_us = 50'000;
 /// asked first, so a frame with room goes with no call - the echo's
 /// path - and only the wait for room is the shared verb's loop.
 [[gnu::always_inline]] inline bool put_frame(uint16_t v) {
-    USART_TypeDef& u = Link::regs();
+    auto& u = Link::regs();
     if ((u.SR & USART_SR_TXE) == 0u &&
         !brio::wait_until<Ruler>([&u] { return (u.SR & USART_SR_TXE) != 0u; }, tx_wait_us)) {
         return false;
@@ -707,7 +707,7 @@ uint32_t frame_edges(uint32_t at, uint32_t q, uint8_t value, int8_t cell, int8_t
     link::Report r{};
     settle();
     flush_rx();
-    USART_TypeDef& u = Link::regs();
+    auto& u = Link::regs();
     volatile uint32_t& cyc = DWT->CYCCNT;
     uint32_t first = 0, last = 0;
     uint16_t count = 0, sum = 0;
