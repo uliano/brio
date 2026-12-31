@@ -382,9 +382,9 @@ neither pair was ever both high.
 **TIM6 and TIM7 are what 23.2 says and no more**: `CR2.MMS` accepted on
 both, no channel, no slave controller, and `output_channel`/`set_compare`
 refused. Their TRGO's only consumers on this part are the DAC and the
-ADC, as converter triggers: `test_stm32_analog` letter `k` drives both
-from TIM6 ([adc.md](adc.md)), and `test_st_dac_v2` letter `g` fires each
-at the DAC ([../st/dac_v2.md](../st/dac_v2.md)).
+ADC, as converter triggers: `test_st_dac_v2` letter `g` fires each at the
+DAC ([../st/dac_v2.md](../st/dac_v2.md)), and TIM6 driving both converters
+at once was measured ([adc.md](adc.md)).
 
 ## On the STM32G071RB
 

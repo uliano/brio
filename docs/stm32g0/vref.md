@@ -33,8 +33,9 @@ RM0444 Rev 6 ch. 17; DS13560 Rev 5 section 4
 and table 67 (the buffer's electrical characteristics); errata ES0548
 Rev 3, which has **no item touching VREFBUF**. Header:
 `stm32g0/vref.hpp`, which also carries this target's `brio::Ref` and
-`ref_mv()`. Bench suite: `test_stm32_analog` letter a (a letter is one command key of the suite's console and the group of verdicts it runs).
-Family coverage is in `test/family_stm32g0/adc.cpp`.
+`ref_mv()`. The buffer is judged by its version's suite, `test_st_vrefbuf_v1`
+([../st/vrefbuf_v1.md](../st/vrefbuf_v1.md)). Family coverage is in
+`test/family_stm32g0/adc.cpp`.
 
 ## Why `Ref` lives here
 
@@ -115,8 +116,8 @@ that keeps the buffer off.
 
 ## On the STM32G071RB
 
-`test_stm32_analog` runs on the Nucleo-G071RB (DEV_ID 0x460, REV_ID
-0x2000) and VREFBUF is present and behaves identically - the same three
+On the Nucleo-G071RB (DEV_ID 0x460, REV_ID 0x2000) VREFBUF is present
+and behaves identically - the same three
 scaled levels, the same SYSCFG clock gate in front of the register block,
 the same VRR wait. Nothing here is per-part: `vrefbuf_present()` is true
 on every x1 header of the pack, and this is a case where "nothing

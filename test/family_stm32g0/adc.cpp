@@ -106,14 +106,26 @@ static_assert(adc_clock_hz(64'000'000UL, 16'000'000UL, async_div2) == 8'000'000U
 
 // ---- the refusals ----------------------------------------------------------
 static_assert(adc_config_valid(plain));
-static_assert(!adc_config_valid({.continuous = true, .discontinuous = true}),
+static_assert(!adc_config_valid(AdcConfig{.continuous = true, .oversampling = true, .triggered_oversampling = true}),
+              "a trigger per conversion of the sum, and no trigger between conversions");
+static_assert(!adc_config_valid(AdcConfig{.oversampling = true, .oversampling_ratio = AdcOversampling::x256}),
+              "256 x 4095 does not fit the data register's 16 bits");
+
+// ---- the triggers: a row whose timer the part has not is refused ----------------------
+static_assert(Stm32g0Adc::trigger_code(AdcTrigger::tim1_trgo2) == 0 && Stm32g0Adc::trigger_code(AdcTrigger::exti11) == 7);
+static_assert((Stm32g0Adc::trigger_code(AdcTrigger::tim4_trgo) != 0xFF) == tim_present(4));
+static_assert((Stm32g0Adc::trigger_code(AdcTrigger::tim6_trgo) != 0xFF) == tim_present(6));
+static_assert((Stm32g0Adc::trigger_code(AdcTrigger::tim15_trgo) != 0xFF) == tim_present(15));
+static_assert(adc_config_valid(AdcConfig{.trigger = AdcTrigger::tim4_trgo, .trigger_edge = AdcEdge::rising}) == tim_present(4));
+static_assert(Adc::vrefint_channel == 13 && Adc::temperature_channel == 12 && Adc::vbat_channel == 14);
+static_assert(!adc_config_valid(AdcConfig{.continuous = true, .discontinuous = true}),
               "15.4.1 forbids the pair");
-static_assert(!adc_config_valid({.prescaler = static_cast<AdcPresc>(15)}));
-static_assert(!adc_config_valid({.left_aligned = true, .oversampling = true}),
+static_assert(!adc_config_valid(AdcConfig{.prescaler = static_cast<AdcPresc>(15)}));
+static_assert(!adc_config_valid(AdcConfig{.left_aligned = true, .oversampling = true}),
               "15.8.1: ALIGN is ignored while oversampling, so it is refused");
-static_assert(!adc_config_valid({.oversampling = true, .oversampling_shift = 9}));
-static_assert(!adc_config_valid({.dma_circular = true}), "circular without DMAEN");
-static_assert(!adc_config_valid({.sample2_channels = 1u << 19}), "past the channel count");
+static_assert(!adc_config_valid(AdcConfig{.oversampling = true, .oversampling_shift = 9}));
+static_assert(!adc_config_valid(AdcConfig{.dma_circular = true}), "circular without DMAEN");
+static_assert(!adc_config_valid(AdcConfig{.sample2_channels = 1u << 19}), "past the channel count");
 
 // ---- the reference vocabulary (stm32g0/vref.hpp) ---------------------------
 static_assert(ref_mv(Ref::buffer_2v048) == 2048);
@@ -163,7 +175,6 @@ void use() {
     (void)Adc::disable();
 
     (void)Adc::configure(plain);
-    Adc::configure_while_enabled(plain);
     (void)Adc::config();
 
     Adc::vrefint(true);
@@ -215,7 +226,8 @@ void use() {
     (void)Adc::watchdog_thresholds(1, 0, 4095);
     (void)Adc::watchdog_thresholds(2, 0, 4095);
     (void)Adc::watchdog_thresholds(3, 0, 4095);
-    (void)Adc::watchdog_thresholds(4, 0, 4095);
+    (void)Adc::discard();
+    (void)Adc::effective_clock_mode(AdcClockMode::pclk_div1, 64'000'000UL);
 
     (void)Adc::flags();
     (void)Adc::flag(AdcFlag::converted);

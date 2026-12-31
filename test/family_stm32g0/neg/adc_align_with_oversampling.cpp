@@ -3,4 +3,4 @@
 // oversampled data. The ALIGN bit is ignored". A driver that let a
 // caller ask for it would be promising something the silicon drops.
 #include "stm32g0/adc.hpp"
-static_assert(brio::adc_config_valid({.left_aligned = true, .oversampling = true}));
+static_assert(brio::adc_config_valid(brio::AdcConfig{.left_aligned = true, .oversampling = true}));

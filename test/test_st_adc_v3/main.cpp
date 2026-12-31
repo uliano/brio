@@ -453,6 +453,255 @@ TEST_CASE("both data of a pair in one beat of the DMA") {
     clean();
 }
 
+namespace {
+uint32_t entries;
+uint32_t handed;
+/// The natural handler of an overrun's interrupt: it looks at the answer, and no
+/// more.
+template <typename Converter>
+void tell(uint8_t line) {
+    entries = handed = 0;
+    SimBus::handler(line, [] {
+        if (const uint32_t hit = Converter::isr(); hit != 0u) {
+            ++entries;
+            handed |= hit;
+        }
+    });
+    SimBus::enable(line);
+}
+/// A held channel lets the converter fill what may wait unread and lose one
+/// more, four conversions at most, and two periods pass with it held.
+constexpr uint32_t stream_period = 60'000;
+} // namespace
+
+TEST_CASE("a DMA late in a stream, the overrun told by interrupt: no sample under another rank") {
+    alignas(4) static uint16_t data[64];
+    using Ring = PairDesk::Ring;
+    using View = HardwareRing<data, Ring>;
+    REQUIRE(up({.access = 8}, {.trigger = SimAdcTrigger::pacer, .edge = AdcEdge::rising, .sample = AdcSampleTime::c92_5}));
+    tell<One>(SimAdc::irq(1));
+    const uint8_t order[2] = {pad_a, pad_b};
+    REQUIRE(One::sequence(order, 2));
+    REQUIRE(One::claim_stream<Ring>(data));
+    REQUIRE(Ring::start());
+    // The watchdog is off: its enable is there to be left alone.
+    One::interrupts(AdcFlag::overrun | AdcFlag::watchdog1, true);
+    One::start();
+    PairDesk::pace(stream_period, stream_period / 2u);
+    const auto in_order = [](uint32_t least, uint32_t most) {
+        const uint32_t n = View::count();
+        CHECK(n >= least);
+        CHECK(n <= most);
+        for (uint32_t i = 0; i < n; ++i) {
+            CAPTURE(i);
+            CHECK(near(data[i], i % 2u == 0u ? 2300 : 3300));
+        }
+    };
+    SimBus::advance(3u * stream_period + stream_period / 4u);
+    CHECK(entries == 0u);
+    Ring::hold(true);
+    SimBus::advance(3u * stream_period);
+    CHECK(entries == 1u);
+    Ring::hold(false);
+    SimBus::advance(6u * stream_period);
+    CHECK(entries == 1u);
+    CHECK(handed == AdcFlag::overrun);
+    CHECK(One::overrun());
+    CHECK_FALSE(One::converting());
+    CHECK(One::interrupts() == AdcFlag::watchdog1);
+    in_order(4, 10);
+    // The recovery gives the enable back, and the next overrun is told too.
+    REQUIRE(One::restart_stream<Ring>());
+    View::clear();
+    CHECK(One::interrupts() == (AdcFlag::overrun | AdcFlag::watchdog1));
+    SimBus::advance(8u * stream_period);
+    in_order(14, 18);
+    CHECK(entries == 1u);
+    CHECK_FALSE(One::overrun());
+    Ring::hold(true);
+    SimBus::advance(4u * stream_period);
+    Ring::hold(false);
+    CHECK(entries == 2u);
+    // An enable the program took away meanwhile stays away; another one says
+    // nothing of this.
+    One::interrupts(AdcFlag::overrun, false);
+    REQUIRE(One::restart_stream<Ring>());
+    CHECK(One::interrupts() == AdcFlag::watchdog1);
+    CHECK(One::stop());
+    One::interrupts(AdcFlag::watchdog1, false);
+    One::interrupts(AdcFlag::overrun, true);
+    One::start();
+    const auto starve = [] {
+        Ring::hold(true);
+        SimBus::advance(4u * stream_period);
+        Ring::hold(false);
+    };
+    starve();
+    CHECK(entries == 3u);
+    One::interrupts(AdcFlag::sequence_done, false);
+    REQUIRE(One::restart_stream<Ring>());
+    CHECK(One::interrupts() == AdcFlag::overrun);
+    // Nor does a converter given back and taken again remember it.
+    starve();
+    CHECK(entries == 4u);
+    PairDesk::pace_off();
+    Ring::stop();
+    REQUIRE(One::release());
+    REQUIRE(One::init(PairDesk::clock, {.sample = AdcSampleTime::c92_5}, PairDesk::usual));
+    REQUIRE(One::select_channel(pad_a));
+    REQUIRE(One::claim_stream<Ring>(data));
+    REQUIRE(One::restart_stream<Ring>());
+    CHECK(One::interrupts() == 0u);
+    CHECK(One::stop());
+    Ring::stop();
+    clean();
+}
+
+TEST_CASE("a slave whose regular group is its own, told of an overrun: it stops, and the master goes on") {
+    alignas(4) static uint16_t second[32];
+    using Second = SimAdcRing<3>;
+    for (const AdcDual mode : {AdcDual::independent, AdcDual::injected_simultaneous, AdcDual::alternate_trigger}) {
+        CAPTURE(static_cast<int>(mode));
+        const AdcV3Config<SimAdc> free{.continuous = true, .overrun_overwrite = true, .sample = longest};
+        const AdcV3Config<SimAdc> c{.trigger = SimAdcTrigger::pacer, .edge = AdcEdge::rising, .sample = AdcSampleTime::c92_5};
+        REQUIRE(up({.access = 1}, free));   // a core that looks again before the stop is done
+        Second::attach(63);
+        SimBus::handler(63, [] { Second::count_marks(Second::service()); });
+        REQUIRE(Two::init(PairDesk::clock, c, PairDesk::usual));
+        REQUIRE(One::disable());
+        REQUIRE(Two::disable());
+        REQUIRE(Both::dual(mode));
+        REQUIRE(One::enable());
+        REQUIRE(Two::enable());
+        // In a dual mode the slave's sequencing bits are the master's (28.4.30):
+        // CONT is one of them, so there the master waits for the same edges.
+        if (mode != AdcDual::independent) {
+            REQUIRE(One::configure({.overrun_overwrite = true, .trigger = SimAdcTrigger::pacer, .edge = AdcEdge::rising, .sample = longest}));
+        }
+        REQUIRE(One::select_channel(pad_a));
+        REQUIRE(Two::select_channel(pad_b));
+        REQUIRE(Two::claim_stream<Second>(second));
+        REQUIRE(Second::start());
+        tell<Two>(SimAdc::irq(2));
+        Two::interrupts(AdcFlag::overrun, true);
+        One::start();
+        Two::start();
+        PairDesk::pace(stream_period, stream_period / 2u);
+        SimBus::advance(3u * stream_period);
+        Second::hold(true);
+        SimBus::advance(6u * stream_period);
+        Second::hold(false);
+        CHECK(entries == 1u);
+        CHECK(Two::overrun());
+        CHECK_FALSE(Two::converting());
+        CHECK(Two::interrupts() == 0u);
+        CHECK(One::converting());
+        PairDesk::pace_off();
+        CHECK(One::stop());
+        clean();
+    }
+}
+
+TEST_CASE("a pair's overrun by interrupt, told by the master or by the slave: both stop, nothing out of place") {
+    static uint32_t both[32];
+    alignas(4) static uint16_t second[32];
+    using Words = SimAdcRing<4, uint32_t>;
+    using Second = SimAdcRing<3>;
+    const uint8_t order[2] = {pad_a, pad_b};
+    const uint8_t reversed[2] = {pad_b, pad_a};
+    for (const bool one_request : {true, false}) {
+        for (const bool by_slave : {true, false}) {
+            if (!one_request && !by_slave) {
+                continue;   // a master with its own request is the case before this one
+            }
+            CAPTURE(one_request);
+            CAPTURE(by_slave);
+            const AdcV3Config<SimAdc> c{.overrun_overwrite = one_request, .trigger = SimAdcTrigger::pacer,
+                                        .edge = AdcEdge::rising, .sample = AdcSampleTime::c92_5};
+            REQUIRE(up({.access = 8}, c));
+            Words::attach(62);
+            Second::attach(63);
+            SimBus::handler(62, [] { Words::count_marks(Words::service()); });
+            SimBus::handler(63, [] { Second::count_marks(Second::service()); });
+            REQUIRE(Two::init(PairDesk::clock, c, PairDesk::usual));
+            REQUIRE(One::disable());
+            REQUIRE(Two::disable());
+            REQUIRE(Both::dual(AdcDual::regular_simultaneous, one_request ? AdcDualDma::half_words : AdcDualDma::off, one_request));
+            REQUIRE(One::enable());
+            REQUIRE(Two::enable());
+            REQUIRE(One::sequence(order, 2));
+            REQUIRE(Two::sequence(reversed, 2));
+            if (one_request) {
+                Words::arm(Both::data_address(), One::dma_request, both, SimDmaPriority{});
+                REQUIRE(Words::start());
+            } else {
+                REQUIRE(Two::claim_stream<Second>(second));
+                REQUIRE(Second::start());
+            }
+            if (by_slave) {
+                tell<Two>(SimAdc::irq(2));
+                Two::interrupts(AdcFlag::overrun, true);
+            } else {
+                tell<One>(SimAdc::irq(1));
+                One::interrupts(AdcFlag::overrun, true);
+            }
+            const auto hold = [&](bool on) {
+                Words::hold(on);
+                Second::hold(on);
+            };
+            One::start();
+            PairDesk::pace(stream_period, stream_period / 2u);
+            SimBus::advance(3u * stream_period + stream_period / 4u);
+            hold(true);
+            SimBus::advance(3u * stream_period);
+            hold(false);
+            SimBus::advance(4u * stream_period);
+            CHECK(entries == 1u);
+            CHECK(handed == AdcFlag::overrun);
+            CHECK((by_slave ? Two::overrun() : One::overrun()));
+            CHECK_FALSE(One::converting());
+            CHECK_FALSE(Two::converting());
+            const auto in_order = [&](uint32_t least, uint32_t most) {
+                const uint32_t n = 32u - (one_request ? Words::remaining() : Second::remaining());
+                CHECK(n >= least);
+                CHECK(n <= most);
+                for (uint32_t i = 0; i < n; ++i) {
+                    CAPTURE(i);
+                    const uint32_t first = i % 2u == 0u ? 2300 : 3300;
+                    if (one_request) {
+                        CHECK(near(both[i] & 0xFFFFu, first));
+                        CHECK(near(both[i] >> 16, 5600u - first));
+                    } else {
+                        CHECK(near(second[i], 5600u - first));
+                    }
+                }
+            };
+            in_order(4, 10);
+            if (one_request) {   // the way back, the program's
+                CHECK(One::stop());
+                Words::stop();
+                One::discard();
+                Two::discard();
+                One::clear_flags(AdcFlag::overrun);
+                Two::clear_flags(AdcFlag::overrun);
+                if (by_slave) {
+                    Two::interrupts(AdcFlag::overrun, true);
+                } else {
+                    One::interrupts(AdcFlag::overrun, true);
+                }
+                REQUIRE(Words::start());
+                One::start();
+                SimBus::advance(8u * stream_period);
+                in_order(14, 18);
+                CHECK(entries == 1u);
+            }
+            PairDesk::pace_off();
+            CHECK(One::stop());
+            clean();
+        }
+    }
+}
+
 TEST_CASE("a DMA late for the last datum of a sequence: the next start does not take it from it") {
     static uint16_t data[32];
     using Late = PairDesk::Ring;

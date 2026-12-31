@@ -375,7 +375,6 @@ board (I2C1 to I2C2), and a peer is a second board on the other end of a link.
 | `test_stm32_rtc` | not counted | not counted | the suite is the domain's (its lock, its two oscillators, LSCO, letter `v` by name), smaller than when these boards last reported; no letter needs what the part lacks ([rtc.md](rtc.md)) |
 | `test_stm32_tickless` | 47 | **45** | letter `i`'s awake-time meter needs TIM2's ETR taking MCO, which this part's ETRSEL has not got |
 | `test_stm32_clock` | 49, counted on the G0B1CB | **40** | letter `h` (`delay_us` at 20 us) needs that same 4 us wall; the rest runs on an LSE wall instead |
-| `test_stm32_analog` | not counted | not counted | the suite is the ADC's and the reference's alone, smaller than when these boards last reported; no letter needs what the part lacks ([adc.md](adc.md)) |
 | `test_stm32_nvm` | 85 | - | one flash bank: no storage attic ([nvm.md](nvm.md)) |
 | `test_stm32_journal` | 46 | - | the same |
 | `test_stm32_rubato` | 39 | - | built for the two G0B1 boards alone (its boards line); TIM2 and TIM14, its ruler and its interrupt, exist on this part ([platform.md](platform.md)) |
@@ -430,7 +429,6 @@ The same suites build for it as for the G071RB:
 | `test_stm32_rtc` | not counted | not counted | not counted | as above ([rtc.md](rtc.md)) |
 | `test_stm32_tickless` | 47 | 45 | **45** (+ `u` 1) | the awake-time meter, which needs TIM2's ETR taking MCO |
 | `test_stm32_clock` | 49, counted on the G0B1CB | 40 | **40** | letter `h`: the 4 us wall needs TIM2's ETR taking MCO, a G0B1 code; the LSE code is the wall here, as on the G071 ([clock.md](clock.md)) |
-| `test_stm32_analog` | not counted | not counted | not counted | letter `k` and the legs of `f` and `j` that take the DAC as their source, for this part has none ([adc.md](adc.md)) |
 | `test_stm32_nvm`, `test_stm32_journal` | 85, 46 | - | - | one flash bank: no storage attic |
 | `test_stm32_rubato` | 39 | - | - | built for the two G0B1 boards alone (its boards line); TIM2 and TIM14 exist on this part too |
 | `test_stm32_rubato_clock` | 4, counted on the G0B1CB | - | - | built for the two G0B1 boards alone (its boards line): its wall needs TIM2's ETR taking MCO |
@@ -474,7 +472,6 @@ the leg is compiled out and prints a SKIP line with its reason:
 | Suite | What moves on the LQFP48 | What is compiled out, and why |
 |---|---|---|
 | `test_stm32_exti` | the port-D letter to PD1, line 1 and EXTI0_1; the user key read as pressed-high | the Nucleo's B1 verdict (a board pull-up), replaced by the key's own |
-| `test_stm32_analog` | the ADC pad walk's twelve rows to PA0, PA1, PA4..PA7, PB0..PB2 and PB10..PB12 (PC4/PC5 are not bonded) | letter `a`'s LD4 verdict (the LED is on PC6, no DAC output) |
 
 THE PAIR. The board's partner on the desk is the STM32H523CE
 ([../stm32h5/README.md](../stm32h5/README.md)), over the Nucleo-64s' link
@@ -486,10 +483,9 @@ header beside them, `stm32g0/src/apps/stm32g0_pair.hpp`, keyed on the board
 type, which gives every board with no board file the STM32F446RE's peers. Both
 sets are judged against it, twenty runs of twenty ([i2c.md](i2c.md), "On
 the STM32G0B1CB"; the Rubato suites' sets the same way). The single-board
-letters that drive one of those pads - in `test_stm32_analog` and
-`test_stm32_exti` - drive the pair's wires as
-they do on the Nucleos, and run with the far board dark (held in reset, its
-pads analog); each suite's header names its pads.
+letters of `test_stm32_exti` that drive one of those pads drive the pair's
+wires as they do on the Nucleos, and run with the far board dark (held in
+reset, its pads analog); the suite's header names its pads.
 
 `bench_stm32` and `bench_stm32_ram` carry their G0B1RE groups there (their
 channel owners would collide in one image). The debug preset links every
@@ -537,7 +533,7 @@ in the document.
 | [usart.md](usart.md) | RM0444 chapter 33 whole, almost all of it measured on one board with no wires through the single-wire loop-back; full and basic instances compared on three authorities; the FIFO as the transport's default (a 4096-byte print in 515 interrupts where the one-register transport took 4098); every frame format, both oversamplings, the prescaler, auto-baud, LIN, smartcard, IrDA, RS-485, the wake from Stop; the receive FIFO's wedge behind a starved DMA channel and the kick that cures it; every rate timed against the wire; the errata reproduced with their controls; the far-board measurements |
 | [lpuart.md](lpuart.md) | Chapter 34, which is chapter 33 minus several modes plus a baud generator of its own; `LpUart` is the USART's own task over the other resource; a whole console moved onto LPUART1 at 9600 on the 32768 Hz crystal, and an LPUART on the crystal bringing the part out of Stop 1 on a start bit |
 | [irtim.md](irtim.md) | The infrared interface: one pad and an AND gate, TIM17 as the carrier and a timer or a USART as the envelope, neither needing a pad; the USART envelope is active low where TIM16's is active high |
-| [adc.md](adc.md) | The one 12-bit converter, a monostate (a class with static state and no instances, the part having one): the regulator start-up and the self-calibration `init()` spends, the three factory measurements it reads; the sequencer's two faces and its CCRDY handshake; VDDA and the junction temperature with no meter; conversion time exact to the cycle; the oversampler against a measured noise floor; the watchdogs as disabled-state verbs because a forbidden write is not one thing on this converter |
+| [adc.md](adc.md) | ADC: this family's facts for version 2 of ST's block, whose driver and document are [../st/adc_v2.md](../st/adc_v2.md): the clock's limits in both voltage ranges, the vector shared with the comparators, the pads of each channel on two parts, the internal sources and the factory's words, the triggers and which part has which; what was measured on three boards |
 | [dac.md](dac.md) | DAC: this family's facts for version 4 of ST's block, whose driver and document are [../st/dac_v2.md](../st/dac_v2.md): absent on the G031/G041 and the value line, the output inside the chip reaching the comparators alone, the ten triggers, the LSI as sample-and-hold's clock, ES0418 2.7.1 on the STM32G071 |
 | [vref.md](vref.md) | The voltage reference: `Ref` and `ref_mv()`, why the buffer is never enabled on a board that ties VREF+ to VDDA, SYSCFG's clock gate in front of it, the trim read; the buffer's driver and document are [../st/vrefbuf_v1.md](../st/vrefbuf_v1.md) |
 | [comp.md](comp.md) | The comparators: this family's facts for version 1 of ST's block, whose driver and document are [../st/comp_v1.md](../st/comp_v1.md): three on the G0B1 class, two on the G071, none on the G031, their pads, EXTI lines, blanking signals and the window's partners |

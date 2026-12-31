@@ -54,7 +54,8 @@
  * start() (with the loads that empty the data register),
  * start_injected(), result() (which also clears EOC),
  * injected_result(), flags(), clear_flags(), selected(), the thresholds
- * of watchdogs 2 and 3, and isr(), the body of the converter's vector;
+ * of watchdogs 2 and 3, and isr(), the body of the converter's vector,
+ * which waits only where it ends a stream that overran;
  * watchdog 1's thresholds are a read-modify-write that keeps its filter,
  * legal from a handler while watchdog1() does not run in another context
  * (watchdog_thresholds()). A result is
@@ -1110,6 +1111,7 @@ public:
         }
         Regs& r = regs();
         r.IER = 0u;
+        overrun_armed_ = false;
         r.CFGR = Cfgr::jqdis;
         r.DIFSEL = 0u;
         r.SQR1 = 0u;
@@ -1578,6 +1580,9 @@ public:
     static void clear_flags(uint32_t mask) { regs().ISR = mask & AdcFlag::all; }
     /// ADC_IER, a read-modify-write: one context at a time.
     static void interrupts(uint32_t mask, bool on) {
+        if ((mask & AdcFlag::overrun) != 0u) {
+            overrun_armed_ = false;   // the program's word, and restart_stream() has none to give back
+        }
         regs().IER = on ? (regs().IER | (mask & AdcFlag::all)) : (regs().IER & ~mask);
     }
     static uint32_t interrupts() { return regs().IER; }
@@ -1585,11 +1590,26 @@ public:
     /// The ISR body for the converter's own vector: the armed flags it
     /// finds, cleared and handed back - two loads and one store. EOC alone
     /// it leaves up: the handler's read of ADC_DR, result(), clears it.
+    ///
+    /// Where the DMA takes the data (this converter's own request, or its
+    /// pair's one) it leaves OVR up as well, stops the regular group and
+    /// lowers the overrun's enable. "The DMA transfer requests are blocked
+    /// until the software clears the OVR bit" (28.4.26): cleared here, they
+    /// would go on with a datum missing, and every sample after it would stand
+    /// under another rank. So the buffer keeps what is good and overrun() stays
+    /// true until restart_stream(), which gives the enable back; without it the
+    /// program does, by interrupts(). That one entry waits for the stop, a few
+    /// ADC clock cycles; in a pair's regular modes it stops both converters.
     [[gnu::always_inline]] static uint32_t isr() {
         Regs& r = regs();
         const uint32_t hit = r.ISR & r.IER;
         if (hit != 0u) {
-            r.ISR = hit & ~Isr::eoc;
+            uint32_t done = hit & ~Isr::eoc;
+            if ((hit & Isr::ovr) != 0u && dma_takes()) [[unlikely]] {
+                end_stream();
+                done &= ~Isr::ovr;
+            }
+            r.ISR = done;
         }
         return hit;
     }
@@ -1641,7 +1661,8 @@ public:
      * engine's start() then runs the ring and start() the conversions;
      * util/ring.hpp's HardwareRing<ring, Engine> reads it. False, nothing
      * changed, with the regular group running. An overrun (OVR) stops the
-     * requests until the flag is cleared: restart_stream() is the recovery.
+     * requests until the flag is cleared: restart_stream() is the recovery,
+     * and isr() leaves the flag to it.
      */
     template <typename Engine, typename T, size_t N>
     static bool claim_stream(T (&ring)[N], typename C::DmaPriority priority = C::dma_level_loses) {
@@ -1663,8 +1684,9 @@ public:
 
     /// After an overrun, which stopped the requests (28.4.26): the regular
     /// group stopped, its unread data and OVR cleared, the engine's ring
-    /// started again at its first element, the conversions restarted. The
-    /// consumer's view is cleared by its owner (HardwareRing::clear()). False where a stop
+    /// started again at its first element, the overrun's interrupt enabled
+    /// again where isr() lowered it, the conversions restarted. The consumer's
+    /// view is cleared by its owner (HardwareRing::clear()). False where a stop
     /// fails or the engine does not start.
     template <typename Engine>
     static bool restart_stream() {
@@ -1675,6 +1697,9 @@ public:
         regs().ISR = Isr::ovr | Isr::eos;
         if (!Engine::start()) {
             return false;
+        }
+        if (overrun_armed_) {
+            interrupts(AdcFlag::overrun, true);
         }
         regs().CR = Cr::advregen | Cr::adstart;
         return true;
@@ -1775,6 +1800,42 @@ private:
         return (half_cycles + 16u) * Common::hclk_cycles() / 4u;
     }
 
+    /// Whether a DMA request carries the regular data: this converter's, or
+    /// its pair's one (MDMA).
+    [[gnu::always_inline]] static bool dma_takes() {
+        if constexpr (C::pair_master(n) != 0u) {
+            if ((Common::regs().CCR & AdcCommonV3Regs::Ccr::mdma) != 0u) {
+                return true;
+            }
+        }
+        return cfg_.dma != AdcDma::off;
+    }
+    /// isr()'s end of a stream that overran: the regular group stopped, and
+    /// then OVRIE lowered, which 28.6.2 allows "only when ADSTART = 0". Lowered
+    /// even if the stop does not end: OVR stays up, and the line with it.
+    /// 28.4.30: in a pair's regular modes a slave's ADSTP "has no effect", and
+    /// the master's stops both. The steps are written out: a call would have
+    /// every entry of isr() save the registers for it.
+    [[gnu::always_inline]] static void end_stream() {
+        constexpr uint8_t master = C::pair_master(n);
+        uint8_t stopped = n;
+        if constexpr (master != 0u && n != master) {
+            const AdcDual mode = Common::dual_mode();
+            if (mode != AdcDual::independent && mode != AdcDual::injected_simultaneous &&
+                mode != AdcDual::alternate_trigger) {
+                stopped = master;
+            }
+        }
+        Regs& s = C::regs(stopped);
+        if ((s.CR & Cr::adstart) != 0u) {
+            s.CR = Cr::advregen | Cr::adstp;
+            for (uint32_t i = 0; (s.CR & Cr::adstart) != 0u && i < 0x100000u; ++i) {
+            }
+        }
+        overrun_armed_ = true;
+        regs().IER = regs().IER & ~AdcV3Regs::Ier::ovrie;
+    }
+
     static bool stop_regular(uint32_t spins) {
         Regs& r = regs();
         if (!converting()) {
@@ -1871,6 +1932,7 @@ private:
     }
 
     inline static Config cfg_{};
+    inline static bool overrun_armed_ = false;   ///< isr() lowered OVRIE, and restart_stream() raises it
 };
 
 } // namespace brio

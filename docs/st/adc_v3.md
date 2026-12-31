@@ -275,7 +275,9 @@ kernel serves one event at a time, so two of its handlers never overlap).
   `sequence_done()`, `injected_done()`, `overrun()`, `flags()`,
   `clear_flags()`, `selected()`, and `isr()`, the body of the converter's
   vector: it clears the armed flags it finds and returns them, and leaves
-  ADC_DR to the handler, whose read clears EOC.
+  ADC_DR to the handler, whose read clears EOC. An overrun where the DMA
+  takes the data is its one exception, and its one wait ("A stream into a
+  ring" below).
   `watchdog_thresholds()` is one store for watchdogs 2 and 3 and a
   read-modify-write for watchdog 1, whose filter it keeps: from a handler
   too, while `watchdog1()` does not run in another context.
@@ -490,6 +492,18 @@ element and starts the group again, and clears its view with
 `View::clear()`. The restarted ring begins with a sample taken after the
 restart.
 
+Clearing OVR alone would be wrong: the requests go on from there with a datum
+missing, and every sample after it stands under another rank. So where the DMA
+takes the data `isr()` hands the flag back and does not clear it. It stops the
+regular group, waiting for a few cycles of the converter's clock, and turns the
+overrun's interrupt off, so that it is entered once. `overrun()` stays true for
+the main loop, and `restart_stream()` turns the interrupt on again. In a pair's
+regular modes it is both converters that stop, whichever was told, and a pair
+whose data one request carries has no `restart_stream()`: the program stops the
+master and its engine, throws away what each converter holds (`discard()`),
+clears OVR on both, turns the interrupt on, and starts the engine and the
+master.
+
 ### Two converters together
 
 An excerpt, on either chip: one start on the master, ADC1, converts a
@@ -595,12 +609,13 @@ lists each rule of the manual the driver breaks on the way, and one is a
 failure. Beside the letters the program stages what no board can: a clock
 that stands, a stop and a change of channel at every instant of a
 conversion, both data of a pair in one beat of the DMA, a DMA late for the
-last datum of a sequence, and the arithmetic of the factory's words at
+last datum of a sequence, a DMA late in a stream with a handler that only
+calls `isr()`, on one converter and on a pair, and the arithmetic of the factory's words at
 supplies no board has. What this proves is the driver against the
 description, not the silicon.
 
-Of 167 changes to the driver, each in a place a person gets wrong, the suite
-and those cases tell 165. The last two make no difference: `stop()` would set
+Of 188 changes to the driver, each in a place a person gets wrong, the suite
+and those cases tell 186. The last two make no difference: `stop()` would set
 JADSTP in automatic injection too, were JADSTART up, and there the manual keeps
 JADSTART clear (28.4.15); and the HCLK cycles of an ADC cycle, rounded down
 instead of up, shorten `stop()`'s wait by less than a look's real cost
