@@ -93,6 +93,8 @@ void resource_verbs() {
     (void)Rcc::io_clock('A');
     Rcc::ahb1_clock(RCC_AHB1ENR_DMA1EN, true);
     (void)Rcc::ahb1_clock(RCC_AHB1ENR_DMA1EN);
+    Rcc::ahb1_sleep_clock(RCC_AHB1LPENR_DMA1LPEN, true);
+    (void)Rcc::ahb1_sleep_clock(RCC_AHB1LPENR_DMA1LPEN);
     Rcc::ahb1_reset(RCC_AHB1ENR_DMA1EN);
     Rcc::apb1_clock(RCC_APB1ENR_USART2EN, true);
     (void)Rcc::apb1_clock(RCC_APB1ENR_USART2EN);

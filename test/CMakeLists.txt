@@ -18,7 +18,7 @@
 #  test_vector_needs, the vector needs guard's matching,
 #  test_vector_names, the vector names guard's, test_clock_lint, the
 #  clock lint's, test_noinit_guard, the noinit guard's, and
-#  test_usb_v4_host, the USB suite's script's.
+#  test_usb_host, the USB suites' script's.
 #  Flags match the removed [env:native] exactly: the UBSan list is an
 #  EXPLICIT check set rather than -fsanitize=undefined, because the
 #  umbrella's null/nonnull checks make gcc refuse to fold
@@ -105,10 +105,10 @@ if(BRIO_PYTHON3)
     # its host cases - what it refuses, what passes, what is no declaration.
     add_test(NAME test_noinit_guard
         COMMAND ${BRIO_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/test_noinit_guard/guard_cases.py)
-    # The computer's half of the USB suite (st/usb_v4_host.py): its orders,
+    # The computer's half of the USB suites (st/usb_host.py): its orders,
     # its bytes and its console, with no board and no USB.
-    add_test(NAME test_usb_v4_host
-        COMMAND ${BRIO_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/test_usb_v4_host/host_cases.py)
+    add_test(NAME test_usb_host
+        COMMAND ${BRIO_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/test_usb_host/host_cases.py)
     # brio's descriptions of ST's registers (brio/st/regs/) held against ST's
     # device headers and SVD files: a program that prints the descriptions,
     # and the comparison (st_registers/compare.py). A description is found by

@@ -940,6 +940,10 @@ struct Rcc {
     }
     static void ahb1_clock(uint32_t mask, bool on) { bit(RCC->AHB1ENR, mask, on); (void)RCC->AHB1ENR; }
     static bool ahb1_clock(uint32_t mask) { return (RCC->AHB1ENR & mask) == mask; }
+    /// Whether an AHB1 clock runs while the core sleeps (6.3.15, 7.3.15:
+    /// AHB1LPENR, whose bits stand where AHB1ENR's do and are set at reset).
+    static void ahb1_sleep_clock(uint32_t mask, bool on) { bit(RCC->AHB1LPENR, mask, on); }
+    static bool ahb1_sleep_clock(uint32_t mask) { return (RCC->AHB1LPENR & mask) == mask; }
     // AHB2 and AHB3 exist where the header declares an enable bit on
     // them (the F410 has neither bus; the F401/F411 have AHB2 for the
     // OTG FS alone; AHB3 carries the external memory controller and, on

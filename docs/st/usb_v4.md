@@ -615,7 +615,7 @@ measured with the driver this one was made from.
 
 The device under test is the real one, `UsbControlPlane` in a `Tenuto`
 kernel, over a vendor's class with a pipe of every kind
-(`test/st/usb_v4_far.hpp`). A letter is one group of verdicts, and on a
+(`test/st/usb_far.hpp`). A letter is one group of verdicts, and on a
 board one command key of the console:
 
 | Letter | What it judges |
@@ -646,8 +646,8 @@ Without one they skip, and say so.
 
 **On a PC** the host is simulated with the block. The model
 (`brio/host/sim_usb_v4.hpp`) is written from the manual, and from the two
-measurements above where the manual and the silicon disagree; its host is
-written from the USB 2.0 specification, packet by packet: the bus reset, the
+measurements above where the manual and the silicon disagree; its host
+(`brio/host/sim_usb_host.hpp`) is written from the USB 2.0 specification, packet by packet: the bus reset, the
 frames, the enumeration, control, bulk, interrupt and isochronous transfers,
 the handshakes and the data toggle, suspend and resume, and a bad wire. The
 model lists each rule of the manual the driver breaks on the way - the
@@ -675,8 +675,8 @@ and its console. No jumper. The computer runs the other half, which drives
 the console itself:
 
 ```bash
-python3 test/st/usb_v4_host.py /dev/cu.usbmodem1234        # every letter
-python3 test/st/usb_v4_host.py /dev/cu.usbmodem1234 abk    # three of them
+python3 test/st/usb_host.py /dev/cu.usbmodem1234        # every letter
+python3 test/st/usb_host.py /dev/cu.usbmodem1234 abk    # three of them
 ```
 
 It needs Python 3 and the libusb-1.0 library, and nothing else; it says at

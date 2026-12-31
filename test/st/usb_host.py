@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""The computer's half of the USB suite (test/st/usb_v4_suite.hpp).
+"""The computer's half of the suites of ST's USB device blocks
+(test/st/usb_v4_suite.hpp, test/st/otg_v1_suite.hpp).
 
-A board running test_st_usb_v4 has two cables to this computer: its console
-and its USB connector. This program holds both. It types the letters asked
+A board running test_st_usb_v4 or test_st_otg_v1 has two cables to this
+computer: its console and its USB connector. This program holds both. It types the letters asked
 for on the console, prints what comes back, and carries out the orders the
 suite gives there ("host> out 1 4096 17 0") on the USB, answering each with a
-status and a number ("= 0 4096"); test/st/usb_v4_host.hpp has the two forms.
+status and a number ("= 0 4096"); test/st/usb_host.hpp has the two forms.
 
-    python3 test/st/usb_v4_host.py /dev/cu.usbmodem1234        every letter
-    python3 test/st/usb_v4_host.py /dev/cu.usbmodem1234 abk    three of them
+    python3 test/st/usb_host.py /dev/cu.usbmodem1234        every letter
+    python3 test/st/usb_host.py /dev/cu.usbmodem1234 abk    three of them
 
 It needs Python 3 and the libusb-1.0 library, nothing else: no pyserial, no
 pyusb. On macOS libusb is `brew install libusb`, and no driver stands in the
@@ -22,7 +23,7 @@ that check and says so:
                write the device's power/ files under /sys.
 
 The device is known by the product string it answers with, so another board
-with the same numbers may stay plugged in; of two boards that run the suite
+with the same numbers may stay plugged in; of two boards that run a suite
 none is chosen, and the letters fail.
 
 The exit status is 0 when every letter passed. It is 1 when a verdict failed,
@@ -46,12 +47,14 @@ import time
 import typing
 
 VENDOR, PRODUCT = 0x1209, 0x0001
-PRODUCT_NAME = b"usb_v4 suite"
+# The suites by the product string their device answers with, and the numbers of
+# their two interrupt endpoints, IN and OUT (UsbFar's slow_in and slow_out).
+SUITES = {b"usb_v4 suite": (4, 5), b"otg_v1 suite": (1, 2)}
 
 # The suite's words for what this computer, or the board, has no way to do.
 DOCUMENTED = ("this host does not suspend the bus when told to", "this desk has no load")
 
-# UsbOrder's names and UsbAnswer::Status, usb_v4_host.hpp's.
+# UsbOrder's names and UsbAnswer::Status, usb_host.hpp's.
 ORDERS = ("hello", "open", "out", "in", "echo", "read", "write", "refuse", "halt", "clear", "configure", "reset",
           "suspend")
 OK, STALLED, FAILED, WRONG, CANNOT = range(5)
@@ -141,6 +144,7 @@ class Libusb:
         if code != 0:
             raise Missing(f"libusb does not start: error {code}")
         self.handle = None
+        self.slow = (0, 0)
 
     @staticmethod
     def _load():
@@ -160,7 +164,7 @@ class Libusb:
         self.handle = None
 
     def try_open(self):
-        """One look at the bus: the suite's device open, configured and ours,
+        """One look at the bus: a suite's device open, configured and ours,
         or an error's code. Two of them are an error no second look mends."""
         self.close()
         devices = ctypes.POINTER(ctypes.c_void_p)()
@@ -170,17 +174,18 @@ class Libusb:
         suites, code = [], self.NO_DEVICE
         try:
             for i in range(count):
-                handle, trouble = self._suite(devices[i])
+                handle, about = self._suite(devices[i])
                 if handle:
                     suites.append(handle)
-                elif trouble:
-                    code = trouble
+                    slow = about
+                elif about:
+                    code = about
         finally:
             self.lib.libusb_free_device_list(devices, 1)
         if len(suites) == 1:
             code = self._take(suites[0])
             if code == 0:
-                self.handle = suites[0]
+                self.handle, self.slow = suites[0], slow
                 return 0
         for handle in suites:
             self.lib.libusb_close(handle)
@@ -189,8 +194,8 @@ class Libusb:
         return code
 
     def _suite(self, device):
-        """The device opened when it is the suite's, else no handle and the
-        error that kept this program from knowing. The product string is
+        """The device opened when it is a suite's, with its interrupt endpoints,
+        else no handle and the error that kept this program from knowing. The product string is
         asked OF THE DEVICE: the numbers are other boards' too, and a
         computer may still list a device that is gone, whose descriptor
         and configuration it answers from memory."""
@@ -204,8 +209,8 @@ class Libusb:
             return None, code
         text = ctypes.create_string_buffer(64)
         length = self.lib.libusb_get_string_descriptor_ascii(handle.value, about.iProduct, text, len(text))
-        if length >= 0 and text.raw[:length] == PRODUCT_NAME:
-            return handle.value, 0
+        if length >= 0 and text.raw[:length] in SUITES:
+            return handle.value, SUITES[text.raw[:length]]
         self.lib.libusb_close(handle.value)
         return None, 0
 
@@ -350,10 +355,6 @@ class Host:
                 raise UsbError(code, "the device does not appear" if code == Libusb.NO_DEVICE else "it cannot be opened")
             time.sleep(0.05)
 
-    @staticmethod
-    def _interrupt(endpoint):
-        return (endpoint & 15) in (4, 5)   # usb_v4_far.hpp's two
-
     def do_hello(self, a, b, c, d):
         return OK, 0
 
@@ -363,13 +364,14 @@ class Host:
         return OK, 0
 
     def do_out(self, a, b, c, d):
-        sent = self.usb.out(a, pattern(c, b), self._interrupt(a))
+        slow = a == self.usb.slow[1]
+        sent = self.usb.out(a, pattern(c, b), slow)
         if d:
-            self.usb.out(a, b"", self._interrupt(a))
+            self.usb.out(a, b"", slow)
         return OK, sent
 
     def do_in(self, a, b, c, d):
-        return judge(self.usb.read(a, b + d, self._interrupt(a)), pattern(c, b))
+        return judge(self.usb.read(a, b + d, a == self.usb.slow[0]), pattern(c, b))
 
     def do_echo(self, a, b, c, d):
         sizes = [min(d, b - at) for at in range(0, b, d)]
@@ -550,7 +552,7 @@ class Run:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="The computer's half of test_st_usb_v4.")
+    parser = argparse.ArgumentParser(description="The computer's half of test_st_usb_v4 and test_st_otg_v1.")
     parser.add_argument("console", help="the board's serial port: /dev/cu.usbmodem..., /dev/ttyACM...")
     parser.add_argument("letters", nargs="?", default="z", help="the letters to run; z, the default, is all of them")
     options = parser.parse_args()
@@ -558,7 +560,7 @@ def main():
         usb = Libusb()
         console = Console(options.console)
     except Missing as e:
-        print(f"usb_v4_host: {e}", file=sys.stderr)
+        print(f"usb_host: {e}", file=sys.stderr)
         return 2
     if not sys.platform.startswith("linux"):
         print("[host] this computer cannot suspend a device's bus: letter r will skip")

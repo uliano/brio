@@ -178,6 +178,17 @@ def against_header(version, where, regs, path, say):
     return True
 
 
+def window(regs, peripheral, at, size):
+    """The part of a block an SVD gives as a peripheral of its own, `size`
+    bytes from `at`: ours of that part, and theirs at the block's offsets."""
+    moved = []
+    for t in peripheral:
+        r = Reg(t.name, t.offset + at, t.reset)
+        r.fields = t.fields
+        moved.append(r)
+    return [r for r in regs if at <= r.offset < at + size], moved
+
+
 def against_svd(version, regs, peripheral, say):
     theirs, resets = {}, {}
     for t in peripheral:    # an SVD gives a register of two readings twice, at one offset
@@ -266,7 +277,11 @@ def main():
                     continue
                 for name, peripheral in svd(path).items():
                     if re.fullmatch(there.instances, name):
-                        against_svd(version, regs, peripheral, sayer(f"{os.path.basename(path)}:{name}"))
+                        ours, theirs = regs, peripheral
+                        for pattern, (at, size) in there.windows.items():
+                            if re.fullmatch(pattern, name):
+                                ours, theirs = window(regs, peripheral, at, size)
+                        against_svd(version, ours, theirs, sayer(f"{os.path.basename(path)}:{name}"))
                         sources += 1
         fields = sum(len(r.fields) for r in regs)
         print(f"{version}: {len(regs)} registers, {fields} fields against {sources} sources, "

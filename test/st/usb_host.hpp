@@ -1,12 +1,12 @@
 /*
- * usb_v4_host.hpp
+ * usb_host.hpp
  *
- * How the suite of ST's USB device block, version 4 (usb_v4_suite.hpp),
+ * How the suite of an ST USB device block (usb_v4_suite.hpp, otg_v1_suite.hpp)
  * orders its host about. A letter that needs the other end of the cable
  * gives ORDERS - send these bytes, read those, halt that endpoint - and
  * waits for the ANSWER, a status and a number. On a PC the host is the
- * simulated one (test/test_st_usb_v4/main.cpp); on a board it is a computer
- * running test/st/usb_v4_host.py, which holds the board's console and the
+ * simulated one (brio/host/sim_usb_host.hpp); on a board it is a computer
+ * running test/st/usb_host.py, which holds the board's console and the
  * device's USB side at once. The two sides share no bytes but the ones that
  * cross the USB: a run of data is named by a seed, and each side makes it
  * for itself (UsbPattern).

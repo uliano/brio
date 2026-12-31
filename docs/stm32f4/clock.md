@@ -199,7 +199,9 @@ park is what a switch costs, and it is measured.
   and, where the header has it, `mco2(source, div)` on PC9 with the
   published source codes; the enables `io_clock(port, on)`,
   `ahb1_clock`/`ahb2_clock`/`ahb3_clock` (the latter two where the bus
-  exists), `apb1_clock`, `apb2_clock`, each with its readback, and the
+  exists), `apb1_clock`, `apb2_clock`, each with its readback;
+  `ahb1_sleep_clock(mask, on)` and its readback, AHB1LPENR, whether a clock
+  of AHB1 runs in Sleep; and the
   reset pulses `ahb1_reset`, `ahb2_reset`, `ahb3_reset`, `apb1_reset`,
   `apb2_reset`. `ready_spins` bounds every wait.
 - `Rcc`'s verbs for what is not a SYSCLK root, which other chapters
@@ -534,8 +536,9 @@ Driver gaps:
   timer chapter states `TIMPRE`; `Rcc::timpre()` writes the bit), the RTC
   prescaler in CFGR, MCO on a pad (the verbs write CFGR; the pads are
   the caller's and nothing measures the output), the CSS interrupt,
-  the RCC interrupt register, the sleep-mode enables (AHBxLPENR,
-  APBxLPENR - all set at reset, nothing here clears one).
+  the RCC interrupt register, the sleep-mode enables but AHB1's
+  (AHB2LPENR, AHB3LPENR, APBxLPENR - all set at reset, nothing here clears
+  one; of AHB1's, [usb.md](usb.md) clears the OTG_HS's ULPI clock).
 - The other voltage ranges' wait-state columns (the boards are at
   3.3 V; a 1.8 V design would read table 12's last column into the
   reserve) and the five part classes whose manuals are not on the desk

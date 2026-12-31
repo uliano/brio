@@ -47,16 +47,6 @@ static_assert((otg_vbus_style() != OtgVbusStyle::none) ==
                   (otg_present(OtgCore::fs) || otg_present(OtgCore::hs)),
               "GCCFG's bits exist exactly where an OTG core does");
 
-// The session-valid status bit is named on exactly the parts that have a
-// core, whichever of its two spellings the header uses.
-static_assert((otg_session_valid_bit() != 0u) ==
-              (otg_present(OtgCore::fs) || otg_present(OtgCore::hs)));
-
-// The override pair belongs to the later GCCFG generation and to no
-// other: the two derivations are independent symbols.
-static_assert(otg_has_session_override() == (otg_vbus_style() == OtgVbusStyle::vbus_detect));
-static_assert((otg_session_override_bits() != 0u) == otg_has_session_override());
-
 // The gates: the FS core's on AHB2, the HS core's on AHB1, on every part
 // that has them.
 static_assert(!otg_facts(OtgCore::fs).gate_on_ahb1);
@@ -64,12 +54,32 @@ static_assert(otg_facts(OtgCore::hs).gate_on_ahb1 == otg_present(OtgCore::hs));
 static_assert((otg_facts(OtgCore::fs).clock_mask != 0u) == otg_present(OtgCore::fs));
 static_assert((otg_facts(OtgCore::hs).ulpi_clock_mask != 0u) == otg_present(OtgCore::hs));
 
-// The manuals' constants, carried per core and not per part.
+// The manuals' constants: the FIFO RAM per core, the endpoint numbers per
+// core and revision (RM0383 22.2.3, RM0090 35.2.3; RM0390 table 221, RM0386
+// table 255). The later revision has a second mark in the header, the
+// B-session override of GOTGCTL.
+#if defined(USB_OTG_GOTGCTL_BVALOEN)
+constexpr bool newer_core = true;
+#else
+constexpr bool newer_core = false;
+#endif
+static_assert(newer_core == (otg_vbus_style() == OtgVbusStyle::vbus_detect));
+#if defined(USB_OTG_FS_PERIPH_BASE)
+static_assert(USB_OTG_FS_MAX_OUT_ENDPOINTS == USB_OTG_FS_MAX_IN_ENDPOINTS, "the core has as many OUT endpoints as IN");
+#endif
+#if defined(USB_OTG_HS_PERIPH_BASE)
+static_assert(USB_OTG_HS_MAX_OUT_ENDPOINTS == USB_OTG_HS_MAX_IN_ENDPOINTS, "the core has as many OUT endpoints as IN");
+// The ULPI clock's two enables are AHB1ENR's and AHB1LPENR's bit 30 (RM0090
+// 6.3.10 and 6.3.15, RM0390 and RM0386 the same).
+static_assert(otg_facts(OtgCore::hs).ulpi_clock_mask == 1UL << 30 && otg_facts(OtgCore::hs).ulpi_sleep_mask == 1UL << 30);
+#endif
+static_assert(otg_facts(OtgCore::fs).ulpi_clock_mask == 0u && otg_facts(OtgCore::fs).ulpi_sleep_mask == 0u,
+              "the OTG_FS has no ULPI clock");
 static_assert(!otg_present(OtgCore::fs) ||
-              (otg_facts(OtgCore::fs).fifo_words == 320u && otg_facts(OtgCore::fs).endpoints == 4u));
+              (otg_facts(OtgCore::fs).fifo_words == 320u && otg_facts(OtgCore::fs).endpoints == (newer_core ? 6u : 4u)));
 static_assert(!otg_present(OtgCore::hs) ||
               (otg_facts(OtgCore::hs).fifo_words == 1024u &&
-               otg_facts(OtgCore::hs).endpoints == 6u));
+               otg_facts(OtgCore::hs).endpoints == (newer_core ? 9u : 6u)));
 
 // The pads the datasheets bond, and the PHY select only the HS core needs.
 static_assert(!otg_present(OtgCore::fs) ||
@@ -84,6 +94,12 @@ static_assert(!otg_present(OtgCore::hs) ||
                otg_facts(OtgCore::hs).phy_select_writable));
 static_assert(!otg_present(OtgCore::fs) || gpio_port_present(otg_facts(OtgCore::fs).dm_port));
 static_assert(!otg_present(OtgCore::hs) || gpio_port_present(otg_facts(OtgCore::hs).dm_port));
+
+// ---- the driver, where the part has a core -------------------------------------
+
+static_assert(BootCauseSource<Reset>);
+
+#if defined(USB_OTG_FS_PERIPH_BASE) || defined(USB_OTG_HS_PERIPH_BASE)
 
 // Table 132, end to end: the fastest band, every boundary, and the floor
 // RM0383 22.3.3's caution states - below which no value serves.
@@ -101,18 +117,11 @@ static_assert(otg_turnaround_for(15'000'000) == 0xE);
 static_assert(otg_turnaround_for(14'200'000) == 0xF);
 static_assert(otg_turnaround_for(14'199'999) == 0);
 static_assert(otg_turnaround_for(0) == 0);
-
-// The transceiver is powered up whatever the part's GCCFG generation, and
-// the two answers differ exactly in the VBUS bit.
-static_assert(!otg_present(OtgCore::fs) ||
-              (otg_gccfg_device(false) != 0u && otg_gccfg_device(true) != 0u &&
-               otg_gccfg_device(false) != otg_gccfg_device(true)));
-
-// ---- the driver, where the part has a core -------------------------------------
-
-static_assert(BootCauseSource<Reset>);
-
-#if defined(USB_OTG_FS_PERIPH_BASE) || defined(USB_OTG_HS_PERIPH_BASE)
+// The OTG_HS, whose own table has one row (RM0090 table 213): 0x9 from 30 MHz.
+static_assert(otg_turnaround_for(180'000'000, true) == 0x9);
+static_assert(otg_turnaround_for(30'000'000, true) == 0x9);
+static_assert(otg_turnaround_for(20'000'000, true) == 0xA);
+static_assert(otg_turnaround_for(14'199'999, true) == 0);
 
 // THE CLOCK THIS FIXTURE PICKS, and why it is picked from the reserve
 // and not from a device name. 96 MHz from an 8 MHz root gives the PLL's
@@ -160,9 +169,10 @@ static_assert(otg_fit(number_four, 6, 1024) == OtgFit::ok, "the HS core has numb
 static_assert(otg_fit(iso, 4, 320) == OtgFit::isochronous);
 static_assert(otg_fit(twice, 4, 320) == OtgFit::twice);
 static_assert(otg_fit(wide, 4, 320) == OtgFit::packet);
-// The FS core's RAM: 151 words of receive FIFO and 16 of endpoint zero's
+// The FS core's RAM on its first revision: 151 words of receive FIFO and 16 of endpoint zero's
 // leave 153, nine IN slices of 16; three numbers can claim three.
 static_assert(otg_rx_words(4) == 151u && otg_rx_words(4) + otg_ep0_tx_words + 9u * 16u <= 320u);
+static_assert(otg_rx_words(6) == 153u && 153u + otg_ep0_tx_words + 5u * 16u <= 320u, "and on the newer, five IN slices");
 static_assert(otg_fit(cdc_like, 4, 151 + 16 + 16) == OtgFit::fifo, "two IN slices past a RAM that holds one");
 static_assert(otg_fit(cdc_like, 4, 151 + 16 + 2 * 16) == OtgFit::ok, "two IN slices in a RAM that holds two");
 }  // namespace fit_check
@@ -258,12 +268,12 @@ void exercise() {
 void f() {
 #if defined(USB_OTG_FS_PERIPH_BASE)
     exercise<UsbFs>();
-    static_assert(UsbFs::endpoint_count == 4);
+    static_assert(UsbFs::endpoint_count == (newer_core ? 6 : 4) && UsbFs::newer_revision == newer_core);
     static_assert(UsbFs::fifo_words == 320);
 #endif
 #if defined(USB_OTG_HS_PERIPH_BASE)
     exercise<UsbHs>();
-    static_assert(UsbHs::endpoint_count == 6);
+    static_assert(UsbHs::endpoint_count == (newer_core ? 9 : 6) && UsbHs::newer_revision == newer_core);
     static_assert(UsbHs::fifo_words == 1024);
 #endif
 }

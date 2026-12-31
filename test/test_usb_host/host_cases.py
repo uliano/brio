@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Host cases of test/st/usb_v4_host.py, the computer's half of the USB suite,
-with no board and no USB: a pseudo-terminal stands for the console and a class
+"""Host cases of test/st/usb_host.py, the computer's half of the USB suites, with no board and no USB: a pseudo-terminal stands for the console and a class
 for libusb. What it cannot show is libusb's own behaviour with a real device.
 """
 
@@ -18,9 +17,9 @@ import tty
 import types
 
 HERE = pathlib.Path(__file__).resolve().parent
-SCRIPT = HERE.parent / "st" / "usb_v4_host.py"
+SCRIPT = HERE.parent / "st" / "usb_host.py"
 sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("usb_v4_host", SCRIPT)
+spec = importlib.util.spec_from_file_location("usb_host", SCRIPT)
 h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
 
@@ -38,6 +37,7 @@ class FakeUsb:
     """A device that keeps what it is sent and gives back what it is told."""
 
     def __init__(self):
+        self.slow = h.SUITES[b"usb_v4 suite"]
         self.log = []
         self.give = {}
         self.stalls = set()
@@ -91,7 +91,7 @@ class FakeUsb:
 
 # ---- the two sides name the same things --------------------------------------------
 
-header = (HERE.parent / "st" / "usb_v4_host.hpp").read_text(encoding="ascii")
+header = (HERE.parent / "st" / "usb_host.hpp").read_text(encoding="ascii")
 names = header.split("usb_order_names{", 1)[1].split("}", 1)[0]
 check("the orders' names", tuple(n.strip().strip('"') for n in names.split(",")), h.ORDERS)
 for name in h.ORDERS:
@@ -105,10 +105,13 @@ check("the pattern", h.pattern(17, 9).hex(), "e0fec229738d560bfe")
 check("the pattern, from the middle of a word", h.pattern(4095, 5, 1022).hex(), "9465745253")
 check("the pattern in parts", h.pattern(3, 5) + h.pattern(3, 95, 5), h.pattern(3, 100))
 
-suite = (HERE.parent / "st" / "usb_v4_suite.hpp").read_text(encoding="ascii")
-check("the product string", f'product = usb_string_descriptor("{h.PRODUCT_NAME.decode()}")' in suite, True)
-for reason in h.DOCUMENTED:
-    check(f"the suite's words: {reason}", f'skip("{reason}")' in suite, True)
+for product, slow in h.SUITES.items():
+    version = product.decode().split()[0]
+    suite = (HERE.parent / "st" / f"{version}_suite.hpp").read_text(encoding="ascii")
+    check(f"the product string of {version}", f'product = usb_string_descriptor("{product.decode()}")' in suite, True)
+    check(f"the interrupt endpoints of {version}", f"UsbFar<Usb, P, {slow[0]}, {slow[1]}>" in suite, True)
+    for reason in h.DOCUMENTED:
+        check(f"the words of {version}: {reason}", f'skip("{reason}")' in suite, True)
 
 # ---- the device found among others ----------------------------------------------------
 
@@ -169,29 +172,33 @@ class Bus:
 
 
 def look(*devices):
-    """(what try_open() answers, the handles it claimed, those it left open)"""
+    """(what try_open() answers, the handles it claimed, those it left open, and
+    the interrupt endpoints it took them to have)"""
     bus = Bus(*devices)
     real, h.Libusb._load = h.Libusb._load, staticmethod(lambda: bus.lib)
     try:
-        answer = h.Libusb().try_open()
+        usb = h.Libusb()
+        answer = usb.try_open()
     except h.UsbError as e:
         answer = str(e)
     finally:
         h.Libusb._load = real
     check("the list given back", bus.freed, 1)
-    return answer, bus.taken, bus.open
+    return answer, bus.taken, bus.open, usb.slow
 
 
-OURS = (0x1209, 1, 0, h.PRODUCT_NAME)
+OURS = (0x1209, 1, 0, b"usb_v4 suite")
+OTG = (0x1209, 1, 0, b"otg_v1 suite")
 GONE = (0x1209, 1, 0, None)
 OTHER = (0x1209, 1, 0, b"brio console")
 MOUSE = (0x046D, 0xC077, 0, b"a mouse")
-check("nothing plugged in", look(), (h.Libusb.NO_DEVICE, [], []))
-check("the suite's device, last of four", look(MOUSE, OTHER, GONE, OURS), (0, [104], [104]))
-check("the one of the letter before, still listed", look(GONE), (h.Libusb.NO_DEVICE, [], []))
-check("another board with the same numbers", look(OTHER), (h.Libusb.NO_DEVICE, [], []))
-check("one that may not be opened", look((0x1209, 1, h.Libusb.ACCESS, OURS[3])), (h.Libusb.ACCESS, [], []))
-answer, taken, left = look(OURS, MOUSE, OURS)
+check("nothing plugged in", look(), (h.Libusb.NO_DEVICE, [], [], (0, 0)))
+check("the suite's device, last of four", look(MOUSE, OTHER, GONE, OURS), (0, [104], [104], (4, 5)))
+check("the other suite's", look(MOUSE, OTG), (0, [102], [102], (1, 2)))
+check("the one of the letter before, still listed", look(GONE), (h.Libusb.NO_DEVICE, [], [], (0, 0)))
+check("another board with the same numbers", look(OTHER), (h.Libusb.NO_DEVICE, [], [], (0, 0)))
+check("one that may not be opened", look((0x1209, 1, h.Libusb.ACCESS, OURS[3])), (h.Libusb.ACCESS, [], [], (0, 0)))
+answer, taken, left, _ = look(OURS, MOUSE, OTG)
 check("two suites: neither is taken, and it says so", ("leave one: found: 2" in answer, taken, left), (True, [], []))
 
 # ---- the orders ---------------------------------------------------------------------
@@ -218,6 +225,12 @@ check("out: the bytes, and the empty packet that closes", usb.log[-2:],
       [("out", 1, h.pattern(5, 130), False), ("out", 1, b"", False)])
 host.order("out", 5, 3, 5, 0)
 check("endpoint 5 is an interrupt one", usb.log[-1][3], True)
+usb.slow = h.SUITES[b"otg_v1 suite"]
+host.order("out", 5, 3, 5, 0)
+check("and in the other suite it is not", usb.log[-1][3], False)
+host.order("out", 2, 3, 5, 0)
+check("but endpoint 2 is", usb.log[-1][3], True)
+usb.slow = h.SUITES[b"usb_v4 suite"]
 usb.give[2] = h.pattern(6, 100)
 check("in", host.order("in", 2, 100, 6, 28), (h.OK, 100))
 check("in, fewer bytes than wanted", host.order("in", 2, 120, 6, 0), (h.WRONG, 100))
@@ -309,7 +322,7 @@ class Pipe:
 def status(letters, **said):
     """main()'s, over a board that says that."""
     keep = h.Libusb, h.Console, sys.argv
-    h.Libusb, h.Console, sys.argv = FakeUsb, lambda _: Pipe(said), ["usb_v4_host", "a port", letters]
+    h.Libusb, h.Console, sys.argv = FakeUsb, lambda _: Pipe(said), ["usb_host", "a port", letters]
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             return h.main()
@@ -317,7 +330,7 @@ def status(letters, **said):
         h.Libusb, h.Console, sys.argv = keep
 
 
-NO_HOST = "  SKIP  no host answers: run test/st/usb_v4_host.py on the computer the USB goes to\r\n"
+NO_HOST = "  SKIP  no host answers: run test/st/usb_host.py on the computer the USB goes to\r\n"
 NO_SUSPEND = "  SKIP  this host does not suspend the bus when told to\r\n"
 NO_RESET = "  SKIP  this host does not reset the bus\r\n"
 SOUND = "  -> 3 pass, 0 fail\r\n"

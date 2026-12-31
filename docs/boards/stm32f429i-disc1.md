@@ -32,9 +32,8 @@ cable.
   USB device as the console, on the mini-B connector CN1 with the two
   CN4 jumpers fitted ([../probes/st-link.md](../probes/st-link.md)).
   The micro-B connector on the other side is the F429's own USB OTG HS
-  port (in full-speed mode on this board's PHY-less connector), cabled
-  to the host on the bench for the day the USB device controller lands
-  on it.
+  port (in full-speed mode on this board's PHY-less connector): D- on
+  PB14, D+ on PB15 ([../stm32f4/usb.md](../stm32f4/usb.md), `UsbHs`).
 - **Identity**: DBGMCU_IDCODE 0x20036419 (DEV_ID 0x419 = STM32F42x/F43x,
   REV_ID 0x2003 = silicon markings 4, 5 and B in ES0206's table 2); the
   flash size register reads 2048 KB; the platform suite prints them at

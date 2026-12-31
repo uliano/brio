@@ -33,8 +33,8 @@ on one cable and the chip's own USB connector cabled to the host.
   ([../probes/st-link.md](../probes/st-link.md)). The micro-AB connector
   CN13 is the F469's own USB OTG FS port (PA11/PA12, VBUS on PA9, ID on
   PA10, the STMPS2151 power switch driven by PB2 and its over-current
-  flag on PB7), cabled to the host on the bench: the USB suite and the
-  USB console enumerate through it.
+  flag on PB7), the one the USB suite and the USB
+  console use ([../stm32f4/usb.md](../stm32f4/usb.md)).
 - **Identity**: DBGMCU_IDCODE 0x10006434 (DEV_ID 0x434 = STM32F469/F479,
   REV_ID 0x1000 = silicon markings A and 1 in ES0321's table 2); the
   flash size register reads 2048 KB; the platform suite prints them at

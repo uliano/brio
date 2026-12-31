@@ -1,21 +1,26 @@
 /*
- * usb_v4_far.hpp
+ * usb_far.hpp
  *
- * The USB class the suite of version 4 (usb_v4_suite.hpp) puts on the bus:
- * one vendor's interface with an endpoint of every kind the driver claims,
- * so that each way a packet can travel through the block has a pipe of its
- * own.
+ * The USB class the suites of ST's USB device blocks (usb_v4_suite.hpp,
+ * otg_v1_suite.hpp) put on the bus: one vendor's interface with an endpoint
+ * of every kind the drivers claim, so that each way a packet can travel
+ * through a block has a pipe of its own.
  *
- *     1 OUT, bulk         alone on its number: double-buffered
- *     2 IN, bulk          alone on its number
- *     3 OUT and IN, bulk  sharing a register: single-buffered both ways
- *     4 IN, interrupt     packets of 16
- *     5 OUT, interrupt    packets of 32
+ *     1 OUT, bulk
+ *     2 IN, bulk
+ *     3 OUT and IN, bulk
+ *     `slow_in` IN, interrupt     packets of 16
+ *     `slow_out` OUT, interrupt   packets of 32
+ *
+ * The two interrupt endpoints' numbers are the block's to choose: 4 and 5
+ * where an IN and an OUT of one number share a register, so that 1 and 2 stay
+ * alone on theirs (version 4); 1 and 2 where a block has four numbers in all
+ * (the OTG core).
  *
  * An OUT pipe checks its bytes against a seed's (UsbPattern) or sends each
  * packet back on an IN pipe; an IN pipe sends a seed's bytes. Its half that
  * runs in the vector is this class's own; the letters set it up from the
- * main context with the controller's line off (UsbV4Far::Hold), which
+ * main context with the controller's line off (UsbFar::Hold), which
  * is what keeps the two apart.
  */
 
@@ -31,17 +36,20 @@
 #include "util/usb/device.hpp"
 #include "util/usb/usb_device.hpp"
 
-#include "usb_v4_host.hpp"
+#include "usb_host.hpp"
 
 namespace brio {
 
-template <typename Controller, typename P>
-struct UsbV4Far {
+template <typename Controller, typename P, uint8_t slow_in_number, uint8_t slow_out_number>
+struct UsbFar {
     using Platform = P;
     using Hold = typename Controller::LineGuard;
 
     static constexpr uint8_t interface = 0;
+    static constexpr uint8_t slow_in = slow_in_number;
+    static constexpr uint8_t slow_out = slow_out_number;
     static constexpr uint8_t numbers = 6;
+    static_assert(slow_in < numbers && slow_out < numbers && slow_in != 2u && slow_in != 3u && slow_out != 1u && slow_out != 3u);
     static constexpr uint16_t interrupt_in = 16;
     static constexpr uint16_t interrupt_out = 32;
 
@@ -51,8 +59,8 @@ struct UsbV4Far {
         usb_endpoint_descriptor(usb_ep_in(2), UsbEndpointType::bulk, 64),
         usb_endpoint_descriptor(usb_ep_out(3), UsbEndpointType::bulk, 64),
         usb_endpoint_descriptor(usb_ep_in(3), UsbEndpointType::bulk, 64),
-        usb_endpoint_descriptor(usb_ep_in(4), UsbEndpointType::interrupt, interrupt_in, 1),
-        usb_endpoint_descriptor(usb_ep_out(5), UsbEndpointType::interrupt, interrupt_out, 1));
+        usb_endpoint_descriptor(usb_ep_in(slow_in), UsbEndpointType::interrupt, interrupt_in, 1),
+        usb_endpoint_descriptor(usb_ep_out(slow_out), UsbEndpointType::interrupt, interrupt_out, 1));
 
     // ---- an OUT pipe ------------------------------------------------------------
     struct Out {
@@ -68,8 +76,8 @@ struct UsbV4Far {
         uint32_t halt_at = 0;     ///< the packet at which the device halts the endpoint itself, or 0
         uint8_t back = 0;         ///< the IN pipe each packet goes back on, or 0
         // packets on their way back
-        std::array<std::array<uint8_t, 64>, 2> kept{};
-        std::array<uint8_t, 2> length{};
+        std::array<std::array<uint8_t, 64>, Controller::out_slots> kept{};
+        std::array<uint8_t, Controller::out_slots> length{};
         uint8_t first = 0;
         uint8_t waiting = 0;
     };
@@ -130,8 +138,8 @@ struct UsbV4Far {
 
     static bool owns_interface(uint8_t i) { return i == interface; }
     static bool owns_endpoint(uint8_t address) {
-        return address == 0x01u || address == 0x82u || address == 0x03u || address == 0x83u || address == 0x84u ||
-               address == 0x05u;
+        return address == 0x01u || address == 0x82u || address == 0x03u || address == 0x83u ||
+               address == usb_ep_in(slow_in) || address == usb_ep_out(slow_out);
     }
     static UsbControlAnswer control(const UsbSetup& s) {
         if (s.request == request_read && s.device_to_host() && s.value <= answer_.size()) {
@@ -166,10 +174,10 @@ struct UsbV4Far {
                              Controller::configure_endpoint(usb_ep_in(2), UsbEndpointType::bulk, 64) &&
                              Controller::configure_endpoint(usb_ep_out(3), UsbEndpointType::bulk, 64) &&
                              Controller::configure_endpoint(usb_ep_in(3), UsbEndpointType::bulk, 64) &&
-                             Controller::configure_endpoint(usb_ep_in(4), UsbEndpointType::interrupt, interrupt_in) &&
-                             Controller::configure_endpoint(usb_ep_out(5), UsbEndpointType::interrupt, interrupt_out);
+                             Controller::configure_endpoint(usb_ep_in(slow_in), UsbEndpointType::interrupt, interrupt_in) &&
+                             Controller::configure_endpoint(usb_ep_out(slow_out), UsbEndpointType::interrupt, interrupt_out);
         if (claimed) {
-            for (const uint8_t n : {uint8_t{1}, uint8_t{3}, uint8_t{5}}) {
+            for (const uint8_t n : {uint8_t{1}, uint8_t{3}, slow_out}) {
                 arm(n);
             }
         }
@@ -189,7 +197,7 @@ struct UsbV4Far {
         p.busy = false;
         if (p.from != 0u) {
             Out& o = out_[p.from];
-            o.first ^= 1u;
+            o.first = slot(o.first + 1u);
             --o.waiting;
             give_back(p.from);
             arm(p.from);
@@ -207,9 +215,9 @@ struct UsbV4Far {
                 ++p.wrong;   // a packet more than was armed for
                 return;
             }
-            const uint8_t slot = (p.first + p.waiting) & 1u;
-            memcpy(p.kept[slot].data(), data.data(), data.size());
-            p.length[slot] = static_cast<uint8_t>(data.size());
+            const uint8_t to = slot(p.first + p.waiting);
+            memcpy(p.kept[to].data(), data.data(), data.size());
+            p.length[to] = static_cast<uint8_t>(data.size());
             ++p.waiting;
             p.bytes += static_cast<uint32_t>(data.size());
             give_back(n);
@@ -228,7 +236,9 @@ struct UsbV4Far {
     static void serve() {}
 
 private:
-    static constexpr uint16_t most(uint8_t n) { return n == 4u ? interrupt_in : n == 5u ? interrupt_out : uint16_t{64}; }
+    static constexpr uint16_t most_out(uint8_t n) { return n == slow_out ? interrupt_out : uint16_t{64}; }
+    static constexpr uint16_t most_in(uint8_t n) { return n == slow_in ? interrupt_in : uint16_t{64}; }
+    static constexpr uint8_t slot(uint32_t n) { return static_cast<uint8_t>(n % Controller::out_slots); }
 
     static void arm(uint8_t n) {
         Out& p = out_[n];
@@ -240,7 +250,7 @@ private:
     }
     static bool submit_one(uint8_t n) {
         Out& p = out_[n];
-        const UsbSubmit s = Controller::submit_out(n, most(n));
+        const UsbSubmit s = Controller::submit_out(n, most_out(n));
         if (s == UsbSubmit::refused) {
             ++p.refused;
             return false;
@@ -258,8 +268,8 @@ private:
         if (left == 0u && !p.zero) {
             return;
         }
-        const uint32_t size = left < most(n) ? left : most(n);
-        if (size < most(n)) {
+        const uint32_t size = left < most_in(n) ? left : most_in(n);
+        if (size < most_in(n)) {
             p.zero = false;   // a short packet ends the run by itself
         }
         std::array<uint8_t, 64> packet;

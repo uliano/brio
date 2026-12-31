@@ -42,15 +42,18 @@ class Version:
     "structs": ...}}.
     files: the headers and the SVD files that count, by name, as a regular
     expression: for a version some parts of a family carry and others not.
+    windows: an SVD's peripherals that are each a part of the block, as
+    {regular expression: (offset in the block, size)}.
     known: the disagreements."""
 
     def __init__(self, families, instances, prefixes, structs, registers=None, names=None, known=(),
-                 elsewhere=None, files=".*"):
+                 elsewhere=None, files=".*", windows=None):
         self.families, self.instances, self.prefixes = families, instances, prefixes
         self.structs = structs
         self.registers, self.names, self.known = registers or {}, names or {}, list(known)
         self.elsewhere = elsewhere or {}
         self.files = files
+        self.windows = windows or {}
 
     def within(self, family):
         """This version with the names that family's files give it."""

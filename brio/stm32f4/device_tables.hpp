@@ -2080,14 +2080,14 @@ constexpr bool spi_dma_placement_valid(uint8_t n, bool transmit, uint8_t control
 //
 // WHAT THE MANUALS ANSWER, and is therefore stated here as a constant per
 // CORE with its section: the FIFO RAM (1.25 Kbyte on the FS core, 4 Kbyte
-// on the HS one - RM0383 22.2.1, RM0090 35.2.1) and how many device
-// endpoint numbers the core instantiates. The counts below are the ones
-// every manual on the desk states for its core (RM0383 22.2.3, RM0090
-// 34.2.3 and 35.2.3, RM0390 31.2.3): four bidirectional numbers on the FS
-// core - endpoint zero and three more - and six on the HS one. A part
-// class whose manual was not read may bond more; taking the number the
-// read manuals agree on can only leave an endpoint unused, never invent
-// one.
+// on the HS one - RM0383 22.2.1, RM0090 35.2.1).
+//
+// THE DEVICE ENDPOINT NUMBERS, endpoint zero counted, are the header's
+// (USB_OTG_FS_MAX_IN_ENDPOINTS and its HS twin): four on the FS core and six
+// on the HS one of the first revision, as RM0383 22.2.3 and RM0090 34.2.3
+// and 35.2.3 say, six and nine of the newer, as RM0390 table 221 and RM0386
+// table 255 do. For the F412, F413 and F423 the header is the one source
+// read.
 //
 // THE PADS are the datasheets' (DS10314 table 9, DS10693 table 11, the
 // F429's table 12) and are fixed: the FS PHY is bonded to PA11 and PA12
@@ -2116,7 +2116,8 @@ struct OtgFacts {
     bool gate_on_ahb1 = false;   ///< the FS core's gate is on AHB2, the HS core's on AHB1
     uint32_t clock_mask = 0;
     uint32_t reset_mask = 0;
-    uint32_t ulpi_clock_mask = 0;   ///< the HS core's ULPI clock gate, left CLOSED on the embedded PHY
+    uint32_t ulpi_clock_mask = 0;   ///< the HS core's ULPI clock gate (AHB1ENR), left CLOSED on the embedded PHY
+    uint32_t ulpi_sleep_mask = 0;   ///< the same clock's enable in Sleep (AHB1LPENR), set at reset, cleared there too
     uint16_t fifo_words = 0;        ///< the dedicated FIFO RAM, in 32-bit words
     uint8_t endpoints = 0;          ///< device endpoint NUMBERS, endpoint zero counted
     bool phy_select_writable = false;   ///< GUSBCFG.PHYSEL: read-only 1 on the FS core, written on the HS one
@@ -2136,8 +2137,9 @@ constexpr OtgFacts otg_facts(OtgCore core) {
                         RCC_AHB2ENR_OTGFSEN,
                         RCC_AHB2RSTR_OTGFSRST,
                         0,
+                        0,
                         320,
-                        4,
+                        USB_OTG_FS_MAX_IN_ENDPOINTS,
                         false,
                         'A', 11, 'A', 12, 10};
 #else
@@ -2151,8 +2153,9 @@ constexpr OtgFacts otg_facts(OtgCore core) {
                     RCC_AHB1ENR_OTGHSEN,
                     RCC_AHB1RSTR_OTGHRST,
                     RCC_AHB1ENR_OTGHSULPIEN,
+                    RCC_AHB1LPENR_OTGHSULPILPEN,
                     1024,
-                    6,
+                    USB_OTG_HS_MAX_IN_ENDPOINTS,
                     true,
                     'B', 14, 'B', 15, 12};
 #else
@@ -2210,76 +2213,6 @@ constexpr OtgVbusStyle otg_vbus_style() {
 #else
     return OtgVbusStyle::none;
 #endif
-}
-
-/// Whether GOTGCTL carries the B-session-valid OVERRIDE pair (BVALOEN and
-/// BVALOVAL), which is how a part of the later generation is told a
-/// session is on with the VBUS pad given away.
-constexpr bool otg_has_session_override() {
-#if defined(USB_OTG_GOTGCTL_BVALOEN)
-    return true;
-#else
-    return false;
-#endif
-}
-
-/// The two GOTGCTL bits that force B-session-valid, or 0 where the part
-/// has no such override.
-constexpr uint32_t otg_session_override_bits() {
-#if defined(USB_OTG_GOTGCTL_BVALOEN)
-    return USB_OTG_GOTGCTL_BVALOEN | USB_OTG_GOTGCTL_BVALOVAL;
-#else
-    return 0;
-#endif
-}
-
-/// GOTGCTL's "a B-session is valid" status bit. The two GCCFG generations
-/// brought two SPELLINGS of the same bit (BSVLD and BSESVLD) at the same
-/// position, so the name is a fact of the header and not of the silicon.
-constexpr uint32_t otg_session_valid_bit() {
-#if defined(USB_OTG_GOTGCTL_BSVLD)
-    return USB_OTG_GOTGCTL_BSVLD;
-#elif defined(USB_OTG_GOTGCTL_BSESVLD)
-    return USB_OTG_GOTGCTL_BSESVLD;
-#else
-    return 0;
-#endif
-}
-
-/// The whole GCCFG value a DEVICE wants: the transceiver powered up, and
-/// either the VBUS pad given away (the core then takes VBUS as valid at
-/// all times) or the B-device comparator watching it. Which bits say that
-/// is the part's GCCFG generation, so the value is computed here and the
-/// driver writes it without asking the preprocessor anything.
-constexpr uint32_t otg_gccfg_device(bool sense_vbus) {
-#if defined(USB_OTG_GCCFG_NOVBUSSENS)
-    return USB_OTG_GCCFG_PWRDWN |
-           (sense_vbus ? USB_OTG_GCCFG_VBUSBSEN : USB_OTG_GCCFG_NOVBUSSENS);
-#elif defined(USB_OTG_GCCFG_VBDEN)
-    return USB_OTG_GCCFG_PWRDWN | (sense_vbus ? USB_OTG_GCCFG_VBDEN : 0u);
-#else
-    (void)sense_vbus;
-    return 0;
-#endif
-}
-
-/// GUSBCFG.TRDT for an AHB rate, RM0383 table 132 (RM0090 and RM0390 carry
-/// the same table): the turnaround the core adds so a slow AHB still
-/// answers an IN token in time. 0 means the rate is below the 14.2 MHz
-/// floor the chapter's own caution states (RM0383 22.3.3), where no TRDT
-/// value serves.
-constexpr uint8_t otg_turnaround_for(uint32_t ahb_hz) {
-    if (ahb_hz >= 32'000'000u) { return 0x6; }
-    if (ahb_hz >= 27'500'000u) { return 0x7; }
-    if (ahb_hz >= 24'000'000u) { return 0x8; }
-    if (ahb_hz >= 21'800'000u) { return 0x9; }
-    if (ahb_hz >= 20'000'000u) { return 0xA; }
-    if (ahb_hz >= 18'500'000u) { return 0xB; }
-    if (ahb_hz >= 17'200'000u) { return 0xC; }
-    if (ahb_hz >= 16'000'000u) { return 0xD; }
-    if (ahb_hz >= 15'000'000u) { return 0xE; }
-    if (ahb_hz >= 14'200'000u) { return 0xF; }
-    return 0;
 }
 
 // ---- power --------------------------------------------------------------------

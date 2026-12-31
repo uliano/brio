@@ -13,7 +13,7 @@
 // For i to s that computer runs the other half, which drives the console
 // itself:
 //
-//     python3 test/st/usb_v4_host.py /dev/cu.usbmodem1234 z
+//     python3 test/st/usb_host.py /dev/cu.usbmodem1234 z
 //
 // Without it they skip.
 //
@@ -23,7 +23,7 @@
 #include <stdint.h>
 
 #include "../../../test/st/desk_stm32g0.hpp"
-#include "../../../test/st/usb_v4_host.hpp"
+#include "../../../test/st/usb_host.hpp"
 #include "../../../test/st/usb_v4_suite.hpp"
 #include "stm32g0/dma.hpp"
 #include "stm32g0/usb.hpp"

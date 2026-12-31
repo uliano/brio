@@ -1303,7 +1303,7 @@ static_assert(usb_fit(std::array<uint8_t, 2>{0, 5}) == UsbFit::malformed);
 // =============================================================================
 // The bytes both ends make for themselves
 // =============================================================================
-// test/test_usb_v4_host/host_cases.py holds the computer's script to the same.
+// test/test_usb_host/host_cases.py holds the computer's script to the same.
 namespace pattern_check {
 
 template <uint32_t seed, uint32_t from, size_t n>

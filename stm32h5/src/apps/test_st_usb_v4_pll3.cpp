@@ -12,7 +12,7 @@
 // 115200 baud. Letters a to h need no more than the board. For i to s that
 // computer runs the other half, which drives the console itself:
 //
-//     python3 test/st/usb_v4_host.py /dev/cu.usbmodem1234 z
+//     python3 test/st/usb_host.py /dev/cu.usbmodem1234 z
 //
 // Without it they skip.
 //

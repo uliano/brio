@@ -13,7 +13,7 @@
 #include <type_traits>
 
 #include "desk_stm32h5.hpp"
-#include "usb_v4_host.hpp"
+#include "usb_host.hpp"
 
 #include "stm32h5/dma.hpp"
 #include "stm32h5/usb.hpp"

@@ -18,7 +18,7 @@ and CH32V303's two ("Realizations"). The host side of USB is not brio's
 and will not be.
 
 The smallest use is a serial port on the chip's own connector, an excerpt
-of the program in [the STM32F4's page](../stm32f4/usb.md) ("How to use
+of the program in [the STM32F4's OTG page](../st/otg_v1.md) ("How to use
 it"); it assumes that program's `P` (the platform), `SysClock`,
 `Descriptors` (the bytes the host reads about the device) and `Echo`, the
 program's active object that owns the port:
@@ -356,7 +356,7 @@ in the setup packet's service while the block's automatic pause answers
 every transaction NAK; the STM32F4's OTG core sets both of endpoint zero's
 NAK bits itself as it takes a setup packet, so its last look answers false
 too, and its withdraw empties the transmit FIFO the NAK leaves full,
-[the STM32F4's page](../stm32f4/usb.md)) - what remains is the race of its toggle-field store against a
+[the OTG core's page](../st/otg_v1.md)) - what remains is the race of its toggle-field store against a
 setup packet landing between the read the store is computed from and the
 store itself, which its second read closes when the hand-over, from its
 first read to its corrective store, runs in less than the host's gap
@@ -572,7 +572,7 @@ counts it:
 | CH32V203's device controller | one packet: the service copies a packet out before it grants the next |
 | CH32's host/device controller | two packets on an OUT with its number to itself (both halves of its slot), one otherwise |
 | RP2040, RP2350 | two packets, 128 bytes: both halves of the double buffer |
-| STM32F4 | every packet of the released endpoint still in the core's receive FIFO, up to the eight an armed transfer holds: at a bus reset the release flushes the FIFO first, uncounted; on a live bus (a configuration replaced, a detach) it pops them under the global OUT NAK and drops them, counted (`released_packets()`) - either way none comes out into the ring after the boundary (read in the code; letter r of the suite stages a bus reset under a running echo, its runs owed) |
+| STM32F4 | every packet of the released endpoint still in the core's receive FIFO, up to the eight an armed transfer holds: at a bus reset the release flushes the FIFO first, uncounted; on a live bus (a configuration replaced, a detach) it pops them under the global OUT NAK and drops them, counted (`released_packets()`) - either way none comes out into the ring after the boundary (proven on the core's model, with a bus reset and a detach at every instant of a packet; [the version's suite](../st/otg_v1.md) detaches in the middle of a run, on no board yet) |
 
 A host discards what it had sent before it reset the bus, so a protocol
 that must know its bytes arrived acknowledges them itself.
@@ -667,7 +667,7 @@ window this host does not meet.
 | stratum | controller | what decides a choice |
 |---|---|---|
 | ch32vx03 | `Usbd<pma_bytes>` (`ch32vx03/usb.hpp`), the CH32V203's device controller, and `Usbfs<numbers>` (`ch32vx03/usbfs.hpp`), the host/device controller of the CH32V303 and of five CH32V203 parts in device mode, each a `UsbEndpointController` under the active-object device | 48 MHz from the PLL; HCLK at 30 MHz or more for `Usbd`, 29 MHz for `Usbfs` (the bus's 24 and 12, raised by endpoint zero); no sleep while attached |
-| stm32f4 | `UsbOtg<core>` (`stm32f4/usb.hpp`): `UsbFs`, and `UsbHs` through its own full-speed PHY, each a `UsbEndpointController` under the active-object device | 48 MHz from the main PLL's Q output; the attach spins the 25 ms forced device mode asks |
+| stm32f4 | `UsbOtg<core>` (`stm32f4/usb.hpp`, over `st/otg_v1.hpp`): `UsbFs`, and `UsbHs` through its own full-speed PHY, each a `UsbEndpointController` under the active-object device | 48 MHz from the main PLL's Q output; the attach spins the 25 ms forced device mode asks |
 | stm32h5, stm32g0 | `Usb` (`stm32h5/usb.hpp`, `stm32g0/usb.hpp`, over `st/usb_v4.hpp`), a `UsbEndpointController` under the active-object device; on the STM32H5 `UsbOn<UsbKernel::pll3_q>` (or `pll1_q`) on a PLL | 48 MHz from the HSI48 trimmed by the host's frames on the STM32H562 and H563, or from a PLL on the crystal on every part RM0481 covers; both run on the STM32H562 alone; on the STM32G0B1 and G0C1 the HSI48 alone, compiled and not run |
 | rp2040 | `Usb` (`rp2040/usb.hpp`), a `UsbEndpointController` under the active-object device | clk_sys above 48 MHz |
 | rp2350 | `Usb` (`rp2350/usb.hpp`), a `UsbEndpointController` under the active-object device | clk_sys above 52.8 MHz |
@@ -723,8 +723,8 @@ What each does beyond the contract, or differently from the others:
   on HCLK is the higher of the bus's measured 12 MHz and the look's (29), and
   the bus-master count is held too: with the core
   asleep this block sends IN packets full of zeros.
-- **`UsbOtg` (stm32f4)** is the Synopsys DWC2 core through push and pop
-  registers. There is no buffer to address: one shared receive FIFO for
+- **`UsbOtg` (stm32f4)** is version 1 of ST's USB OTG, the Synopsys DWC2
+  core, through push and pop registers. There is no buffer to address: one shared receive FIFO for
   every OUT endpoint with a status entry per packet, and a slice of RAM
   per IN endpoint the program maps by hand, which `fits()` counts at
   compile time. The address is written before the status stage of
@@ -860,14 +860,13 @@ Implemented but not bench-verified:
   judged on the pull-up's bit, print onto a closed and an unread port, the
   device's worst answer against 50 ms, the interrupts a packet against
   the pends) not yet run on the boards.
-- The active-object device and its port on the STM32F4: built for every
-  preset, the controller's contract the one the host tests play, its
-  reference suite's letters (the enumeration and the re-attach judged on
-  the pull-up's bit, the release under a detach timed, print onto a closed
-  and an unread port, the bus events under an echo and the late control
-  answers) not yet run on the boards; letter v (the cost, the interrupts
-  a packet against the pends, the device's worst answer) ran ten times
-  on the STM32F411CE.
+- The active-object device on the STM32F4: the suite of ST's USB OTG
+  ([its page](../st/otg_v1.md), "The suite") runs the device over the
+  core's model, with a vendor's class and not the port, and has run on no
+  board. The cost of a packet, the interrupts a packet against the pends
+  and the device's worst answer were measured on the STM32F411CE, ten runs,
+  with the driver this version's was made from
+  ([the family's page](../stm32f4/usb.md), "The cost").
 - The turnaround's share of the device-to-host rate on the controllers
   whose NAK is not read (the STM32H5's and the two CH32 blocks; each
   page gives its rates): on the RP pair and the STM32F4 the host's pace

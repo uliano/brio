@@ -13,14 +13,16 @@
  * TWO HALVES. Letters a to h ask nothing of a host: the block is brought up
  * with its pull-up down, or the bus is judged in the hundred milliseconds
  * a host lets go by before it touches a device it has seen appear. Letters
- * i to s need one that takes orders (usb_v4_host.hpp): the simulated host
- * on a PC, a computer running test/st/usb_v4_host.py beside a board. Without
+ * i to s need one that takes orders (usb_host.hpp): the simulated host
+ * on a PC, a computer running test/st/usb_host.py beside a board. Without
  * it they skip, and say so. Every letter takes the device off the bus when
  * it ends, so each begins with an enumeration of its own.
  *
  * THE DEVICE is the real one, `UsbControlPlane` in a `Tenuto` kernel, over a
- * vendor's class with a pipe of every kind (usb_v4_far.hpp). It identifies
- * itself as 1209:0001.
+ * vendor's class with a pipe of every kind (usb_far.hpp), an IN and an OUT
+ * sharing a register on endpoint 3 alone. It identifies itself as 1209:0001.
+ * It and the letters g, j, p and q, which read no register, are
+ * usb_suite_parts.hpp's.
  *
  * THE DESK is the type the suite is a template over, everything that is not
  * the block:
@@ -57,30 +59,37 @@
 #include <stdint.h>
 
 #include <array>
-#include <optional>
 #include <span>
 
-#include "kernel/event_queue.hpp"
-#include "kernel/fsm.hpp"
 #include "kernel/post.hpp"
-#include "kernel/tenuto.hpp"
-#include "kernel/time_event.hpp"
 #include "st/usb_v4.hpp"
 #include "util/print.hpp"
 #include "util/usb/device.hpp"
 #include "util/usb/usb_device.hpp"
 
 #include "suite_tools.hpp"
-#include "usb_v4_far.hpp"
-#include "usb_v4_host.hpp"
+#include "usb_far.hpp"
+#include "usb_host.hpp"
+#include "usb_suite_parts.hpp"
 
 namespace brio {
 
+/// What UsbSuiteParts is told of this suite: the driver, the class, the name.
 template <typename Desk>
-class UsbV4Suite : SuiteTools<Desk> {
+struct UsbV4SuiteOf {
+    using P = typename Desk::Chip::Platform;
+    using Usb = UsbV4<typename Desk::Chip, Desk::source>;
+    using Far = UsbFar<Usb, P, 4, 5>;
+    struct Name {
+        static constexpr auto product = usb_string_descriptor("usb_v4 suite");
+    };
+    using Parts = UsbSuiteParts<Desk, Usb, Far, Name>;
+};
+
+template <typename Desk>
+class UsbV4Suite : public UsbV4SuiteOf<Desk>::Parts {
     using Tools = SuiteTools<Desk>;
-    using Tools::say;
-    using Tools::us;
+    using Parts = typename UsbV4SuiteOf<Desk>::Parts;
 
     using C = typename Desk::Chip;
     using P = typename C::Platform;
@@ -97,63 +106,19 @@ class UsbV4Suite : SuiteTools<Desk> {
     using Chep = UsbV4Chep;
 
 public:
-    using Usb = UsbV4<C, Desk::source>;
-    using Far = UsbV4Far<Usb, P>;
-
-    struct Descriptors {
-        static constexpr auto device = usb_device_descriptor({.vendor_id = 0x1209, .product_id = 0x0001});
-        static constexpr auto configuration =
-            usb_concat(usb_configuration_head(9 + Far::descriptors.size(), 1, false, true), Far::descriptors);
-        static constexpr auto language = usb_language_descriptor();
-        static constexpr auto manufacturer = usb_string_descriptor("brio");
-        static constexpr auto product = usb_string_descriptor("usb_v4 suite");
-        static constexpr auto serial = usb_string_descriptor("1");
-        static std::span<const uint8_t> string(uint8_t index) {
-            switch (index) {
-                case 0: return language;
-                case 1: return manufacturer;
-                case 2: return product;
-                case 3: return serial;
-                default: return {};
-            }
-        }
-    };
-    using Device = UsbControlPlane<Usb, P, Clock, Descriptors, Far>;
-
-    /// What takes the device's replies.
-    struct Probe : Fsm<Probe, UsbAttachReply, UsbDetached> {
-        using Base = Fsm<Probe, UsbAttachReply, UsbDetached>;
-        using Event = typename Base::Event;
-        static inline EventQueue<Event, 4, P> queue;
-        static inline UsbAttachResult last = UsbAttachResult::refused;
-        static inline uint8_t attach_replies = 0;
-        static inline uint8_t detach_replies = 0;
-        static void init() {
-            attach_replies = detach_replies = 0;
-            Base::start(&running);
-        }
-        static typename Base::Status running(const Event& e) {
-            return brio::match(
-                e,
-                [](const UsbAttachReply& r) {
-                    last = r.result;
-                    ++attach_replies;
-                    return Base::handled();
-                },
-                [](const UsbDetached&) {
-                    ++detach_replies;
-                    return Base::handled();
-                },
-                [](auto) { return Base::unhandled(); });
-        }
-    };
-    using Kernel = Tenuto<P, Device, Probe>;
+    using Usb = typename UsbV4SuiteOf<Desk>::Usb;
+    using Far = typename UsbV4SuiteOf<Desk>::Far;
+    using typename Parts::Device;
+    using typename Parts::Probe;
+    using Parts::answer;
+    using Parts::ask;
+    using Parts::configured;
+    using Parts::detach;
+    using Parts::turn;
+    using Parts::turn_for;
+    using Parts::turn_until;
 
     UsbV4Suite() = delete;
-
-    /// The kernel's objects at their first state: once, before the first
-    /// letter.
-    static void begin() { Kernel::init_all(); }
 
     static void letters() {
         auto& b = Desk::bench;
@@ -178,60 +143,22 @@ public:
         b.letter('s', "bulk both ways while other masters hold the buses", loaded);
     }
 
-    [[gnu::always_inline]] static void isr() { Device::isr_without_edges(); }
-
-    // ---- turning the kernel --------------------------------------------------------
-
-    static void turn() {
-        (void)TimeEvents<P>::process();
-        while (Kernel::step()) {
-        }
-        Desk::idle();
-    }
-    /// The kernel turned until `cond`, for `ms` ticks at most: whether it came.
-    template <typename Cond>
-    static bool turn_until(Cond cond, uint32_t ms) {
-        const uint32_t t0 = P::now();
-        while (!cond()) {
-            if (static_cast<uint32_t>(P::now() - t0) > ms) {
-                return cond();
-            }
-            turn();
-        }
-        return true;
-    }
-    static void turn_for(uint32_t ms) {
-        (void)turn_until([] { return false; }, ms);
-    }
-
-    // ---- the device on and off the bus -----------------------------------------------
-
-    static bool attach() {
-        const uint8_t before = Probe::attach_replies;
-        (void)post<Device>(UsbAttach{reply_to<Probe, UsbAttachReply>()});
-        return turn_until([before] { return Probe::attach_replies != before; }, 300) &&
-               Probe::last == UsbAttachResult::attached;
-    }
-    static bool detach() {
-        const uint8_t before = Probe::detach_replies;
-        (void)post<Device>(UsbDetach{reply_to<Probe, UsbDetached>()});
-        return turn_until([before] { return Probe::detach_replies != before; }, 300);
-    }
-    static bool configured() { return Device::state().state == UsbBusState::configured; }
-
-    /// An order to the host, and its answer.
-    static UsbAnswer ask(UsbOrder what, uint32_t a = 0, uint32_t b = 0, uint32_t c = 0, uint32_t d = 0,
-                         uint32_t ms = 5'000) {
-        Desk::Host::order(what, a, b, c, d);
-        return answer(ms);
-    }
-    static UsbAnswer answer(uint32_t ms = 5'000) {
-        std::optional<UsbAnswer> got;
-        (void)turn_until([&got] { return (got = Desk::Host::answer()).has_value(); }, ms);
-        return got.value_or(UsbAnswer{});
-    }
-
 private:
+    using typename Parts::Session;
+    using Parts::both_ways;
+    using Parts::control;
+    using Parts::cost;
+    using Parts::expect;
+    using Parts::got;
+    using Parts::interrupts;
+    using Parts::lifecycle;
+    using Parts::rests;
+    using Parts::runs;
+    using Parts::say;
+    using Parts::send;
+    using Parts::starts_over;
+    using Parts::us;
+
     [[gnu::always_inline]] static Regs::Block<typename C::Word>& regs() { return C::regs(); }
 
     /// The block up with the pull-up down and its line off, for a letter
@@ -247,61 +174,6 @@ private:
         ByHand& operator=(const ByHand&) = delete;
         bool up = false;
     };
-
-    /// The device enumerated by a host that takes orders, and off the bus at
-    /// the end; `on` is false, and a letter over, when there is none.
-    class Session {
-    public:
-        Session() {
-            if (!ask(UsbOrder::hello, 0, 0, 0, 0, 1'500).ok()) {
-                Desk::bench.skip("no host answers: run test/st/usb_v4_host.py on the computer the USB goes to");
-                return;
-            }
-            const bool attached = attach();
-            // A computer debounces, resets, reads the descriptors and may
-            // look for a driver: seconds.
-            const bool found = attached && ask(UsbOrder::open, 0, 0, 0, 0, 20'000).ok();
-            on = found && turn_until(configured, 2'000);
-            if (!on) {
-                Desk::bench.verdict("the host enumerates the device to CONFIGURED", false);
-                say("attached ", attached, ", found by the host ", found, ", state ",
-                    static_cast<uint8_t>(Device::state().state));
-            }
-        }
-        ~Session() { (void)detach(); }
-        Session(const Session&) = delete;
-        Session& operator=(const Session&) = delete;
-        bool on = false;
-    };
-
-    static void expect(uint8_t n, uint32_t seed, uint32_t halt_at = 0) {
-        const typename Far::Hold hold;
-        Far::expect(n, seed, halt_at);
-    }
-    /// The host has a packet before the vector hears that it does: a few
-    /// milliseconds for the last run's end before a new one begins.
-    static bool rests(uint8_t n) {
-        return turn_until([n] { return !Far::in(n).busy; }, 10);
-    }
-    static void send(uint8_t n, uint32_t bytes, uint32_t seed, bool zero = false) {
-        (void)rests(n);
-        const typename Far::Hold hold;
-        Far::send(n, bytes, seed, zero);
-    }
-    /// Everything sound on an OUT pipe: `bytes` of them, in `packets`. The
-    /// host has its last acknowledge before the vector has the packet, so a
-    /// few milliseconds are given.
-    static bool got(uint8_t n, uint32_t bytes, uint32_t packets) {
-        (void)turn_until([n, packets] { return Far::out(n).packets >= packets; }, 10);
-        const typename Far::Hold hold;
-        const auto& p = Far::out(n);
-        const bool ok = p.bytes == bytes && p.packets == packets && p.wrong == 0u && p.refused == 0u;
-        if (!ok) {
-            say("endpoint ", n, ": ", p.bytes, " bytes of ", bytes, " in ", p.packets, " packets of ", packets, ", ",
-                p.wrong, " wrong, ", p.refused, " refused");
-        }
-        return ok;
-    }
 
     // =========================================================================
     // a - the block brought up, and given back
@@ -676,54 +548,8 @@ private:
     }
 
     // =========================================================================
-    // g - attach and detach
-    // =========================================================================
-    static void lifecycle() {
-        auto& b = Desk::bench;
-        b.verdict("a detach of a detached device is answered",
-                  detach() && Device::state().state == UsbBusState::detached);
-        b.verdict("attached", attach() && Usb::pulled_up());
-        b.verdict("a second attach is answered the same, and changes nothing",
-                  attach() && Usb::pulled_up() && Device::state().state != UsbBusState::attaching);
-        // Down and up at once: the device waits, so that the host sees it go.
-        (void)post<Device>(UsbDetach{reply_to<Probe, UsbDetached>()});
-        (void)post<Device>(UsbAttach{reply_to<Probe, UsbAttachReply>()});
-        const bool fell = turn_until([] { return !Usb::clocked() || !Usb::pulled_up(); }, 50);
-        const uint32_t down_at = Desk::cycles();
-        const bool rose = turn_until([] { return Usb::clocked() && Usb::pulled_up(); }, 300);
-        const uint32_t down = Desk::cycles() - down_at;
-        // The kernel's rule is at least the whole number of ticks after the
-        // drop, and the drop was read one turn late: a tick below.
-        b.verdict("a detach and an attach together", fell && rose);
-        b.within("the pull-up stays down its hundred milliseconds", down, us(99'000), us(103'000), "cycles");
-        b.verdict("the block is off and closed after the last detach",
-                  detach() && !Usb::clocked() && !C::Interrupts::enabled(C::irq) &&
-                      Device::state().state == UsbBusState::detached);
-    }
-
-    // =========================================================================
     // h - what the core pays
     // =========================================================================
-    /// `f` timed by itself, 32 times, each after an untimed `before`.
-    template <typename F, typename B>
-    static void cost(const char* what, F f, B before) {
-        uint32_t least = ~0u;
-        uint32_t most = 0;
-        for (uint8_t i = 0; i < 32u; ++i) {
-            before();
-            const uint32_t t0 = Desk::cycles();
-            f();
-            const uint32_t took = Desk::cycles() - t0;
-            least = took < least ? took : least;
-            most = took > most ? took : most;
-        }
-        say(what, ": ", least, " to ", most, " cycles");
-    }
-    template <typename F>
-    static void cost(const char* what, F f) {
-        cost(what, f, [] {});
-    }
-
     static void costs() {
         const ByHand hand;
         alignas(4) std::array<uint8_t, 64> bytes{};
@@ -789,54 +615,8 @@ private:
     }
 
     // =========================================================================
-    // j - control transfers
+    // k, l, m - data
     // =========================================================================
-    static void control() {
-        auto& b = Desk::bench;
-        const Session s;
-        if (!s.on) {
-            return;
-        }
-        // Around the packet's 64 bytes; a run of whole packets shorter than
-        // was asked for ends with an empty one (USB 2.0 8.5.3.2).
-        struct Read {
-            uint16_t asked;
-            uint16_t given;
-        };
-        static constexpr Read reads[] = {{1, 1}, {63, 63}, {64, 64}, {65, 65}, {255, 64}, {255, 128}, {128, 128}, {200, 200}, {10, 100}};
-        bool all = true;
-        for (const Read& r : reads) {
-            const UsbAnswer a = ask(UsbOrder::read, r.asked, r.given < r.asked ? r.given : r.asked, r.given);
-            all = all && a.ok();
-            if (!a.ok()) {
-                say("asked ", r.asked, ", of ", r.given, ": status ", static_cast<uint8_t>(a.status), " value ", a.value);
-            }
-        }
-        b.verdict("control reads of 1 to 200 bytes, asked for in more and in less", all);
-        Far::writes = Far::write_bytes = Far::write_wrong = 0;
-        all = true;
-        uint32_t sum = 0;
-        uint32_t sent = 0;
-        for (const uint16_t n : {0, 1, 7, 8, 63, 64}) {
-            all = all && ask(UsbOrder::write, n, 0, 40u + n).ok();
-            sum += n;
-            ++sent;
-        }
-        b.verdict("control writes of 0 to 64 bytes, each byte in its place",
-                  all && Far::writes == sent && Far::write_bytes == sum && Far::write_wrong == 0u);
-        const UsbDeviceTallies t0 = Device::tallies();
-        b.verdict("a request nobody knows is stalled", ask(UsbOrder::refuse).status == UsbAnswer::Status::stalled);
-        b.verdict("and the next one is answered", ask(UsbOrder::read, 20, 20, 20).ok());
-        b.verdict("one stall counted, and no answer out of its time",
-                  since(Device::tallies().stalls, t0.stalls) == 1u && since(Device::tallies().stale_answers, t0.stale_answers) == 0u);
-    }
-
-    // =========================================================================
-    // k, l, m, p - data
-    // =========================================================================
-    /// Runs around a packet's size, and a long one.
-    static constexpr uint32_t runs[] = {1, 63, 64, 65, 127, 128, 129, 1000, 16'384};
-
     static void bulk_out() {
         auto& b = Desk::bench;
         const Session s;
@@ -916,21 +696,6 @@ private:
             }
         }
         b.verdict("the packet memory kept up", since(Usb::tallies().overruns, e0.overruns) == 0u);
-    }
-
-    static void interrupts() {
-        auto& b = Desk::bench;
-        const Session s;
-        if (!s.on) {
-            return;
-        }
-        // One packet a frame at most, so runs of a few.
-        send(4, 100, 5);
-        const UsbAnswer in = ask(UsbOrder::in, 4, 100, 5);
-        b.verdict("an interrupt IN of 16 bytes a packet: 100 bytes in seven",
-                  in.ok() && turn_until([] { return Far::in(4).packets == 7u; }, 10));
-        expect(5, 6);
-        b.verdict("an interrupt OUT of 32: 100 bytes in four", ask(UsbOrder::out, 5, 100, 6).ok() && got(5, 100, 4));
     }
 
     // =========================================================================
@@ -1047,48 +812,6 @@ private:
         b.verdict("a clear with no halt starts the toggles over and loses nothing",
                   odd && started_over && ask(UsbOrder::in, 2, 200, 63).ok() && ask(UsbOrder::out, 1, 200, 64).ok() &&
                       got(1, 200, 4));
-    }
-
-    // =========================================================================
-    // q - a configuration set again, and a bus reset
-    // =========================================================================
-    static bool both_ways(uint32_t seed) {
-        expect(1, seed);
-        const bool out = ask(UsbOrder::out, 1, 700, seed).ok() && got(1, 700, 11);
-        send(3, 700, seed);
-        return out && ask(UsbOrder::in, 3, 700, seed).ok();
-    }
-    static void starts_over() {
-        auto& b = Desk::bench;
-        const Session s;
-        if (!s.on) {
-            return;
-        }
-        expect(1, 80);
-        send(2, 64, 80);   // offered and never asked for: gone with the configuration
-        const bool odd = ask(UsbOrder::out, 1, 64, 80).ok() && Far::in(2).busy;
-        const UsbAnswer set = ask(UsbOrder::configure, 1);
-        // No wait here, the bound is zero: a device carries a request out
-        // before it answers the status stage, SET_ADDRESS alone excepted
-        // (USB 2.0 9.4.6), and the host's answer comes after that stage. A
-        // packet still offered means that no request came.
-        const bool gone = !Far::in(2).busy;
-        if (set.status == UsbAnswer::Status::cannot) {
-            Desk::bench.skip("this host does not set a configuration again");
-        } else {
-            b.verdict("the same configuration set again: the endpoints new, both ways sound",
-                      odd && set.ok() && gone && turn_until(configured, 100) && both_ways(81));
-        }
-        const UsbDeviceTallies t0 = Device::tallies();
-        send(2, 64, 82);
-        const UsbAnswer reset = ask(UsbOrder::reset, 0, 0, 0, 0, 20'000);
-        if (reset.status == UsbAnswer::Status::cannot) {
-            Desk::bench.skip("this host does not reset the bus");
-            return;
-        }
-        b.verdict("a bus reset and a new enumeration: configured, both ways sound",
-                  reset.ok() && since(Device::tallies().resets, t0.resets) >= 1u &&
-                      turn_until(configured, 2'000) && both_ways(83));
     }
 
     // =========================================================================
