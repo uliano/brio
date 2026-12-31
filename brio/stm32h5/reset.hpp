@@ -47,7 +47,7 @@
  * contract then says to cross-check the target's reset-cause register.
  * Reset::take_flags() is that cross-check.
  *
- * Seven facts of this silicon shape everything below.
+ * Four facts of this silicon shape everything below.
  *
  * 1. The flags accumulate, and there is no "the cause". RCC_RSR's six
  *    flags are set by hardware and cleared only through RMVF, and the
@@ -60,54 +60,20 @@
  *    register holds nothing but the flags and RMVF, so no other owner's
  *    bits share it (the LSI lives in RCC_BDCR on this family).
  *
- * 2. The IWDG has a running flag. IWDG_SR.ONF is "set to 1 by hardware
- *    as soon as the IWDG is started" and stays until the IWDG is reset
- *    (49.7.4) - so, unlike the STM32G0's, a program can ask whether it
- *    inherited a running watchdog. "Once started, the IWDG can be stopped
- *    only when it is reset (iwdg_in_rst asserted)" (49.4.3). Its own
- *    time-out does it (the next boot reads ONF clear, measured); which
- *    other resets assert iwdg_in_rst the chapter does not say, and
- *    docs/stm32h5/reset.md lists the question with what would measure it.
+ * 2. The watchdogs are ST's blocks, driven by version: the independent one
+ *    is version 3 (brio/st/iwdg_v1.hpp, docs/st/iwdg_v1.md) and the window
+ *    one version 2 (brio/st/wwdg_v1.hpp, docs/st/wwdg_v1.md). This file
+ *    binds them to the chip and gives them their names. The STM32H5's own:
+ *    the IWDG has a flag that says it runs (Iwdg::running()), which a boot
+ *    asks to know whether it inherited one; the WWDG counts PCLK1.
  *
- * 3. The IWDG's prescaler goes to /1024 (PR[3:0], codes 8 and above all
- *    /1024, 49.7.2), its counter is twelve bits, and its window and early
- *    interrupt are counted against values plus or minus one: a refresh is
- *    legal while the counter is "lower than WIN[11:0] + 1 and greater
- *    than 1" (49.7.5), it must happen "before the IWDCNT down-counter
- *    reaches 1" (49.4.3), and the early interrupt fires when the counter
- *    is "lower or equal to EWIT[11:0] - 1", EWIT "bigger than 1"
- *    (49.7.6). So a window below 2 leaves no legal instant and an EWIT of
- *    0 or 1 is no interrupt; both are refused by iwdg_config_valid(). RL
- *    below 2 is "not recommended" (49.7.3) and refused as well.
+ * 3. Neither watchdog can be told from software to sleep. Whether the
+ *    IWDG counts in Stop and Standby is the option bytes IWDG_STOP and
+ *    IWDG_STDBY's, whether either runs from reset is IWDG_SW's and
+ *    WWDG_SW's (49.3, 50.3) - option bytes, read-only by this stratum's
+ *    rule. The WWDG does not run in Stop at all (table 551).
  *
- * 4. The IWDG's keyed registers take their values in another clock
- *    domain. PR, RLR, WINR and EWCR are writable after the key 0x5555 and
- *    re-locked by any other key, the 0xAAAA refresh included (49.4.6);
- *    each has an update bit in IWDG_SR that stands for up to 6 LSI
- *    periods after the store (table 546), a register read while its bit
- *    stands returns the old value (49.7.2/3/5/6), and a second write to
- *    the same register must wait for the bit (49.7.4's note). Writing
- *    EWCR with the key also refreshes the counter (49.6), and a CHANGE of
- *    WINR reloads it with RL (49.4.4) - with the RL that has crossed, so
- *    configure() writes WINR only after PR, RLR and EWCR have crossed and
- *    EWCR's own refresh has completed (a refresh sent while another is
- *    crossing is ignored, 49.4.4's note to figure 680). The update
- *    path is clocked by the LSI the start key turns on, and with the
- *    watchdog stopped PR and RLR cross while WINR and EWCR do not
- *    (measured, docs/stm32h5/reset.md; on the STM32G0 nothing crosses):
- *    configure() on a stopped watchdog answers false after its bound, and
- *    arm() starts the watchdog before it configures.
- *
- * 5. The WWDG is ST's block, the STM32G0's too, so its driver is written
- *    once in the IP stratum (brio/st_wwdg/wwdg.hpp, docs/st_wwdg/README.md)
- *    and this file supplies the H5's traits and the name `Wwdg`: its bus
- *    clock gate RCC_APB1LENR.WWDGEN (11.8.29), its line WWDG_IRQn, and
- *    DBGMCU_APB1LFZR.DBG_WWDG_STOP (66.12.4). It counts PCLK1, which a
- *    DynamicClock moves at every switch, and it neither follows nor
- *    refuses one: its time-out and its window scale with the rate, so a
- *    program that switches rate re-arms it for the new one.
- *
- * 7. THE BOOT CAUSE needs more than the flags. A power-on and a brown-out
+ * 4. THE BOOT CAUSE needs more than the flags. A power-on and a brown-out
  *    read the same (table 118 rows 1 and 3, BORRSTF with PINRSTF), and
  *    RCC_RSR's reset value is exactly those two (11.8.46): a BOR resets the
  *    register (11.3.1) and leaves nothing of before. So a warm flag beside
@@ -134,12 +100,6 @@
  *    any constructor and main() - in every image that includes this file.
  *    boot_cause() below has the whole map.
  *
- * 6. Neither watchdog can be told from software to sleep. Whether the
- *    IWDG counts in Stop and Standby is the option bytes IWDG_STOP and
- *    IWDG_STDBY's, whether either runs from reset is IWDG_SW's and
- *    WWDG_SW's (49.3, 50.3) - option bytes, read-only by this stratum's
- *    rule. The WWDG does not run in Stop at all (table 551).
- *
  * Errata (ES0565 Rev 9, read on revision X): 2.12.1, the IWDG's early
  * wake-up interrupt does not wake the system from Stop - no workaround;
  * a program that relies on it to leave Stop does not leave it -
@@ -163,8 +123,10 @@
 
 #include "kernel/panic.hpp"
 #include "kernel/platform.hpp"
-#include "st_wwdg/wwdg.hpp"
+#include "st/iwdg_v1.hpp"
+#include "st/wwdg_v1.hpp"
 #include "stm32h5/boot_record.hpp"
+#include "stm32h5/chip.hpp"
 #include "stm32h5/clock.hpp"
 #include "stm32h5/device_tables.hpp"
 #include "util/reset_cause.hpp"
@@ -218,7 +180,7 @@ struct Reset {
 
     /// Clear every flag through RMVF. RMVF is a plain rw bit ("set and
     /// reset by software", 11.8.46), so it is set and put back to zero. The
-    /// boot's record was read before the program ran (fact 7), so a clear
+    /// boot's record was read before the program ran (fact 4), so a clear
     /// at any moment leaves boot_cause() as it is.
     static void clear_flags() {
         RCC->RSR = RCC_RSR_RMVF;
@@ -246,14 +208,14 @@ struct Reset {
 
     /**
      * Why this boot happened, in util/reset_cause.hpp's vocabulary, as the
-     * image's start read it (read_boot_record(), fact 7) and kept for the
+     * image's start read it (read_boot_record(), fact 4) and kept for the
      * run. Main context; one load.
      *
      * The rule is the vocabulary's: cold (`power_on`) only when the record
      * proves that the supply went away AND that this boot is the one that
      * followed; every other boot is warm, since a warm reading costs the
      * USB device's first attach no more than a wait and a cold one wrongly
-     * read skips a disconnect. The map (fact 7; the decode is
+     * read skips a disconnect. The map (fact 4; the decode is
      * stm32h5/boot_record.hpp's stm32h5_boot_cause(), which the host test
      * walks row by row):
      *
@@ -368,7 +330,7 @@ static_assert(BootCauseSource<Reset>);
 
 namespace detail {
 /// The image's start reads the boot record (Reset::read_boot_record(),
-/// fact 7): a pointer in `.preinit_array`, which the crt of every image of
+/// fact 4): a pointer in `.preinit_array`, which the crt of every image of
 /// this project walks after .data and .bss and before the constructors and
 /// main() (stm32h5/src/glue/, the ld scripts' KEEP). Internal linkage, one
 /// entry per translation unit that includes this file; the read is
@@ -379,377 +341,83 @@ namespace detail {
 }  // namespace detail
 
 // =============================================================================
-// IWDG (RM0481 ch. 49)
+// The watchdogs: brio/st/iwdg_v1.hpp and brio/st/wwdg_v1.hpp over this table
 // =============================================================================
 
-/// IWDG_PR: the LSI divider ahead of the 12-bit down-counter, /4 to
-/// /1024 (49.7.2). Codes 8..15 all mean /1024, so `div1024` is the only
-/// spelling of that ratio and 9..15 are never written.
-enum class IwdgPrescaler : uint8_t {
-    div4 = 0,
-    div8 = 1,
-    div16 = 2,
-    div32 = 3,
-    div64 = 4,
-    div128 = 5,
-    div256 = 6,
-    div512 = 7,
-    div1024 = 8,
-};
+/// The STM32H5's independent watchdog (RM0481 ch. 49): version 3 of the
+/// block, a window, an early interrupt and a flag that says it runs.
+struct Stm32h5Iwdg : Stm32h5Chip {
+    using Regs = IwdgV3Regs;
 
-/// 4 << code - the divider a prescaler field means.
-constexpr uint32_t iwdg_divider(IwdgPrescaler p) {
-    return 4UL << static_cast<uint8_t>(p);
-}
-
-/// The nominal time-out of a (prescaler, reload) pair, in milliseconds,
-/// at a STATED LSI rate: from a refresh, RL + 1 prescaled periods until
-/// the counter reaches its end (figure 678). The rate is the caller's
-/// argument: the LSI is an RC (DS14258's LSI table gives its spread), and
-/// the bench weighs it against the HSE crystal. Kept in 32 bits: the
-/// widest product, 1024 x 4096 x 1000, is 4194304000 and fits.
-constexpr uint32_t iwdg_nominal_ms(IwdgPrescaler p, uint16_t reload,
-                                   uint32_t lsi_hz = 32'000UL) {
-    return static_cast<uint32_t>(
-        (iwdg_divider(p) * (static_cast<uint32_t>(reload) + 1UL) * 1000UL) / lsi_hz);
-}
-
-/// A whole IWDG setting. The defaults are the silicon's reset values: RL
-/// and WIN 0x0FFF (the window disabled) and no early interrupt.
-struct IwdgConfig {
-    IwdgPrescaler prescaler = IwdgPrescaler::div4;
-    /// IWDG_RLR.RL, 12 bits: the value loaded on every refresh.
-    uint16_t reload = 0x0FFF;
-    /// IWDG_WINR.WIN, 12 bits. A refresh is legal only while the counter
-    /// is at most WIN and above 1, so `window >= reload` (the reset
-    /// value) means "no window".
-    uint16_t window = 0x0FFF;
-    /// IWDG_EWCR.EWIT, 12 bits: the early interrupt fires when the
-    /// counter reaches early_wakeup - 1. Zero means no early interrupt
-    /// (EWIE clear).
-    uint16_t early_wakeup = 0;
-};
-
-/// The rules of fact 3: twelve-bit fields; RL at least 2 (49.7.3); a
-/// window of at least 2, or no counter value is a legal refresh instant;
-/// an early-wakeup value of 0 (off) or 2..RL, since EWIT must be "bigger
-/// than 1" and one above RL + 1 would fire at every refresh.
-/// Iwdg::force_reset() is how a caller asks for a reset deliberately.
-constexpr bool iwdg_config_valid(const IwdgConfig& c) {
-    if (c.reload > 0x0FFFu || c.window > 0x0FFFu || c.early_wakeup > 0x0FFFu) {
-        return false;
-    }
-    if (c.reload < 2u || c.window < 2u) {
-        return false;
-    }
-    return c.early_wakeup == 0u || (c.early_wakeup >= 2u && c.early_wakeup <= c.reload);
-}
-
-/**
- * The independent watchdog: one 12-bit down-counter on the LSI, a
- * window, an early interrupt, and no way back once it is started.
- *
- * Order, and why. 49.4.4 gives two sequences - start, unlock, PR, RLR,
- * EWCR, then either WINR (window: a change of it reloads the counter with
- * RL) or a wait and a refresh (no window). Its window sequence writes WINR
- * at once, and on the bench the counter was then not at RL: a refresh
- * 0x600 periods after an arm at RL 0x7FF and WIN 0x400 - legal had the
- * counter started at RL - reset the board every run (docs/stm32h5/
- * reset.md). So configure()
- * waits for PR, RLR and EWCR to cross and for EWCR's own refresh (2 Tk +
- * Tp, table 546) before it writes WINR, whose reload then takes the RL in
- * force. arm() is start() and configure(), and the no-window sequence's
- * closing refresh. configure() alone is how a program re-times a watchdog
- * it inherited running (ONF tells it so, fact 2); a window it writes
- * unchanged reloads nothing.
- */
-struct Iwdg {
-    Iwdg() = delete;
-
-    /// The three key values (49.7.1), and the lock (any other value).
-    static constexpr uint16_t key_refresh = 0xAAAAu;
-    static constexpr uint16_t key_unlock = 0x5555u;
-    static constexpr uint16_t key_start = 0xCCCCu;
-    static constexpr uint16_t key_lock = 0x0000u;
-
-    /// The early interrupt's line (IWDG_IRQn, the IWDG's own, not shared).
-    /// This peripheral has NO bus clock enable: the RCC has no IWDGEN bit.
+    [[gnu::always_inline]] static Regs::Block<Word>& regs() { return block_at<Regs::Block<Word>>(IWDG_BASE); }
     static constexpr IRQn_Type irq() { return IWDG_IRQn; }
 
-    // ---- the keys ---------------------------------------------------------
+    /// The LSI over the whole range of junction temperature (DS14540 table
+    /// 45 for the STM32H523, DS14258 table 47 for the STM32H562; the typical
+    /// is 32 kHz).
+    static constexpr uint32_t lsi_min_hz = 29'400;
 
-    /// Reload the counter from RLR (and re-lock PR/RLR/WINR/EWCR). One
-    /// store, from any context. A refresh made while the counter is above
-    /// the window is a reset (49.4.4), so the caller times it; a refresh
-    /// written while the previous one is still crossing is ignored
-    /// (49.4.4's note), which matters only below two prescaled periods.
-    [[gnu::always_inline]] static void refresh() { IWDG->KR = key_refresh; }
+    /// Six LSI periods at that floor are 204 us (RM0481 table 546), which at
+    /// 250 MHz is 51'000 cycles, and a turn of sync()'s loop is at least
+    /// two: 200'000 turns are eight times the crossing there, and a few
+    /// tens of milliseconds at the reset clock.
+    static constexpr uint32_t sync_turns = 200'000;
 
-    /// Open the write window on PR, RLR, WINR and EWCR.
-    static void unlock() { IWDG->KR = key_unlock; }
-    /// Close it (49.4.4's step 8).
-    static void lock() { IWDG->KR = key_lock; }
-
-    /// Start the watchdog: the LSI turns on by itself (11.4.7) and the
-    /// counter starts from 0x0FFF. One way until the next reset (fact 2).
-    static void start() { IWDG->KR = key_start; }
-
-    /// ONF: whether this watchdog runs - started by software, or by the
-    /// hardware option IWDG_SW, in which case it is always set (49.7.4).
-    static bool running() { return (IWDG->SR & IWDG_SR_ONF) != 0u; }
-
-    /**
-     * Reset the device by refreshing into a closed window.
-     *
-     * WIN = 0 is a window no counter value is inside (a refresh is legal
-     * only below WIN + 1 and above 1, fact 3), so the refresh that follows
-     * the window's crossing - wait for WVU first, or the refresh lands
-     * against the old window - is a reset, one prescaled period after it
-     * (figure 679). Not instantaneous and not
-     * [[noreturn]]: at /4 one period is 125 us of LSI plus the crossing;
-     * a caller that means to end here spins.
-     *
-     * It starts the watchdog first: on a stopped one there is no counter
-     * to compare, and on a running one the start key changes nothing.
-     */
-    static void force_reset() {
-        start();
-        (void)sync(IWDG_SR_WVU);
-        unlock();
-        IWDG->WINR = 0u;   // no counter value is inside it
-        (void)sync(IWDG_SR_WVU);
-        refresh();
-    }
-
-    // ---- the update bits (49.7.4) ------------------------------------------
-
-    static constexpr uint32_t update_mask =
-        IWDG_SR_PVU_Msk | IWDG_SR_RVU_Msk | IWDG_SR_WVU_Msk | IWDG_SR_EWU_Msk;
-
-    static uint32_t status() { return IWDG->SR; }
-    static bool busy(uint32_t mask = update_mask) { return (IWDG->SR & mask) != 0u; }
-
-    /// Bounded wait for updates to cross into the VDD domain. Six LSI
-    /// periods at the 29.4 kHz floor is 204 us (table 546, DS14258 table
-    /// 47); a turn of this loop is a load and a test, at least 2 cycles,
-    /// so 200000 turns are at least 1.6 ms at 250 MHz - eight times the
-    /// crossing - and at most a few tens of milliseconds at the reset
-    /// rate. It turns an update that never crosses (a stopped watchdog's
-    /// window and early-interrupt registers, docs/stm32h5/reset.md) into
-    /// a false.
-    static constexpr uint32_t sync_spin_limit = 200'000UL;
-
-    static bool sync(uint32_t mask = update_mask) {
-        for (uint32_t spin = 0; spin < sync_spin_limit; ++spin) {
-            if (!busy(mask)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    // ---- readback (valid only while the register's own update bit is clear) ----
-
-    static IwdgPrescaler prescaler() {
-        const uint32_t pr = IWDG->PR & IWDG_PR_PR_Msk;
-        return static_cast<IwdgPrescaler>(pr >= 8u ? 8u : pr);
-    }
-    static uint16_t reload() { return static_cast<uint16_t>(IWDG->RLR & IWDG_RLR_RL_Msk); }
-    static uint16_t window() { return static_cast<uint16_t>(IWDG->WINR & IWDG_WINR_WIN_Msk); }
-    /// EWIT, or 0 when the early interrupt is disabled.
-    static uint16_t early_wakeup() {
-        const uint32_t v = IWDG->EWCR;
-        return (v & IWDG_EWCR_EWIE) != 0u ? static_cast<uint16_t>(v & IWDG_EWCR_EWIT_Msk) : 0u;
-    }
-
-    // ---- configuration -----------------------------------------------------
-
-    /**
-     * Write the timing, without starting the watchdog. Setup's: a keyed
-     * sequence with bounded waits (sync_spin_limit), interrupts enabled.
-     *
-     * False - and possibly a half-written configuration - when the
-     * setting is impossible or an update never crossed. The order (the
-     * struct's comment says why): wait for any update in flight (a second
-     * write to a register must wait for its bit), unlock, PR, RLR, EWCR
-     * (with EWIC, so a stale early flag does not survive the new timing);
-     * wait for those three to cross and then for EWCR's own refresh (2 Tk
-     * + Tp, settle_refresh()); WINR - a change of it reloads the counter
-     * with the RL now in force - then wait for it to cross and lock. Waits
-     * up to three crossings of 6 LSI periods and the 2 Tk + Tp spin (about
-     * 0.8 ms at /4 at the LSI's floor, 35 ms at /1024).
-     */
-    static bool configure(const IwdgConfig& cfg) {
-        if (!iwdg_config_valid(cfg)) {
-            return false;
-        }
-        if (!sync()) {
-            return false;
-        }
-        unlock();
-        IWDG->PR = static_cast<uint32_t>(cfg.prescaler);
-        IWDG->RLR = cfg.reload;
-        IWDG->EWCR = IWDG_EWCR_EWIC |
-                     (cfg.early_wakeup != 0u ? (IWDG_EWCR_EWIE | cfg.early_wakeup) : 0u);
-        if (!sync(IWDG_SR_PVU_Msk | IWDG_SR_RVU_Msk | IWDG_SR_EWU_Msk)) {
-            lock();
-            return false;
-        }
-        settle_refresh(cfg.prescaler);
-        IWDG->WINR = cfg.window;
-        const bool ok = sync();
-        lock();
-        return ok;
-    }
-
-    /// Compile-time twin: an impossible setting is a build error.
-    template <IwdgConfig cfg>
-    static bool configure() {
-        static_assert(iwdg_config_valid(cfg),
-                      "IwdgConfig: RL, WIN and EWIT are twelve-bit fields; RL and WIN "
-                      "must be at least 2 (a refresh is legal only below WIN + 1 and "
-                      "above 1), and EWIT is 0 (off) or 2..RL (RM0481 49.7.3, 49.7.5, "
-                      "49.7.6). Iwdg::force_reset() is how to ask for a reset "
-                      "deliberately");
-        return configure(cfg);
-    }
-
-    /**
-     * Start the watchdog and give it this timing - the chapter's own
-     * sequence, start first (49.4.4). One way until the next reset.
-     *
-     * The closing refresh is issued ONLY when the window is disabled:
-     * with a live window (window < reload) the WINR write, a change from
-     * the reset value 0xFFF, has just reloaded the counter to RL, and an
-     * immediate refresh would be made with the counter ABOVE the window -
-     * a reset.
-     */
-    static bool arm(const IwdgConfig& cfg) {
-        if (!iwdg_config_valid(cfg)) {
-            return false;
-        }
-        start();
-        if (!configure(cfg)) {
-            return false;
-        }
-        if (cfg.window >= cfg.reload) {
-            // The EWCR and WINR writes each start a refresh of their own
-            // (49.6, 49.4.4), and a refresh sent while the previous one is
-            // still crossing is IGNORED (49.4.4's note to figure 680; table
-            // 546: TDRefresh up to 2 Tk + Tp, TDRefAuto up to Tp after WVU
-            // falls). Measured: with the prescaler changed and an early
-            // interrupt asked for, the closing refresh sent at once was lost
-            // and the counter ran from the reset RL, 0xFFF, under the new
-            // prescaler - the early flag after 4096 - EWIT periods instead
-            // of RL - EWIT + 1 (docs/stm32h5/reset.md). So the closing
-            // refresh waits out 2 Tk + Tp first.
-            settle_refresh(cfg.prescaler);
-            refresh();
-        }
-        return true;
-    }
-
-    /// Spin for at least 2 Tk + Tp (table 546's TDRefresh) at the LSI's
-    /// floor, 29.76 kHz (DS14258 table 47): (2 + divider) LSI periods.
-    /// Counted in loop turns of at least 3 cycles at the family's 250 MHz
-    /// ceiling, so a slower core waits longer, never shorter: 336 us at /8,
-    /// 34.5 ms at /1024 (at 250 MHz). Main context; masks nothing.
-    static void settle_refresh(IwdgPrescaler p) {
-        const uint32_t us = ((2u + iwdg_divider(p)) * 1'000'000u) / 29'760u + 1u;
-        const uint32_t turns = us * (250u / 3u);
+    /// Turns of at least three cycles counted at the family's 250 MHz
+    /// ceiling, so a slower core waits longer and never shorter.
+    static void spin_us(uint32_t us) {
+        const uint32_t turns = us * (250u / 3u + 1u);
         for (uint32_t i = 0; i < turns; ++i) {
             __NOP();
         }
     }
 
-    // ---- the early interrupt (49.6) ----------------------------------------
-
-    /// EWIF: the counter reached EWIT - 1.
-    static bool flag() { return (IWDG->SR & IWDG_SR_EWIF) != 0u; }
-
-    /**
-     * Acknowledge the early interrupt: EWIC written 1 in EWCR, the other
-     * fields written back as they stand (a store of EWCR is a whole
-     * write). No unlock key: EWIC acts on a store the key has not opened
-     * (measured on the bench; the vendor's library acknowledges the same
-     * way), while EWIT and EWIE, which the key protects (49.4.6), take
-     * nothing from it - so the acknowledgement cannot re-time the
-     * interrupt by accident. And it does NOT refresh: 49.6 says "writing
-     * into the IWDG_EWCR register also triggers a refresh", and for this
-     * keyless store it does not - measured, the reset coming RL + 1
-     * periods after the last reload with the acknowledgement between
-     * (docs/stm32h5/reset.md). One load and one store.
-     */
-    [[gnu::always_inline]] static void acknowledge() {
-        IWDG->EWCR = (IWDG->EWCR & (IWDG_EWCR_EWIE | IWDG_EWCR_EWIT_Msk)) | IWDG_EWCR_EWIC;
-    }
-
-    /// The ISR body: the program binds IWDG_IRQHandler and calls this.
-    /// True when the early warning was what fired; it acknowledges it and
-    /// does not refresh (acknowledge() says why), so the reset still comes
-    /// on time unless the handler refreshes - "log and let it reset" or
-    /// "recover and carry on" is the application's choice (49.6).
-    [[gnu::always_inline]] static bool isr() {
-        if (!flag()) {
-            return false;
-        }
-        acknowledge();
-        return true;
-    }
-
-    // ---- debug -------------------------------------------------------------
-
-    /// DBGMCU_APB1LFZR.DBG_IWDG_STOP (66.12.4): whether the counter
-    /// freezes while a debugger halts the core. "Accessible to the
-    /// debugger and to the CPU after successful authentication" - in the
-    /// Open product state the debug port is open, and the bench suite
-    /// reads back what it writes.
-    static bool debug_freeze() {
-        return (DBGMCU->APB1FZR1 & DBGMCU_APB1FZR1_DBG_IWDG_STOP) != 0u;
-    }
+    /// DBGMCU_APB1LFZR.DBG_IWDG_STOP (66.12.4), open to the CPU as to a
+    /// debugger. A read-modify-write: setup's.
+    static bool debug_freeze() { return (DBGMCU->APB1FZR1 & DBGMCU_APB1FZR1_DBG_IWDG_STOP) != 0u; }
     static void debug_freeze(bool on) {
         DBGMCU->APB1FZR1 = on ? (DBGMCU->APB1FZR1 | DBGMCU_APB1FZR1_DBG_IWDG_STOP)
                               : (DBGMCU->APB1FZR1 & ~DBGMCU_APB1FZR1_DBG_IWDG_STOP);
     }
 };
 
-// =============================================================================
-// WWDG (RM0481 ch. 50): ST's block, written once in brio/st_wwdg/wwdg.hpp
-// =============================================================================
+/// The STM32H5's window watchdog (RM0481 ch. 50): version 2 of the block.
+struct Stm32h5Wwdg : Stm32h5Chip {
+    using Regs = WwdgV2Regs;
 
-/// What the STM32H5 owes the IP stratum's watchdog (fact 5).
-struct Stm32h5Wwdg {
-    Stm32h5Wwdg() = delete;
-
-    using Regs = WWDG_TypeDef;
-    using Irq = IRQn_Type;
-
-    [[gnu::always_inline]] static WWDG_TypeDef& regs() {
-        return *reinterpret_cast<WWDG_TypeDef*>(WWDG_BASE);
-    }
-    /// WWDG_IRQn, position 0 of the vector table, the WWDG's alone.
+    [[gnu::always_inline]] static Regs::Block<Word>& regs() { return block_at<Regs::Block<Word>>(WWDG_BASE); }
+    /// Position 0 of the vector table, the WWDG's alone.
     static constexpr IRQn_Type irq() { return WWDG_IRQn; }
 
-    /// RCC_APB1LENR.WWDGEN, clear at reset (11.8.29). A read-modify-write
-    /// of a register the clock task shares: setup's.
+    /// RCC_APB1LENR.WWDGEN, clear at reset, set and reset by software
+    /// (11.8.29).
+    static constexpr bool gate_closes = true;
     static void bus_clock(bool on) { Rcc::apb1l_clock(RCC_APB1LENR_WWDGEN, on); }
     static bool bus_clock() { return Rcc::apb1l_clock(RCC_APB1LENR_WWDGEN); }
 
-    /// DBGMCU_APB1LFZR.DBG_WWDG_STOP, the IWDG's neighbour bit.
-    static bool debug_freeze() {
-        return (DBGMCU->APB1FZR1 & DBGMCU_APB1FZR1_DBG_WWDG_STOP) != 0u;
-    }
+    /// DBGMCU_APB1LFZR.DBG_WWDG_STOP, the other watchdog's neighbour.
+    static bool debug_freeze() { return (DBGMCU->APB1FZR1 & DBGMCU_APB1FZR1_DBG_WWDG_STOP) != 0u; }
     static void debug_freeze(bool on) {
         DBGMCU->APB1FZR1 = on ? (DBGMCU->APB1FZR1 | DBGMCU_APB1FZR1_DBG_WWDG_STOP)
                               : (DBGMCU->APB1FZR1 & ~DBGMCU_APB1FZR1_DBG_WWDG_STOP);
     }
 };
 
-/// The STM32H5's window watchdog: the IP's resource over the H5's facts.
-/// It counts PCLK1, which the clock task keeps equal to HCLK. WwdgConfig,
-/// WwdgPrescaler, wwdg_config_valid(), wwdg_step_cycles() and
-/// wwdg_timeout_us() are the IP's vocabulary.
-using Wwdg = StWwdg<Stm32h5Wwdg>;
+static_assert(IwdgV1Chip<Stm32h5Iwdg> && WwdgV1Chip<Stm32h5Wwdg>);
+
+/// The names a program uses. iwdg_config_valid(), iwdg_divider(),
+/// iwdg_nominal_ms(), wwdg_config_valid(), wwdg_step_cycles() and
+/// wwdg_timeout_us() come with them (docs/st/iwdg_v1.md, wwdg_v1.md).
+using Iwdg = IwdgV1<Stm32h5Iwdg>;
+using IwdgConfig = Iwdg::Config;
+using IwdgPrescaler = Iwdg::Prescaler;
+
+/// It counts PCLK1, which the clock task keeps equal to HCLK and a
+/// DynamicClock moves: its time-out and its window scale with the rate, so
+/// a program that switches rate arms it again for the new one.
+using Wwdg = WwdgV1<Stm32h5Wwdg>;
+using WwdgConfig = Wwdg::Config;
+using WwdgPrescaler = Wwdg::Prescaler;
 
 // =============================================================================
 // The four fault vectors (PM0264 4.3.9, 4.3.11 .. 4.3.15)

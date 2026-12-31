@@ -1,9 +1,10 @@
 // test_stm32_platform - the reference bench suite for the STM32G0's
 // PLATFORM: the running half (the PRIMASK critical section, the idle
 // hook, the SysTick timebase) and the failing half - stm32g0/reset.hpp
-// (the RCC's reset flags, the independent watchdog, the system window
-// watchdog, the panic breadcrumb across a real reset) and
-// stm32g0/delay.hpp (the microsecond busy-wait).
+// (the RCC's reset flags, the panic breadcrumb across a real reset, the
+// waits that serve a running watchdog) and stm32g0/delay.hpp (the
+// microsecond busy-wait). The two watchdogs themselves are judged by
+// test_st_iwdg_v1 and test_st_wwdg_v1.
 //
 // A test_<target>_<subject> suite is a menu of single-letter tests over
 // the console, judged by brio's "ALL: N pass, M fail" grammar
@@ -17,19 +18,14 @@
 //
 // What is exercised, letter by letter:
 //   a  the boot story: the reset flags read as the ACCUMULATING history
-//      they are, PINRSTF seen for what it is (a catch-all), and the two
-//      watchdogs' power-on state
+//      they are, PINRSTF seen for what it is (a catch-all), and whether
+//      the oscillator stands forced
 //   b  the critical section: PRIMASK saved and restored, nesting, and
 //      the idle hook returning on the tick
 //   c  the SysTick timebase: ticks/millis/secs/now coherence, and the
 //      VAL-delta accumulation that delay.hpp is built on checked
 //      against the interrupt count
 //   d  delay_us: at least, never early, the cap, the no-Ticker refusal
-//   e  the IWDG WITHOUT EVER STARTING IT - the keyed registers, the
-//      three update bits crossing into the LSI domain, and LSI weighed
-//      by the time those updates take
-//   f  the WWDG WITHOUT EVER ACTIVATING IT - the free-running counter,
-//      EWIF at 0x40 and the early-wakeup interrupt, all with WDGA clear
 //   w  THE IDLE HOOK AGAINST AN INTERRUPT'S EDGE, PLACED TO THE CYCLE:
 //      SysTick's next edge put D cycles after a write, D = 1..400 (LOAD
 //      set to D around the VAL write that reloads it, then back), then
@@ -57,26 +53,17 @@
 //      number, and a more urgent line pended inside a handler preempting
 //      it where one at the same level waits
 //
-//   i  (by name only) SIX REAL RESETS. This letter reboots the board
+//   i  (by name only) FIVE REAL RESETS. This letter reboots the board
 //      once per leg and resumes from a .noinit token, so it is NOT in
 //      `z`: `z` has to be one console session a tool can judge from a
 //      single capture. Run it with
 //          brio run <board> i --app test_stm32_platform
 //                  --expect="->" --timeout 120
-//      Legs: a software reset, an IWDG time-out (which measures the
-//      real one and with it LSI), a WWDG window violation, a panic
-//      through ResetReporter, a deliberate HardFault through
-//      hard_fault_reset(), and a WWDG time-out.
-//   j  (by name only) SIX MORE REAL RESETS, in the same .noinit token
-//      and run the same way (`brio run <board> j --app
-//      test_stm32_platform --expect="->" --timeout 40`): arm() with a
-//      short reload on a stopped watchdog, timed (the reload must count
-//      from arm()'s own reload, not from the start); Iwdg::force_reset()
-//      on a watchdog running at /256 and on a stopped one, each timed;
-//      the IWDG's LIVE WINDOW - legal refreshes, a re-timing of the
-//      running watchdog by configure(), a refresh above the window;
-//      Wwdg::force_reset() timed; and the WWDG's early warning as a
-//      RECOVERY, refreshing it five times before the sixth is let go.
+//      Legs: a software reset; the IWDG's reset with the flags left
+//      standing, so that they accumulate; the WWDG's with the flags
+//      cleared first, so that they do not; a panic through
+//      ResetReporter; and a deliberate HardFault through
+//      hard_fault_reset().
 //   l  (by name only) THREE MORE RESETS: a clock source that never comes,
 //      waited for under a running watchdog - the LSE in bypass with nothing
 //      driving OSC32_IN, RtcDomain::lse_wait_ready() at its default bound -
@@ -89,15 +76,9 @@
 //      length and overlap: rt/selftest.hpp's cases, the host suite's own,
 //      against the symbols this image links - in `z`
 //
-// NOTHING IN THIS SUITE FEEDS A WATCHDOG, and that is a measurement
-// rather than an oversight. Starting either watchdog is one-way in
-// software (RM0444 28.3.1, 29.3.2), so no letter of `z` starts one at
-// all - the whole of chapter 29's timing is reachable with WDGA clear,
-// and chapter 28's keyed registers with the start key never written.
-// Letters i and j do start both, on legs that are about to be reset by
-// them, and i's second leg is where "the IWDG cannot be stopped EXCEPT UPON A
-// RESET" is proven literal: the boot after an IWDG reset sits for a
-// second and a half with nobody refreshing anything and lives.
+// NOTHING IN `z` STARTS A WATCHDOG: starting either is one-way in software
+// (RM0444 28.3.1, 29.3.2). Letters i and l start them on legs that are about
+// to be reset by them.
 //
 // build: boards = g0b1re,g071rb,g031k8,g0b1cb
 // build: monitor_speed = 115200
@@ -160,18 +141,6 @@ struct Token {
     uint16_t pass;      ///< letter i's tally so far
     uint16_t fail;
     uint32_t flags_before;   ///< the flags standing when the leg started
-    uint32_t elapsed_ms;     ///< the IWDG leg's own stopwatch
-    uint8_t ewi_seen;        ///< leg 6: did the early warning fire?
-    uint8_t ewi_counter;     ///< and what the counter read inside its handler
-    uint8_t armed_ok;        ///< legs 2 and 7..8, 10: what Iwdg::arm() answered
-    uint8_t returned;        ///< legs 7..10: the call under test came back
-    uint8_t fell_back;       ///< legs 8..9: no reset came, Reset::software() did
-    uint8_t retimed_ok;      ///< leg 10: what configure() answered on a running watchdog
-    uint8_t refreshes;       ///< leg 10: legal refreshes made; leg 12: the handler's
-    uint8_t lsi_ready;       ///< leg 7: LSIRDY at the call
-    uint32_t returned_cycles;  ///< legs 7..10: from the call to its return
-    uint32_t elapsed_cycles;   ///< legs 7..11: from the call to the reset
-    uint8_t quiet;             ///< leg 2's sit-still: 1 while it runs, 2 once it survived
     uint8_t wait_done;         ///< letter l: the LSE's wait returned before the reset
     uint8_t wait_answer;       ///< letter l: what it answered (1 = ready)
     uint8_t stage_ok;          ///< letter l: the watchdog armed and the LSE bypassed
@@ -204,10 +173,6 @@ uint32_t boot_flags = 0;
 std::optional<PanicRecord> boot_record;
 bool boot_lsi_forced = false;   ///< LSIRDY standing with LSION clear
 
-
-/// Set by the WWDG handler; read by letter f.
-volatile uint32_t ewi_cycles = 0;
-volatile uint16_t ewi_count = 0;
 
 // ---------------------------------------------------------------------------
 // The ruler: a cycle-resolution stopwatch, the kernel ticker's own cycles() -
@@ -284,18 +249,6 @@ void ta_boot() {
     bench.verdict("and they still hold what main() sampled at boot",
                   r1 == boot_flags);
     bench.verdict("nothing left RMVF standing", (RCC->CSR & RCC_CSR_RMVF) == 0u);
-
-    // The WWDG's bus clock is CLEAR at reset (5.2.17) unless the
-    // WWDG_SW option byte selected a HARDWARE window watchdog, in which
-    // case the RCC sets the bit itself - so this is also a reading of
-    // that option byte, from the one side this stratum is allowed to
-    // read it from.
-    print(serial, "  WWDG : bus clock ", Wwdg::bus_clock() ? "ON" : "off",
-          " (a hardware watchdog would have set it), WDGA=", Wwdg::enabled(),
-          crlf);
-    bench.verdict("the WWDG is not a hardware watchdog on this board (one "
-                  "would already be feeding-or-dying)",
-                  !Wwdg::enabled());
 
     // THE LSI WITNESS, AND WHY IT IS NOT ONE. 5.4.24 says LSIRDY may
     // stand with LSION clear when the IWDG, the RTC or the CSS on LSE
@@ -981,306 +934,6 @@ void td_delay() {
 }
 
 // =============================================================================
-// e - the IWDG's keyed registers, and the clock they wait for
-// =============================================================================
-//
-// 28.3.4's write protection has nothing to do with 28.3.1's start key,
-// so PR, RLR and WINR can be written by a program that has no intention
-// of arming anything - and this letter does exactly that, which is what
-// keeps a one-way switch out of `z`.
-//
-// WHAT IT FOUND, and no chapter says it: with the watchdog STOPPED the
-// writes are accepted and each raises its own update bit, and THE
-// UPDATE NEVER COMPLETES - the bit stands for ever and the register
-// keeps reporting its old value. 5.2.14 is where the reason hides: "if
-// the IWDG is started ... the LSI oscillator is forced ON ... after the
-// LSI oscillator temporization, THE CLOCK IS PROVIDED TO THE IWDG". So
-// LSION buys nothing: the logic that performs the update has no clock
-// until the start key is written. That is why every configuration
-// sequence in 28.3.2 begins with 0xCCCC, and why this driver's arm()
-// starts before it configures - the completing half is proven in letter
-// i, whose second leg arms a NON-DEFAULT setting and is reset by it at
-// exactly the time that setting predicts.
-//
-// THE UPDATE BITS ARE SINGLE-USE PER BOOT here, since nothing can clear
-// them while the watchdog is stopped: this letter therefore writes RLR
-// and nothing else, and uses the still-clear PVU as the witness for the
-// key discipline, so that a second run in the same power cycle judges
-// exactly the same things.
-void te_iwdg() {
-    // LSI on, so that the one thing missing below is the start key and
-    // not the oscillator.
-    Rcc::lsi_enable(true);
-    bench.verdict("LSI is running (LSION set and ready)", Rcc::lsi_wait_ready());
-
-    // ---- the key is required ---------------------------------------------
-    // 28.3.4: PR, RLR and WINR are writable only after 0xAAAA... no:
-    // after 0x5555, and any other key value closes the window again -
-    // the 0xAAAA refresh included. A refresh, then a bare store, then
-    // the register's own update bit as the witness that nothing moved.
-    Iwdg::refresh();
-    const uint32_t sr_before = Iwdg::status();
-    IWDG->PR = 5u;                      // no unlock: this must land nowhere
-    const uint32_t sr_locked = Iwdg::status();
-    print(serial, "  a bare PR store after a refresh: SR ", hex(sr_before),
-          " -> ", hex(sr_locked), " (PVU must stay clear)", crlf);
-    bench.verdict("a protected write made without the 0x5555 key raises no "
-                  "update at all - the refresh re-locked the window (28.3.4)",
-                  sr_locked == sr_before &&
-                      (sr_locked & IWDG_SR_PVU_Msk) == 0u);
-
-    // ---- one keyed write, timed from both ends ---------------------------
-    // RVU clears only when the update completes in the watchdog's own
-    // domain, which with the watchdog stopped it never does (the finding
-    // below): after one run of this letter the bit stands until a reset,
-    // and a later run cannot see the store raise it. So it is read first.
-    const bool rvu_before = (IWDG->SR & IWDG_SR_RVU_Msk) != 0u;
-    Iwdg::unlock();
-    IWDG->RLR = 0x0ABCu;
-    const std::optional<uint32_t> set_cycles =
-        brio::cycles_until<Ruler>([] { return (IWDG->SR & IWDG_SR_RVU_Msk) != 0u; }, 2'000);
-    const uint32_t set_us = set_cycles ? cycles_to_us(*set_cycles) : 2'000u;
-    const bool bit_appeared = (IWDG->SR & IWDG_SR_RVU_Msk) != 0u;
-    const uint32_t c1 = Ruler::now();
-    const bool completed = Iwdg::sync(IWDG_SR_RVU_Msk);
-    const uint32_t waited_ms = cycles_to_us(Ruler::now() - c1) / 1000u;
-
-    print(serial, "  a keyed RLR write raised RVU after ", set_us,
-          " us and it ", completed ? "cleared" : "was STILL STANDING",
-          " after ", waited_ms, " ms of bounded wait", crlf);
-    if (rvu_before) {
-        bench.skip("RVU already stood before the keyed write (an earlier update this boot "
-                   "never completed): the store's own rise cannot be seen until a reset");
-    } else {
-        bench.verdict("a keyed write raises its own update bit in IWDG_SR",
-                      bit_appeared);
-        // MEASURED, and the opposite of what a domain crossing invites one
-        // to expect: the bit is raised BY THE STORE, so the read right after
-        // it already sees the bit. Only the CLEARING waits for a clock.
-        bench.verdict("and it raises it at once - the read right after the store "
-                      "already sees it, so only the CLEARING waits for a clock",
-                      set_us <= 2u);
-    }
-    // THE FINDING.
-    bench.verdict("the update NEVER completes while the watchdog is stopped: "
-                  "LSI running is not enough, because the clock reaches the "
-                  "IWDG only at the start key (5.2.14)",
-                  !completed);
-    bench.verdict("and configure() says so in bounded time instead of hanging",
-                  waited_ms < 3000u && !Iwdg::configure(IwdgConfig{}));
-
-    // 28.4.3's Note: the value read comes from the VDD domain and is
-    // valid only once RVU is down - so a stopped watchdog keeps
-    // reporting whatever it last loaded, which here is the reset value.
-    print(serial, "  RLR reads back ", hex(Iwdg::reload()),
-          " (0xABC written), SR=", hex(Iwdg::status()), crlf);
-    bench.verdict("and the register keeps reporting its OLD value, since the "
-                  "read comes from the VDD domain (28.4.3's Note)",
-                  Iwdg::reload() == 0x0FFFu);
-
-    // ---- what is refused --------------------------------------------------
-    bench.verdict("a window of zero is refused (no refresh could ever be "
-                  "legal - Iwdg::force_reset() is the deliberate spelling)",
-                  !Iwdg::configure(IwdgConfig{.window = 0}));
-    bench.verdict("a reload wider than twelve bits is refused",
-                  !Iwdg::configure(IwdgConfig{.reload = 0x1000}));
-
-    // ---- the debug freeze bit ---------------------------------------------
-    // It only answers with RCC_APBENR1.DBGEN on, which main() turned on:
-    // a peripheral without its bus clock does not take a store (5.2.17).
-    const bool freeze_was = Iwdg::debug_freeze();
-    Iwdg::debug_freeze(!freeze_was);
-    const bool toggled = Iwdg::debug_freeze() != freeze_was;
-    Iwdg::debug_freeze(freeze_was);
-    print(serial, "  DBG_APB_FZ1.DBG_IWDG_STOP was ", freeze_was,
-          " at entry and is restored to it (40.10.3: zero after a POWER-ON "
-          "reset and not reset by a system one, so it holds whatever touched "
-          "it last)", crlf);
-    bench.verdict("the debug freeze bit is writable and restored", toggled);
-
-    Rcc::lsi_enable(false);
-}
-
-// =============================================================================
-// f - the WWDG, never activated
-// =============================================================================
-//
-// 29.3.3 says the down-counter is free-running "even if the watchdog is
-// disabled", and 29.5.3 says EWIF is set at 0x40 "also if the interrupt
-// is not enabled". Taken together they make the whole timing path of
-// this chapter measurable with WDGA never written - which is what this
-// letter does, so that a reference suite carries no one-way switch.
-void tf_wwdg() {
-    // The closed gate first: 5.2.17 says a peripheral without its bus
-    // clock does not answer. Printed, not judged: a claim the silicon
-    // may honour by luck is no verdict.
-    Wwdg::bus_clock(false);
-    const uint32_t dark_cr = WWDG->CR;
-    Wwdg::bus_clock(true);
-    print(serial, "  CR through a closed clock gate: ", hex(dark_cr),
-          ", with the gate open: ", hex(Wwdg::cr()), crlf);
-    bench.verdict("the bus clock enables and reads back", Wwdg::bus_clock());
-    bench.verdict("WDGA is clear: this letter never activates the watchdog",
-                  !Wwdg::enabled());
-
-    // CFR readback. Nothing here is enable-protected and nothing
-    // synchronizes: both registers are on PCLK.
-    constexpr WwdgConfig cfg{
-        .prescaler = WwdgPrescaler::div8,
-        .window = 0x5A,
-        .early_wakeup = false,
-    };
-    bench.verdict("configure() accepts a legal window", Wwdg::configure(cfg));
-    print(serial, "  CFR=", hex(Wwdg::cfr()), " WDGTB=",
-          static_cast<uint32_t>(Wwdg::prescaler()), " W=", hex(Wwdg::window()),
-          " EWI=", Wwdg::early_wakeup_enabled(), crlf);
-    bench.verdict("WDGTB and W read back",
-                  Wwdg::prescaler() == WwdgPrescaler::div8 &&
-                      Wwdg::window() == 0x5Au);
-    bench.verdict("a window below 0x40 is refused (no refresh could ever be "
-                  "legal - Wwdg::force_reset() is the deliberate spelling)",
-                  !Wwdg::configure(WwdgConfig{.window = 0x3F}));
-    bench.verdict("and a window wider than seven bits is refused",
-                  !Wwdg::configure(WwdgConfig{.window = 0x80}));
-
-    // THE FREE-RUNNING COUNTER. At /8 a step is 4096 x 8 / 64 MHz =
-    // 512 us, so a few milliseconds of watching must see it move - with
-    // WDGA clear throughout.
-    Wwdg::refresh(0x7F);
-    const uint8_t c_start = Wwdg::counter();
-    brio::spin_us<Ruler>(4'000);
-    const uint8_t c_later = Wwdg::counter();
-    print(serial, "  T went ", hex(c_start), " -> ", hex(c_later),
-          " in 4 ms with WDGA CLEAR", crlf);
-    bench.verdict("the down-counter free-runs with the watchdog disabled "
-                  "(29.3.3), which is what makes this letter safe",
-                  c_later < c_start);
-
-    // EWIF AT 0x40, TIMED, at two prescalers. From 0x7F the flag is due
-    // 63 steps later; the prediction is the chapter's own formula.
-    const auto time_ewif = [](WwdgPrescaler p) -> uint32_t {
-        (void)Wwdg::configure(WwdgConfig{.prescaler = p, .window = 0x7F});
-        Wwdg::clear_flag();
-        Wwdg::refresh(0x7F);
-        // One second: give up (the flag is due within a few milliseconds).
-        const std::optional<uint32_t> took =
-            brio::cycles_until<Ruler>([] { return Wwdg::flag(); }, 1'000'000);
-        if (!took) {
-            return 0;
-        }
-        Wwdg::clear_flag();
-        return cycles_to_us(*took);
-    };
-    const uint32_t ewif8 = time_ewif(WwdgPrescaler::div8);
-    const uint32_t ewif64 = time_ewif(WwdgPrescaler::div64);
-    const uint32_t step8 = wwdg_step_cycles(WwdgPrescaler::div8) / cycles_per_us;
-    const uint32_t step64 = wwdg_step_cycles(WwdgPrescaler::div64) / cycles_per_us;
-    const uint32_t due8 = step8 * 63u;
-    const uint32_t due64 = step64 * 63u;
-    print(serial, "  EWIF from 0x7F: ", ewif8, " us at /8 (", due8,
-          " due), ", ewif64, " us at /64 (", due64, " due); one step is ",
-          step8, " and ", step64, " us", crlf);
-    bench.verdict("EWIF is raised at 0x40 with WDGA CLEAR and the interrupt "
-                  "disabled (29.5.3), 63 steps after a refresh",
-                  ewif8 != 0u && ewif64 != 0u);
-    // THE BAND IS 62 TO 63 STEPS, and the missing step is the chapter's
-    // own: 29.3.3 says the timing "varies between a minimum and a
-    // maximum value, due to the unknown status of the prescaler when
-    // writing to the WWDG_CR register" - the write lands mid-step, so
-    // the first decrement comes early by whatever is left of it.
-    bench.verdict("and it lands between 62 and 63 steps at both prescalers - "
-                  "the missing step is 29.3.3's own unknown prescaler phase",
-                  ewif8 >= due8 - step8 && ewif8 <= due8 + 200u &&
-                      ewif64 >= due64 - step64 && ewif64 <= due64 + 200u);
-
-    // rc_w0: the flag is cleared by writing ZERO, which is the opposite
-    // discipline to every write-one-to-clear register in the other two
-    // strata. Writing one must NOT clear it.
-    Wwdg::refresh(0x41);   // one step from the warning
-    // One step at most, under a millisecond; a second is the time-out.
-    const bool flag_up = brio::wait_until<Ruler>([] { return Wwdg::flag(); }, 1'000'000);
-    WWDG->SR = WWDG_SR_EWIF;                 // writing ONE has no effect
-    const bool survived_one = Wwdg::flag();
-    Wwdg::clear_flag();                      // writing ZERO clears it
-    const bool cleared_zero = !Wwdg::flag();
-    bench.verdict("EWIF stands after a write of ONE (29.5.3: rc_w0, and "
-                  "writing 1 has no effect)",
-                  flag_up && survived_one);
-    bench.verdict("and it is cleared by a write of ZERO", cleared_zero);
-
-    // THE INTERRUPT ITSELF, still with WDGA clear. 29.2's feature list
-    // says the early wake-up is "triggered (if enabled and the watchdog
-    // activated)" while 29.5.2's bit description says only "when set, an
-    // interrupt occurs whenever the counter reaches 0x40" - two readings
-    // of the same silicon, and the bench decides which.
-    ewi_count = 0;
-    Wwdg::clear_flag();
-    Nvic::clear_pending(Wwdg::irq());
-    Nvic::enable(Wwdg::irq());
-    (void)Wwdg::configure(WwdgConfig{.prescaler = WwdgPrescaler::div8,
-                                     .window = 0x7F,
-                                     .early_wakeup = true});
-    Wwdg::refresh(0x7F);
-    // A window of 250 ms in which the handler must NOT run: the wait's
-    // running out is the expected outcome, so its answer is not acted on.
-    (void)brio::wait_until<Ruler>([] { return ewi_count != 0u; }, 250'000);
-    const uint16_t fired = ewi_count;
-    const bool flag_after = Wwdg::flag();
-
-    print(serial, "  EWI enabled, WDGA still clear: the handler ran ", fired,
-          " time(s) in 250 ms; EWIF=", flag_after, crlf);
-    // THE ANSWER, AND IT IS 29.2's. The feature list says the early
-    // wake-up is "triggered (if enabled and the watchdog activated)"
-    // while 29.5.2's bit description says only "when set, an interrupt
-    // occurs whenever the counter reaches 0x40". Measured: the FLAG
-    // rises (the letter timed it twice above) and NO REQUEST is made -
-    // so the activation gates the interrupt, not the flag, and 29.5.2's
-    // sentence is the incomplete one.
-    bench.verdict("the early-wakeup INTERRUPT does NOT fire while WDGA is "
-                  "clear, though EWIF does rise - 29.2's parenthetical is "
-                  "right and 29.5.2's bit description is incomplete",
-                  fired == 0u && flag_after);
-
-    // The vector and the ISR body are still exercised, by pending the
-    // line by hand over a flag the counter really raised: what the
-    // handler does with it is the same code either way, and letter i's
-    // sixth leg is where the hardware request itself is proven (with the
-    // watchdog activated, on the reset it was going to cause anyway).
-    Nvic::set_pending(Wwdg::irq());
-    // The pended line is taken at once; 10 ms is the time-out, and the
-    // verdict below reads ewi_count itself.
-    (void)brio::wait_until<Ruler>([] { return ewi_count != 0u; }, 10'000);
-    bench.verdict("pending the line by hand runs the bound handler",
-                  ewi_count != 0u);
-    bench.verdict("and the ISR body acknowledged the flag (EWIF is down)",
-                  !Wwdg::flag());
-    Nvic::disable(Wwdg::irq());
-    Nvic::clear_pending(Wwdg::irq());
-
-    bench.verdict("EWI is one-way: a configuration that asks for it off "
-                  "cannot take it back (29.5.2, set by software and cleared "
-                  "by hardware after a reset)",
-                  (Wwdg::configure(WwdgConfig{.window = 0x7F}),
-                   Wwdg::early_wakeup_enabled()));
-
-    // The debug freeze twin.
-    const bool freeze_was = Wwdg::debug_freeze();
-    Wwdg::debug_freeze(!freeze_was);
-    const bool toggled = Wwdg::debug_freeze() != freeze_was;
-    Wwdg::debug_freeze(freeze_was);
-    print(serial, "  DBG_APB_FZ1.DBG_WWDG_STOP was ", freeze_was,
-          " at entry and is restored to it", crlf);
-    bench.verdict("the debug freeze bit is writable and restored", toggled);
-
-    // Park it slow, so the free-running counter's flag costs as little
-    // as possible for the rest of the session.
-    (void)Wwdg::configure(WwdgConfig{.prescaler = WwdgPrescaler::div128,
-                                     .window = 0x7F});
-    Wwdg::clear_flag();
-    bench.verdict("the board is left with WDGA still clear", !Wwdg::enabled());
-}
-
-// =============================================================================
 // n - the NVIC's priorities: order and preemption
 // =============================================================================
 //
@@ -1399,12 +1052,11 @@ void tn_priorities() {
 }
 
 // =============================================================================
-// i - six real resets (outside z: it reboots the board)
+// i - five real resets (outside z: it reboots the board)
 // =============================================================================
 
 /// Bank a leg: what the next boot resumes it with.
 void bank(uint8_t leg) {
-    token.quiet = 0u;
     token.magic = token_magic;
     token.canary = token_canary;
     token.leg = leg;
@@ -1444,54 +1096,27 @@ void declare() {
     Reset::software();
 }
 
-/// Leg 2: an IWDG time-out, MEASURED.
-///
-/// THE SETTING IS DELIBERATELY NOT THE RESET ONE - /8 with a reload of
-/// 0x0EEE instead of /4 with 0x0FFF - so that the time-out itself says
-/// whether the configuration landed: 955 ms nominal against the 512 ms
-/// an unconfigured watchdog would take. Together with what arm()
-/// answered, that is the other half of letter e's finding: an update
-/// completes once the watchdog has been started.
-///
-/// The flags are deliberately NOT cleared, so the next boot is also
-/// where the accumulation question is settled; and the elapsed
-/// milliseconds banked in .noinit turn a reboot into a measurement of
-/// LSI.
+/// Leg 2: the IWDG's reset, the flags deliberately NOT cleared, so the
+/// next boot is where the accumulation question is settled.
 [[noreturn]] void leg_iwdg() {
     bank(2);
-    print(serial, "  leg 2: the IWDG at /8 with reload 0xEEE (955 ms "
-          "nominal, against 512 unconfigured), flags left standing ...", crlf);
+    print(serial, "  leg 2: Iwdg::force_reset(), flags left standing ...", crlf);
     declare();
-
-    token.elapsed_ms = 0;
-    token.armed_ok = Iwdg::arm(IwdgConfig{
-        .prescaler = IwdgPrescaler::div8,
-        .reload = 0x0EEE,
-        .window = 0x0FFF,
-    }) ? 1u : 0u;
-    const uint32_t t0 = Ticker::ticks();
-    for (;;) {
-        token.elapsed_ms = Ticker::ticks() - t0;
-    }
+    (void)Iwdg::force_reset();
+    await_reset("(waiting for the watchdog)");
 }
 
-/// Leg 3: a WWDG WINDOW VIOLATION - a refresh made while the counter is
-/// above the window - with the flags cleared first, so the next boot
-/// also proves RMVF really took the previous ones down.
-[[noreturn]] void leg_wwdg_window() {
+/// Leg 3: the WWDG's reset, with the flags cleared first, so the next
+/// boot also proves RMVF really took the previous ones down.
+[[noreturn]] void leg_wwdg() {
     bank(3);
-    print(serial, "  leg 3: the WWDG refreshed ABOVE its window, flags "
-          "cleared first ...", crlf);
+    print(serial, "  leg 3: Wwdg::force_reset(), flags cleared first ...", crlf);
     declare();
     Reset::clear_flags();
     token.flags_before = 0;
-
     Wwdg::bus_clock(true);
-    (void)Wwdg::configure(WwdgConfig{.prescaler = WwdgPrescaler::div1,
-                                     .window = 0x40});
-    Wwdg::start(0x7F);    // 0x7F is above W: the refresh below is illegal
-    Wwdg::refresh(0x7F);
-    await_reset("(waiting for the violation to land)");
+    Wwdg::force_reset();
+    await_reset("(waiting for the watchdog)");
 }
 
 /// Leg 4: panic() with the reporter that resets, so the breadcrumb has
@@ -1525,39 +1150,11 @@ void declare() {
     await_reset("(the undefined instruction did not fault)");
 }
 
-/// Leg 6: the WWDG left to run down to 0x3F with nothing refreshing it.
-[[noreturn]] void leg_wwdg_timeout() {
-    bank(6);
-    token.ewi_seen = 0;
-    token.ewi_counter = 0;
-    print(serial, "  leg 6: the WWDG activated, its EARLY WARNING armed, and "
-          "never refreshed ...", crlf);
-    declare();
-    Wwdg::bus_clock(true);
-    Wwdg::clear_flag();
-    Nvic::clear_pending(Wwdg::irq());
-    Nvic::enable(Wwdg::irq());
-    // THE ONE PLACE THE HARDWARE EWI REQUEST CAN BE PROVEN WITHOUT
-    // COSTING ANYTHING. Activating the WWDG is one-way (29.3.2), so no
-    // letter of `z` may do it - but this leg is about to be reset by
-    // that very watchdog, so the activation costs nothing here. The
-    // handler banks what it saw in .noinit and does NOT refresh: the
-    // reset follows one step later, which is the point.
-    (void)Wwdg::configure(WwdgConfig{.prescaler = WwdgPrescaler::div128,
-                                     .window = 0x7F,
-                                     .early_wakeup = true});
-    Wwdg::start(0x7F);
-    await_reset("(waiting for the warning, then the counter reaching 0x3F)");
-}
-
 void ti_resets() {
     report_boot();
     bench.verdict("this boot names a reset source",
                   (boot_flags & ResetFlag::all) != 0u);
     bench.verdict("no panic record is pending on a clean start", !boot_record);
-    print(serial, "  NOTE: leg 2 starts the IWDG, and nothing in software "
-          "can stop it (RM0444 28.3.1) - the reset it causes is what does, "
-          "which is the leg's own last verdict", crlf);
     leg_software();
 }
 
@@ -1568,7 +1165,7 @@ void ti_resume() {
     bench.resume_letter('i', token.pass, token.fail);
 
     const uint8_t leg = token.leg;
-    print(serial, crlf, "i (continued after reset ", leg, " of 6)", crlf);
+    print(serial, crlf, "i (continued after reset ", leg, " of 5)", crlf);
     report_boot();
 
     if (leg == 1) {
@@ -1589,58 +1186,8 @@ void ti_resume() {
     }
 
     if (leg == 2) {
-        // THE MEASUREMENT. RL + 1 = 3823 counts at LSI/8, so the elapsed
-        // milliseconds ARE LSI: f = 3823 x 8 / T.
-        const uint32_t ms = token.elapsed_ms;
-        const uint32_t lsi = ms != 0u ? 30'584'000UL / ms : 0u;
-        print(serial, "  the IWDG bit after ", ms, " ms of kernel tick (",
-              iwdg_nominal_ms(IwdgPrescaler::div8, 0x0EEE),
-              " nominal, 512 if nothing had landed); arm() answered ",
-              token.armed_ok != 0u ? "true" : "false", "; LSI = ", lsi, " Hz",
-              crlf);
-        bench.verdict("an IWDG time-out resets the device",
+        bench.verdict("Iwdg::force_reset() raises IWDGRSTF",
                       (boot_flags & ResetFlag::independent_watchdog) != 0u);
-        // THE OTHER HALF OF LETTER e's FINDING: once the watchdog has
-        // been started the updates DO complete, so arm() came back true
-        // and the time-out is the one the configuration asked for - not
-        // the 512 ms of the reset values.
-        bench.verdict("arm() reported the configuration landed - the updates "
-                      "complete once the START key has been written (5.2.14)",
-                      token.armed_ok != 0u);
-        bench.verdict("and the time-out proves it on the wall clock: it is "
-                      "the configured 955 ms nominal and not the 512 ms an "
-                      "unconfigured watchdog would take",
-                      ms >= 860u && ms <= 1050u);
-        bench.verdict("the LSI it implies is inside the datasheet's "
-                      "29.5..34 kHz (DS13560 table 46)",
-                      lsi >= 29'500u && lsi <= 34'000u);
-
-        // THE OTHER READING OF 28.3.1, and this suite exists to settle
-        // it: "Once running, the IWDG cannot be stopped" is followed, in
-        // the Stop-mode sections, by "except upon a reset". If the first
-        // half were the whole truth this board would now be rebooting
-        // every 955 ms with nothing refreshing anything, which is what
-        // the widespread STM32 lore expects. It is not.
-        //
-        // The sit-still is STAGED in the token: a watchdog still running
-        // would reset the board inside it, and the boot after would come
-        // back here with the stage still at 1 - which is the failure this
-        // verdict exists to see, judged there instead of re-running.
-        bool bitten = token.quiet == 1u;
-        if (!bitten) {
-            token.quiet = 1u;
-            brio::spin_us<Ruler>(1'500'000);
-            token.quiet = 2u;
-            print(serial, "  1500 ms have passed with NOTHING refreshing the "
-                  "watchdog, and this line is being printed", crlf);
-        } else {
-            print(serial, "  the board was reset INSIDE the 1500 ms sit-still", crlf);
-        }
-        token.quiet = 0u;
-        bench.verdict("THE RESET STOPPED IT: 28.3.1's 'except upon a reset' "
-                      "is literal on this family - a boot after an IWDG reset "
-                      "outlives its own time-out with nobody feeding it",
-                      !bitten);
 
         // THE ACCUMULATION QUESTION, ANSWERED. This leg did not clear
         // the flags, so leg 1's SFTRSTF must still be standing beside
@@ -1653,21 +1200,16 @@ void ti_resume() {
                       "in between (5.4.24 - a history, not a cause)",
                       (boot_flags & ResetFlag::software) != 0u &&
                           (boot_flags & ResetFlag::independent_watchdog) != 0u);
-
-        // ...and the other half of fact 3: the IWDG is STILL RUNNING.
-        leg_wwdg_window();
+        leg_wwdg();
     }
 
     if (leg == 3) {
-        bench.verdict("a WWDG refresh above the window resets the device",
+        bench.verdict("Wwdg::force_reset() raises WWDGRSTF",
                       (boot_flags & ResetFlag::window_watchdog) != 0u);
         bench.verdict("RMVF really took the earlier flags down: neither "
                       "SFTRSTF nor IWDGRSTF is standing",
                       (boot_flags & (ResetFlag::software |
                                      ResetFlag::independent_watchdog)) == 0u);
-        bench.verdict("the WWDG came back DISABLED (WDGA is cleared by the "
-                      "reset - 29.5.1 - unlike the IWDG)",
-                      !Wwdg::enabled());
         leg_panic();
     }
 
@@ -1700,24 +1242,9 @@ void ti_resume() {
                       boot_record && boot_record->code == token.code);
         bench.verdict("with the context byte the body was given",
                       boot_record && boot_record->context == token.context);
-        leg_wwdg_timeout();
     }
 
-    // leg 6: the last boot.
-    bench.verdict("a WWDG counter reaching 0x3F resets the device",
-                  (boot_flags & ResetFlag::window_watchdog) != 0u);
-    print(serial, "  the early warning ",
-          token.ewi_seen ? "FIRED" : "did not fire",
-          " on the way down; the counter read ", hex(token.ewi_counter),
-          " inside its handler", crlf);
-    bench.verdict("with the watchdog ACTIVATED the early-wakeup interrupt "
-                  "really is requested - the half letter f cannot stage, "
-                  "paid for by a reset that was going to happen anyway",
-                  token.ewi_seen != 0u);
-    bench.verdict("and it fired at the warning value: the counter it saw was "
-                  "0x40 or the 0x3F it was about to become",
-                  token.ewi_counter == 0x40u || token.ewi_counter == 0x3Fu);
-    bench.verdict("the token crossed all six resets intact",
+    bench.verdict("the token crossed all five resets intact",
                   token.magic == token_magic && token.canary == token_canary);
 
     token.leg = 0;
@@ -1725,367 +1252,6 @@ void ti_resume() {
     bench.end_letter();
 }
 
-// =============================================================================
-// j - six more real resets: the deliberate ones and the live window
-// =============================================================================
-
-/// The flags of a reset caused by `f`: f itself and the PINRSTF every
-/// system reset raises (5.4.24 bit 26, letter i's leg 1), nothing else.
-bool alone(uint32_t f) {
-    return (boot_flags & ResetFlag::all) == (f | ResetFlag::pin);
-}
-
-/// Two seconds of core cycles: every deliberate reset here lands in a
-/// few milliseconds, every time-out the legs could fall into is longer.
-constexpr uint32_t fallback_cycles = 2u * SysClock::hz;
-
-/// Stamp the elapsed cycles into the token until the reset ends the
-/// loop and, past `fallback_cycles`, say so and reset by software, so
-/// that a verb that did NOT reset still ends the leg and is judged by the
-/// next boot.
-[[noreturn]] void stamp_until_reset(uint32_t t0) {
-    for (;;) {
-        const uint32_t e = Ruler::now() - t0;
-        token.elapsed_cycles = e;
-        if (e > fallback_cycles) {
-            token.fell_back = 1;
-            Reset::software();
-        }
-    }
-}
-
-/// Clear what the legs of j bank, before each one.
-void bank_j(uint8_t leg) {
-    bank(leg);
-    token.armed_ok = 0;
-    token.returned = 0;
-    token.fell_back = 0;
-    token.retimed_ok = 0;
-    token.refreshes = 0;
-    token.returned_cycles = 0;
-    token.elapsed_cycles = 0;
-}
-
-/// Leg 7: arm() with a SHORT reload, on a watchdog the last reset
-/// stopped, LSI off at the call (letter a reads LSION and LSIRDY clear
-/// with the RTC domain on LSE): the start key, PR and RLR all wait for
-/// the oscillator's first edges, and a reload that crossed before the
-/// start's own count began would be counted from the start instead of
-/// from the reload arm() performs - which is what the STM32F446's IWDG
-/// did with PR and RLR written back to back (docs/stm32f4/reset.md).
-///
-/// THE RELOAD IS 7 AT /4, 8 counts of 117.6..135.6 us (DS13560 table
-/// 46's 29.5..34 kHz): 0.94..1.09 ms. Counted from the start, that
-/// reset lands inside arm(), whose crossings (PR and RLR, then WINR)
-/// take 1.67 ms after the call at this die's 32.5 kHz. Counted from
-/// arm()'s own reload, it lands after arm() has returned true.
-[[noreturn]] void leg_iwdg_short() {
-    bank_j(7);
-    print(serial, "  leg 7: Iwdg::arm() at /4 with a reload of 7, the LSI "
-          "stopped, flags cleared first ...", crlf);
-    declare();
-    Reset::clear_flags();
-    token.flags_before = 0;
-    token.lsi_ready = Rcc::lsi_ready() ? 1u : 0u;
-    const uint32_t t0 = Ruler::now();
-    token.armed_ok = Iwdg::arm(IwdgConfig{.prescaler = IwdgPrescaler::div4,
-                                          .reload = 7,
-                                          .window = 0x0FFF})
-                         ? 1u : 0u;
-    token.returned_cycles = Ruler::now() - t0;
-    token.returned = 1;
-    stamp_until_reset(t0);
-}
-
-/// Leg 8: force_reset() on a RUNNING watchdog at the SLOWEST prescaler,
-/// where a register's crossing takes the longest (RVU and WVU: five
-/// prescaled cycles, 28.4.4 - 39 ms at /256).
-[[noreturn]] void leg_iwdg_force_running() {
-    bank_j(8);
-    print(serial, "  leg 8: Iwdg::force_reset() on a watchdog running at "
-          "/256 (a 32 s time-out), flags cleared first ...", crlf);
-    declare();
-    Reset::clear_flags();
-    token.flags_before = 0;
-    token.armed_ok = Iwdg::arm(IwdgConfig{.prescaler = IwdgPrescaler::div256,
-                                          .reload = 0x0FFF,
-                                          .window = 0x0FFF})
-                         ? 1u : 0u;
-    const uint32_t t0 = Ruler::now();
-    Iwdg::force_reset();
-    token.returned_cycles = Ruler::now() - t0;
-    token.returned = 1;
-    stamp_until_reset(t0);
-}
-
-/// Leg 9: force_reset() on a watchdog the last reset stopped.
-[[noreturn]] void leg_iwdg_force_stopped() {
-    bank_j(9);
-    print(serial, "  leg 9: Iwdg::force_reset() on a STOPPED watchdog, "
-          "flags cleared first ...", crlf);
-    declare();
-    Reset::clear_flags();
-    token.flags_before = 0;
-    const uint32_t t0 = Ruler::now();
-    Iwdg::force_reset();
-    token.returned_cycles = Ruler::now() - t0;
-    token.returned = 1;
-    stamp_until_reset(t0);
-}
-
-/// Busy-wait `ms` kernel ticks from `t0`; the tick is the only clock the
-/// windows below are planned on.
-void until_ms(uint32_t t0, uint32_t ms) {
-    while (Ticker::ticks() - t0 < ms) {
-    }
-}
-
-/// Leg 10: the IWDG's LIVE WINDOW - three legal refreshes, a re-timing
-/// of the running watchdog by configure(), a fourth refresh legal only
-/// under the NEW timing, and then a refresh made too early.
-///
-/// THE PLAN, against DS13560 table 46's LSI (29.5..34 kHz: a period of
-/// 29.4..33.9 us). arm() writes WINR last, and that write reloads the
-/// counter (28.3.2), so each window is counted from the verb's return
-/// (the crossing it waits for is the reload). A refresh is a reset
-/// while the counter is ABOVE the window, i.e. before RL - WIN counts.
-/// - /32, RL 999, WIN 499: a count is 0.941..1.085 ms, the window opens
-///   500 counts in (470..542 ms), the time-out is 1000 counts in
-///   (941..1085 ms). A refresh 700 ms after the last is legal at every
-///   LSI the part may have: 158 ms from the window's slowest opening,
-///   241 ms from the fastest time-out.
-/// - configure() to /16, RL 999, WIN 499: a count is 0.471..0.542 ms,
-///   the window opens at 235..271 ms, the time-out is at 471..542 ms.
-///   A refresh 350 ms after configure() returned is legal (79 ms after
-///   the slowest opening, 121 ms before the fastest time-out) - and
-///   under the OLD timing it would be a reset (its window opens at 470
-///   ms at the earliest), so the refresh proves the re-timing landed.
-/// - 20 ms after that refresh the counter is at 999 - 37 or above (37
-///   counts at the fastest LSI), far above 499: the refresh is a
-///   window violation.
-[[noreturn]] void leg_iwdg_window() {
-    bank_j(10);
-    print(serial, "  leg 10: the IWDG with a live window (/32, RL 999, WIN "
-          "499), refreshed three times at 700 ms, re-timed to /16 on the "
-          "run, refreshed at 350 ms, then at 20 ms ...", crlf);
-    declare();
-    Reset::clear_flags();
-    token.flags_before = 0;
-    token.armed_ok = Iwdg::arm(IwdgConfig{.prescaler = IwdgPrescaler::div32,
-                                          .reload = 999,
-                                          .window = 499})
-                         ? 1u : 0u;
-    uint32_t t = Ticker::ticks();
-    for (uint8_t k = 0; k < 3u; ++k) {
-        until_ms(t, 700u);
-        Iwdg::refresh();
-        t = Ticker::ticks();
-        token.refreshes = static_cast<uint8_t>(token.refreshes + 1u);
-    }
-    token.retimed_ok = Iwdg::configure(IwdgConfig{.prescaler = IwdgPrescaler::div16,
-                                                  .reload = 999,
-                                                  .window = 499})
-                           ? 1u : 0u;
-    t = Ticker::ticks();
-    until_ms(t, 350u);
-    Iwdg::refresh();
-    t = Ticker::ticks();
-    token.refreshes = static_cast<uint8_t>(token.refreshes + 1u);
-    until_ms(t, 20u);
-    const uint32_t t0 = Ruler::now();
-    Iwdg::refresh();
-    token.returned = 1;
-    stamp_until_reset(t0);
-}
-
-/// Leg 11: Wwdg::force_reset() - WDGA with T6 clear, 29.3.3's own note -
-/// timed from the write.
-[[noreturn]] void leg_wwdg_force() {
-    bank_j(11);
-    print(serial, "  leg 11: Wwdg::force_reset(), flags cleared first ...", crlf);
-    declare();
-    Reset::clear_flags();
-    token.flags_before = 0;
-    Wwdg::bus_clock(true);   // the write lands nowhere with the gate shut
-    const uint32_t t0 = Ruler::now();
-    Wwdg::force_reset();
-    stamp_until_reset(t0);
-}
-
-/// Leg 12: the WWDG's early warning as a RECOVERY (29.4's second use):
-/// the handler refreshes the counter `ewi_recoveries` times, then lets
-/// the next warning run down into the reset.
-constexpr uint8_t ewi_recoveries = 5;
-
-[[noreturn]] void leg_wwdg_recovery() {
-    bank_j(12);
-    token.ewi_seen = 0;
-    token.ewi_counter = 0;
-    print(serial, "  leg 12: the WWDG activated, its early warning REFRESHING "
-          "it five times, then not ...", crlf);
-    declare();
-    Reset::clear_flags();
-    token.flags_before = 0;
-    Wwdg::bus_clock(true);
-    Wwdg::clear_flag();
-    Nvic::clear_pending(Wwdg::irq());
-    Nvic::enable(Wwdg::irq());
-    (void)Wwdg::configure(WwdgConfig{.prescaler = WwdgPrescaler::div8,
-                                     .window = 0x7F,
-                                     .early_wakeup = true});
-    Wwdg::start(0x7F);
-    await_reset("(waiting for five recoveries, then the counter reaching 0x3F)");
-}
-
-void tj_resets() {
-    report_boot();
-    bench.verdict("no panic record is pending on a clean start", !boot_record);
-    leg_iwdg_short();
-}
-
-/// The boots of letter j, as ti_resume() is letter i's.
-void tj_resume() {
-    bench.resume_letter('j', token.pass, token.fail);
-
-    const uint8_t leg = token.leg;
-    print(serial, crlf, "j (continued after reset ", leg - 6u, " of 6)", crlf);
-    report_boot();
-    const uint32_t ret_us = cycles_to_us(token.returned_cycles);
-    const uint32_t us = cycles_to_us(token.elapsed_cycles);
-
-    if (leg == 7) {
-        print(serial, "  LSIRDY was ", token.lsi_ready, " at the call", crlf);
-        print(serial, "  arm() ", token.returned != 0u ? "returned " : "never returned",
-              token.returned != 0u ? (token.armed_ok != 0u ? "true" : "false") : "",
-              " after ", ret_us, " us; the reset came ", us, " us after the call", crlf);
-        bench.verdict("the short arm() resets the device through the IWDG, "
-                      "and through nothing else",
-                      alone(ResetFlag::independent_watchdog));
-        bench.verdict("arm() came back, and true, before its own time-out: the "
-                      "reload was not in force before the start's count",
-                      token.returned != 0u && token.armed_ok != 0u);
-        bench.verdict("and the reset came after it returned",
-                      token.elapsed_cycles > token.returned_cycles);
-        // THE BOUND. Measured at this die's 32.5 kHz (letter i's leg 2):
-        // 3.14 ms from the call - the IWDG's clock, PR and RLR crossing
-        // (0.93 ms), WINR's crossing (0.73 ms), the closing refresh's
-        // (about 4 prescaled cycles) and the 8 counts. Every term is a
-        // count of LSI cycles bar the start, so at the slowest LSI the
-        // part may have (29.5 kHz) the chain is 3.14 x 32.5 / 29.5 = 3.46
-        // ms; 4 ms is that and the polling's slack, and the 512 ms of the
-        // reset setting is a hundred times further.
-        bench.verdict("and it lands inside the 4 ms the slowest LSI allows, "
-                      "not the 512 ms of the reset setting",
-                      token.elapsed_cycles != 0u && us < 4000u);
-        leg_iwdg_force_running();
-    }
-
-    if (leg == 8) {
-        print(serial, "  arm() answered ", token.armed_ok != 0u ? "true" : "false",
-              "; force_reset() returned after ", ret_us, " us; the reset came ",
-              us, " us after the call",
-              token.fell_back != 0u ? " - BY THE FALLBACK, not the watchdog" : "",
-              crlf);
-        bench.verdict("arm() at /256 reported its configuration landed",
-                      token.armed_ok != 0u);
-        bench.verdict("force_reset() on a running watchdog resets the device "
-                      "through the IWDG, and through nothing else",
-                      alone(ResetFlag::independent_watchdog) && token.fell_back == 0u);
-        // THE BOUND at /256 and the slowest LSI: WINR's crossing, five
-        // prescaled cycles (28.4.4: 5 x 256 x 33.9 us = 43.4 ms), the
-        // refresh's own crossing and comparison (one prescaled cycle
-        // more, 8.7 ms) - 52 ms; 60 ms against the 32 s time-out.
-        bench.verdict("and lands inside the 60 ms the slowest LSI allows at "
-                      "/256, not the 32 s time-out",
-                      token.elapsed_cycles != 0u && us < 60'000u);
-        leg_iwdg_force_stopped();
-    }
-
-    if (leg == 9) {
-        print(serial, "  force_reset() returned after ", ret_us,
-              " us; the reset came ", us, " us after the call",
-              token.fell_back != 0u ? " - BY THE FALLBACK, not the watchdog" : "",
-              crlf);
-        bench.verdict("force_reset() on a STOPPED watchdog resets the device "
-                      "through the IWDG, and through nothing else",
-                      alone(ResetFlag::independent_watchdog) && token.fell_back == 0u);
-        // THE BOUND, the reset setting's /4 at the slowest LSI: the start
-        // (130 us), WINR's crossing (5 prescaled cycles, 678 us), the
-        // refresh's (one prescaled cycle more, 136 us) - 0.94 ms; 2 ms
-        // against the 512 ms time-out of the reset setting.
-        bench.verdict("and lands inside the 2 ms the slowest LSI allows, not "
-                      "the 512 ms time-out of the reset setting",
-                      token.elapsed_cycles != 0u && us < 2000u);
-        leg_iwdg_window();
-    }
-
-    if (leg == 10) {
-        print(serial, "  arm() answered ", token.armed_ok != 0u ? "true" : "false",
-              ", configure() on the running watchdog ",
-              token.retimed_ok != 0u ? "true" : "false", "; ", token.refreshes,
-              " legal refreshes; the early refresh reset the device ", us,
-              " us after it", crlf);
-        bench.verdict("arm() with a live window reported its configuration landed",
-                      token.armed_ok != 0u);
-        bench.verdict("three refreshes inside the window and one under the new "
-                      "timing were legal: none of them reset the device",
-                      token.refreshes == 4u);
-        bench.verdict("configure() re-timed the RUNNING watchdog, and true "
-                      "(the fourth refresh, at 350 ms, is a reset under the old "
-                      "timing)",
-                      token.retimed_ok != 0u);
-        bench.verdict("the refresh made ABOVE the window resets the device "
-                      "through the IWDG, and through nothing else",
-                      token.returned != 0u && alone(ResetFlag::independent_watchdog));
-        // THE BOUND: the key's crossing (no figure in 28.4; the
-        // registers' five prescaled cycles taken for it, 5 x 16 x 33.9 us
-        // = 2.71 ms at the slowest LSI) and one prescaled cycle for the
-        // comparison (0.54 ms) - 3.25 ms; 4 ms, against the 450 ms the
-        // time-out would still take.
-        bench.verdict("and at once - inside the 4 ms the slowest LSI allows, not "
-                      "the time-out",
-                      token.elapsed_cycles != 0u && us < 4000u);
-        leg_wwdg_force();
-    }
-
-    if (leg == 11) {
-        const uint32_t cyc = token.elapsed_cycles;
-        // One step of the counter at /1 is 4096 PCLK cycles; PCLK is the
-        // core clock here (APB at /1), so 4096 core cycles.
-        constexpr uint32_t step_cycles = 4096u;
-        print(serial, "  the WWDG reset came ", cyc, " core cycles after the write",
-              cyc == 0u ? " (before the first store of the loop after it)" : "",
-              "; one counter step at /1 is ", step_cycles, crlf);
-        bench.verdict("Wwdg::force_reset() resets the device through the WWDG, "
-                      "and through nothing else",
-                      alone(ResetFlag::window_watchdog));
-        bench.verdict("and at once - inside one counter step, so the reset is "
-                      "T6 written clear (29.3.3) and not a count running down",
-                      cyc < step_cycles);
-        leg_wwdg_recovery();
-    }
-
-    // leg 12: the last boot.
-    print(serial, "  the early warning refreshed the counter ", token.refreshes,
-          " times; the last warning saw ", hex(token.ewi_counter), crlf);
-    bench.verdict("a WWDG left to run down after its recoveries resets the device "
-                  "through the WWDG, and through nothing else",
-                  alone(ResetFlag::window_watchdog));
-    bench.verdict("THE EARLY WARNING RECOVERED IT: five refreshes from the "
-                  "handler kept the device running (29.4), and the sixth "
-                  "warning, left alone, ended it",
-                  token.refreshes == ewi_recoveries && token.ewi_seen != 0u);
-    bench.verdict("the token crossed all six resets intact",
-                  token.magic == token_magic && token.canary == token_canary);
-
-    token.leg = 0;
-    token.magic = 0;
-    bench.end_letter();
-}
-
-// =============================================================================
-// The menu
-// =============================================================================
 // =============================================================================
 // l - a dead clock source waited for under a running watchdog (by name)
 // =============================================================================
@@ -2275,7 +1441,7 @@ void tl_resume() {
 
 void banner() {
     print(serial, crlf, "test_stm32_platform - the G0 platform + reset "
-          "(RM0444 5.1/5.4.24, ch. 28, ch. 29), clk=", SysClock::hz, " Hz",
+          "(RM0444 5.1/5.4.24), clk=", SysClock::hz, " Hz",
           crlf);
     bench.menu();
 }
@@ -2311,29 +1477,6 @@ extern "C" void TIM14_IRQHandler() {
     Edge::interrupts(Edge::compare_interrupt(0), false);
     Edge::clear_flags(Edge::compare_flag(0));
     edge_hits = edge_hits + 1u;
-}
-
-extern "C" void WWDG_IRQHandler() {
-    const uint8_t t = brio::Wwdg::counter();
-    if (brio::Wwdg::isr()) {
-        ewi_cycles = Ruler::now();
-        ewi_count = static_cast<uint16_t>(ewi_count + 1);
-        if (token.magic == token_magic && token.leg == 6) {
-            token.ewi_seen = 1;
-            token.ewi_counter = t;
-        }
-        // Letter j's twelfth leg: the warning as a recovery (29.4) -
-        // refreshed inside the window (W = 0x7F, the counter at 0x40)
-        // five times, then left to run down.
-        if (token.magic == token_magic && token.leg == 12) {
-            token.ewi_seen = 1;
-            token.ewi_counter = t;
-            if (token.refreshes < ewi_recoveries) {
-                brio::Wwdg::refresh();
-                token.refreshes = static_cast<uint8_t>(token.refreshes + 1u);
-            }
-        }
-    }
 }
 
 /// Letter n's two lines: FLASH logs its entry and exit and, on request,
@@ -2380,20 +1523,9 @@ int main() {
     boot_flags = brio::Reset::flags();
     boot_record = brio::take_panic_record<brio::Stm32g0Platform<>>();
 
-    // NOTHING FEEDS ANYTHING HERE, and that is a MEASUREMENT and not an
-    // oversight: RM0444 28.3.1 says the IWDG "cannot be stopped except
-    // upon a reset", and letter i's second leg is where this suite
-    // proves the last four words literal - the reset it causes stops
-    // it. (The widespread STM32 lore would have this board
-    // reboot-looping from then on.)
     boot_lsi_forced = brio::Rcc::lsi_ready() && !brio::Rcc::lsi_enabled();
 
     const bool clock_ok = SysClock::init();
-    // The DBGMCU is an APB peripheral with an enable bit of its own, and
-    // it is CLEAR AT RESET: without it the two watchdogs' freeze bits do
-    // not take a store (5.2.17): without this line letters e and f
-    // measure a peripheral that never heard them.
-    brio::Rcc::apb1_clock(RCC_APBENR1_DBGEN, true);
     const bool serial_ok = Serial::init(clock, 115200);
     const bool tick_ok = brio::Ticker::init(clock);
 
@@ -2404,34 +1536,28 @@ int main() {
     bench.letter('b', "the critical section and the idle hook", tb_critical);
     bench.letter('c', "the SysTick timebase and its VAL arithmetic", tc_ticker);
     bench.letter('d', "delay_us on the SysTick counter", td_delay);
-    bench.letter('e', "the IWDG, never started", te_iwdg);
-    bench.letter('f', "the WWDG, never activated", tf_wwdg);
     bench.letter('w', "the idle hook against an interrupt's edge, placed to the cycle", tw_edge);
     bench.letter('k', "the kernel's turn: how many per interrupt, what one costs", tk_turns);
     bench.letter('n', "the NVIC's priorities: order and preemption", tn_priorities);
-    bench.letter('i', "SIX REAL RESETS (reboots the board)", ti_resets, false);
-    bench.letter('j', "SIX MORE REAL RESETS: the deliberate ones, the IWDG's "
-                 "window (reboots the board)", tj_resets, false);
+    bench.letter('i', "FIVE REAL RESETS (reboots the board)", ti_resets, false);
     bench.letter('l', "THREE MORE REAL RESETS: a dead LSE waited for under the IWDG, a windowed WWDG and a "
                  "windowed IWDG (reboots the board)", tl_sources, false);
     bench.letter('t', "the runtime's seven functions at every alignment (rt/rt.cpp)", tt_runtime);
 
-    // A pending token means a leg of letter i or j is waiting to be
+    // A pending token means a leg of letter i or l is waiting to be
     // judged: resume it instead of printing a banner nobody asked for -
     // only after the reset the leg declared; a token found after a hang
     // and a reflash that kept the RAM is dropped, and the first letter
     // run reports the hang.
     const bool source_leg = token.leg >= source_leg_first && token.leg <= source_leg_last;
     if (token.magic == token_magic && token.leg != 0 &&
-        !bench.resumes(source_leg ? 'l' : token.leg >= 7u ? 'j' : 'i')) {
+        !bench.resumes(source_leg ? 'l' : 'i')) {
         token.magic = 0;
         token.leg = 0;
     }
     if (serial_ok && token.magic == token_magic && token.leg != 0) {
         if (source_leg) {
             tl_resume();
-        } else if (token.leg >= 7u) {
-            tj_resume();
         } else {
             ti_resume();
         }

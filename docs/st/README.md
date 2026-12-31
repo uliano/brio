@@ -56,7 +56,7 @@ where the family has a driver for them (its `README.md` says).
 | DMA | v2 | BDMA v1, DMAMUX v1 | BDMA v1, DMAMUX v1 | GPDMA v1 |
 | GPIO | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** |
 | I2C | v1; the FMPI2C is v2 | v2 | v2 | v3 |
-| IWDG | v1 | v2 | v2 | v3 |
+| IWDG | **[v1](iwdg_v1.md)** | **[v2](iwdg_v1.md)** | **[v2](iwdg_v1.md)** | **[v3](iwdg_v1.md)** |
 | LPTIM | - | v1b | v1b_g4 | v2a |
 | QUADSPI | v1 | - | v1 | - |
 | RNG | v1 | - | v1 | v3 |
@@ -67,13 +67,19 @@ where the family has a driver for them (its `README.md` says).
 | USART | v2 | v4 | v4 | v4 |
 | USB | OTG v1 | v4 | v3 | v4 |
 | VREFBUF | - | v1 | v2b | v2a2 |
-| WWDG | v1 | v2 | v2 | v2 |
+| WWDG | **[v1](wwdg_v1.md)** | **[v2](wwdg_v1.md)** | **[v2](wwdg_v1.md)** | **[v2](wwdg_v1.md)** |
 
 The STM32F4 alone has the DMA2D, DSI, LTDC and FMC blocks brio drives,
-each at one version bar the FMC (v1 and v2). Two blocks are written once
-in a directory of their own: the USART v4 in
-[st_usart/](../st_usart/README.md) and the WWDG v2 in
-[st_wwdg/](../st_wwdg/README.md).
+each at one version bar the FMC (v1 and v2). One block is written once in
+a directory of its own: the USART v4 in
+[st_usart/](../st_usart/README.md).
+
+Where a version only adds to the one before it - a register, a field, an
+interrupt, nothing moved and nothing changed in meaning - the two are one
+line, and a line has ONE driver, named for the oldest version it drives:
+`iwdg_v1.hpp` is the driver of the IWDG v1, v2 and v3. Each version keeps
+a description of its own, the chip's table says which version it carries,
+and what a version does not have is refused at compile time.
 
 RCC, PWR, FLASH, SYSCFG, DBGMCU and EXTI are not in the table: they
 describe the chip itself, hardly two families have them alike, and each

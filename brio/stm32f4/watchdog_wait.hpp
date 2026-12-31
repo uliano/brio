@@ -14,7 +14,7 @@
  * for each - a kick where a kick is always safe, a shorter wait where it
  * is not:
  *  - the IWDG has no window on this family (no WINR, 21.4: KR, PR, RLR,
- *    SR, stm32f4/reset.hpp's fact 3), so a refresh - 0xAAAA in KR, which
+ *    SR; docs/st/iwdg_v1.md), so a refresh - 0xAAAA in KR, which
  *    reloads RLR into the counter (21.3) - is never early. serve() writes
  *    it at every poll: a running IWDG is served whatever its period, a
  *    stopped one is left as it was (the key reloads a counter that is not

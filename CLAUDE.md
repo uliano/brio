@@ -103,8 +103,7 @@ Only ASCII <= 127 in every file of the repo (code, docs, this file).
   with.
 - `docs/<target>/` - one folder per target, mirroring `brio/<target>/`,
   plus one per stratum that is not a target (`cortexm/`, `qingke/`,
-  `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/`, `st_wwdg/`, `st/`,
-  `devices/`). `README.md` is the operational page (toolchain, board,
+  `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/`, `st/`, `devices/`). `README.md` is the operational page (toolchain, board,
   probe, debugger, quirks) and carries the DOCUMENT MAP, where the state
   of the driver work is read; beside it one document per peripheral. The
   public voice names a silicon by its PART and never by an ordinal, and
@@ -150,7 +149,7 @@ here is the roster alone.
 | `gfx/` | drawing, pure and kernel-free |
 | `devices/` | what sits OFF the chip over a link the chip provides (DCS panels, 24Cxx EEPROM); never includes a family |
 | `cortexm/`, `qingke/` | the CORE strata a Cortex-M or QingKe family includes after its device header |
-| `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/`, `st_wwdg/` | the IP STRATA: a peripheral design written once over a traits type the family supplies; born at the SECOND family whose register description is IDENTICAL |
+| `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/` | the IP STRATA: a peripheral design written once over a traits type the family supplies; born at the SECOND family whose register description is IDENTICAL |
 | `st/` | ST's peripherals BY VERSION of the block, one driver each over a table every family writes; which blocks are here is the table of docs/st/README.md |
 | `avrxt/` | AVR DA, DB and EA over the AVRxt core; bench chips AVR128DB48, AVR128DB64, AVR128DA48, AVR64EA48 |
 | `samc21/` | SAM C21, Cortex-M0+; bench chip ATSAMC21J18A |

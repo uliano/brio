@@ -12,6 +12,10 @@
 
 using namespace brio;
 
+// Both blocks are version 2 of ST's, under the drivers of brio/st/.
+static_assert(IwdgV1Chip<Stm32g0Iwdg> && Iwdg::has_window && !Iwdg::has_early_wakeup && !Iwdg::has_running);
+static_assert(WwdgV1Chip<Stm32g0Wwdg>);
+
 // DS13560 table 73, the /4 and /256 rows at the nominal 32 kHz LSI.
 static_assert(iwdg_divider(IwdgPrescaler::div4) == 4);
 static_assert(iwdg_divider(IwdgPrescaler::div256) == 256);
@@ -76,7 +80,9 @@ void iwdg_verbs() {
     (void)Iwdg::reload();
     (void)Iwdg::window();
     Iwdg::unlock();
+    Iwdg::lock();
     Iwdg::refresh();
+    (void)Iwdg::debug_frozen();
     (void)Iwdg::debug_freeze();
     Iwdg::debug_freeze(true);
     // start()/arm()/force_reset() are one-way on real silicon; naming
@@ -107,6 +113,8 @@ void wwdg_verbs() {
     (void)Wwdg::prescaler();
     (void)Wwdg::window();
     (void)Wwdg::early_wakeup_enabled();
+    (void)Wwdg::in_window();
+    (void)Wwdg::debug_frozen();
     Wwdg::refresh();
     Wwdg::refresh(0x60);
     (void)Wwdg::flag();

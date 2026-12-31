@@ -19,6 +19,10 @@ using namespace brio;
 
 using P = Stm32f4Platform<>;
 
+// Both blocks are version 1 of ST's, under the drivers of brio/st/.
+static_assert(IwdgV1Chip<Stm32f4Iwdg> && !Iwdg::has_window && !Iwdg::has_early_wakeup && Iwdg::has_running);
+static_assert(WwdgV1Chip<Stm32f4Wwdg>);
+
 // ---- the reserve's facts ------------------------------------------------
 
 // No window on this family's IWDG: the driver has no window verb, and
@@ -111,6 +115,8 @@ void iwdg_verbs() {
     (void)Iwdg::configure<IwdgConfig{IwdgPrescaler::div256, 0x0FFF}>();
     (void)Iwdg::arm(IwdgConfig{IwdgPrescaler::div32, 0x0100});
     (void)Iwdg::force_reset();
+    Iwdg::lock();
+    (void)Iwdg::debug_freeze();
     (void)Iwdg::debug_frozen();
 }
 
@@ -136,6 +142,7 @@ void wwdg_verbs() {
     (void)Wwdg::flag();
     Wwdg::clear_flag();
     (void)Wwdg::isr();
+    (void)Wwdg::debug_freeze();
     (void)Wwdg::debug_frozen();
 }
 

@@ -561,8 +561,8 @@ end a Stop (ES0565 2.12.1), the RTC at 221.1 to 221.4 ms did, and EWIF
 stood at the wake - the counter ran through it; the reset ended a Stop
 entered right after a refresh 299.9 to 300.0 ms (RG) and 303.8 to 303.9
 ms (VG) after that refresh - each board's LSI - so a refresh sent with
-the bus clock about to stop still crosses. The leg found a defect in
-`Iwdg::arm()`, fixed: [reset.md](reset.md).
+the bus clock about to stop still crosses. What `Iwdg::arm()`
+waits for before its closing refresh is [../st/iwdg_v1.md](../st/iwdg_v1.md)'s.
 
 **The plain site through a real kernel** (letter k): the vote, the lock,
 the deadline guard and the first event after the wake as the model says;

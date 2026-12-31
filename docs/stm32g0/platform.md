@@ -329,9 +329,8 @@ int main() {
 
 ## Bench findings
 
-The reference suite is `test_stm32_platform` (ten letters in `z`, 71
-verdicts; letters `i` and `j` outside it reboot the board six times
-each - [reset.md](reset.md) carries the reset and watchdog half). A
+The reference suite is `test_stm32_platform` (letters `i` and `l`, outside
+`z`, reboot the board - [reset.md](reset.md) carries the reset half). A
 letter is one command key of the suite's console and the group of
 verdicts it runs; `z` is the key that runs them all.
 What it measures of THIS chapter:

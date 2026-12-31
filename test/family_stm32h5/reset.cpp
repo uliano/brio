@@ -1,6 +1,6 @@
 // Reset family smoke TU: stm32h5/reset.hpp over every header of the pack -
-// the reset flags, the IWDG with its early interrupt and its running flag,
-// the WWDG through the st_wwdg IP stratum over the H5's traits, the fault
+// the reset flags, the two watchdogs' tables under the drivers of brio/st/
+// (the IWDG version 3, the WWDG version 2), every verb of theirs, the fault
 // switches and the two ways out across a reset.
 #include <stdint.h>
 
@@ -10,7 +10,9 @@
 
 using namespace brio;
 
-static_assert(StWwdgChip<Stm32h5Wwdg>);
+static_assert(IwdgV1Chip<Stm32h5Iwdg> && Iwdg::has_window && Iwdg::has_early_wakeup && Iwdg::has_running);
+static_assert(WwdgV1Chip<Stm32h5Wwdg>);
+static_assert(Iwdg::irq() == IWDG_IRQn && Wwdg::irq() == WWDG_IRQn);
 static_assert(iwdg_divider(IwdgPrescaler::div1024) == 1024u);
 static_assert(iwdg_nominal_ms(IwdgPrescaler::div4, 0x0FFF) == 512u);          // 16384 / 32 kHz
 static_assert(iwdg_nominal_ms(IwdgPrescaler::div1024, 0x0FFF) == 131072u);    // the longest
@@ -34,6 +36,9 @@ extern "C" void exercise_reset() {
     Iwdg::refresh();
     f = f ^ static_cast<uint32_t>(Iwdg::running()) ^ Iwdg::status() ^ Iwdg::reload() ^
         Iwdg::window() ^ Iwdg::early_wakeup() ^ static_cast<uint32_t>(Iwdg::prescaler());
+    f = f ^ Iwdg::window() ^ static_cast<uint32_t>(Iwdg::busy()) ^ static_cast<uint32_t>(Iwdg::debug_frozen());
+    Iwdg::unlock();
+    Iwdg::lock();
     (void)Iwdg::isr();
     Iwdg::debug_freeze(Iwdg::debug_freeze());
     Wwdg::bus_clock(true);
@@ -42,14 +47,16 @@ extern "C" void exercise_reset() {
     Wwdg::start(0x7F);
     (void)Wwdg::isr();
     Wwdg::debug_freeze(Wwdg::debug_freeze());
-    f = f ^ Wwdg::counter() ^ static_cast<uint32_t>(Wwdg::irq());
+    f = f ^ Wwdg::counter() ^ Wwdg::cr() ^ Wwdg::cfr() ^ Wwdg::window() ^ static_cast<uint32_t>(Wwdg::prescaler()) ^
+        static_cast<uint32_t>(Wwdg::enabled()) ^ static_cast<uint32_t>(Wwdg::in_window()) ^
+        static_cast<uint32_t>(Wwdg::early_wakeup_enabled()) ^ static_cast<uint32_t>(Wwdg::bus_clock());
     Faults::enable(true, true, true);
     Faults::divide_by_zero_trap(true);
     Faults::unaligned_trap(false);
     const FaultRecord r = Faults::take();
     f = f ^ r.cfsr;
     if (f == 0u) {
-        Iwdg::force_reset();
+        (void)Iwdg::force_reset();
         Wwdg::force_reset();
     }
 }
