@@ -1,7 +1,7 @@
 // test_stm32f4_analog - the reference bench suite for the STM32F4's
-// ANALOG CONVERTERS: the ADC (RM0090 ch. 13, RM0390 ch. 13, RM0383
-// ch. 11), the DAC (RM0090 ch. 14, RM0390 ch. 14) and, through them,
-// util/analog.hpp and util/analog_sampler.hpp on this silicon.
+// ADC (RM0090 ch. 13, RM0390 ch. 13, RM0383 ch. 11) and, through it,
+// util/analog.hpp and util/analog_sampler.hpp on this silicon. The DAC is
+// its stimulus here; the DAC's own suite is test_st_dac_v2.
 //
 // A test_<target>_<subject> suite is a menu of single-letter tests over
 // the console, judged by brio's "ALL: N pass, M fail" grammar
@@ -9,21 +9,13 @@
 // meant to keep passing through every later restructuring of the code
 // under it.
 //
-// ONE SUITE FOR TWO CHAPTERS, and the reason is the silicon: this
-// family's DAC has no internal route at all - 14.3's note connects the
-// pad to the converter the moment a channel is enabled and there is no
-// code that keeps it off - so the ONLY path from the DAC to the ADC is
-// the BOND PAD the two share. PA4 is DAC_OUT1 and ADC12_IN4, PA5 is
-// DAC_OUT2 and ADC12_IN5, on every part of the family that has both. A
-// converter written and read back through one pad is this board's whole
-// analog instrument, and splitting the two chapters would mean writing
-// that bring-up twice.
+// THE STIMULUS is the DAC, through the BOND PAD the two converters share:
+// PA4 is DAC_OUT1 and ADC12_IN4, PA5 is DAC_OUT2 and ADC12_IN5, on every
+// part of the family that has both.
 //
 // NOTHING TO WIRE. Four techniques carry it:
 //   1. THE ZERO-LENGTH WIRE. The DAC drives an ADC input through one bond
-//      pad and nothing else - linearity, settling, the wave generators
-//      and the analog watchdog all measured against a source this program
-//      sets itself.
+//      pad and nothing else, a source this program sets itself.
 //   2. THE FACTORY VALUES AS THE SCALE. VREFINT and its calibration at
 //      0x1FFF7A2A give VDDA in millivolts with no meter; TS_CAL1 and
 //      TS_CAL2 at 0x1FFF7A2C and 0x1FFF7A2E give the junction
@@ -41,19 +33,17 @@
 //
 // THE PADS. PA4 and PA5 are the DAC's own on every part of this family,
 // and what else a board hangs on them is the board's business: on the
-// Nucleo-F446RE PA5 also carries LD2, which this suite USES - a LED and
-// its resistor are a load, and letter d is the difference between a
-// buffered output and an unbuffered one driving it. Every letter that
-// claims PA5 puts it back an output driven low before it returns.
+// Nucleo-F446RE PA5 also carries LD2, and every letter that claims it puts
+// it back an output driven low before it returns.
 //
 // A PART WITH NO PARTNER. The F401, F411 and F412 have no DAC at all and
-// their device header says so, so brio's `Dac` does not exist there: nine
-// letters are compiled out on such a part and each says what it needs
-// when it is asked for. What stays is everything the converter can do
-// against its own internal channels - the scale, the conversion times,
-// the overrun modes, the errata, the sampler - and the letters that lose
-// only their STIMULUS (the watchdog, the injected group) fall back to
-// VREFINT, which is a fixed source this program does not choose.
+// their device header says so, so brio's `Dac` does not exist there: letter
+// j, which wants two sources, is compiled out on such a part and says so.
+// What stays is everything the converter can do against its own internal
+// channels - the scale, the conversion times, the overrun modes, the
+// errata, the sampler - and the letters that lose only their STIMULUS (the
+// watchdog, the injected group) fall back to VREFINT, which is a fixed
+// source this program does not choose.
 //
 // NOTHING FORCED. No flash is written, no option byte, no reset: every
 // letter leaves the converters powered down, the internal sources off,
@@ -63,13 +53,6 @@
 // What is exercised, letter by letter:
 //   a  the block: the reserve's facts, the prescaler and fADC, the
 //      factory values, the pads, and every refusal the config makes
-//   b  the DAC as an actuator: the holding register, the output register
-//      and the cycles between them, the three data formats, both triggers
-//   c  the zero-length wire: the DAC's transfer curve read back through
-//      ADC12_IN4, rising and within the data sheet's error inside the
-//      buffer's specified range, its swing at the ends printed
-//   d  buffered against unbuffered, on a free pad and on the LED's
-//   e  the settling time, by sampling at increasing delays after a step
 //   f  the conversion time in ADCCLK cycles, measured differentially per
 //      resolution and per sampling time
 //   g  the scale: VDDA from VREFINT, the junction temperature from both
@@ -82,8 +65,6 @@
 //      continuous regular one
 //   j  dual regular simultaneous mode on ADC1 and ADC2 - two converters
 //      on two DAC pads, and then both on ONE
-//   k  the wave generators: the LFSR's first two words exactly, the
-//      triangle's amplitude, and both seen on the pad by the ADC
 //   l  overrun: raised where the chapter enables detection, absent where
 //      it does not, and the recovery
 //   m  the sequencer-during-conversion erratum staged, and the driver's
@@ -94,18 +75,14 @@
 //   p  AnalogSampler inside a REAL KERNEL walking three inputs
 //   q  the ADC's DMA: four ranks into memory on one trigger, and the
 //      same four with nobody taking them
-//   r  the DAC's DMA: a table played by a hardware trigger, and the
-//      underrun a spent stream leaves behind
 //   s  every timer trigger code of both tables on its timer's event, the
-//      falling and both-edge senses, the watchdog INTERRUPT, and the
-//      DAC's underrun INTERRUPT on TIM6's shared line
+//      falling and both-edge senses, and the watchdog INTERRUPT
 //
 // build: boards = f429zi,f446re,f411ce,f469ni
 // build: monitor_speed = 115200
 
 #include <stdint.h>
 
-#include <span>
 #include <variant>
 
 #include "kernel/event_queue.hpp"
@@ -185,40 +162,6 @@ using In5 = AnalogIn<Pa5>;   ///< DAC_OUT2's pad, ADC12_IN5
 /// The two DAC channels by index, so that no letter counts from one.
 constexpr uint8_t dac_ch_pa4 = 0;
 constexpr uint8_t dac_ch_pa5 = 1;
-
-// Which of the two DAC pads is FREE and which carries a LOAD is a fact of
-// the board: on the Nucleo-64 PA5 is the LED's pad (a resistor and a
-// diode to ground) and PA4 is free; on the STM32F429I-DISC1 PA4 belongs
-// to the display's VSYNC and something pulls it high, PA5 is the free
-// one; on the 32F469IDISCOVERY NEITHER carries a load (PA4 goes to the
-// Arduino header's A5 through SB12, PA5 to CN12's pin 7), so letter d has
-// nothing to weigh the buffer against there and says so. The transfer
-// curve wants the free pad; letter d wants both.
-#if defined(STM32F429xx)
-constexpr uint8_t free_ch = dac_ch_pa5;
-constexpr uint8_t loaded_ch = dac_ch_pa4;
-using FreeIn = In5;
-using LoadedIn = In4;
-constexpr const char* free_pad_name = "PA5";
-constexpr const char* loaded_pad_name = "PA4 (the display's VSYNC)";
-constexpr bool loaded_pad_has_load = true;
-#elif defined(STM32F469xx)
-constexpr uint8_t free_ch = dac_ch_pa4;
-constexpr uint8_t loaded_ch = dac_ch_pa5;
-using FreeIn = In4;
-using LoadedIn = In5;
-constexpr const char* free_pad_name = "PA4 (CN8's A5)";
-constexpr const char* loaded_pad_name = "PA5 (CN12's pin 7, nothing on it)";
-constexpr bool loaded_pad_has_load = false;
-#else
-constexpr uint8_t free_ch = dac_ch_pa4;
-constexpr uint8_t loaded_ch = dac_ch_pa5;
-using FreeIn = In4;
-using LoadedIn = In5;
-constexpr const char* free_pad_name = "PA4";
-constexpr const char* loaded_pad_name = "PA5 (the LED's)";
-constexpr bool loaded_pad_has_load = true;
-#endif
 
 constexpr bool have_dac = dac_present();
 constexpr bool have_adc2 = adc_present(2);
@@ -363,8 +306,6 @@ uint16_t loop_read(uint8_t ch, uint16_t code, uint8_t settle_reads = 2) {
     return Adc1::read_settled(settle_reads);
 }
 #endif
-constexpr uint16_t max_of(uint16_t a, uint16_t b) { return a > b ? a : b; }
-
 uint16_t abs_diff(uint16_t a, uint16_t b) { return a > b ? a - b : b - a; }
 
 // =============================================================================
@@ -374,8 +315,7 @@ uint16_t abs_diff(uint16_t a, uint16_t b) { return a > b ? a - b : b - a; }
 // DS10693, the STM32F446's data sheet (the bench part), in LSB of 12 bits on
 // a reference of VDDA - and on the STM32F411, DS10314, its own, whose rows
 // give the same figures (the table numbers below, F446 first, then F411).
-// A DAC and an ADC that share VDDA as their reference cancel its value:
-// what is left is each converter's own error. The STM32F429's and the
+// The STM32F429's and the
 // STM32F469's sheets are not read here (docs/stm32f4/adc.md, "Not covered
 // yet").
 
@@ -388,20 +328,6 @@ constexpr uint16_t adc_et_lsb = 5;
 /// 64 dB (DS10693 table 79, DS10314 tables 69 and 70), gives at 12 bits
 /// (4096 / (2 x sqrt 2) / 10^(64/20)).
 constexpr uint16_t adc_noise_lsb = 4;
-/// The DAC's own error at a code (table 85, 12 bits): the offset, +-10 mV
-/// (12.4 at 3.3 V; the table's +-12 LSB row is at 3.6 V), the gain error,
-/// +-0.5 % of full scale (20.5 at the top code), and the INL, +-4: 37 in
-/// all, rounded up.
-constexpr uint16_t dac_error_lsb = 37;
-/// A DAC code read back through its own pad by one conversion: 37 + 5 + 4.
-constexpr uint16_t loop_error_lsb = dac_error_lsb + adc_et_lsb + adc_noise_lsb;
-static_assert(loop_error_lsb == 46u, "the verdicts' texts quote 46");
-/// The codes the BUFFERED output is specified over (table 85, DAC_OUT min
-/// and max with the buffer on: 0.2 V from either rail): 0x1C7 to 0xE38 at
-/// VREF+ = 1.7 V, a range every higher VDDA contains (at 3.6 V it is 0x0E0
-/// to 0xF1C). Outside it the buffer's output is the part's, not the sheet's.
-constexpr uint16_t dac_linear_lo = 0x1C7;
-constexpr uint16_t dac_linear_hi = 0xE38;
 /// The least VREFINT can read: 1.18 V (DS10693 table 83, DS10314 table 74) on
 /// a VDDA of 3.6 V at most (tables 74 and 14) is 1342 counts, less the ADC's
 /// error and noise.
@@ -481,12 +407,6 @@ bool pad_edge_converts(uint8_t line, bool injected, bool with_event, bool with_i
 }
 #else
 constexpr bool have_trigger_pads = false;
-#endif
-
-#if !defined(DAC_BASE)
-void needs_dac(const char* what) {
-    bench.skip("this part has no DAC: ", what);
-}
 #endif
 
 // =============================================================================
@@ -582,356 +502,7 @@ void ta_block() {
                   AdcCommon::multi(AdcMulti::triple_regular) == (adc_instances() >= 3u) &&
                       !AdcCommon::multi(static_cast<AdcMulti>(0x03)));
     (void)AdcCommon::multi(AdcMulti::independent);
-
-#if defined(DAC_BASE)
-    {
-        Dac::init();
-        print(serial, "  DAC: ", Dac::channels, " channel(s)",
-              Dac::channels_known ? " (the manual's count)" : " (the manual was not read)",
-              ", full scale ", Dac::steps, ", pads PA", dac_pad_pin(0), " and PA", dac_pad_pin(1),
-              crlf);
-        bench.verdict("the DAC has the two channels the manual gives this part",
-                      Dac::channels == 2u && Dac::channels_known);
-        DacChannelConfig w{};
-        w.wave = DacWave::triangle;
-        bench.verdict("a wave generator without a trigger is refused", !Dac::configure(0, w));
-        DacChannelConfig d{};
-        d.triggered = true;
-        d.trigger = DacTrigger::software;
-        d.dma = true;
-        bench.verdict("a DMA request off the SOFTWARE trigger is refused (14.3.7)",
-                      !Dac::configure(0, d));
-        bench.verdict("a channel this part has not got is refused",
-                      !Dac::write(2, 0) && !Dac::enable(2, true));
-    }
-#else
-    needs_dac("the DAC's half of this letter");
-#endif
     analog_down();
-}
-
-// =============================================================================
-// b - the DAC as an actuator
-// =============================================================================
-void tb_dac() {
-#if !defined(DAC_BASE)
-    needs_dac("letter b");
-#else
-    {
-        Dac::init();
-        Dac::claim_pad<Pa4>();
-        DacChannelConfig cfg{};
-        bench.verdict("an untriggered buffered channel configures", Dac::configure(dac_ch_pa4, cfg));
-        bench.verdict("and configuring leaves it DISABLED (14.3.6 and 14.3.9 want the enable "
-                      "down while TSEL and MAMP are written)",
-                      !Dac::enabled(dac_ch_pa4));
-        (void)Dac::enable(dac_ch_pa4, true);
-        (void)delay_us(clock, 20);
-
-        // The holding register reaches DOR by itself, one APB1 cycle
-        // later - measured in HCLK cycles, which is what this core counts.
-        (void)Dac::write(dac_ch_pa4, 0);
-        (void)delay_us(clock, 5);
-        const uint32_t t0 = Ruler::now();
-        (void)Dac::write(dac_ch_pa4, 0x0ABC);
-        uint32_t polls = 0;
-        while (Dac::output(dac_ch_pa4) != 0x0ABCu && polls < 1000u) {
-            ++polls;
-        }
-        const uint32_t took = Ruler::now() - t0;
-        print(serial, "  DHR -> DOR with no trigger: ", took, " HCLK cycles, ", polls,
-              " read(s) of DOR (one APB1 cycle is ", SysClock::hz / SysClock::pclk1_hz,
-              " of them)", crlf);
-        bench.verdict("an untriggered write reaches the output register by itself",
-                      Dac::output(dac_ch_pa4) == 0x0ABCu);
-        bench.verdict("and it is there by the FIRST read of DOR - one APB1 cycle is shorter "
-                      "than the load-and-compare that looks for it",
-                      polls == 0u);
-
-        // The three data formats all reach the same internal holding
-        // register, shifted into place (14.3.3).
-        (void)Dac::write8(dac_ch_pa4, 0x80);
-        bench.verdict("the 8-bit format is a PLACEMENT: 0x80 lands at DHR[11:4] = 0x800",
-                      Dac::code(dac_ch_pa4) == 0x800u);
-        (void)Dac::write_left(dac_ch_pa4, 0xABC0);
-        bench.verdict("the left-aligned format puts 0xABC0 at DHR[11:0] = 0xABC",
-                      Dac::code(dac_ch_pa4) == 0xABCu);
-        (void)Dac::write(dac_ch_pa4, 0x123);
-        bench.verdict("and the right-aligned one is the datum itself",
-                      Dac::code(dac_ch_pa4) == 0x123u);
-
-        // With a trigger the holding register waits.
-        cfg.triggered = true;
-        cfg.trigger = DacTrigger::software;
-        (void)Dac::enable(dac_ch_pa4, false);
-        bench.verdict("a software-triggered channel configures", Dac::configure(dac_ch_pa4, cfg));
-        (void)Dac::write(dac_ch_pa4, 0x555);
-        (void)Dac::enable(dac_ch_pa4, true);
-        (void)delay_us(clock, 20);
-        const uint16_t before = Dac::output(dac_ch_pa4);
-        (void)Dac::write(dac_ch_pa4, 0x777);
-        (void)delay_us(clock, 5);
-        const uint16_t held = Dac::output(dac_ch_pa4);
-        (void)Dac::trigger(dac_ch_pa4);
-        (void)delay_us(clock, 5);
-        const uint16_t after = Dac::output(dac_ch_pa4);
-        print(serial, "  triggered: DOR was ", before, ", stayed ", held,
-              " over a write of 0x777, became ", after, " on SWTRIG", crlf);
-        bench.verdict("with TEN set the holding register WAITS for the trigger",
-                      held == before && after == 0x777u);
-        bench.verdict("SWTRIGx clears itself once the datum has been taken (14.5.2)",
-                      (Dac::regs().SWTRIGR & DAC_SWTRIGR_SWTRIG1) == 0u);
-
-        // Both channels in one store, and both triggered at once.
-        if (Dac::channels > 1u) {
-            Dac::claim_pad<Pa5>();
-            DacChannelConfig c2 = cfg;
-            (void)Dac::enable(dac_ch_pa5, false);
-            (void)Dac::configure(dac_ch_pa5, c2);
-            (void)Dac::enable(dac_ch_pa5, true);
-            (void)delay_us(clock, 20);
-            (void)Dac::write_dual(0x111, 0x222);
-            Dac::trigger_both();
-            (void)delay_us(clock, 5);
-            print(serial, "  dual store then one trigger: DOR1 ", Dac::output(dac_ch_pa4),
-                  ", DOR2 ", Dac::output(dac_ch_pa5), crlf);
-            bench.verdict("one 32-bit store carries both channels (14.4)",
-                          Dac::output(dac_ch_pa4) == 0x111u && Dac::output(dac_ch_pa5) == 0x222u);
-        }
-        bench.verdict("no underrun happened without a DMA in sight",
-                      !Dac::underrun(0) && !Dac::underrun(1));
-        analog_down();
-    }
-#endif
-}
-
-// =============================================================================
-// c - the zero-length wire: the transfer curve
-// =============================================================================
-void tc_transfer() {
-#if !defined(DAC_BASE)
-    needs_dac("letter c");
-#else
-    {
-        if (!adc_up(base_config()) || !dac_up(free_ch, 0)) {
-            bench.verdict("the converters came up", false);
-            return;
-        }
-        Adc1::select(FreeIn{});
-
-        // Judged inside the buffer's specified range alone, where the
-        // sheet bounds the round trip (loop_error_lsb, 46 LSB: the DAC's
-        // offset, gain and INL, the ADC's total error and noise); the ends
-        // are printed. Two readings 128 codes apart differ by at least
-        // 128 - 2 x 46 = 36 there, so the curve must RISE at every step.
-        uint16_t last = 0;
-        bool rises = true;
-        bool falls_outside = false;
-        uint16_t worst = 0;
-        uint16_t worst_code = 0;
-        const uint16_t at_zero = loop_read(free_ch, 0, 4);
-        for (uint16_t code = 0; code <= 4095u; code = static_cast<uint16_t>(code + 128u)) {
-            const uint16_t got = loop_read(free_ch, code);
-            const bool inside = code >= dac_linear_lo && code <= dac_linear_hi;
-            const bool step_inside = inside && code >= dac_linear_lo + 128u;
-            if (code != 0u && got <= last) {
-                if (step_inside) {
-                    rises = false;
-                } else {
-                    falls_outside = true;
-                }
-            }
-            last = got;
-            if (inside) {
-                const uint16_t err = abs_diff(got, code);
-                if (err > worst) {
-                    worst = err;
-                    worst_code = code;
-                }
-            }
-            if ((code & 0x1FFu) == 0u) {
-                print(serial, "    code ", code, " -> ", got, crlf);
-            }
-        }
-        const uint16_t at_full = loop_read(free_ch, 4095, 4);
-        // The ends, printed: below 0x1C7 and above 0xE38 the sheet gives
-        // the buffered output no figure, so how near the rails it comes is
-        // this part's measurement.
-        print(serial, "  buffered swing: code 0 reads ", at_zero, ", code 4095 reads ", at_full,
-              "; outside codes ", dac_linear_lo, "..", dac_linear_hi, " the curve ",
-              falls_outside ? "has a step that does not rise" : "rises at every step", crlf);
-        print(serial, "  worst error over codes ", dac_linear_lo, "..", dac_linear_hi, " is ",
-              worst, " LSB at code ", worst_code, " (bound ", loop_error_lsb, ")", crlf);
-
-        bench.verdict("the curve RISES at every step inside the buffer's specified range",
-                      rises);
-        bench.verdict("and the round trip through both converters stays within the sheet's "
-                      "46 LSB there (the DAC's error, the ADC's, the noise)",
-                      worst <= loop_error_lsb);
-        analog_down();
-    }
-#endif
-}
-
-// =============================================================================
-// d - buffered against unbuffered, free pad and loaded pad
-// =============================================================================
-void td_buffer() {
-#if !defined(DAC_BASE)
-    needs_dac("letter d");
-#else
-    {
-        if (!adc_up(base_config())) {
-            bench.verdict("the converter came up", false);
-            return;
-        }
-        static const uint16_t codes[3] = {0, 2048, 4095};
-        uint16_t free_buf[3] = {0, 0, 0};
-        uint16_t free_raw[3] = {0, 0, 0};
-        uint16_t load_buf[3] = {0, 0, 0};
-        uint16_t load_raw[3] = {0, 0, 0};
-
-        for (uint8_t pass = 0; pass < 2u; ++pass) {
-            const bool buffered = pass == 0u;
-            (void)dac_up(free_ch, 0, buffered);
-            Adc1::select(FreeIn{});
-            for (uint8_t i = 0; i < 3u; ++i) {
-                const uint16_t v = loop_read(free_ch, codes[i], 4);
-                if (buffered) {
-                    free_buf[i] = v;
-                } else {
-                    free_raw[i] = v;
-                }
-            }
-            if (Dac::channels > 1u) {
-                (void)dac_up(loaded_ch, 0, buffered);
-                Adc1::select(LoadedIn{});
-                for (uint8_t i = 0; i < 3u; ++i) {
-                    const uint16_t v = loop_read(loaded_ch, codes[i], 4);
-                    if (buffered) {
-                        load_buf[i] = v;
-                    } else {
-                        load_raw[i] = v;
-                    }
-                }
-            }
-            Dac::release();
-        }
-
-        print(serial, "  free pad ", free_pad_name, ": buffered ", free_buf[0], "/", free_buf[1], "/",
-              free_buf[2], ", unbuffered ", free_raw[0], "/", free_raw[1], "/", free_raw[2],
-              " (codes 0/2048/4095)", crlf);
-        print(serial, "  loaded pad ", loaded_pad_name, ": buffered ", load_buf[0], "/", load_buf[1], "/",
-              load_buf[2], ", unbuffered ", load_raw[0], "/", load_raw[1], "/", load_raw[2], crlf);
-
-        // Printed, not judged: the sheet gives the buffered output no figure
-        // past 0.2 V from either rail and the unbuffered one only a typical
-        // 0.5 mV (table 85), so which comes nearer the rails is this part's.
-        print(serial, "  at the rails the unbuffered output is ",
-              free_raw[0] < free_buf[0] && free_raw[2] > free_buf[2] ? "nearer both ends"
-                                                                     : "NOT nearer both ends",
-              " than the buffered one", crlf);
-        // The middle code, derived: with the buffer off the output
-        // impedance is 15 kOhm at most (table 85, RO), and a 480-cycle
-        // sample settles through it far inside a quarter LSB (equation 1:
-        // up to 300 kOhm at 22.5 MHz), so the reading carries the round
-        // trip's 46 LSB and nothing more.
-        bench.verdict("the unbuffered output is still within the round trip's 46 LSB in the "
-                      "middle of the range, with only the ADC's own sampling network on it",
-                      abs_diff(free_raw[1], 2048u) <= loop_error_lsb);
-        if (Dac::channels > 1u) {
-            // The load's direction is the board's (the LED sinks at full
-            // scale, a pull-up lifts at zero), so the judgement is by how
-            // much farther the UNBUFFERED output strays from the free pad's
-            // than the buffered one does, at whichever rail the load fights.
-            uint16_t raw_stray = 0, buf_stray = 0;
-            for (uint8_t r = 0; r < 3u; r += 2u) {
-                raw_stray = max_of(raw_stray, abs_diff(load_raw[r], free_raw[r]));
-                buf_stray = max_of(buf_stray, abs_diff(load_buf[r], free_buf[r]));
-            }
-            print(serial, "  the load moves the unbuffered output ", raw_stray,
-                  " LSB from the free pad's at the rail it fights, the buffered one ", buf_stray, crlf);
-            if constexpr (loaded_pad_has_load) {
-                // Printed, not judged: how far a load pulls either output is
-                // the load's (a LED's curve, a pull-up's value), which no
-                // document here gives, and a LED behind its resistor is a
-                // heavier load than the 5 kOhm the sheet specifies the buffer
-                // for (table 85, RLOAD).
-                print(serial, "  the load pulls the UNBUFFERED output ",
-                      raw_stray > buf_stray ? "farther" : "NOT farther",
-                      " from its code than the buffered one", crlf);
-            } else {
-                bench.skip("no load on either DAC pad of this board: the buffer's job is not "
-                           "measurable here");
-            }
-        }
-        analog_down();
-    }
-#endif
-}
-
-// =============================================================================
-// e - the settling time after a step
-// =============================================================================
-void te_settling() {
-#if !defined(DAC_BASE)
-    needs_dac("letter e");
-#else
-    {
-        AdcConfig c = base_config();
-        // A SHORT sampling time is what makes this a probe rather than an
-        // average: 15 ADCCLK cycles is 0.67 us at 22.5 MHz, and the DAC's
-        // buffer is low enough an impedance for it.
-        if (!adc_up(c, AdcSampleTime::cycles15) || !dac_up(dac_ch_pa4, 0)) {
-            bench.verdict("the converters came up", false);
-            return;
-        }
-        Adc1::select(In4{});
-        static const uint16_t delays_us[6] = {0, 1, 2, 5, 10, 20};
-        uint16_t got[6] = {0, 0, 0, 0, 0, 0};
-        for (uint8_t i = 0; i < 6u; ++i) {
-            (void)Dac::write(dac_ch_pa4, 0);
-            (void)delay_us(clock, 200);
-            (void)Adc1::read();
-            Adc1::clear_flags(AdcFlag::all);
-            (void)Dac::write(dac_ch_pa4, 4000);
-            if (delays_us[i] != 0u) {
-                (void)delay_us(clock, delays_us[i]);
-            }
-            got[i] = Adc1::read();
-        }
-        const uint16_t settled = loop_read(dac_ch_pa4, 4000, 4);
-        print(serial, "  after a 0 -> 4000 step, one 15-cycle conversion started at");
-        for (uint8_t i = 0; i < 6u; ++i) {
-            print(serial, " +", delays_us[i], "us:", got[i]);
-        }
-        print(serial, "; settled ", settled, crlf);
-
-        uint16_t first_within = 0xFFFFu;
-        for (uint8_t i = 0; i < 6u; ++i) {
-            if (abs_diff(got[i], settled) <= 40u) {
-                first_within = delays_us[i];
-                break;
-            }
-        }
-        print(serial, "  within 1 % of the settled value from +", first_within, " us", crlf);
-        // Printed, not judged: the sheet gives the settling time a maximum
-        // and no minimum (table 85), so how far short the first reading
-        // falls is this part's slew.
-        print(serial, "  the reading taken with no delay is ",
-              got[0] + 40u < settled ? "below" : "NOT below", " the settled one by more than 1 %",
-              crlf);
-        // The bound, derived: tSETTLING is 6 us at most with the buffer on,
-        // into 50 pF and 5 kOhm (table 85; the free pad carries the ADC's
-        // 7 pF and the pad's 5 or so), so the first probe at or after 6 us,
-        // +10, finds the output settled; 1 % (40 LSB) is the margin left
-        // to two conversions' noise (2 x 4) and the settled value's own
-        // tolerance.
-        bench.verdict("and it is within 1 % by the first probe past the sheet's 6 us settling "
-                      "time (+10 us)", first_within <= 10u);
-        analog_down();
-    }
-#endif
 }
 
 // =============================================================================
@@ -1392,7 +963,7 @@ void tj_dual() {
     bench.skip("this part has ADC1 alone: the multi-ADC modes need two converters");
 #else
 #if !defined(DAC_BASE)
-    needs_dac("letter j's stimulus");
+    bench.skip("this part has no DAC: letter j's stimulus");
 #else
     {
         using Adc2 = Adc<2>;
@@ -1515,101 +1086,6 @@ void tj_dual() {
         analog_down();
     }
 #endif
-#endif
-}
-
-// =============================================================================
-// k - the wave generators
-// =============================================================================
-void tk_waves() {
-#if !defined(DAC_BASE)
-    needs_dac("letter k");
-#else
-    {
-        if (!adc_up(base_config())) {
-            bench.verdict("the converter came up", false);
-            return;
-        }
-        Dac::init();
-        Dac::claim_pad<Pa4>();
-        DacChannelConfig cfg{};
-        cfg.triggered = true;
-        cfg.trigger = DacTrigger::software;
-        cfg.wave = DacWave::noise;
-        cfg.amplitude = 11;   // the whole twelve bits unmasked
-        bench.verdict("a noise channel configures", Dac::configure(dac_ch_pa4, cfg));
-        (void)Dac::write(dac_ch_pa4, 0);
-        (void)Dac::enable(dac_ch_pa4, true);
-        (void)delay_us(clock, 20);
-
-        // THE ONE DETERMINISTIC THING ABOUT AN LFSR: its preload. 14.3.8
-        // gives 0xAAA, and figure 98 gives the value after one more step.
-        (void)Dac::trigger(dac_ch_pa4);
-        (void)delay_us(clock, 5);
-        const uint16_t first = Dac::output(dac_ch_pa4);
-        (void)Dac::trigger(dac_ch_pa4);
-        (void)delay_us(clock, 5);
-        const uint16_t second = Dac::output(dac_ch_pa4);
-        print(serial, "  LFSR with DHR = 0: first trigger gives ", hex(first),
-              ", second gives ", hex(second), " (14.3.8 preloads ", hex(dac_lfsr_preload),
-              ", figure 98 steps to 0xD55)", crlf);
-        bench.verdict("the LFSR's preload is on the output after ONE trigger",
-                      first == dac_lfsr_preload);
-        bench.verdict("and the second step is figure 98's own value", second == 0x0D55u);
-
-        // Resetting WAVE reloads it (14.3.8's last sentence).
-        (void)Dac::wave(dac_ch_pa4, DacWave::none);
-        (void)Dac::wave(dac_ch_pa4, DacWave::noise);
-        (void)Dac::trigger(dac_ch_pa4);
-        (void)delay_us(clock, 5);
-        bench.verdict("clearing WAVEx RESETS the generator - the next trigger gives the "
-                      "preload again", Dac::output(dac_ch_pa4) == dac_lfsr_preload);
-
-        // The noise as the ADC sees it on the pad.
-        Adc1::select(In4{});
-        uint16_t nmin = 0xFFFFu, nmax = 0;
-        for (uint16_t k = 0; k < 400u; ++k) {
-            (void)Dac::trigger(dac_ch_pa4);
-            (void)delay_us(clock, 10);
-            const uint16_t v = Adc1::read();
-            if (v < nmin) nmin = v;
-            if (v > nmax) nmax = v;
-        }
-        print(serial, "  400 noise steps read back through the pad: ", nmin, " .. ", nmax, crlf);
-        bench.verdict("the noise reaches most of the range on the PAD, not just in DOR",
-                      static_cast<uint16_t>(nmax - nmin) > 2000u);
-
-        // The triangle, whose amplitude is the one thing MAMP promises.
-        static const uint8_t mamps[2] = {7, 9};
-        bool amplitudes_right = true;
-        for (uint8_t i = 0; i < 2u; ++i) {
-            DacChannelConfig t = cfg;
-            t.wave = DacWave::triangle;
-            t.amplitude = mamps[i];
-            (void)Dac::enable(dac_ch_pa4, false);
-            (void)Dac::configure(dac_ch_pa4, t);
-            (void)Dac::write(dac_ch_pa4, 0);
-            (void)Dac::enable(dac_ch_pa4, true);
-            (void)delay_us(clock, 20);
-            uint16_t lo = 0xFFFFu, hi = 0;
-            const uint16_t steps = static_cast<uint16_t>(4u * (dac_wave_amplitude(mamps[i]) + 1u));
-            for (uint16_t k = 0; k < steps; ++k) {
-                (void)Dac::trigger(dac_ch_pa4);
-                const uint16_t v = Dac::output(dac_ch_pa4);
-                if (v < lo) lo = v;
-                if (v > hi) hi = v;
-            }
-            const uint16_t expect = dac_wave_amplitude(mamps[i]);
-            print(serial, "    MAMP ", mamps[i], ": DOR swept ", lo, " .. ", hi, ", amplitude ",
-                  expect, " expected", crlf);
-            if (lo != 0u || hi != expect) {
-                amplitudes_right = false;
-            }
-        }
-        bench.verdict("the triangle's peak is exactly 2^(MAMP+1) - 1 above the holding "
-                      "register, and it comes back to it", amplitudes_right);
-        analog_down();
-    }
 #endif
 }
 
@@ -2226,174 +1702,14 @@ void tq_adc_dma() {
     analog_down();
 }
 
-// =============================================================================
-// r - the DAC's DMA: a table played by a hardware trigger, and the underrun
-// =============================================================================
-#if defined(DAC_BASE)
-/// DAC channel 1's request is DMA1's stream 5 on channel 7, and its only
-/// cell. THE ELEMENT IS A WORD: 14.5 says the DAC's registers "have to be
-/// accessed by words (32 bits)", so the beat is 32 bits wide even though
-/// the datum is twelve.
-using DacStream = DmaTxEngine<1, 5, 7, uint32_t>;
-static_assert(Dac::engine_placed<DacStream>(dac_ch_pa4),
-              "the stream this suite uses must be DAC channel 1's own cell");
-// Armed by hand on DAC channel 1's request: the suite claims the stream for
-// it (util/dma_owner.hpp).
-static_assert(dma_engine_claim<DacStream, DmaOwner<DmaPeriph::dac, 1, DmaSignal::tx>>());
-
-volatile bool dac_dma_complete = false;
-volatile uint8_t dac_dma_errors = 0;
-#endif
-
-void tr_dac_dma() {
-#if !defined(DAC_BASE)
-    needs_dac("letter r");
-#elif !defined(STM32F446xx)
-    bench.skip("no pad on EXTI line 9 this suite knows to be free on this board: the DAC's DMA "
-               "request comes from a HARDWARE trigger only (14.3.7) and there is none to give "
-               "it here");
-#else
-    {
-        // The trigger is EXTI line 9 - the DAC's own table 94 row - driven
-        // from a pad this program owns, because 14.3.7 raises no request
-        // at all on the software trigger.
-        using TrigPad9 = Pin<'C', 9>;   // free on the Nucleo's Morpho header
-        constexpr uint8_t dac_line = dac_exti_line;
-
-        if (!adc_up(base_config())) {
-            bench.verdict("the converter came up", false);
-            return;
-        }
-        Adc1::select(In4{});
-
-        // Eight codes by 440, all inside the buffer's specified range
-        // (dac_linear_lo..dac_linear_hi), where a code read back through
-        // the pad is bounded by the round trip's 46 LSB.
-        static const uint32_t table[8] = {500, 940, 1380, 1820, 2260, 2700, 3140, 3580};
-        static_assert(500u >= dac_linear_lo && 3580u <= dac_linear_hi);
-        // THE TRIGGER PATH FIRST, before the channel listens to it: the pad
-        // driven low, line 9 moved to port C, its rising edge and its event
-        // enabled. Done after the channel was enabled, this setup itself
-        // raised a trigger in about half the runs that followed letter q
-        // (DOR 0 -> the first entry and one beat taken across these five
-        // calls, measured with the count read before and after them), a
-        // beat the spurious count below, read before them, could not see -
-        // and the table played one entry ahead.
-        TrigPad9::output(false);
-        (void)Exti::steal(dac_line, 'C');
-        (void)Exti::sense(dac_line, ExtiSense::rising);
-        (void)Exti::event(dac_line, true);
-        (void)Exti::clear(dac_line);
-        Dac::init();
-        Dac::claim_pad<Pa4>();
-        DacChannelConfig cfg{};
-        cfg.triggered = true;
-        cfg.trigger = DacTrigger::exti9;
-        cfg.dma = true;
-        bench.verdict("a DMA-fed, hardware-triggered channel configures",
-                      Dac::configure(dac_ch_pa4, cfg));
-        // 14.3.7: the FIRST datum is the holding register's, and the DMA
-        // refills it behind each trigger - so the run starts at the
-        // table's second entry.
-        (void)Dac::write(dac_ch_pa4, table[0]);
-
-        Dma<1>::init();
-        dac_dma_complete = false;
-        dac_dma_errors = 0;
-        DacStream::arm(Dac::data_address_12r(dac_ch_pa4));
-        bench.verdict("the stream takes the table's tail", DacStream::start(std::span<const uint32_t>(&table[1], 7)));
-
-        (void)Dac::enable(dac_ch_pa4, true);
-        (void)delay_us(clock, 20);
-        Dac::clear_flags(0xFFFFFFFFu);
-
-        // ES0206 2.6.1 / ES0298 2.7.1 IS WHY THIS COUNT EXISTS. They say a
-        // request left pending when a DMA-to-DAC round is stopped survives
-        // both the DMAEN clear and the clock being closed, and is served
-        // the moment the converter comes back - so the stream could take a
-        // beat before any edge. The one beat this bench has shown was the
-        // trigger set-up above, run after the enable; the erratum itself
-        // has not been seen. The offset is still COUNTED and the table
-        // compared from where the stream really is, not assumed zero.
-        (void)delay_us(clock, 10);
-        const uint16_t spurious = DacStream::progress().done;
-
-        const uint8_t edges = static_cast<uint8_t>(8u - spurious);
-        uint16_t played[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-        bool followed = true;
-        for (uint8_t i = 0; i < edges; ++i) {
-            (void)Exti::clear(dac_line);
-            TrigPad9::set();
-            (void)delay_us(clock, 2);
-            TrigPad9::clear();
-            (void)delay_us(clock, 40);   // the DAC's settling, then a conversion
-            played[i] = Adc1::read();
-            if (abs_diff(played[i], static_cast<uint16_t>(table[i + spurious])) >
-                loop_error_lsb) {
-                followed = false;
-            }
-        }
-        print(serial, "  ", edges, " edges played");
-        for (uint8_t i = 0; i < edges; ++i) {
-            print(serial, " ", played[i]);
-        }
-        print(serial, " for a table of 500..3580 by 440 from entry ", spurious, crlf);
-        bench.verdict("A TABLE PLAYED BY HARDWARE: one pad edge, one trigger, one DMA beat "
-                      "into the holding register, and the pad follows the table to the round "
-                      "trip's 46 LSB from where the stream stood",
-                      followed && edges != 0u);
-        bench.verdict("and the stream reported its own completion after the last beat",
-                      dac_dma_complete && dac_dma_errors == 0u);
-        // Printed, not judged: the beats taken before the first edge are
-        // the SPURIOUS REQUEST of ES0206 2.6.1 / ES0298 2.7.1 when there are
-        // any, and whether an erratum reproduces is the part's measurement;
-        // the verdict above compares the table from where the stream stood.
-        print(serial, "  beats taken before the first edge: ", spurious, crlf);
-        bench.verdict("no underrun while the stream was serving - and none on the ONE trigger "
-                      "past its last beat either, because 14.3.7 wants a SECOND unserved one",
-                      !Dac::underrun(dac_ch_pa4));
-
-        // THE UNDERRUN. The stream is spent, so the next triggers raise
-        // requests nobody acknowledges - 14.3.7's own condition - and the
-        // channel keeps converting the old datum.
-        for (uint8_t i = 0; i < 3u; ++i) {
-            (void)Exti::clear(dac_line);
-            TrigPad9::set();
-            (void)delay_us(clock, 2);
-            TrigPad9::clear();
-            (void)delay_us(clock, 20);
-        }
-        const bool under = Dac::underrun(dac_ch_pa4);
-        const uint16_t held = Adc1::read();
-        print(serial, "  three more edges with the stream spent: DMAUDR ", under ? "up" : "down",
-              ", the pad still at ", held, crlf);
-        bench.verdict("A SPENT STREAM IS AN UNDERRUN: the trigger keeps arriving, nobody "
-                      "acknowledges the request, and DMAUDRx says so", under);
-        bench.verdict("and the channel keeps converting the OLD datum rather than going quiet "
-                      "(the table's last code, to the round trip's 46 LSB)",
-                      abs_diff(held, static_cast<uint16_t>(table[7])) <= loop_error_lsb);
-
-        // The errata's stop sequence, as far as this driver reaches.
-        bench.verdict("stop_dma() clears the flag and drops both DMAEN and the enable",
-                      Dac::stop_dma(dac_ch_pa4) && !Dac::underrun(dac_ch_pa4) &&
-                          !Dac::enabled(dac_ch_pa4));
-        DacStream::stop();
-        Nvic::disable(Dma<1>::irq(5));
-        TrigPad9::release();
-        (void)Exti::release(dac_line);
-        analog_down();
-    }
-#endif
-}
-
 void banner() {
-    print(serial, crlf, "test_stm32f4_analog - the ADC and the DAC, measured through the pad "
-          "they share", crlf);
+    print(serial, crlf, "test_stm32f4_analog - the ADC, on the DAC's pads and its own "
+          "internal channels", crlf);
     bench.menu();
 }
 
 // =============================================================================
-// s - the timer trigger codes, the edges, and the two interrupts
+// s - the timer trigger codes, the edges, and the watchdog interrupt
 // =============================================================================
 //
 // THE TIMERS THE CODES NAME, each brought up as a 10 kHz source: a 1 MHz
@@ -2403,7 +1719,6 @@ void banner() {
 // depends on its presence - `Tim<8>` written down on an STM32F411 would be
 // a static_assert even where nothing calls it.
 volatile uint16_t awd_irqs = 0;
-volatile uint16_t dac_udr_irqs = 0;
 
 using SrcT8 = Tim<tim_present(8) ? uint8_t{8} : uint8_t{2}>;
 
@@ -2601,56 +1916,6 @@ void ts_triggers_and_interrupts() {
                   "on the vector every converter shares",
                   armed && awd_irqs == 5u);
     analog_down();
-
-#if defined(DAC_BASE)
-    // --- THE DAC UNDERRUN INTERRUPT: channel 1 DMA-enabled on TIM6's
-    // TRGO with NO stream serving it, so the second trigger is an underrun
-    // (14.3.8); the vector is TIM6's too, and its body asks the DAC.
-    Dac::init();
-    Dac::claim_pad<Pa4>();
-    DacChannelConfig cfg{};
-    cfg.triggered = true;
-    cfg.trigger = DacTrigger::tim6_trgo;
-    cfg.dma = true;
-    cfg.underrun_interrupt = true;
-    const bool dac_cfg = Dac::configure(dac_ch_pa4, cfg) && Dac::enable(dac_ch_pa4, true);
-    dac_udr_irqs = 0;
-    Nvic::clear_pending(Dac::irq());
-    Nvic::enable(Dac::irq());
-    using T6 = Tim<6>;
-    T6::init();
-    const bool t6_up =
-        T6::configure({.prescaler = static_cast<uint16_t>(T6::clock_hz(clock) / 1'000'000u - 1u),
-                       .period = 99}) &&
-        T6::master(TimMasterMode::update);
-    T6::enable(true);
-    // Some twenty-five triggers. The span ends half a period away from a
-    // trigger (they come every 100 us), and the vector stays enabled for
-    // a few microseconds after the timer stops: a trigger at the stop
-    // itself would otherwise leave its underrun pending behind the NVIC's
-    // disable, its flag standing for no fault of the body.
-    brio::spin_us<Ruler>(2'450);
-    T6::enable(false);
-    brio::spin_us<Ruler>(10);
-    Nvic::disable(Dac::irq());
-    const bool flag_left = Dac::underrun(dac_ch_pa4);
-    print(serial, "  TIM6's TRGO on a DMA-enabled channel with no stream: ", dac_udr_irqs,
-          " underrun interrupt(s), the flag ", flag_left ? "STANDING" : "cleared by the body",
-          crlf);
-    // EVERY TRIGGER AFTER THE FIRST: the first raised a request nobody
-    // acknowledges, and DMAENx STAYS SET through an underrun (measured -
-    // it is stop_dma() that drops it), so each later trigger is an
-    // underrun of its own, and the body's clearing re-arms the flag for
-    // it. 2.45 ms of 10 kHz triggers, the first 100 us after the enable, is
-    // 24 or 25 of them, so 23 or 24 underruns.
-    bench.verdict("THE DAC UNDERRUN INTERRUPT: with no stream every trigger after the "
-                  "first is an underrun, each entering TIM6's shared vector, its flag "
-                  "cleared by the body",
-                  dac_cfg && t6_up && dac_udr_irqs >= 18u && dac_udr_irqs <= 30u &&
-                      !flag_left);
-    T6::release();
-    analog_down();
-#endif
 }
 
 } // namespace
@@ -2681,19 +1946,6 @@ extern "C" void DMA2_Stream0_IRQHandler() {
     }
 }
 
-#if defined(DAC_BASE)
-extern "C" void DMA1_Stream5_IRQHandler() {
-    const uint8_t hit = DacStream::service();
-    if ((hit & DacStream::flag_complete) != 0u) {
-        (void)DacStream::complete();
-        dac_dma_complete = true;
-    }
-    if ((hit & (DacStream::flag_error | DacStream::flag_fifo_error)) != 0u) {
-        dac_dma_errors = static_cast<uint8_t>(dac_dma_errors + 1u);
-    }
-}
-#endif
-
 extern "C" void ADC_IRQHandler() {
     const uint32_t hit = Adc1::isr();
     if (kernel_mode && (hit & brio::AdcFlag::converted) != 0u) {
@@ -2704,15 +1956,6 @@ extern "C" void ADC_IRQHandler() {
     }
 }
 
-#if defined(DAC_BASE)
-/// TIM6's line, the DAC's underrun beside it: letter s arms the DAC's half.
-extern "C" void TIM6_DAC_IRQHandler() {
-    if (brio::Dac::isr() != 0u) {
-        dac_udr_irqs = dac_udr_irqs + 1u;
-    }
-}
-#endif
-
 int main() {
     const bool clock_ok = SysClock::init();
     (void)brio::CycleCounter::init();   // every Cortex-M4F here implements CYCCNT (DWT_CTRL.NOCYCCNT reads 0)
@@ -2721,24 +1964,18 @@ int main() {
     brio::enable_interrupts();
 
     bench.letter('a', "the block, the prescaler and every refusal", ta_block);
-    bench.letter('b', "the DAC as an actuator: holding, output, formats, triggers", tb_dac);
-    bench.letter('c', "the zero-length wire: the transfer curve", tc_transfer);
-    bench.letter('d', "buffered against unbuffered, free pad and loaded pad", td_buffer);
-    bench.letter('e', "the settling time after a step", te_settling);
     bench.letter('f', "the conversion time in ADCCLK cycles", tf_timing);
     bench.letter('g', "the scale: VDDA, the junction temperature, the battery", tg_scale);
     bench.letter('h', "the analog watchdog on a DAC step", th_watchdog);
     bench.letter('i', "the injected group and its preemption", ti_injected);
     bench.letter('j', "dual regular simultaneous mode", tj_dual);
-    bench.letter('k', "the wave generators", tk_waves);
     bench.letter('l', "overrun and the two data-management modes", tl_overrun);
     bench.letter('m', "the sequencer-during-conversion erratum", tm_erratum);
     bench.letter('n', "the flash accelerator against the converter's spread", tn_noise);
     bench.letter('o', "the external trigger path through the EXTI", to_trigger);
     bench.letter('p', "AnalogSampler inside a real kernel", tp_sampler);
     bench.letter('q', "the ADC's DMA: a scan of four channels into memory", tq_adc_dma);
-    bench.letter('r', "the DAC's DMA: a table played by a hardware trigger", tr_dac_dma);
-    bench.letter('s', "the timer trigger codes, the edges, the two interrupts",
+    bench.letter('s', "the timer trigger codes, the edges, the watchdog interrupt",
                  ts_triggers_and_interrupts);
 
     if (serial_ok) {

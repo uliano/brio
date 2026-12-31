@@ -202,10 +202,10 @@ there is.
 
 This stratum holds the platform, the clock, the pins and, for each
 peripheral with a document below, this chip's table; every other chapter
-of RM0440 is born with its first user - EXTI, the HRTIM, the DACs,
-comparators and op-amps, USB, UCPD, the CORDIC and FMAC, the
-flash's write and erase, the sleep modes, the tickless timebase. The
-order they come in is a decision for the project's plan, not this page.
+of RM0440 is born with its first user - EXTI, the HRTIM, the op-amps,
+USB, UCPD, the CORDIC and FMAC, the flash's write and erase, the
+sleep modes, the tickless timebase. The order they come in is a decision
+for the project's plan, not this page.
 
 ## Not covered yet
 
@@ -222,6 +222,8 @@ Implemented but not bench-verified:
   ([adc.md](adc.md)).
 - **The I2C**: compiled on every header, run on no board
   ([i2c.md](i2c.md)).
+- **The DAC and the comparators**: compiled on every header RM0440 covers,
+  run on no board ([dac.md](dac.md), [comp.md](comp.md)).
 - **The DMA and its request multiplexer**: compiled on every header, run on
   no board ([dma.md](dma.md)).
 - **The FDCAN**: compiled on every header, run on no board
@@ -261,6 +263,8 @@ the driver.
 | [spi.md](spi.md) | SPI and I2S: this family's facts for version 3 of ST's block, whose driver and document are [../st/spi_v3.md](../st/spi_v3.md): SPI1 to SPI4 and which part has which, their clock gates, vectors and DMAMUX requests, the I2S in SPI2 and SPI3 on one shared clock selector, the pads the UFQFPN48 gives each instance, the data sheet's 75 MHz that /2 passes at 170 MHz; the host polled or on two DMA engines; compiled on every header, NOT RUN ON SILICON |
 | [i2c.md](i2c.md) | I2C: this family's facts for version 2 of ST's block, whose driver and document are [../st/i2c_v2.md](../st/i2c_v2.md): I2C1 to I2C4 and which part has which, their clock gates, two vectors each and DMAMUX requests, the kernel clock PCLK1, SYSCLK or the HSI16, the 20 mA drive in SYSCFG; the host on its interrupt or on two DMA engines; compiled on every header, NOT RUN ON SILICON |
 | [adc.md](adc.md) | The converters: this family's facts for version 3 of ST's block, whose driver and document are [../st/adc_v3.md](../st/adc_v3.md): ADC1 to ADC5 in two common blocks and which part has which, their clock gates, vectors (ADC1 and ADC2 share one) and DMAMUX requests, 0.14 to 60 MHz in range 1, one regular result waiting unread, DS12288's pad map with a channel per converter, the internal sources with the factory's words taken at 3.0 V; no amplifier output; compiled on every header RM0440 covers, NOT RUN ON SILICON |
+| [dac.md](dac.md) | DAC: this family's facts for version 7 of ST's block, whose driver and document are [../st/dac_v2.md](../st/dac_v2.md): two or four converters by the part, which of them reach a pad, each one's triggers and its sawtooth's, the DMAMUX requests; compiled on every header, NOT RUN ON SILICON |
+| [comp.md](comp.md) | The comparators: this family's facts for version 2 of ST's block, whose driver and document are [../st/comp_v1.md](../st/comp_v1.md): four or seven by the part, each one's pads, two DAC channels, EXTI line and seven blanking signals; compiled on every header, NOT RUN ON SILICON |
 | [dma.md](dma.md) | DMA and DMAMUX: this family's facts for version 1 of ST's basic DMA and of its request multiplexer, whose drivers and documents are [../st/bdma_v1.md](../st/bdma_v1.md) and [../st/dmamux_v1.md](../st/dmamux_v1.md): six or eight channels a controller, a line a channel, the multiplexer's own clock gate; compiled on every header, NOT RUN ON SILICON |
 | [tim.md](tim.md) | The timers: this family's facts for version 2 of ST's block, whose driver and document are [../st/timer_v1.md](../st/timer_v1.md): which part has TIM5 and TIM20, the three vectors TIM1 shares with TIM15, TIM16 and TIM17, what is behind the internal triggers and the input codes, the DMAMUX requests; compiled on every header, NOT RUN ON SILICON |
 | [lptim.md](lptim.md) | The low-power timer: this family's facts for version 1b of ST's block, whose driver and document are [../st/lptim_v1b.md](../st/lptim_v1b.md): the one instance, its four kernel clocks, thirteen triggers, the inputs' sources in the option register, the wake line, the pads; compiled on every header, NOT RUN ON SILICON |

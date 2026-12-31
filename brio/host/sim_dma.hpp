@@ -32,6 +32,9 @@
  * fail(channel, beats) makes the channel's next block die after that many
  * beats; hold(channel, on) suspends one and lets it go. Static and
  * single-threaded, like the rest.
+ *
+ * SimDmaPlayer<channel, Elem> is the engine that plays one table for ever, for
+ * a converter's or a timer's stream.
  */
 
 #pragma once
@@ -74,6 +77,7 @@ struct DmaChannel {
     bool held = false;
     bool to_peripheral = false;
     bool increment = false;
+    bool circular = false;          ///< a block's end begins it again
     uint8_t width = 1;
     uint8_t id = 0;
     uint8_t flags = 0;
@@ -84,6 +88,7 @@ struct DmaChannel {
     uint8_t* memory = nullptr;
     uint32_t left = 0;
     uint32_t lap = 0;         ///< a ring's length in elements, 0 for a block
+    uint32_t length = 0;
     uint32_t fail_after = whole;
     uint64_t beats = 0;
 
@@ -143,12 +148,21 @@ struct SimDma {
         SimBus::idle();
         return static_cast<uint16_t>(channel_[channel].left);
     }
+    /// The level the channel was bound at.
+    static SimDmaPriority priority(uint8_t channel) { return static_cast<SimDmaPriority>(channel_[channel].priority); }
+    /// The request number whose beat is on the bus now, `nobody` outside one:
+    /// how a peripheral that must know its request answered tells the
+    /// controller's access from the core's.
+    static constexpr uint8_t nobody = 0xFF;
+    static uint8_t serving() { return serving_; }
 
 private:
     template <uint8_t, typename>
     friend class SimDmaTx;
     template <uint8_t, typename>
     friend class SimDmaRx;
+    template <uint8_t, typename>
+    friend class SimDmaPlayer;
 
     using Channel = sim_detail::DmaChannel;
     static constexpr uint32_t whole = Channel::whole;
@@ -202,6 +216,7 @@ private:
             --c.fail_after;
         }
         const bool last = c.left == 1u;
+        serving_ = c.id;
         if (c.to_peripheral) {
             uint32_t value = 0;
             std::memcpy(&value, c.memory, c.width);
@@ -210,6 +225,7 @@ private:
             const uint32_t value = SimBus::dma_read(c.port, c.width, last);
             std::memcpy(c.memory, &value, c.width);
         }
+        serving_ = nobody;
         if (c.increment) {
             c.memory += c.width;
         }
@@ -220,6 +236,10 @@ private:
         }
         if (last) {
             c.flags |= flag_complete;
+            if (c.circular) {
+                c.left = c.length;
+                c.memory -= static_cast<size_t>(c.length) * c.width;
+            }
         }
         if (c.lap != 0u) {
             if (c.left == c.lap / 2u) {
@@ -241,6 +261,7 @@ private:
         c.on = false;
         c.flags = 0;
         c.lap = 0;
+        c.circular = false;
         c.port = port;
         c.id = id;
         c.to_peripheral = to_peripheral;
@@ -258,7 +279,7 @@ private:
         c.on = false;
         c.flags = 0;
         c.memory = static_cast<uint8_t*>(const_cast<void*>(memory));
-        c.left = static_cast<uint32_t>(length);
+        c.left = c.length = static_cast<uint32_t>(length);
         c.width = width;
         c.increment = increment;
         c.on = true;
@@ -287,6 +308,7 @@ private:
     static inline std::map<uint8_t, sim_detail::Source> requests_{};
     static inline std::map<uint8_t, void (*)(const void*)> taken_{};
     static inline uint64_t due_ = SimBus::never;
+    static inline uint8_t serving_ = nobody;
     static inline Controller controller_{};
 };
 
@@ -454,6 +476,50 @@ private:
     static inline uint32_t faults_ = 0;
     static inline Elem* ring_ = nullptr;
     static inline uint32_t laps_ = 0;
+};
+
+/// The loop engine: one table into a peripheral, again and again until
+/// stop(), with the core out of the path. service() and complete() only count
+/// the laps.
+template <uint8_t n, typename Elem = uint8_t>
+class SimDmaPlayer {
+public:
+    SimDmaPlayer() = delete;
+
+    static constexpr bool present = true;
+    static constexpr uint8_t controller = 1;
+    static constexpr uint8_t channel = n;
+    using element = Elem;
+    static constexpr uint8_t flag_complete = SimDma::flag_complete;
+    static constexpr uint8_t flag_half = SimDma::flag_half;
+    static constexpr uint8_t flag_error = SimDma::flag_error;
+
+    static void arm(volatile void* data, uint8_t request, SimDmaPriority priority = SimDmaPriority::high,
+                    SimDmaIrq irq = SimDmaIrq::complete_and_error) {
+        SimDma::bind(n, data, request, true, priority, irq);
+        laps_ = 0;
+    }
+    static bool start(const volatile Elem* table, uint16_t length) {
+        const void* const memory = const_cast<const Elem*>(table);
+        if (!SimDma::run_ok(memory, length, sizeof(Elem))) {
+            return false;
+        }
+        laps_ = 0;
+        SimDma::channel_[n].circular = true;
+        SimDma::start(n, memory, length, sizeof(Elem), true);
+        return true;
+    }
+    static uint8_t service() { return SimDma::service(n); }
+    static uint32_t complete() {
+        laps_ = laps_ + 1u;
+        return laps_;
+    }
+    static uint32_t laps() { return laps_; }
+    static bool running() { return SimDma::running(n); }
+    static void stop() { SimDma::stop(n); }
+
+private:
+    static inline volatile uint32_t laps_ = 0;
 };
 
 } // namespace brio

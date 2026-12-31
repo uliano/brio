@@ -49,10 +49,10 @@ where the family has a driver for them (its `README.md` says).
 |---|---|---|---|---|
 | ADC | v1 | v2 | **[v3](adc_v3.md)** | **[v3](adc_v3.md)** |
 | CAN | **[bxCAN](bxcan.md)** | **[FDCAN v1](fdcan_v1.md)** | **[FDCAN v1](fdcan_v1.md)** | **[FDCAN v1](fdcan_v1.md)** |
-| comparator | - | v1 | v2 | - |
+| comparator | - | **[v1](comp_v1.md)** | **[v2](comp_v1.md)** | - |
 | CRC | **[v1](crc_v1.md)** | **[v3](crc_v3.md)** | **[v3](crc_v3.md)** | **[v3](crc_v3.md)** |
 | CRS | - | **[v1](crs_v1.md)** | **[v1](crs_v1.md)** | **[v1](crs_v1.md)** |
-| DAC | v2 | v4 | v7 | v6 |
+| DAC | **[v2](dac_v2.md)** | **[v4](dac_v2.md)** | **[v7](dac_v2.md)** | **[v6](dac_v2.md)** |
 | DMA | **[v2](dma_v2.md)** | **[BDMA v1](bdma_v1.md)**, **[DMAMUX v1](dmamux_v1.md)** | **[BDMA v1](bdma_v1.md)**, **[DMAMUX v1](dmamux_v1.md)** | **[GPDMA v1](gpdma_v1.md)** |
 | GPIO | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** |
 | I2C | v1; the FMPI2C is **[v2](i2c_v2.md)** | **[v2](i2c_v2.md)** | **[v2](i2c_v2.md)** | **[v3](i2c_v2.md)** |

@@ -25,8 +25,12 @@ static_assert(dac_channels() == 0);
 
 #else
 
+#include "stm32g0/clock.hpp"
 #include "stm32g0/dac.hpp"
+#include "stm32g0/dma.hpp"
 #include "util/analog.hpp"
+
+#include "../st/dac_v2_verbs.hpp"
 
 static_assert(dac_present() && dac_channels() == 2, "two output channels (16.3)");
 static_assert(dac_irq() == TIM6_DAC_LPTIM1_IRQn,
@@ -42,22 +46,13 @@ static_assert(dac_trigger_valid(DacTrigger::exti9));
 static_assert(!dac_trigger_valid(static_cast<DacTrigger>(4)), "dac_chx_trg4 is nothing");
 static_assert(!dac_trigger_valid(static_cast<DacTrigger>(15)));
 
-// The eight modes decoded into the three questions they answer.
-static_assert(dac_mode_drives_pin(DacMode::pin_buffered));
-static_assert(!dac_mode_drives_pin(DacMode::internal_unbuffered));
-static_assert(dac_mode_buffered(DacMode::pin_and_internal_buffered));
-static_assert(!dac_mode_buffered(DacMode::pin_unbuffered));
-static_assert(dac_mode_sample_hold(DacMode::sample_hold_pin_buffered));
-static_assert(!dac_mode_sample_hold(DacMode::internal_unbuffered));
-
-// MAMP: 2^(code+1) - 1, saturating (16.7.1).
-static_assert(dac_wave_amplitude(0) == 1 && dac_wave_amplitude(3) == 15 &&
-              dac_wave_amplitude(11) == 4095 && dac_wave_amplitude(15) == 4095);
-
 // The refusals.
 static_assert(dac_channel_config_valid({}));
 static_assert(!dac_channel_config_valid({.trigger = static_cast<DacTrigger>(7)}));
-static_assert(!dac_channel_config_valid({.amplitude = 12}));
+// Codes 12 to 15 of the amplitude mean what 11 means; 16 is past the field.
+static_assert(dac_channel_config_valid({.amplitude = 15}) && !dac_channel_config_valid({.amplitude = 16}));
+// A software trigger raises no DMA request (16.4.8).
+static_assert(!dac_channel_config_valid({.triggered = true, .trigger = DacTrigger::software, .dma = true}));
 static_assert(!dac_channel_config_valid({.triggered = false, .wave = DacWave::triangle}),
               "16.7.1: a wave generator is only used with TENx set");
 static_assert(dac_channel_config_valid({.triggered = true,
@@ -69,56 +64,18 @@ static_assert(dac_channel_config_valid({.triggered = true,
 static_assert(dac_code(1650, Dac::steps, 3300) == 2048);
 static_assert(dac_mv(2048, Dac::steps, 3300) == 1650);
 
-using PadOut1 = Pin<'A', 4>;   // DAC1_OUT1 (16.3)
-using PadOut2 = Pin<'A', 5>;   // DAC1_OUT2, and LD4 on a Nucleo-64
+using SysClock = Clock<ClockSource::internal, 16'000'000>;   // the reset state
+
+alignas(4) const uint32_t table[4] = {0, 1024, 2048, 3072};
 
 void use() {
-    Dac::init();
-    Dac::claim_pad<PadOut1>();
-    Dac::claim_pad<PadOut2>();
-    (void)Dac::configure(0, {.mode = DacMode::pin_and_internal_buffered});
-    (void)Dac::configure(1, {.mode = DacMode::internal_unbuffered,
-                             .triggered = true,
-                             .trigger = DacTrigger::tim6_trgo,
-                             .wave = DacWave::noise,
-                             .amplitude = 7,
-                             .dma = true,
-                             .underrun_interrupt = true});
-    (void)Dac::config(0);
-    (void)Dac::channel_valid(2);
-    (void)Dac::enable(0, true);
-    (void)Dac::enabled(0);
-
-    (void)Dac::write(0, 2048);
-    (void)Dac::write_left(0, 0x8000);
-    (void)Dac::write8(0, 128);
-    (void)Dac::write_dual(1024, 3072);
-    (void)Dac::code(0);
-    (void)Dac::output(0);
-    (void)Dac::trigger(0);
-    Dac::trigger_both();
-
-    (void)Dac::sample_hold_times(0, 100, 200, 30);
-    (void)Dac::busy(0);
-
-    (void)Dac::trim(0);
-    (void)Dac::set_trim(0, 16);
-    (void)Dac::calibration_mode(0, true);
-    (void)Dac::calibration_flag(0);
-
-    (void)Dac::flags();
-    Dac::clear_flags(DacFlag::underrun(0));
-    (void)Dac::underrun(1);
-    (void)Dac::clear_underrun(1);
-    (void)Dac::isr();
-    (void)Dac::irq();
-    (void)Dac::data_address_12r(0);
-    (void)Dac::data_address_12l(0);
-    (void)Dac::data_address_8r(1);
-    (void)Dac::data_address_dual_12r();
-
-    Dac::release_pad<PadOut1>();
-    Dac::release();
+    dac_v2_test::common_verbs<Dac, SysClock>({}, DacWave::noise);
+    dac_v2_test::pad_verbs<Dac>();
+    Dac::claim_pad<Pin<'A', 4>>();   // DAC1_OUT1 (16.3)
+    Dac::claim_pad<Pin<'A', 5>>();   // DAC1_OUT2
+    dac_v2_test::mode_verbs<Dac, SysClock>();
+    dac_v2_test::stream_verbs<Dac, 0, DmaLoopEngine<1, 1, uint32_t>>(table);
+    dac_v2_test::stream_verbs<Dac, 1, DmaLoopEngine<1, 2, uint32_t>>(table);
 }
 
 #endif

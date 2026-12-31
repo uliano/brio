@@ -1,13 +1,15 @@
 // DAC family smoke TU: the vocabulary (the triggers of table 306, the
 // four modes this part implements, the waves, HFSEL), the configuration
 // rules, every verb of both channels, and the stream over a loop engine
-// (stm32h5/dma.hpp's DmaLoopEngine, util/block_stream.hpp's BlockPlayer);
+// (stm32h5/dma.hpp's DmaLoopEngine, util/block_stream.hpp's BlockPlayer),
 // on every RM0481 class. The H503 and the H5Ex/H5Fx refuse the converter
 // by name (neg/dac_manual_unread.cpp).
 #include "stm32h5/clock.hpp"
 #include "stm32h5/dac.hpp"
 #include "stm32h5/dma.hpp"
 #include "util/block_stream.hpp"
+
+#include "../st/dac_v2_verbs.hpp"
 
 using namespace brio;
 
@@ -28,7 +30,12 @@ static_assert(!dac_channel_config_valid(DacChannelConfig{.trigger_enable = true,
 static_assert(dac_channel_config_valid(
     DacChannelConfig{.trigger_enable = true, .trigger = DacTrigger::tim2_trgo, .dma = true, .dma_double = true}));
 static_assert(!dac_channel_config_valid(DacChannelConfig{.dma_double = true}));
-static_assert(!dac_channel_config_valid(DacChannelConfig{.trigger_enable = true, .amplitude = 12}));
+static_assert(dac_channel_config_valid(DacChannelConfig{.trigger_enable = true, .amplitude = 15}) &&
+              !dac_channel_config_valid(DacChannelConfig{.trigger_enable = true, .amplitude = 16}));
+static_assert(!dac_channel_config_valid(DacChannelConfig{.mode = static_cast<DacMode>(3)}));   // no way inside
+static_assert(DacFlag::underrun(1) == DAC_SR_DMAUDR2 && DacFlag::ready(0) == DAC_SR_DAC1RDY &&
+              DacFlag::calibration(1) == DAC_SR_CAL_FLAG2 && DacFlag::busy(0) == DAC_SR_BWST1 &&
+              DacFlag::double_b(1) == DAC_SR_DORSTAT2);
 
 #if !defined(STM32H503xx) && !defined(STM32H5E4xx) && !defined(STM32H5E5xx) && !defined(STM32H5F4xx) && \
     !defined(STM32H5F5xx)
@@ -38,40 +45,19 @@ static_assert(BlockPlayer<Player>);
 alignas(4) const uint32_t table[8] = {0, 512, 1024, 1536, 2048, 2560, 3072, 3584};
 
 void use() {
-    constexpr Clock<ClockSource::pll_hsi, 250'000'000> clock;
-    (void)Dac::init(clock);
-    Dac::claim_pad(0);
-    Dac::claim_pad(1);
-    (void)Dac::configure(0, {});
-    (void)Dac::configure(1, {.mode = DacMode::sample_hold_buffered, .trigger_enable = true,
-                             .trigger = DacTrigger::tim6_trgo, .wave = DacWave::triangle, .amplitude = 9});
-    (void)Dac::enable(0, true);
-    (void)Dac::write(0, 2048);
-    (void)Dac::write_left(0, 0x8000);
-    (void)Dac::write8(1, 128);
-    (void)Dac::write_dual(1, 2);
-    (void)Dac::write_double(0, 1, 2);
-    (void)Dac::code(0);
-    (void)Dac::output(1);
-    (void)Dac::trigger(1);
-    Dac::trigger_both();
+    using SysClock = Clock<ClockSource::pll_hsi, 250'000'000>;
+    dac_v2_test::common_verbs<Dac, SysClock>({}, DacWave::noise);
+    dac_v2_test::pad_verbs<Dac>();
+    Dac::claim_pad<Pin<'A', 5>>();
+    dac_v2_test::mode_verbs<Dac, SysClock>();
+    dac_v2_test::rate_verbs<Dac, SysClock>();
+    static_assert(Dac::update_cycles(SysClock{}) == 7u);
     Dac::hold_clock(DacHoldClock::lsi);
-    (void)Dac::sample_hold(1, 10, 60, 4);
-    (void)Dac::trim(0);
-    (void)Dac::set_trim(1, 10);
-    (void)Dac::calibrate(clock, 0);
-    (void)Dac::underrun(0);
-    Dac::clear_underrun(0);
-    (void)Dac::output_is_b(0);
-    (void)Dac::isr();
-    (void)Dac::configure(0, {.trigger_enable = true, .trigger = DacTrigger::tim2_trgo, .dma = true});
-    (void)Dac::claim_stream<0, Player>(table);
-    (void)Player::start(table);
+    dac_v2_test::stream_verbs<Dac, 0, Player>(table);
     (void)Player::laps();
     (void)Player::remaining();
     (void)Player::service();
     (void)Player::complete();
-    Player::stop();
-    Dac::release();
 }
+
 #endif

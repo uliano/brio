@@ -1,13 +1,13 @@
-// Family smoke TU: stm32g0/comp.hpp (RM0444 ch. 18). Instantiation only.
+// Family smoke TU: stm32g0/comp.hpp over brio/st/comp_v1.hpp (RM0444 ch.
+// 18). Instantiation only.
 //
 // THE PER-HEADER DIFFERENCES THIS FIXTURE IS FOR, and they are the
 // widest in the analog set: the G0B1/G0C1 class carries THREE
 // comparators, the G051/G061/G071/G081 class TWO, and the G031/G041
 // class and every x0 value-line part NONE - each header saying so by
 // declaring or not declaring COMPn_BASE, which is exactly what this
-// file asks. On top of that, COMP3's third plus input and third minus
-// input are PE7 and PE8, so they exist only where port E is bonded,
-// which is the same class boundary reached from the GPIO side.
+// file asks. On top of that, an input whose pad the package does not bring
+// out (COMP3's PE7 and PE8, COMP1's PC4 and PC5 on 48 pins) is refused.
 
 #include <stdint.h>
 
@@ -34,8 +34,8 @@ static_assert(comp_irq() == adc_irq(),
 #if defined(COMP3_BASE)
 static_assert(comp_count() == 3 && comp_present(3), "this part has the third");
 static_assert(comp_exti_line(3) == 20);
-static_assert(comp_positive_pin(3, CompPositive::input2).port == 'E',
-              "COMP3_INP2 is PE7, and port E is this class's");
+static_assert(comp_positive_pin(3, CompPositive::input2).valid == pad_bonded('E', 7),
+              "COMP3_INP2 is PE7, where the package brings it out");
 static_assert(gpio_port_present('E'), "and this class bonds port E");
 #else
 static_assert(comp_count() == 2 && !comp_present(3), "two comparators on this part");
@@ -43,8 +43,11 @@ static_assert(comp_exti_line(3) == 0xFF);
 #endif
 
 // The input tables (93..98), which are NOT a pattern.
-static_assert(comp_positive_pin(1, CompPositive::input0).port == 'C' &&
-              comp_positive_pin(1, CompPositive::input0).pin == 5);
+static_assert(comp_positive_pin(1, CompPositive::input0).valid == pad_bonded('C', 5) &&
+              (!pad_bonded('C', 5) || (comp_positive_pin(1, CompPositive::input0).port == 'C' &&
+                                       comp_positive_pin(1, CompPositive::input0).pin == 5)));
+static_assert(comp_config_valid(1, {.positive = CompPositive::input0}) == pad_bonded('C', 5),
+              "a pad the package does not bring out is refused");
 static_assert(comp_positive_pin(1, CompPositive::input2).port == 'A' &&
               comp_positive_pin(1, CompPositive::input2).pin == 1);
 static_assert(comp_positive_pin(2, CompPositive::input2).port == 'A' &&
@@ -107,6 +110,7 @@ void use() {
     (void)C1::positive_pin(CompPositive::input1);
     (void)C1::negative_pin(CompNegative::input6);
     (void)C1::release();
+    C1::lock();
 
     (void)C2::configure({.positive = CompPositive::input1,
                          .negative = CompNegative::vrefint,

@@ -1,9 +1,9 @@
-// test_stm32h5_analog - the reference bench suite for the STM32H5's DAC
-// (stm32h5/dac.hpp, RM0481 ch. 30), with the converters (stm32h5/adc.hpp)
-// reading the DAC's output back and the GPDMA's ring and player under them
-// (stm32h5/dma.hpp). The converters have a suite of their own,
-// test_st_adc_v3; what stays here of them is the clock they share with the
-// DAC and the stream under a loaded DMA.
+// test_stm32h5_analog - the bench suite for what the STM32H5's DAC
+// (stm32h5/dac.hpp, RM0481 ch. 30) and its converters (stm32h5/adc.hpp,
+// ch. 28) share: the kernel clock, and a stream that leaves by one and comes
+// back by the other through the GPDMA (stm32h5/dma.hpp), alone and beside
+// fourteen copy engines. Each block has a suite of its own, test_st_dac_v2 and
+// test_st_adc_v3.
 //
 // A test_<target>_<subject> suite is a menu of single-letter tests over
 // the console, judged by brio's "ALL: N pass, M fail" grammar
@@ -26,8 +26,6 @@
 // What is exercised, letter by letter:
 //   a  the kernel clock the converters and the DAC share: the HSI refused to
 //      the converters while a DAC channel runs (ES0565 2.2.31), taken after
-//   c  the loop: DAC to ADC through PA4 and PA5, buffered and unbuffered,
-//      DHR against DOR; dac.md's smallest use called twice
 //   i  the stream: TIM2 paces the DAC (a ramp played for ever by the loop
 //      engine) and the ADC (its OC2 falling edge), the ADC's data in a
 //      GPDMA ring; every sample in order, the interrupts a lap, the cycles,
@@ -36,23 +34,13 @@
 //   j  letter i under fourteen copy engines on every other channel of both
 //      controllers; then the ring and the player ranked below them
 //      (printed), and the stream alone after it
-//   k  the DAC's own: the triangle and the noise, the signed format, the
-//      other holding registers (12-bit left, 8-bit, the dual write) read
-//      back in DOR, the user trimming, sample and hold on the LSE
-//   u  THE DAC'S UNDERRUN INTERRUPT: the player alone with DMAUDRIE1, its
-//      channel suspended 100 us - DAC1's vector entered once a trigger but
-//      the first, DMAUDR1 handed back and cleared, DOR holding old data -
-//      the walk going on after the hold; a second hold with the vector
-//      closed leaving the flag standing; then the program's recovery
 //
 // build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>
 
-#include <optional>
 #include <span>
-#include <utility>
 
 #include "board.hpp"
 #include "stm32h5/adc.hpp"
@@ -66,7 +54,6 @@
 #include "stm32h5/ticker.hpp"
 #include "stm32h5/tim.hpp"
 #include "stm32h5/usart.hpp"
-#include "util/analog.hpp"
 #include "util/print.hpp"
 #include "util/ring.hpp"
 #include "util/test_wait.hpp"
@@ -119,66 +106,6 @@ uint32_t iabs(int32_t v) { return static_cast<uint32_t>(v < 0 ? -v : v); }
 // (table 99's TUE), the ADC's +-12 single-ended (table 97's ET), the noise's
 // 3.3: 45.3, so 46.
 constexpr uint32_t loop_bound = 46;
-// Unbuffered: the DAC's TUE +-12 (table 99), the ADC's +-12, the pad's
-// leakage through the output impedance (table 58's Ileak, +-200 nA, into
-// table 98's RO, 16 kOhm at most: 3.2 mV, 4 LSB at 0.81 mV a count), the
-// noise's 3.3: 31.3, so 32.
-constexpr uint32_t loop_bound_unbuffered = 32;
-
-/// The boards' VDDA in millivolts, nominal: what letter c gives dac_code() and
-/// checks its codes against.
-constexpr uint16_t vdda = 3300;
-
-// ---- the converters' bring-up --------------------------------------------------------------
-
-constexpr AdcConfig plain_cfg{.sample = AdcSampleTime::c47_5};
-
-bool bring_up(const AdcConfig& c1 = plain_cfg, const AdcConfig& c2 = plain_cfg) {
-    (void)A1::disable();
-    (void)A2::disable();
-    const bool i1 = A1::init(clock, c1);
-    const bool i2 = A2::init(clock, c2);
-    if (!(i1 && i2)) {
-        print(serial, "  bring-up failed: init ", i1 ? 1 : 0, i2 ? 1 : 0, " CR1=", hex(A1::regs().CR), " CR2=", hex(A2::regs().CR),
-              " ISR1=", hex(A1::regs().ISR), " CCR=", hex(C12::regs().CCR), " hz=", C12::adc_hz(), crlf);
-    }
-    return i1 && i2;
-}
-
-bool dac_up(DacMode mode = DacMode::pad_buffered) {
-    Dac::release();
-    if (!Dac::init(clock)) {
-        return false;
-    }
-    Dac::claim_pad(0);
-    Dac::claim_pad(1);
-    return Dac::configure(0, {.mode = mode}) && Dac::configure(1, {.mode = mode}) && Dac::enable(0, true) &&
-           Dac::enable(1, true);
-}
-
-/// docs/stm32h5/dac.md's smallest use as the page prints it: the setup
-/// once, then a level per call - letter c calls set_level() twice.
-bool dac_setup() {
-    if (!brio::Dac::init(clock)) {                    // the gate and HFSEL; false: ES0565 2.2.31's clock
-        return false;
-    }
-    brio::Dac::claim_pad(0);                          // PA4 to analog mode
-    // the pad, buffered: a load of 5 kOhm or more, 0.2 V .. VDDA - 0.2 V
-    return brio::Dac::configure(0, {}) && brio::Dac::enable(0, true);   // enable() waits DAC1RDY, bounded
-}
-bool set_level(uint16_t mv, uint16_t vdda_mv) {
-    return brio::Dac::write(0, brio::dac_code(mv, brio::Dac::steps, vdda_mv));   // one store
-}
-
-/// The DAC's output settled, then one conversion of the pad (the
-/// buffered output settles a full-scale step in 3 us, table 98's
-/// tSETTLING; 20 us is waited).
-uint16_t loop_read(uint8_t dac_ch, uint16_t code) {
-    (void)Dac::write(dac_ch, code);
-    (void)delay_us(clock, 20);
-    return dac_ch == 0u ? A1::read_settled(2) : A2::read_settled(2);
-}
-
 // =============================================================================
 // a - the kernel clock the converters and the DAC share
 // =============================================================================
@@ -205,72 +132,6 @@ void ta_shared_clock() {
                   dac_on && refused && kept == 0u);
     bench.verdict("with the DAC released it is taken, and the selector given back", taken && selected == 4u && back &&
                       Rcc::kernel_clock(5, RCC_CCIPR5_ADCDACSEL_Pos, 3) == 0u);
-}
-
-// =============================================================================
-// c - the loop
-// =============================================================================
-void tc_loop() {
-    if (!bring_up() || !dac_up()) {
-        bench.verdict("the converters and the DAC up", false);
-        return;
-    }
-    Out1::claim();
-    Out2::claim();
-    A1::select(Out1{});
-    A2::select(Out2{});
-    // DHR against DOR (fact 3 of dac.hpp): no trigger, DOR follows a cycle on.
-    (void)Dac::write(0, 1234);
-    const uint16_t dhr = Dac::code(0);
-    const uint16_t dor = Dac::output(0);
-    bench.verdict("with no trigger DOR follows DHR at once", dhr == 1234u && dor == 1234u);
-    uint32_t worst1 = 0;
-    uint32_t worst2 = 0;
-    for (uint16_t code = 300; code <= 3800; code = static_cast<uint16_t>(code + 250u)) {
-        const uint32_t e1 = iabs(static_cast<int32_t>(loop_read(0, code)) - code);
-        const uint32_t e2 = iabs(static_cast<int32_t>(loop_read(1, code)) - code);
-        worst1 = e1 > worst1 ? e1 : worst1;
-        worst2 = e2 > worst2 ? e2 : worst2;
-    }
-    print(serial, "  buffered, codes 300..3800: worst |ADC - code| ", worst1, " (PA4, ADC1 ch18) and ", worst2,
-          " (PA5, ADC2 ch19) LSB", crlf);
-    bench.verdict("buffered: every code read back within 46 LSB on both pads (the derived bound)",
-                  worst1 <= loop_bound && worst2 <= loop_bound);
-    // Unbuffered: rail to rail through 13 kOhm; the ADC samples 640.5
-    // cycles (10.2 us, 80 time constants of 16 kOhm into some 8 pF).
-    if (!dac_up(DacMode::pad_unbuffered)) {
-        bench.verdict("the DAC unbuffered", false);
-        return;
-    }
-    (void)A1::sample_time(ch_out1, AdcSampleTime::c640_5);
-    (void)A2::sample_time(ch_out2, AdcSampleTime::c640_5);
-    worst1 = 0;
-    worst2 = 0;
-    for (uint16_t code = 64; code <= 4032; code = static_cast<uint16_t>(code + 248u)) {
-        const uint32_t e1 = iabs(static_cast<int32_t>(loop_read(0, code)) - code);
-        const uint32_t e2 = iabs(static_cast<int32_t>(loop_read(1, code)) - code);
-        worst1 = e1 > worst1 ? e1 : worst1;
-        worst2 = e2 > worst2 ? e2 : worst2;
-    }
-    print(serial, "  unbuffered, codes 64..4032: worst ", worst1, " and ", worst2, " LSB", crlf);
-    bench.verdict("unbuffered: every code read back within 32 LSB on both pads", worst1 <= loop_bound_unbuffered &&
-                                                                                   worst2 <= loop_bound_unbuffered);
-    // dac.md's smallest use: the setup once, then two levels - the second
-    // call must change the code, which a setup repeated per level could not
-    // (configure() refuses an enabled channel).
-    Dac::release();
-    const bool setup = dac_setup();
-    const bool l1 = set_level(1000, vdda);
-    const uint16_t c1 = Dac::code(0);
-    const bool l2 = set_level(2000, vdda);
-    const uint16_t c2 = Dac::code(0);
-    const bool again = Dac::configure(0, {});
-    print(serial, "  dac.md's smallest use: 1000 mV -> code ", c1, ", 2000 mV -> code ", c2, " (VDDA ", vdda, " mV)",
-          crlf);
-    bench.verdict("dac.md's smallest use: the setup once, then two levels, each code the page's arithmetic",
-                  setup && l1 && l2 && c1 == dac_code(1000, Dac::steps, vdda) && c2 == dac_code(2000, Dac::steps, vdda));
-    bench.verdict("configure() refuses the enabled channel (the setup is not repeated per level)", !again);
-    Dac::release();
 }
 
 // =============================================================================
@@ -585,315 +446,9 @@ void tj_contention() {
     bench.verdict("after it the stream, set up again, is whole", stream_whole(after, 4096u) && lo.copies_ok);
 }
 
-// =============================================================================
-// u - the DAC's underrun interrupt
-// =============================================================================
-// Letter i's player alone (the DAC paced by TIM2, a request a trigger) with
-// DMAUDRIE1 set, then its channel (GPDMA1 channel 0) suspended for 100 us
-// (CxCR.SUSP, 16.4.4). RM0481 30.4.9, "DMA underrun": the DAC's request is
-// not queued - a trigger that comes before the previous request was
-// acknowledged issues no new one and sets DMAUDR1, and the channel
-// "continues to convert old data"; with DMAUDRIE1 each setting is an
-// interrupt. So across the hold: the first trigger moves the DHR the
-// channel loaded last into DOR and raises the request nobody answers, and
-// every trigger after it is an underrun - DOR takes at most two values,
-// and DAC1's vector (Dac::isr(), which clears the flag) is entered once a
-// trigger but the first. When the channel resumes it answers the request
-// still standing, and the next trigger issues a new one: the walk goes on
-// (with the hold's levels lost - why 30.4.9 tells the program to set both
-// sides up again). A second hold with the vector closed leaves DMAUDR1
-// standing to be read, and what the channel does after it with the flag
-// still set is printed (the chapter says nothing of it). Then the
-// program's recovery as 30.4.9 and dac.md give it: release(),
-// claim_stream(), enable(), the engine's start(), the trigger stopped
-// across it.
-volatile uint32_t dac_entries = 0;
-volatile uint32_t dac_flags = 0;
-
-/// Distinct DOR values seen over `us` microseconds, up to 26 (the ramp's
-/// levels); one when the channel holds its old data.
-uint32_t dor_levels(uint32_t us) {
-    uint32_t seen = 0;
-    uint32_t mask = 0;
-    const uint32_t t0 = CycleCounter::now();
-    while (CycleCounter::now() - t0 < us * (SysClock::hz / 1'000'000u)) {
-        const uint16_t v = Dac::output(0);
-        if (v >= ramp_base && (v - ramp_base) % ramp_step == 0u) {
-            const uint32_t k = (v - ramp_base) / ramp_step;
-            if (k < ramp_len && (mask & (1u << k)) == 0u) {
-                mask |= 1u << k;
-                ++seen;
-            }
-        } else if ((mask & (1u << 31)) == 0u) {
-            mask |= 1u << 31;
-            ++seen;
-        }
-    }
-    return seen;
-}
-
-bool player_up(bool underrun_irq) {
-    Dac::release();
-    (void)Dac::init(clock);
-    Dac::claim_pad(0);
-    const bool dc = Dac::configure(0, {.trigger_enable = true, .trigger = DacTrigger::tim2_trgo, .dma = true,
-                                       .underrun_interrupt = underrun_irq});
-    const bool ds = Dac::claim_stream<0, Player>(ramp, DmaPriority::low_weight_high);
-    const bool de = Dac::enable(0, true);
-    Dac::clear_underrun(0);
-    return dc && ds && de && Player::start(ramp);
-}
-
-/// One hold of the player's channel: SUSP for 100 us (CxCR.SUSP written
-/// with EN clear: a write of EN = 0 is ignored on a running channel,
-/// 16.8.9), the distinct DOR values read across it,
-/// SUSPF read at its end, then the channel resumed.
-struct Hold {
-    uint32_t levels;
-    bool held;
-};
-Hold hold_player() {
-    auto& ch = DmaChannel<1, 0>::regs();
-    const uint32_t cr = ch.CCR;
-    ch.CCR = (cr & ~DMA_CCR_EN) | DMA_CCR_SUSP;
-    Hold h{};
-    h.levels = dor_levels(100u);
-    h.held = (ch.CSR & DMA_CSR_SUSPF) != 0u;
-    ch.CCR = cr & ~(DMA_CCR_EN | DMA_CCR_SUSP);
-    ch.CFCR = DMA_CFCR_SUSPF;
-    return h;
-}
-
-void tu_underrun() {
-    if (!drain_console()) {
-        bench.verdict("the console drained before the window", false);
-        return;
-    }
-    T2::init();
-    (void)T2::configure({.prescaler = 0, .period = tim_period - 1u});
-    (void)T2::master(TimMasterMode::update);
-    streaming = true;
-    const bool up = player_up(true);
-    dac_entries = 0;
-    dac_flags = 0;
-    Nvic::clear_pending(Dac::irq());
-    Nvic::enable(Dac::irq());
-    T2::enable(true);
-    // 1 ms of the ramp (500 triggers, 19 laps), DOR walking it.
-    const uint32_t before = dor_levels(1'000u);
-    const uint32_t entries_before = dac_entries;
-    // The hold with the vector open.
-    const Hold h1 = hold_player();
-    const uint32_t entries_hold = dac_entries - entries_before;
-    const uint32_t flags_hold = dac_flags;
-    const bool cleared = !Dac::underrun(0);
-    // 10 us for the standing request to be answered, then 1 ms of walk.
-    spin_us<Ruler>(10);
-    const uint32_t mark = dac_entries;
-    const uint32_t resumed = dor_levels(1'000u);
-    const uint32_t entries_resumed = dac_entries - mark;
-    // The hold with the vector closed: the flag stands at its end.
-    Nvic::disable(Dac::irq());
-    const uint32_t mark_closed = dac_entries;
-    const Hold h2 = hold_player();
-    const bool standing = Dac::underrun(0);
-    spin_us<Ruler>(10);
-    const uint32_t with_flag = dor_levels(1'000u);
-    Dac::clear_underrun(0);
-    Nvic::clear_pending(Dac::irq());
-    const uint32_t entries_closed = dac_entries - mark_closed;
-    Nvic::enable(Dac::irq());
-    // The program's recovery, the trigger stopped across it (a trigger
-    // between the channel's enable and the engine's start would be an
-    // underrun of its own).
-    T2::enable(false);
-    Player::stop();
-    const bool back = player_up(true);
-    const uint32_t mark2 = dac_entries;
-    T2::enable(true);
-    const uint32_t after = dor_levels(1'000u);
-    const uint32_t entries_after = dac_entries - mark2;
-    T2::enable(false);
-    Nvic::disable(Dac::irq());
-    Dac::release();
-    Player::stop();
-    streaming = false;
-    T2::release();
-    print(serial, "  DOR levels: ", before, " in 1 ms before the holds; ", h1.levels, " across the first hold (SUSPF ",
-          h1.held ? 1 : 0, "), DAC1's vector ", entries_hold, " entries in it (", entries_before, " before), flags ",
-          hex(flags_hold), "; ", resumed, " in 1 ms after it, ", entries_resumed, " entries", crlf);
-    print(serial, "  the hold with the vector closed: ", h2.levels, " levels (SUSPF ", h2.held ? 1 : 0,
-          "), DMAUDR1 standing at its end ", standing ? 1 : 0, "; with the flag still set, ", with_flag,
-          " levels in 1 ms after it (printed); the recovery: ", after, " levels in 1 ms, ", entries_after, " entries",
-          crlf);
-    bench.verdict("the stage: the player walks the ramp (26 levels in 1 ms), then two 100 us holds of its "
-                  "channel (SUSPF)",
-                  up && before == ramp_len && h1.held && h2.held);
-    // The triggers in the 100 us window: one every 500 cycles (2 us), 50,
-    // one more or less with the window's phase - 49 .. 51; the first of
-    // them, or the first two if the channel finished a beat already begun
-    // when SUSP landed (16.4.4), issue the request nobody answers instead
-    // of an underrun: 47 .. 50 entries.
-    bench.within("an underrun a trigger across the hold but the first: DAC1's vector (DMAUDRIE1) entries",
-                 entries_hold, 47u, 50u, "entries");
-    bench.verdict("none before the hold; isr() handed back DMAUDR1 and cleared it",
-                  entries_before == 0u && (flags_hold & DacFlag::underrun(0)) != 0u && cleared);
-    bench.at_most("DOR across the hold: the level the channel loaded last, then old data (30.4.9)", h1.levels, 2u,
-                  "levels");
-    bench.verdict("after the hold the standing request is answered and the walk goes on: 26 levels in 1 ms, no "
-                  "underrun",
-                  resumed == ramp_len && entries_resumed == 0u);
-    bench.verdict("with the vector closed DMAUDR1 stands at the hold's end, DOR at most two levels across it, no "
-                  "entry",
-                  standing && h2.levels <= 2u && entries_closed == 0u);
-    bench.verdict("the program's recovery (release, claim_stream, enable, start) walks the ramp, no underrun after "
-                  "it",
-                  back && after == ramp_len && entries_after == 0u);
-}
-
-// =============================================================================
-// k - the DAC's own
-// =============================================================================
-void tk_dac() {
-    if (!bring_up()) {
-        bench.verdict("the converters up", false);
-        return;
-    }
-    Dac::release();
-    (void)Dac::init(clock);
-    Dac::claim_pad(0);
-    // The triangle (30.4.11): the counter added to DHR, stepped at every
-    // trigger, up to MAMP's 31 and back.
-    (void)Dac::configure(0, {.trigger_enable = true, .trigger = DacTrigger::software, .wave = DacWave::triangle,
-                             .amplitude = 4});
-    (void)Dac::enable(0, true);
-    (void)Dac::write(0, 1000);
-    bool tri = true;
-    int32_t prev = -1;
-    uint8_t ups = 0;
-    uint8_t downs = 0;
-    for (uint8_t i = 0; i < 70u; ++i) {
-        (void)Dac::trigger(0);
-        spin_us<Ruler>(1);
-        const int32_t t = static_cast<int32_t>(Dac::output(0)) - 1000;
-        if (t < 0 || t > 31 || (prev >= 0 && iabs(t - prev) != 1u)) {
-            tri = false;
-        }
-        if (prev >= 0) {
-            (t > prev ? ups : downs) += 1u;
-        }
-        prev = t;
-    }
-    (void)Dac::enable(0, false);
-    // The noise (30.4.10): the LFSR preloaded with 0xAAA, DHR 0, every bit
-    // unmasked - figure 319's 0xAAA then 0xD55.
-    (void)Dac::configure(0, {.trigger_enable = true, .trigger = DacTrigger::software, .wave = DacWave::noise,
-                             .amplitude = 11});
-    (void)Dac::enable(0, true);
-    (void)Dac::write(0, 0);
-    (void)Dac::trigger(0);
-    spin_us<Ruler>(1);
-    const uint16_t n1 = Dac::output(0);
-    (void)Dac::trigger(0);
-    spin_us<Ruler>(1);
-    const uint16_t n2 = Dac::output(0);
-    (void)Dac::enable(0, false);
-    // The signed format (table 307): 0x7FF -> 0xFFF, 0x800 -> 0x000.
-    (void)Dac::configure(0, {.signed_format = true});
-    (void)Dac::enable(0, true);
-    (void)Dac::write(0, 0x7FF);
-    spin_us<Ruler>(1);
-    const uint16_t s1 = Dac::output(0);
-    (void)Dac::write(0, 0x800);
-    spin_us<Ruler>(1);
-    const uint16_t s2 = Dac::output(0);
-    (void)Dac::enable(0, false);
-    print(serial, "  triangle: ", ups, " steps up, ", downs, " down; noise ", hex(n1), " ", hex(n2),
-          "; signed 0x7FF -> ", hex(s1), ", 0x800 -> ", hex(s2), crlf);
-    bench.verdict("the triangle walks 0..31 over DHR by single steps, both ways", tri && ups > 30u && downs > 30u);
-    bench.verdict("the noise starts from the LFSR's 0xAAA, then 0xD55 (figure 319)", n1 == 0xAAAu && n2 == 0xD55u);
-    bench.verdict("the signed format inverts the MSB (table 307)", s1 == 0xFFFu && s2 == 0x000u);
-
-    // The other holding registers (30.4.4, table 306), no trigger: DOR takes
-    // DHR one APB clock after the store (30.4.5), so 1 us is waited. The
-    // 12-bit left-aligned register keeps bits 15:4; the 8-bit one fills
-    // DHR's top eight; DHR12RD writes both channels in one store.
-    (void)Dac::configure(0, {});
-    Dac::claim_pad(1);
-    (void)Dac::configure(1, {});
-    (void)Dac::enable(0, true);
-    (void)Dac::enable(1, true);
-    (void)Dac::write_left(0, 0xABC0u);
-    spin_us<Ruler>(1);
-    const uint16_t l1 = Dac::output(0);
-    (void)Dac::write_left(0, 0x123Fu);
-    spin_us<Ruler>(1);
-    const uint16_t l2 = Dac::output(0);
-    (void)Dac::write8(0, 0xA5u);
-    spin_us<Ruler>(1);
-    const uint16_t e1 = Dac::output(0);
-    (void)Dac::write8(1, 0x3Cu);
-    spin_us<Ruler>(1);
-    const uint16_t e2 = Dac::output(1);
-    (void)Dac::write_dual(0x321u, 0xCDEu);
-    spin_us<Ruler>(1);
-    const uint16_t d1 = Dac::output(0);
-    const uint16_t d2 = Dac::output(1);
-    const bool dual_refused = !Dac::write_dual(0x1000u, 0u);
-    (void)Dac::enable(0, false);
-    (void)Dac::enable(1, false);
-    print(serial, "  DHR12L 0xABC0 -> ", hex(l1), ", 0x123F -> ", hex(l2), "; DHR8 0xA5 -> ", hex(e1), " (OUT1), 0x3C -> ",
-          hex(e2), " (OUT2); DHR12RD 0x321/0xCDE -> ", hex(d1), "/", hex(d2), crlf);
-    bench.verdict("DHR12L: DOR takes bits 15:4, the low four ignored", l1 == 0xABCu && l2 == 0x123u);
-    bench.verdict("DHR8: DOR takes the byte as its top eight bits, on both channels", e1 == 0xA50u && e2 == 0x3C0u);
-    bench.verdict("DHR12RD: one store sets both channels; a code past 4095 refused", d1 == 0x321u && d2 == 0xCDEu &&
-                                                                                       dual_refused);
-
-    // The user trimming (30.4.13) against the factory's code.
-    (void)Dac::configure(0, {});
-    const uint8_t factory = Dac::trim(0);
-    const std::optional<uint8_t> found = Dac::calibrate(clock, 0);
-    print(serial, "  OTRIM1: factory ", factory, ", user trimming ", found ? *found : 0xFFu, crlf);
-    // The sweep stops at the first code whose CAL_FLAG reads 1: a
-    // threshold inside 0..30 (31 is the sweep's end, no threshold met);
-    // the factory trimmed near the same threshold at its own conditions.
-    bench.verdict("the user trimming finds a threshold below code 31, within 4 codes of the factory's",
-                  found.has_value() && *found < 31u && iabs(static_cast<int32_t>(*found) - factory) <= 4u);
-    (void)Dac::set_trim(0, factory);
-
-    // Sample and hold on the LSE (30.4.12): buffered, sample 20 periods,
-    // hold 50, refresh 5; read back through ADC1 (printed: the pad's own
-    // few pF hold the level between refreshes, and the ADC's sampling
-    // loads it).
-    if (!Rcc::lse_ready()) {
-        (void)Rcc::lse_enable(LseDrive::medium_high);
-        (void)wait_until<Ruler>([] { return Rcc::lse_ready(); }, 3'000'000u);   // tSU(LSE) about 2 s
-    }
-    if (!Rcc::lse_ready()) {
-        bench.skip("the LSE did not start: no sample and hold");
-    } else {
-        Dac::hold_clock(DacHoldClock::lse);
-        const bool cf = Dac::configure(0, {.mode = DacMode::sample_hold_buffered});
-        const bool sh = Dac::sample_hold(0, 20, 50, 5);
-        const bool en = Dac::enable(0, true);
-        // BWST1 synchronizes to the LSE in about three periods (30.7.14):
-        // 92 us; 10 ms is waited.
-        const bool bw = wait_until<Ruler>([] { return (Dac::flags() & DacFlag::sample_time_busy(0)) == 0u; }, 10'000u);
-        (void)Dac::write(0, 2500);
-        (void)delay_us(clock, 900);   // 20 + 5 LSE periods are 763 us
-        A1::select(Out1{});
-        const uint16_t held = A1::read();
-        print(serial, "  sample and hold: 2500 read back as ", held, " (printed)", crlf);
-        bench.verdict("sample and hold: configured, timed, enabled, BWST1 back to 0", cf && sh && en && bw);
-    }
-    Dac::release();
-    Dac::reset();
-    (void)A1::disable();
-}
-
 void banner() {
     print(serial, crlf,
-          "test_stm32h5_analog - the DAC: the loop through PA4/PA5, the stream under contention",
+          "test_stm32h5_analog - the DAC and the converters: the clock they share, the stream under contention",
           crlf);
     bench.menu();
 }
@@ -927,10 +482,6 @@ extern "C" void GPDMA1_Channel1_IRQHandler() {
         }
     });
 }
-extern "C" void DAC1_IRQHandler() {
-    dac_flags = dac_flags | brio::Dac::isr();
-    dac_entries = dac_entries + 1u;
-}
 extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
@@ -948,11 +499,8 @@ int main() {
     }
 
     bench.letter('a', "the kernel clock the converters and the DAC share", ta_shared_clock);
-    bench.letter('c', "the loop through PA4 and PA5", tc_loop);
     bench.letter('i', "the stream: DAC ramp to ADC ring", ti_stream);
     bench.letter('j', "the stream under fourteen copies (7b)", tj_contention);
-    bench.letter('k', "the DAC's own: waves, signed format, trimming, sample and hold", tk_dac);
-    bench.letter('u', "the DAC's underrun interrupt, staged, and the program's recovery", tu_underrun);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1" : "FAILED", brio::crlf);

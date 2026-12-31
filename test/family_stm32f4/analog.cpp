@@ -1,14 +1,13 @@
-// The analog converters' family smoke TU (RM0090 ch. 13 and 14, RM0390
-// ch. 13 and 14, RM0383 ch. 11 - which has no DAC chapter at all).
+// The analog-to-digital converters' family smoke TU (RM0090 ch. 13, RM0390
+// ch. 13, RM0383 ch. 11); the digital-to-analog converter's is dac.cpp.
 //
 // What differs across the family here is bigger than in most chapters:
-// one converter or three, a DAC or none, and a trigger space whose codes
-// die with the timers behind them. So this TU is mostly about the
-// RESERVE's derivations, and it asks the header the same question twice
-// wherever two independent symbols can be made to agree - which is what a
-// family fixture is for.
+// one converter or three, and a trigger space whose codes die with the
+// timers behind them. So this TU is mostly about the RESERVE's
+// derivations, and it asks the header the same question twice wherever two
+// independent symbols can be made to agree - which is what a family
+// fixture is for.
 #include "stm32f4/adc.hpp"
-#include "stm32f4/dac.hpp"
 #include "stm32f4/dma.hpp"
 #include "stm32f4/dma_engine.hpp"
 
@@ -210,13 +209,6 @@ static_assert(adc_dma_placement_valid(3, 2, 0, 2) == (adc_present(3) && adc_dma_
               "ADC1 and ADC3 CONTEND for stream 0, on two different channels");
 static_assert(!adc_dma_placement_valid(2, 2, 2, 1) || adc_present(2));
 
-static_assert(dac_dma_placements(0).known == (dac_present() && dac_channel_facts().known));
-static_assert(!dac_dma_placements(0).known || dac_dma_placements(0).count == 1);
-static_assert(dac_dma_placement_valid(0, 1, 5, 7) == dac_dma_placements(0).known,
-              "RM0090 table 43: DAC1 is DMA1's stream 5, channel 7");
-static_assert(dac_dma_placement_valid(1, 1, 6, 7) == dac_dma_placements(1).known);
-static_assert(!dac_dma_placement_valid(0, 2, 0, 0), "an ADC cell is not the DAC's");
-
 // The placement check as a driver offers it: an absent engine is always
 // placed, a real one only on its own cells.
 using AdcStream = DmaRxEngine<2, 0, 0, uint16_t>;
@@ -224,13 +216,6 @@ using WrongStream = DmaRxEngine<2, 1, 0, uint16_t>;
 static_assert(Adc<1>::engine_placed<NoDmaEngine>());
 static_assert(Adc<1>::engine_placed<AdcStream>() == adc_dma_placements(1).known);
 static_assert(!Adc<1>::engine_placed<WrongStream>());
-#if defined(DAC_BASE)
-using DacStream = DmaTxEngine<1, 5, 7, uint16_t>;
-static_assert(Dac::engine_placed<NoDmaEngine>(0));
-static_assert(Dac::engine_placed<DacStream>(0) == dac_dma_placements(0).known);
-static_assert(!Dac::engine_placed<DacStream>(1), "stream 5 is channel 1's, not channel 2's");
-#endif
-
 // ---- the reference --------------------------------------------------------------------
 
 static_assert(ref_mv(Ref::vref_pin) == 3300, "the boards' rail, and the caller may say another");
@@ -371,92 +356,5 @@ void adc_slave_verbs() {
     (void)Adc<3>::select_channel(10);
     Adc<2>::release();
     Adc<3>::release();
-}
-#endif
-
-// ---- the DAC ----------------------------------------------------------------------------
-//
-// The vocabulary is every part's; the resource exists only where the
-// header declares the block.
-
-static_assert(dac_trigger_valid(DacTrigger::software) && dac_trigger_valid(DacTrigger::exti9));
-static_assert(dac_trigger_timer(DacTrigger::tim6_trgo) == 6);
-static_assert(dac_trigger_timer(DacTrigger::exti9) == 0);
-static_assert(dac_exti_line == 9);
-static_assert(dac_wave_amplitude(0) == 1 && dac_wave_amplitude(3) == 15);
-static_assert(dac_wave_amplitude(11) == 4095 && dac_wave_amplitude(15) == 4095);
-static_assert(dac_lfsr_preload == 0x0AAAu);
-static_assert(dac_pad_port(0) == 'A' && dac_pad_pin(0) == 4);
-static_assert(dac_pad_port(1) == 'A' && dac_pad_pin(1) == 5);
-#if defined(TIM7_BASE)
-static_assert(dac_trigger_valid(DacTrigger::tim7_trgo));
-#else
-static_assert(!dac_trigger_valid(DacTrigger::tim7_trgo));
-#endif
-
-constexpr DacChannelConfig dac_default{};
-static_assert(dac_channel_config_valid(dac_default));
-constexpr DacChannelConfig wave_untriggered{.wave = DacWave::triangle};
-static_assert(!dac_channel_config_valid(wave_untriggered),
-              "14.5.1: WAVEx is only used with TENx set");
-constexpr DacChannelConfig dma_on_software{.triggered = true,
-                                           .trigger = DacTrigger::software,
-                                           .dma = true};
-static_assert(!dac_channel_config_valid(dma_on_software),
-              "14.3.7: a software trigger raises no DMA request");
-constexpr DacChannelConfig amplitude_off_the_field{
-    .triggered = true, .wave = DacWave::noise, .amplitude = 16};
-static_assert(!dac_channel_config_valid(amplitude_off_the_field));
-
-// The DAC's presence and its channel count come from two different
-// authorities, and the fixture states which: the block from the HEADER,
-// the count from the MANUAL - so a part whose manual nobody read has the
-// block and one usable channel.
-static_assert(dac_present() == (dac_channel_facts().channels != 0u));
-static_assert(!dac_channel_facts().known || dac_channel_facts().channels == 2u);
-static_assert(dac_channel_facts().known || dac_channel_facts().channels <= 1u);
-
-#if defined(DAC_BASE)
-static_assert(Dac::steps == 4096);
-static_assert(Dac::channels == dac_channel_facts().channels);
-static_assert(Dac::channels_known == dac_channel_facts().known);
-static_assert(Dac::irq() == TIM6_DAC_IRQn);
-static_assert(Dac::channel_valid(0));
-static_assert(dac_code(1650, Dac::steps, ref_mv(Ref::vref_pin)) == 2048);
-
-void dac_verbs() {
-    Dac::init();
-    (void)Dac::bus_clock();
-    (void)Dac::regs().CR;
-    Dac::claim_pad<Pin<'A', 4>>();
-    (void)Dac::configure(0, dac_default);
-    (void)Dac::config(0).buffered;
-    (void)Dac::enable(0, true);
-    (void)Dac::enabled(0);
-    (void)Dac::wave(0, DacWave::none);
-    (void)Dac::wave(0);
-    (void)Dac::write(0, 2048);
-    (void)Dac::write_left(0, 0x8000);
-    (void)Dac::write8(0, 128);
-    (void)Dac::write_dual(1, 2);
-    (void)Dac::write_dual_left(0x1000, 0x2000);
-    (void)Dac::write_dual8(1, 2);
-    (void)Dac::code(0);
-    (void)Dac::output(0);
-    (void)Dac::trigger(0);
-    Dac::trigger_both();
-    (void)Dac::data_address_12r(0);
-    (void)Dac::data_address_12l(0);
-    (void)Dac::data_address_8r(0);
-    (void)Dac::data_address_dual_12r();
-    (void)Dac::stop_dma(0);
-    (void)Dac::flags();
-    Dac::clear_flags(0u);
-    (void)Dac::underrun(0);
-    (void)Dac::clear_underrun(0);
-    Dac::interrupts(0, false);
-    (void)Dac::isr();
-    Dac::release_pad<Pin<'A', 4>>();
-    Dac::release();
 }
 #endif

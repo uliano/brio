@@ -614,8 +614,8 @@ build-cmake/host/test_st_adc_v3
 **On a board** the suite is the application `test_st_adc_v3` of the family's
 project, and its source names the pads and what drives them. On an STM32H5
 nothing is wired: the DAC's two outputs are on pads of the converters. On an
-STM32G4 nothing is wired either, and what wants a known voltage skips - `m`,
-the pads of `d` and the data of `n` - for the family has no DAC driver yet.
+STM32G4 two jumpers bring them to pads both converters have, PA4 to PA0 and
+PA5 to PA1.
 `brio flash` writes it, and `brio run <board> z` runs every letter and counts
 the verdicts.
 

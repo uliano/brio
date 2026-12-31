@@ -7,20 +7,27 @@
 // the vectors; the clock, the counter and the console are the family's desk
 // (test/st/desk_stm32g4.hpp).
 //
-// NOTHING TO WIRE. The converters are ADC1 and its slave ADC2, the inputs
-// ADC1's internal reference and temperature sensor. Pads PA0 and PA1 stay
-// unconnected.
-//
-// WHAT SKIPS. The desk has no source of known voltages, so the letters that ask
-// for one skip themselves: m whole, d's pads, and n's data, for ADC2 sees no
-// internal source. The rest runs on the internal inputs. The DAC, once this
-// family has its driver, turns those three on: `source` true below, and
-// source_on(), source_set() and source_off() from its verbs. DAC1's outputs,
-// PA4 and PA5, reach ADC2 alone (DS12288 table 12), so two jumpers bring them
-// to pads both converters have:
+// TWO JUMPERS. The converters are ADC1 and its slave ADC2, and the source of
+// known voltages is DAC1, whose outputs PA4 and PA5 reach ADC2 alone (DS12288
+// table 12). So two jumpers bring them to pads both converters have:
 //
 //   PA4 (DAC1_OUT1) - PA0 (ADC1 and ADC2, channel 1)
 //   PA5 (DAC1_OUT2) - PA1 (channel 2, and channel 1's negative input)
+//
+// Nothing else is on the four pads. Without the jumpers most letters fail, for
+// the two pads are half of what a sequence walks over, beside ADC1's internal
+// reference and temperature sensor; and so do the three that judge the source
+// itself, d's pads, m and n's data. With `source` false they skip and the rest
+// needs no wire.
+//
+// THE BOUNDS OF THE SOURCE, in counts of 4096, with VREF+ on VDDA for both
+// blocks (DS12288). One pad: the DAC's total unadjusted error, buffered, 30
+// (table 75); the converter's, 8.4 on a fast channel, as channels 1 and 2 are
+// (table 69), and 1.2 more with a second converter working, the difference of
+// the typical figures of tables 69 and 72; five sigma of its noise, 5.8 at the
+// 10.0 effective bits table 69 guarantees: 45.4, so 46. A difference: each DAC
+// output's 30 is 15 of the 2048 a difference is scaled by, both together 30,
+// the converter's 6.6, noise 3.6 at 10.7 bits: 40.2, so 41.
 //
 // build: boards = g474ce
 // build: monitor_speed = 115200
@@ -32,6 +39,7 @@
 #include "../../../test/st/adc_v3_suite.hpp"
 #include "../../../test/st/desk_stm32g4.hpp"
 #include "stm32g4/adc.hpp"
+#include "stm32g4/dac.hpp"
 #include "stm32g4/dma.hpp"
 #include "stm32g4/tim.hpp"
 
@@ -63,12 +71,33 @@ struct Desk : Stm32g4Desk {
                                                    {"the temperature sensor", AdcInput::temperature, 1, 1, 600},
                                                    {"VBAT, a third of it", AdcInput::vbat, 3, 0, 0}};
 
-    static constexpr bool source = false;
+    // ---- the source: DAC1, over the two jumpers -----------------------------------------
+
+    static constexpr bool source = true;
     static constexpr PinSel pad_a{'A', 0};
     static constexpr PinSel pad_b{'A', 1};
-    /// Five sigma of the difference of two readings of one input, 4.7 counts at
-    /// 10.8 effective bits.
-    static constexpr uint32_t repeat = 5;
+    using Source = Dac<1>;
+    static bool source_on() {
+        Source::release();
+        if (!Source::init(clock)) {
+            return false;
+        }
+        Source::claim_pad(0);
+        Source::claim_pad(1);
+        return Source::configure(0, {}) && Source::configure(1, {}) && Source::enable(0, true) &&
+               Source::enable(1, true);
+    }
+    /// The buffered output settles in 3 us at most (DS12288 table 74).
+    static void source_set(uint8_t which, uint16_t code) {
+        (void)Source::write(which, code);
+        (void)delay_us(clock, 20);
+    }
+    static void source_off() { Source::release(); }
+    static constexpr uint32_t source_error = 46;
+    static constexpr uint32_t differential_error = 41;
+    /// Five sigma of the difference of two readings of one input, 5.4 counts at
+    /// the typical 10.6 effective bits.
+    static constexpr uint32_t repeat = 6;
 
     // ---- the pace: TIM2, the same wave on two of its channels ----------------------------
 
@@ -119,7 +148,8 @@ extern "C" void USART2_IRQHandler() { (void)Desk::Console::isr(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
-    Desk::begin("test_st_adc_v3 - ST's ADC, version 3, on an STM32G4");
+    Desk::begin("test_st_adc_v3 - ST's ADC, version 3, on an STM32G4\r\n"
+                "two jumpers, PA4 to PA0 and PA5 to PA1, and nothing else on the four pads");
     Suite::letters();
     Desk::serve();
 }

@@ -1263,6 +1263,69 @@ constexpr IRQn_Type lptim_irq(uint8_t n) { return lptim_present(n) ? LPTIM1_IRQn
 /// The EXTI line of its wake-up, a direct one (table 101).
 constexpr uint8_t lptim_exti_line(uint8_t n) { return lptim_present(n) ? uint8_t{37} : uint8_t{0xFF}; }
 
+// ---- the digital-to-analog converters (RM0440 ch. 22) -----------------------------
+
+/// Register block base of DACn (n = 1..4), 0 where the device header
+/// declares none: DAC1 and DAC3 on every header, DAC2 and DAC4 on the G414,
+/// G473, G474, G483 and G484.
+constexpr uint32_t dac_base(uint8_t n) {
+    switch (n) {
+#if defined(DAC1_BASE)
+        case 1: return DAC1_BASE;
+#endif
+#if defined(DAC2_BASE)
+        case 2: return DAC2_BASE;
+#endif
+#if defined(DAC3_BASE)
+        case 3: return DAC3_BASE;
+#endif
+#if defined(DAC4_BASE)
+        case 4: return DAC4_BASE;
+#endif
+        default: return 0;
+    }
+}
+
+constexpr bool dac_present(uint8_t n) { return dac_base(n) != 0u; }
+
+/// The channels of DACn (22.3, table 183): DAC2 has one, the others two.
+constexpr uint8_t dac_channels(uint8_t n) { return !dac_present(n) ? 0u : n == 2u ? 1u : 2u; }
+
+/// Its bit in RCC_AHB2ENR (7.4.15) and, at the same place, in RCC_AHB2RSTR
+/// (7.4.9): 16 to 19.
+constexpr uint32_t dac_clock_mask(uint8_t n) { return dac_present(n) ? RCC_AHB2ENR_DAC1EN << (n - 1u) : 0u; }
+
+/// The vector (table 100): TIM6's is DAC1's and DAC3's too, TIM7's DAC2's and
+/// DAC4's.
+constexpr IRQn_Type dac_irq(uint8_t n) {
+#if defined(DAC2_BASE)
+    if (n == 2u || n == 4u) {
+        return TIM7_DAC_IRQn;
+    }
+#endif
+    return dac_present(n) ? TIM6_DAC_IRQn : NonMaskableInt_IRQn;
+}
+
+/// The DMAMUX request line of DACn's channel ch, from 0 (table 93), 0 for one
+/// that is not there. No device header declares them.
+constexpr uint8_t dac_dma_request(uint8_t n, uint8_t ch) {
+    if (ch >= dac_channels(n)) {
+        return 0;
+    }
+    constexpr uint8_t first[] = {6, 41, 102, 104};
+    return static_cast<uint8_t>(first[n - 1u] + ch);
+}
+
+/// Whether the part has the high-resolution timer, whose signals are among
+/// the converters' triggers: the G414, the G474 and the G484.
+#if defined(HRTIM1_BASE)
+inline constexpr bool hrtim_present = true;
+#else
+inline constexpr bool hrtim_present = false;
+#endif
+
+// ---- the comparators (RM0440 ch. 24) ----------------------------------------------
+
 /// Whether the device has comparator n (1..7), by its header: three on the
 /// G411, seven on the G473, G474, G483, G484 and G414, four on the others.
 constexpr bool comp_present(uint8_t n) {
@@ -1290,6 +1353,63 @@ constexpr bool comp_present(uint8_t n) {
 #endif
         default: return false;
     }
+}
+
+/// Register block base of COMPn (n = 1..7), 0 where the device header
+/// declares none: one to three on every header, the fourth on all but the
+/// G411's, the last three on the G414, G473, G474, G483 and G484.
+constexpr uint32_t comp_base(uint8_t n) {
+    switch (n) {
+#if defined(COMP1_BASE)
+        case 1: return COMP1_BASE;
+#endif
+#if defined(COMP2_BASE)
+        case 2: return COMP2_BASE;
+#endif
+#if defined(COMP3_BASE)
+        case 3: return COMP3_BASE;
+#endif
+#if defined(COMP4_BASE)
+        case 4: return COMP4_BASE;
+#endif
+#if defined(COMP5_BASE)
+        case 5: return COMP5_BASE;
+#endif
+#if defined(COMP6_BASE)
+        case 6: return COMP6_BASE;
+#endif
+#if defined(COMP7_BASE)
+        case 7: return COMP7_BASE;
+#endif
+        default: return 0;
+    }
+}
+
+/// The EXTI line COMPn's output raises (table 101), 0xFF for a comparator
+/// that is not there.
+constexpr uint8_t comp_exti_line(uint8_t n) {
+    constexpr uint8_t line[] = {21, 22, 29, 30, 31, 32, 33};
+    return comp_present(n) ? line[n - 1u] : 0xFFu;
+}
+
+/// The vector (table 100): one for COMP1 to COMP3, one for COMP4 to COMP6
+/// (COMP4's alone where the part has no COMP5), one for COMP7.
+constexpr IRQn_Type comp_irq(uint8_t n) {
+#if defined(COMP7_BASE)
+    if (n == 7u) {
+        return COMP7_IRQn;
+    }
+#endif
+#if defined(COMP5_BASE)
+    if (n >= 4u && n <= 6u) {
+        return COMP4_5_6_IRQn;
+    }
+#elif defined(COMP4_BASE)
+    if (n == 4u) {
+        return COMP4_IRQn;
+    }
+#endif
+    return n >= 1u && n <= 3u && comp_present(n) ? COMP1_2_3_IRQn : NonMaskableInt_IRQn;
 }
 
 } // namespace brio

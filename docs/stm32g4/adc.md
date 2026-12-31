@@ -205,10 +205,8 @@ Implemented but not bench-verified:
 
 - **Everything**: every verb is compiled on the device headers RM0440
   covers (`test/family_stm32g4/adc.cpp`), and none has run. The version's
-  suite, `test_st_adc_v3`, would judge it on the bench board with no wire,
-  on the internal reference and the temperature sensor, with TIM2 behind the
-  hardware triggers and two channels of DMA1. What wants a known voltage
-  skips until this family has a DAC driver: the differential input, the pads
-  and the data of a pair. Two jumpers then bring the DAC's outputs, which
-  ADC2 alone reaches, to pads both converters have: PA4 to PA0 and PA5 to
-  PA1.
+  suite, `test_st_adc_v3`, would judge it on the bench board, on the internal
+  reference and the temperature sensor, with TIM2 behind the hardware
+  triggers and two channels of DMA1. The known voltages are DAC1's
+  ([dac.md](dac.md)), over two jumpers: its outputs are on pads ADC2 alone
+  converts, so PA4 goes to PA0 and PA5 to PA1, which both converters have.
