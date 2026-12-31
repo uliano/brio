@@ -2390,7 +2390,7 @@ void tj_contention() {
     // it by the NACK, the STOP and the entry, about 2 us; GPDMA1's four
     // first blocks of 2 Kbytes are 16 Kbytes of traffic on two 32-bit ports,
     // at least 2048 cycles (8.2 us) even at a word a cycle on each, and the
-    // channels' measured rates (docs/stm32h5/dma.md) make it several times
+    // channels' measured rates (docs/st/gpdma_v1.md) make it several times
     // that, so the copies should still hold the ports at most STOPF
     // entries. Not forced: the late count is printed, and at least one is
     // required, or the letter has not reached the path.

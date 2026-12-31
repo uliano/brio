@@ -271,7 +271,7 @@ never finished its first block and the ring, fed only what reached the
 line, overran on most runs; between two copies in bursts of half the
 FIFO the levels changed
 nothing, each channel's own pipeline leaving the port to the other ([the
-STM32H5 GPDMA page](../stm32h5/dma.md)). The rule is the same
+GPDMA's page](../st/gpdma_v1.md), "The levels"). The rule is the same
 sentence on every family; what the level buys depends on the arbiter,
 and is measured per family.
 

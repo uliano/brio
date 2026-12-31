@@ -147,8 +147,7 @@ became:
   true, on the STM32G0; it is false on the STM32H5, whose receive ring
   ran starved below copies and recovered without the kick, which shows
   that this starvation did not wedge it, not that no other can
-  ([../stm32h5/dma.md](../stm32h5/dma.md), "The engines against the
-  chapter").
+  ([../stm32h5/dma.md](../stm32h5/dma.md), "The serial ring").
 - **The implementation table: a traits fact, and the one that shaped
   the contract.** Both manuals name three classes - full, basic,
   low-power - and give them DIFFERENT rows. RM0444 table 184: a basic

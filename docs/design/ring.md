@@ -446,7 +446,7 @@ out as the stream, no overrun, no skip. Measured on the STM32H5: a
 receive vector held under PRIMASK for 1.5 laps of a 512-byte ring, from
 a lap's last four bytes, lost exactly 512 bytes with the skip epoch
 unmoved and the lap count at 2 for 3 wraps ([the STM32H5 DMA
-page](../stm32h5/dma.md), letter o).
+page](../stm32h5/dma.md), "The serial ring").
 
 The lap count alone cannot see it, and neither can the count register,
 which is periodic in the lap. The second flag can: a circular channel

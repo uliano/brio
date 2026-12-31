@@ -16,7 +16,7 @@ using namespace brio;
 static_assert(DmaFlag::byte(DmaFlag::complete) == 0x01u && DmaFlag::byte(DmaFlag::half) == 0x02u &&
               DmaFlag::byte(DmaFlag::error) == 0x1Cu);
 static_assert(dma_width_bytes(DmaWidth::half) == 2u && dma_width_of<uint32_t>() == DmaWidth::word);
-static_assert(dma_detail::tr1_word(DmaWidth::word, true, 4, 0, DmaWidth::word, true, 4, 1) ==
+static_assert(gpdma_detail::tr1_word(DmaWidth::word, true, 4, 0, DmaWidth::word, true, 4, 1) ==
               (DMA_CTR1_SINC | DMA_CTR1_DINC | DMA_CTR1_DAP | (3u << DMA_CTR1_SBL_1_Pos) |
                (3u << DMA_CTR1_DBL_1_Pos) | (2u << DMA_CTR1_SDW_LOG2_Pos) | (2u << DMA_CTR1_DDW_LOG2_Pos)));
 static_assert(static_cast<uint32_t>(DmaPriority::high) == 3u);
@@ -43,17 +43,17 @@ static_assert(gpdma_usart_rx_request(12) == 43u && gpdma_usart_tx_request(12) ==
 static_assert(DmaCopyEngine<1, 4>::burst_bytes == 16u && DmaCopyEngine<2, 2>::burst_bytes == 4u);
 // The copy's port choice: one slave within an SRAM, two across a boundary of
 // the three, the rest told apart by the top byte.
-static_assert(dma_detail::one_slave(SRAM1_BASE_NS, sram2_base - 1u) &&
-              dma_detail::one_slave(sram2_base, sram3_base - 1u) &&
-              dma_detail::one_slave(sram3_base, sram3_base + sram3_bytes - 1u));
-static_assert(!dma_detail::one_slave(sram2_base - 1u, sram2_base) &&
-              !dma_detail::one_slave(sram2_base, sram2_base - 1u) &&
-              !dma_detail::one_slave(sram3_base - 1u, sram3_base) &&
-              !dma_detail::one_slave(SRAM1_BASE_NS, sram3_base));
-static_assert(!dma_detail::one_slave(FLASH_BASE_NS, SRAM1_BASE_NS) &&
-              !dma_detail::one_slave(SRAM1_BASE_NS, FLASH_BASE_NS) &&
-              !dma_detail::one_slave(FLASH_BASE_NS, sram3_base) &&
-              dma_detail::one_slave(FLASH_BASE_NS, FLASH_BASE_NS + 0x1000u));
+static_assert(Stm32h5Gpdma::one_slave(SRAM1_BASE_NS, sram2_base - 1u) &&
+              Stm32h5Gpdma::one_slave(sram2_base, sram3_base - 1u) &&
+              Stm32h5Gpdma::one_slave(sram3_base, sram3_base + sram3_bytes - 1u));
+static_assert(!Stm32h5Gpdma::one_slave(sram2_base - 1u, sram2_base) &&
+              !Stm32h5Gpdma::one_slave(sram2_base, sram2_base - 1u) &&
+              !Stm32h5Gpdma::one_slave(sram3_base - 1u, sram3_base) &&
+              !Stm32h5Gpdma::one_slave(SRAM1_BASE_NS, sram3_base));
+static_assert(!Stm32h5Gpdma::one_slave(FLASH_BASE_NS, SRAM1_BASE_NS) &&
+              !Stm32h5Gpdma::one_slave(SRAM1_BASE_NS, FLASH_BASE_NS) &&
+              !Stm32h5Gpdma::one_slave(FLASH_BASE_NS, sram3_base) &&
+              Stm32h5Gpdma::one_slave(FLASH_BASE_NS, FLASH_BASE_NS + 0x1000u));
 
 template <uint8_t N, uint8_t C>
 void channel_verbs() {

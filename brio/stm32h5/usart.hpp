@@ -259,9 +259,9 @@ struct Stm32h5Usart {
     /// be cleared before the DMA end of transfer", and a receive ring on
     /// the GPDMA never ends (16.4.13). The STM32G0's wedge, the kick's
     /// reason there, is that family's DMA's; on this one the receive ring
-    /// was starved and recovered without it (docs/stm32h5/dma.md, letter
-    /// j), which shows that starvation did not wedge it, not that no other
-    /// can.
+    /// was starved and recovered without it (docs/stm32h5/dma.md, "The
+    /// serial ring"), which shows that starvation did not wedge it, not that
+    /// no other can.
     static constexpr bool rx_request_restart = false;
 
     template <StUsartKind k, uint8_t n>

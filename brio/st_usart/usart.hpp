@@ -3795,8 +3795,8 @@ private:
      * handshake is level-driven: the channel is enabled, it sees TXE
      * asserted, it writes TDR. On the STM32H5's GPDMA a block started
      * over a standing TXFNF moves at once too (docs/stm32h5/dma.md, "The
-     * engines against the chapter"). Measured rather than assumed, because
-     * a wrong answer is a transmitter that never starts.
+     * release contract here"). Measured rather than assumed, because a wrong
+     * answer is a transmitter that never starts.
      */
     static void pump_tx() {
         if constexpr (has_tx_engine) {

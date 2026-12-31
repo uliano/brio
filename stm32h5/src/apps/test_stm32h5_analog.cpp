@@ -1092,12 +1092,12 @@ void tj_contention() {
                       player_tally.entries == r.player_laps);
     // The load is real. The floor is what the copies move during the
     // stream (16384 samples at 500 ksps: 32.8 ms, 8.19 M cycles) at the
-    // slowest word-beat rate test_stm32h5_dma's letter e measured for one
+    // slowest word-beat rate docs/st/gpdma_v1.md gives for one
     // copy engine - 1.33 bytes a cycle, a channel with an 8-byte FIFO, as
     // six of the fourteen are (channels 0..3 of each controller, RM0481
     // table 140) - times 0.87, the share a copy kept
     // when the core's polling loop took turns with it at the bus matrix
-    // (2.41 against 2.76 bytes a cycle, the same letter): 8.19 M x 1.33 x
+    // (2.41 against 2.76 bytes a cycle, measured on the STM32H562): 8.19 M x 1.33 x
     // 0.87 / 2048 = 4630 blocks, so 4600. Fourteen engines keep the bus at
     // least as busy as one, so the floor holds while they run throughout,
     // and fails for a load that stopped before about three fifths of the
@@ -1231,7 +1231,7 @@ Restart restart_once(bool resume, bool freeze) {
 
     // SUSP written with EN clear, as DmaChannel::reset() writes it (a write
     // of EN = 0 is ignored on a running channel, 16.8.9).
-    DMA_Channel_TypeDef& ch = DmaChannel<1, 1>::regs();
+    auto& ch = DmaChannel<1, 1>::regs();
     const uint32_t cr = ch.CCR;
     ch.CCR = (cr & ~DMA_CCR_EN) | DMA_CCR_SUSP;
     spin_us<Ruler>(100);
@@ -1499,7 +1499,7 @@ struct Hold {
     bool held;
 };
 Hold hold_player() {
-    DMA_Channel_TypeDef& ch = DmaChannel<1, 0>::regs();
+    auto& ch = DmaChannel<1, 0>::regs();
     const uint32_t cr = ch.CCR;
     ch.CCR = (cr & ~DMA_CCR_EN) | DMA_CCR_SUSP;
     Hold h{};

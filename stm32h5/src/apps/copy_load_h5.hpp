@@ -3,14 +3,14 @@
 // channel a suite leaves free, each copying one 2-Kbyte block over another
 // again and again at a priority the letter chooses, then waited out and
 // checked word for word. APP-LEVEL BENCH TOOLING, shared by the suites
-// beside it (test_stm32h5_dma, _spi, _i2c, _analog, _usb), so that the
+// beside it (test_stm32h5_spi, _i2c, _analog, _usb, _serial), so that the
 // load's one wait is bounded once.
 //
 // THE BOUND. A copy that never ends (a channel suspended, a bus that never
 // answers) must fail the letter, not hang the suite: settle_and_check()
 // waits at most copy_settle_cycles for the last block, then abandons it
 // and answers false. The figure is the longest a running 2-Kbyte block
-// takes: docs/stm32h5/dma.md's slowest word rate, 1.00 byte a cycle (word
+// takes: docs/st/gpdma_v1.md's slowest word rate, 1.00 byte a cycle (word
 // single from SRAM1 to SRAM3 on one port; the load's arrays are wherever
 // the linker puts them in the three SRAMs), times the two thirds a channel
 // with an 8-byte FIFO keeps of a 32-byte one's (the same table, 1.33

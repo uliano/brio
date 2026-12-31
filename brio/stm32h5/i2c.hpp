@@ -1514,9 +1514,9 @@ public:
     /// a load and a branch are at least 4 cycles from the flash's cache, so
     /// 64 turns are at least 256 core cycles. Against them, an estimate: the
     /// longest burst brio's engines issue is sixteen bytes (half the FIFO of
-    /// channels 4 to 7, stm32h5/dma.hpp's copy engine), four word beats at
+    /// channels 4 to 7, st/gpdma_v1.hpp's copy engine), four word beats at
     /// about two cycles each into SRAM (the copy's 1.99 bytes a cycle over
-    /// one port, docs/stm32h5/dma.md), so the other fifteen channels each
+    /// one port, docs/st/gpdma_v1.md), so the other fifteen channels each
     /// ahead of the beat once hold it some 15 x 8 = 120 cycles. The estimate
     /// is not enforced: a channel starved longer (longer bursts, a channel
     /// ahead more than once) answers i2c_dma_fault, never a short buffer

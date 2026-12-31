@@ -499,9 +499,9 @@ Implemented but not bench-verified:
   USART/UART instances and LPUART1; RS-485, the synchronous master,
   IrDA, auto-baud, smartcard. Compiled in the family fixtures over every
   H5 header, not run on these boards (USART3's half-duplex wire on PB10
-  runs in `test_stm32h5_dma` and `test_stm32h5_pll`; every instance but
-  USART1 and USART3 raises its transmit DMA request on table 142's number,
-  `test_stm32h5_dma` letter r, [dma.md](dma.md)); a suite with a second
+  runs in `test_stm32h5_pll`; every instance but USART1 and USART3 raises
+  its transmit DMA request on table 142's number, measured,
+  [dma.md](dma.md)); a suite with a second
   board (or a loop between two instances) would measure them, as the
   STM32G0's serial suite does there.
 

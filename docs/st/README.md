@@ -53,7 +53,7 @@ where the family has a driver for them (its `README.md` says).
 | CRC | v1 | v3 | v3 | v3 |
 | CRS | - | v1 | v1 | v1 |
 | DAC | v2 | v4 | v7 | v6 |
-| DMA | v2 | **[BDMA v1](bdma_v1.md)**, **[DMAMUX v1](dmamux_v1.md)** | **[BDMA v1](bdma_v1.md)**, **[DMAMUX v1](dmamux_v1.md)** | GPDMA v1 |
+| DMA | v2 | **[BDMA v1](bdma_v1.md)**, **[DMAMUX v1](dmamux_v1.md)** | **[BDMA v1](bdma_v1.md)**, **[DMAMUX v1](dmamux_v1.md)** | **[GPDMA v1](gpdma_v1.md)** |
 | GPIO | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** |
 | I2C | v1; the FMPI2C is v2 | v2 | v2 | v3 |
 | IWDG | **[v1](iwdg_v1.md)** | **[v2](iwdg_v1.md)** | **[v2](iwdg_v1.md)** | **[v3](iwdg_v1.md)** |
@@ -207,5 +207,7 @@ changing the driver on purpose in the places a person gets wrong.
   suites pass on the models.
 - The model of a DMA channel the other suites use (`brio/host/sim_dma.hpp`)
   is a generic one: it proves that a driver asks its engines the right
-  thing, not that a family's DMA driver does it. The basic DMA has a model
-  of its own (`brio/host/sim_bdma_v1.hpp`), which `test_st_bdma_v1` runs on.
+  thing, not that a family's DMA driver does it. The basic DMA and the
+  GPDMA have models of their own (`brio/host/sim_bdma_v1.hpp`,
+  `brio/host/sim_gpdma_v1.hpp`), which `test_st_bdma_v1` and
+  `test_st_gpdma_v1` run on.

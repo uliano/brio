@@ -144,20 +144,20 @@ private:
         return nullptr;
     }
     /// Whether a field's lock stands: the bit that locks it is set, or the
-    /// bits that open it are not all set. A lock in a register the block
-    /// repeats as often as this one (a DMA channel's enable) is described by
-    /// its first copy, and each copy has its own.
+    /// bits that open it are not all set. A copy of a repeated register is
+    /// locked by the same copy of the register its lock names, when that one is
+    /// repeated at the same step (a DMA channel's registers under that
+    /// channel's enable).
     bool locked(const Field& f, const Register& r, uint32_t offset) const {
         if (f.lock == nullptr) {
             return false;
         }
-        uint32_t holder = f.lock->offset;
-        const Register* l = at(holder);
-        if (l != nullptr && r.repeat.count > 1u && l->repeat.count == r.repeat.count &&
-            l->repeat.stride == r.repeat.stride) {
-            holder += offset - r.offset;
+        uint32_t from = f.lock->offset;
+        const Register* holder = at(from);
+        if (holder != nullptr && holder->repeat.count > 1u && holder->repeat.stride == r.repeat.stride) {
+            from += offset - r.offset;
         }
-        const uint32_t standing = word_[holder / 4u] & f.lock->mask;
+        const uint32_t standing = word_[from / 4u] & f.lock->mask;
         return f.lock->opens ? standing != f.lock->mask : standing != 0u;
     }
 

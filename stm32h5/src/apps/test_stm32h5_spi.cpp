@@ -1789,7 +1789,7 @@ Starved starve_once(Live which, SpiDataSize bits, SpiClock c) {
     for (uint32_t i = 0; i < 1024u; ++i) {
         rx_buf[i] = 0;
     }
-    DMA_Channel_TypeDef& ch = RxCh::regs();
+    auto& ch = RxCh::regs();
     host_done = false;
     t0 = CycleCounter::now();
     const bool async = !H::start(r);

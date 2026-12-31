@@ -2486,7 +2486,7 @@ constexpr uint16_t stream_repeats = 4;   // 65536 frames, the numbered stream wh
 template <uint8_t n, uint8_t ch>
 using Load = h5load::Load<Ruler, n, ch>;
 using h5load::LoadSet;
-/// Thirteen copies, the set test_stm32h5_dma judges its loop under: GPDMA1
+/// Thirteen copies: GPDMA1
 /// channels 2 to 7 and GPDMA2 channels 0 to 6 (GPDMA1 channel 0 is the
 /// receive engine's).
 using Copies = LoadSet<Load<1, 2>, Load<1, 3>, Load<1, 4>, Load<1, 5>, Load<1, 6>, Load<1, 7>, Load<2, 0>, Load<2, 1>,
