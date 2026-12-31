@@ -51,6 +51,11 @@ struct Ch32x035Chip {
     template <brio::Pad sel>
     using Pad = Pin<sel.port, sel.pin>;
 
+    /// A pad has no function number here: an instance's signals move between
+    /// pads as a column of the AFIO, so the table of every block with pads has
+    /// a route() (st_route(), st/chip.hpp).
+    static constexpr bool pads_by_column = true;
+
     using NoEngine = NoDmaEngine;
     using DmaPriority = brio::DmaPriority;
     /// Which of a channel's events interrupt.

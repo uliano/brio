@@ -45,7 +45,7 @@ Once started, a watchdog is stopped by a reset alone.
 | | `Iwdg` | `Wwdg` |
 |---|---|---|
 | Clock | the LSI, 29.5 to 34 kHz over the full range | PCLK1, the core's rate under this stratum's clock; a `DynamicClock` moves it, and the time-out and the window with it |
-| Clock gate | none | RCC_APB1ENR1.WWDGEN, closed at reset: `Wwdg::bus_clock(true)` first. Only a system reset closes it again (7.4.17), and `Wwdg::bus_clock(false)` does nothing |
+| Clock gate | none | RCC_APB1ENR1.WWDGEN, closed at reset and opened by `Wwdg::configure()` and `Wwdg::start()`. Only a system reset closes it again (7.4.17), and `Wwdg::bus_clock(false)` does nothing |
 | Interrupt | none | `WWDG_IRQHandler`, position 0 |
 | Freeze while a debugger halts the core | DBGMCU_APB1FZR1.DBG_IWDG_STOP | DBGMCU_APB1FZR1.DBG_WWDG_STOP |
 | Started by an option bit | IWDG_SW | WWDG_SW |

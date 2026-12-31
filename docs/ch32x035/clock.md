@@ -390,8 +390,8 @@ Driver gaps, each with its reason:
   wants the core stopped wants a sleep, whose chapter is not written
   here ([README.md](README.md)).
 - **The branches this file does not set**: the ADC's divider (CLK_DIV,
-  the ADC chapter's), the auto-wakeup's and the watchdog's SYSCLK/1024
-  (their chapters'), the USB clock (the USB chapters').
+  the ADC chapter's), the auto-wakeup's SYSCLK/1024 (its chapter's; the
+  watchdog's needs no setting, [watchdog.md](watchdog.md)), the USB clock (the USB chapters').
 - **Closing the USB blocks' gates at boot**: RCC_AHBPCENR has them open
   out of reset and nothing here closes them - born with the USB chapters,
   or with a current measurement that says what closing them saves.
@@ -416,7 +416,8 @@ Implemented but not bench-verified, each with what would measure it:
   `e`); what leaves PB9 wants a package that bonds it and a counter on
   the pad.
 - **The other reset flags**: `reset_flags()` reads them all and letter
-  `g` has seen SFTRSTF and PORRSTF alone; the watchdogs', the low-power
-  and the OPA's are each a reset of its chapter's, which a letter of
-  that chapter would cause, and PINRSTF wants a package that bonds the
+  `g` has seen SFTRSTF and PORRSTF alone; the watchdogs' are caused and read
+  by the resetting letters of `test_st_iwdg_v1` and `test_st_wwdg_v1`; the
+  low-power and the OPA's are each a reset of its chapter's, which a letter
+  of that chapter would cause, and PINRSTF wants a package that bonds the
   reset pin.

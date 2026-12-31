@@ -1,26 +1,21 @@
-// CRC family smoke TU: the block's three registers, every verb, and
-// the packing that turns a byte stream into the words this data
-// register takes - judged, at compile time, against the software twin
-// in util/crc.hpp.
+// CRC family smoke TU: the family's table under ST's version 1 of the
+// unit, every verb, and the packing that turns a byte stream into the words
+// the data register takes - judged, at compile time, against the software
+// twin in util/crc.hpp.
 //
-// The block is not a per-part fact: neither the reference manual nor
-// the datasheet's table 2-1 makes it one, so this TU compiles for all
-// nine parts and asks the part table nothing.
+// The block is not a per-part fact: neither the reference manual nor the
+// data sheet's table 2-1 makes it one, so this TU compiles for every part
+// and asks the part table nothing.
 #include <stddef.h>
 
 #include "ch32vx03/crc.hpp"
 
 using namespace brio;
 
-// ---- the register map (RM 5.3's table 5-1) ----------------------------------
-static_assert(offsetof(CrcRegs, DATAR) == 0x00);
-static_assert(offsetof(CrcRegs, IDATAR) == 0x04);
-static_assert(offsetof(CrcRegs, CTLR) == 0x08);
-static_assert(sizeof(CrcRegs) == 0x0C);
-// 5.3.2 names the scratch R8_CRC_IDATAR, which is what decides the
-// width of that one store.
-static_assert(sizeof(CrcRegs::IDATAR) == 1u);
-static_assert(crc_rst == 1u);
+// ---- no reset line (RM 3.4.11), and so no verb that promises one --------------
+template <typename C>
+concept HasResetBlock = requires { C::reset_block(); };
+static_assert(!HasResetBlock<Crc>);
 
 // ---- the packing (5.2) ------------------------------------------------------
 // The first byte of the stream is the word's most significant.
@@ -54,7 +49,7 @@ static constexpr uint32_t words[4] = {0x00000000u, 0xFFFFFFFFu, 0xA5A5A5A5u, 0x5
 static constexpr uint8_t bytes[8] = {0, 1, 2, 3, 4, 5, 6, 7};
 
 uint32_t crc_verbs() {
-    (void)Crc::init();
+    Crc::init();
     Crc::clock(true);
     (void)Crc::clock();
     (void)Crc::reset();
@@ -64,10 +59,10 @@ uint32_t crc_verbs() {
     Crc::feed_bytes(0, 1, 2, 3);
     const uint32_t running = Crc::value();
 
-    Crc::scratch(0x5Au);
-    const uint8_t kept = Crc::scratch();
+    Crc::idr(0x5Au);
+    const uint8_t kept = Crc::idr();
 
-    (void)Crc::regs().DATAR;
+    (void)Crc::regs().DR;
 
     return running ^ Crc::compute(words, 4) ^ Crc::compute_bytes(bytes) ^ kept;
 }

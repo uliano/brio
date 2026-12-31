@@ -27,9 +27,9 @@ using namespace brio;
 
 namespace {
 
-template <bool conditions>
+template <bool conditions, bool wch = false>
 struct Desk {
-    using Chip = SimRng<conditions>;
+    using Chip = SimRng<conditions, wch>;
     using Clock = SimClock<64'000'000>;
 
     static uint32_t cycles() { return static_cast<uint32_t>(SimBus::now()); }
@@ -55,9 +55,9 @@ std::string joined(const std::vector<std::string>& lines) {
     return all;
 }
 
-template <bool conditions>
+template <bool conditions, bool wch = false>
 void run_suite() {
-    using D = Desk<conditions>;
+    using D = Desk<conditions, wch>;
     if (D::bench.letters().empty()) {
         RngV1Suite<D>::letters();
     }
@@ -80,9 +80,9 @@ void run_suite() {
     }
 }
 
-template <bool conditions>
+template <bool conditions, bool wch = false>
 void run_orders() {
-    using D = Desk<conditions>;
+    using D = Desk<conditions, wch>;
     if (D::bench.letters().empty()) {
         RngV1Suite<D>::letters();
     }
@@ -100,6 +100,8 @@ constexpr SimClock<64'000'000> clock_64;
 
 TEST_CASE("the suite of the RNG, version 1, with a conditioning stage") { run_suite<true>(); }
 TEST_CASE("the suite of the RNG, version 1, a word at a time") { run_suite<false>(); }
+TEST_CASE("the suite of the RNG, version 1, a word at a time as WCH builds it") { run_suite<false, true>(); }
+TEST_CASE("the letters in any order, as WCH builds it") { run_orders<false, true>(); }
 TEST_CASE("the letters in any order, with a conditioning stage") { run_orders<true>(); }
 TEST_CASE("the letters in any order, a word at a time") { run_orders<false>(); }
 
@@ -160,7 +162,7 @@ TEST_CASE_TEMPLATE("a zero word is a seed error", Table, SimRng<true>, SimRng<fa
 }
 
 TEST_CASE_TEMPLATE("no word made of bad noise is handed out, whenever the noise fails", Table, SimRng<true>,
-                   SimRng<false>) {
+                   SimRng<false>, SimRngWch) {
     using Rng = RngV1<Table>;
     uint32_t recovered = 0;
     for (uint32_t at = 0; at < 400u; ++at) {
@@ -263,7 +265,23 @@ TEST_CASE("recover() stops at an error that comes while it cleans the pipeline")
     }
 }
 
-TEST_CASE_TEMPLATE("init() leaves no word of an earlier use behind", Table, SimRng<true>, SimRng<false>) {
+TEST_CASE("with no reset line a restart hands out neither the word that stood nor the zeros after the enable") {
+    using Table = SimRngWch;
+    using Rng = RngV1<Table>;
+    for (uint32_t wait = 0; wait < 400u; wait += 7u) {
+        for (const bool by_recover : {false, true}) {
+            Table::power({.access = 3});
+            REQUIRE(Rng::init(clock_64));     // over the error the power-up latched
+            CHECK(!Rng::seed_error_flag());
+            SimBus::advance(wait);            // a word stands, or is still being made
+            CHECK((by_recover ? Rng::recover() : Rng::init(clock_64)));
+            CHECK(Rng::read_blocking().has_value());
+            CHECK(SimBus::take_breaches().empty());
+        }
+    }
+}
+
+TEST_CASE_TEMPLATE("init() leaves no word of an earlier use behind", Table, SimRng<true>, SimRng<false>, SimRngWch) {
     using Rng = RngV1<Table>;
     Table::power({.access = 3});
     REQUIRE(Rng::init(clock_64));
@@ -307,6 +325,44 @@ TEST_CASE("isr() clears what it reports and no more") {
         SimBus::advance(40);
         CHECK(Rng::seed_error_flag() != e.seed_error);
     }
+}
+
+TEST_CASE("an error that stands refuses though its latched flag is cleared, and one that passed is still told") {
+    {   // The older design: SECS stands until the restart, and SEIS is software's to clear.
+        using Table = SimRng<false>;
+        using Rng = RngV1<Table>;
+        Table::power({.access = 4});
+        REQUIRE(Rng::init(clock_64));
+        while (!Rng::ready()) {
+        }
+        Table::model().bad_noise(true);
+        Rng::clear_seed_error();
+        REQUIRE(Rng::seed_error());
+        REQUIRE(!Rng::seed_error_flag());
+        CHECK(!Rng::read().has_value());
+        CHECK(Rng::last_error() == RngError::seed_error);
+        // The wait ends at the error: a read of the status and a few cycles,
+        // where its count alone would be `default_spins` of them.
+        const uint64_t t0 = SimBus::now();
+        CHECK(!Rng::read_blocking().has_value());
+        CHECK(SimBus::now() - t0 < 100u);
+    }
+    {   // The later one: SECS has fallen, SEIS stands, and words are waiting.
+        using Table = SimRng<true>;
+        using Rng = RngV1<Table>;
+        Table::power({.access = 4});
+        REQUIRE(Rng::init(clock_64));
+        Table::model().bad_noise(true);
+        Table::model().bad_noise(false);
+        SimBus::advance(2'000);
+        REQUIRE(!Rng::seed_error());
+        REQUIRE(Rng::ready());
+        CHECK(!Rng::discard_first());
+        CHECK(Rng::isr().seed_error);
+        CHECK(!Rng::seed_error_flag());
+        CHECK(!Rng::isr().seed_error);
+    }
+    CHECK(SimBus::take_breaches().empty());
 }
 
 TEST_CASE("init() says when the generator does not come up") {

@@ -1,35 +1,25 @@
 // mcu: ch32v303rc ch32v303vc
-// Random number generator family smoke TU: the three registers of RM
-// ch. 29 and every verb of `Rng` - on the two parts that carry the block
-// (the CH32V303 datasheet's table 2-1-1: the RC and the VC). The
-// negative refuses the type everywhere else. No clock is asked: SYSCLK
-// runs the block at every rate (rng.hpp's fact 1).
-#include <stddef.h>
-
+// Random number generator family smoke TU: the family's table under ST's
+// version 1 of the block, on the two parts that carry it (the CH32V303 data
+// sheet's table 2-1-1: the RC and the VC), and every verb of `Rng`. The
+// negative refuses the type everywhere else. Every clock is accepted: SYSCLK
+// runs the block (rng.hpp).
+#include "ch32vx03/clock.hpp"
 #include "ch32vx03/rng.hpp"
 
 using namespace brio;
 
-// ---- the register map (table 29-1) ------------------------------------------
-static_assert(offsetof(RngRegs, CR) == 0x00);
-static_assert(offsetof(RngRegs, SR) == 0x04);
-static_assert(offsetof(RngRegs, DR) == 0x08);
-static_assert(rng_base == 0x40023C00u);
+using Fast = Clock<ClockSource::pll, 144'000'000>;
+using Bare = Clock<ClockSource::internal, 8'000'000>;
 
-// ---- the bits (29.3.1, 29.3.2) ----------------------------------------------
-static_assert(rng_rngen == 0x04u && rng_ie == 0x08u);
-static_assert(rng_drdy == 0x01u && rng_cecs == 0x02u && rng_secs == 0x04u);
-static_assert(rng_ceis == 0x20u && rng_seis == 0x40u);
-static_assert(rng_latched == (rng_ceis | rng_seis));
-// The two latched flags sit four places above their current statuses,
-// which is how the vendor's own library addresses them.
-static_assert(rng_ceis == (rng_cecs << 4) && rng_seis == (rng_secs << 4));
+static_assert(rng_base == 0x40023C00u);
+static_assert(!Rng::Chip::conditions && !Rng::has_reset_line && Rng::first_words == 2);
 
 // ---- the part fact and the vector -------------------------------------------
 static_assert(device::has_rng);
-static_assert(Rng::irq == Irq::rng);
-static_assert(static_cast<uint8_t>(Rng::irq) == 63u);
-static_assert(irq_exists(Rng::irq));
+static_assert(Rng::irq() == Irq::rng);
+static_assert(static_cast<uint8_t>(Rng::irq()) == 63u);
+static_assert(irq_exists(Rng::irq()));
 static_assert(rcc_hb_rng == (1UL << 9));
 
 // ---- every verb ------------------------------------------------------------
@@ -44,7 +34,6 @@ void rng_verbs() {
     (void)Rng::regs();
 
     // the statuses and the latched flags
-    (void)Rng::status();
     (void)Rng::ready();
     (void)Rng::seed_error();
     (void)Rng::clock_error();
@@ -61,13 +50,14 @@ void rng_verbs() {
     (void)Rng::last_error();
 
     // bring-up and recovery, which ask nothing of the clock tree
-    (void)Rng::init();
+    (void)Rng::init(Fast{});
+    (void)Rng::init(Bare{});
     (void)Rng::recover();
     (void)Rng::discard_first();
     (void)Rng::discard_first(8u);
 
     // the ISR body and the teardown
-    const RngEvent e = Rng::isr();
+    const auto e = Rng::isr();
     (void)e.ready;
     (void)e.seed_error;
     (void)e.clock_error;

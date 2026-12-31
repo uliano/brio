@@ -41,7 +41,8 @@
  * Section numbers without a document are RM0444 Rev 6's (the STM32G0's
  * manual, chapter 28, version 2; RM0440's 35.x has the same text). Version
  * 1 is cited from RM0090 Rev 22 chapter 21 and version 3 from RM0481 Rev 5
- * chapter 49.
+ * chapter 49. WCH's manuals describe version 1 in chapters of their own,
+ * which the CH32 families' tables cite.
  *
  * FOUR FACTS OF THE BLOCK shape everything below. What was measured is in
  * docs/st/iwdg_v1.md with the chip it was measured on.
@@ -58,6 +59,10 @@
  *    starts the watchdog and then configures it, as the chapters' own
  *    sequences do, and configure() on a stopped watchdog gives up after a
  *    bound and answers false.
+ *    WCH's CH32 parts carry version 1, and on the CH32V203 and the CH32V303
+ *    it is the oscillator and not the start that the crossing waits for: with
+ *    the LSI running for another reason an update lands on a stopped watchdog
+ *    (measured, docs/st/iwdg_v1.md). arm() is right on both.
  *
  * 3. The key. PR, RLR, WINR and EWCR take a write only after 0x5555 in KR,
  *    and any other key locks them, a refresh included (28.3.4). Every
@@ -234,6 +239,12 @@ concept IwdgV1Chip = requires {
     /// the bit to the debugger has this reader alone; the others also have
     /// debug_freeze(bool), which writes it.
     { C::debug_freeze() } -> std::same_as<bool>;
+    /// Two more a table may state. started(), a witness that the watchdog
+    /// runs, which gives a version without the flag its running(); and
+    /// `clocked_unstarted = true` where the clock it counts runs before the
+    /// start and no manual says whether an update crosses then, nor how
+    /// fast: the driver does the same either way, and the suite judges what
+    /// it finds.
 } && (!IwdgHasEarlyWakeup<typename C::Regs> || requires(uint32_t us) {
     /// Version 3: the early interrupt's line; a wait of at least `us`
     /// microseconds whatever rate the core runs at, needing no clock and
@@ -361,7 +372,8 @@ struct IwdgV1 {
      *
      * False when the setting is impossible, with nothing written, and when
      * an update never crossed, with the setting perhaps half written; on a
-     * stopped watchdog it is always false (fact 2).
+     * stopped watchdog it is false wherever the start is what lets an update
+     * cross (fact 2).
      *
      * THE ORDER is prescaler, reload, early interrupt, window, and what is
      * waited for in between is each version's own.

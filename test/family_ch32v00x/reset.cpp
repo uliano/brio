@@ -30,8 +30,20 @@ void reset_verbs() {
 
 // ---- the two watchdogs (RM ch. 4 and 5) --------------------------------------
 static_assert(iwdg_divider(IwdgPrescaler::div256) == 256u);
-static_assert(iwdg_timeout_ms(IwdgPrescaler::div32, 999, 124'000UL) == 258u);
+static_assert(!Iwdg::has_window && !Iwdg::has_early_wakeup && !Iwdg::has_running);
+static_assert(iwdg_nominal_ms(IwdgPrescaler::div4, 0x0FFF, lsi_hz) == 128u);     // 4 x 4096 / 128 kHz
+static_assert(iwdg_nominal_ms(IwdgPrescaler::div256, 0x0FFF, lsi_hz) == 8192u);  // the longest
+static_assert(iwdg_nominal_ms(IwdgPrescaler::div32, 999, 124'000UL) == 258u);
+static_assert(!iwdg_config_valid(IwdgConfig{.reload = 0x1000}));
+static_assert(!Wwdg::counts_unstarted);
+/// The freeze bits are read and never written (reset.hpp).
+template <typename W>
+concept WritesFreeze = requires { W::debug_freeze(true); };
+static_assert(!WritesFreeze<Iwdg> && !WritesFreeze<Wwdg>);
+static_assert(wwdg_step_cycles(WwdgPrescaler::div8) == 32768u);
+static_assert(wwdg_timeout_us(48'000'000UL, WwdgPrescaler::div1, 0x7F) == 5461u);
 static_assert(wwdg_timeout_us(48'000'000UL, WwdgPrescaler::div8, 0x7F) == 43690u);
+static_assert(!wwdg_config_valid(WwdgConfig{.window = 0x3F}) && wwdg_config_valid(WwdgConfig{.window = 0x40}));
 
 void watchdog_verbs() {
     (void)Iwdg::arm({.prescaler = IwdgPrescaler::div64, .reload = 0x0FFF});
@@ -43,9 +55,10 @@ void watchdog_verbs() {
     (void)Iwdg::reload();
     (void)Iwdg::status();
     (void)Iwdg::debug_freeze();
-    Iwdg::debug_freeze(true);
-    Iwdg::force_reset();
+    (void)Iwdg::force_reset();
 
+    Wwdg::bus_clock(true);
+    Wwdg::reset_block();
     (void)Wwdg::configure({.prescaler = WwdgPrescaler::div2, .window = 0x60, .early_wakeup = true});
     Wwdg::start(0x7F);
     Wwdg::refresh(0x70);
@@ -60,6 +73,5 @@ void watchdog_verbs() {
     (void)Wwdg::bus_clock();
     Wwdg::bus_clock(false);
     (void)Wwdg::debug_freeze();
-    Wwdg::debug_freeze(false);
     Wwdg::force_reset();
 }

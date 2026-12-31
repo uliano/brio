@@ -58,6 +58,15 @@ class RngV1Suite : SuiteTools<Desk> {
     static constexpr uint8_t held_most = C::conditions ? 12 : 1;
     /// A pause in which any such set comes: 213 cycles of HCLK (26.3.3).
     static constexpr uint32_t a_while = us(200);
+    /// The table's word that the words do not pass for random bits: the two of
+    /// FIPS 140-2's tests that say so are printed and judge nothing.
+    static constexpr bool random_words = [] {
+        if constexpr (requires { C::random_words; }) {
+            return C::random_words;
+        } else {
+            return true;
+        }
+    }();
 
 public:
     RngV1Suite() = delete;
@@ -65,7 +74,8 @@ public:
     static void letters() {
         auto& b = Desk::bench;
         b.letter('a', "the registers against their description, the gate, each verb's own bit", registers);
-        b.letter('b', "words: 625 of them, different, and random by FIPS 140-2's four tests", words);
+        b.letter('b', random_words ? "words: 625 of them, different, and random by FIPS 140-2's four tests"
+                                   : "words: 625 of them, different, balanced and with no long run", words);
         b.letter('c', "disabled and released: what it holds, and nothing more", stopped);
         b.letter('d', "the interrupt", interrupt);
         b.letter('e', "recover() on a generator that is well", recovery);
@@ -90,6 +100,8 @@ public:
                     got_[taken_] = *v;
                 }
                 taken_ = taken_ + 1u;
+            } else if (Unit::last_error() == RngError::repeated) {
+                repeats_ = repeats_ + 1u;
             }
         }
         if (taken_ >= wanted_) {
@@ -106,6 +118,7 @@ private:
     static inline std::array<uint32_t, RngStatistics::words> got_{};
     static inline volatile uint32_t taken_ = 0;
     static inline volatile uint32_t entries_ = 0;
+    static inline volatile uint32_t repeats_ = 0;   // words read() refused to hand to the handler
     static inline volatile uint32_t wanted_ = 0;
     static inline volatile bool seen_ready_ = false;
     static inline volatile bool seen_seed_ = false;
@@ -147,10 +160,19 @@ private:
         b.verdict("the clock gate closes", !Unit::clock());
         Unit::clock(true);
         b.verdict("and opens", Unit::clock());
-        Unit::reset_block();
         auto& r = Unit::regs();
-        b.verdict("the reset line leaves both registers at the description's reset value",
-                  r.CR == Regs::Cr::reg.reset && r.SR == Regs::Sr::reg.reset);
+        if constexpr (Unit::has_reset_line) {
+            Unit::reset_block();
+            b.verdict("the reset line leaves both registers at the description's reset value",
+                      r.CR == Regs::Cr::reg.reset && r.SR == Regs::Sr::reg.reset);
+        } else {
+            // What a power-up or a letter before this one left goes by hand; a
+            // word that stood may stand on.
+            Unit::release();
+            Unit::clock(true);
+            b.verdict("with no reset line, release() leaves CR at its reset value and no error in SR",
+                      r.CR == Regs::Cr::reg.reset && (r.SR & ~Regs::Sr::drdy.mask) == Regs::Sr::reg.reset);
+        }
 
         Unit::interrupt(true);
         bool bits = r.CR == Regs::Cr::ie.mask && Unit::interrupt() && !Unit::enabled();
@@ -162,9 +184,11 @@ private:
         bits = bits && r.CR == 0u && !Unit::enabled();
         b.verdict("enable() and interrupt() move their own bit and no other", bits);
 
-        Unit::enable(true);
-        Unit::reset_block();
-        b.verdict("reset_block() disables it", !Unit::enabled());
+        if constexpr (Unit::has_reset_line) {
+            Unit::enable(true);
+            Unit::reset_block();
+            b.verdict("reset_block() disables it", !Unit::enabled());
+        }
     }
 
     // ---- b - the words ---------------------------------------------------------------
@@ -190,8 +214,13 @@ private:
         b.verdict("none equal to the one before, none zero", !repeats && no_zero());
         const RngStatistics s{got_};
         b.verdict("monobit: 9725 < ones < 10275", s.monobit_ok());
-        b.verdict("poker: 2.16 < X < 46.17", s.poker_ok());
-        b.verdict("the runs of each length, 1 to 6 and more, inside their intervals", s.runs);
+        if constexpr (random_words) {
+            b.verdict("poker: 2.16 < X < 46.17", s.poker_ok());
+            b.verdict("the runs of each length, 1 to 6 and more, inside their intervals", s.runs);
+        } else {
+            say("not judged, the table says why: poker, X = ", s.poker / 5000, " where 2.16 to 46.17 passes; the runs ",
+                s.runs ? "inside" : "outside", " their intervals");
+        }
         b.verdict("no run of 26 or more", s.long_run_ok());
         say("ones ", s.ones, " of 20000, longest run ", s.longest, "; ", took / got_.size(),
             " cycles of the desk's counter a word");
@@ -240,6 +269,7 @@ private:
 
     static void arm(uint32_t want) {
         entries_ = 0;
+        repeats_ = 0;
         taken_ = 0;
         wanted_ = want;
         seen_ready_ = false;
@@ -266,8 +296,10 @@ private:
         const bool came = wait([] { return taken_ >= want; }, patience);
         b.verdict("64 words taken by the handler", came);
         // The next word may come between the handler's last read and its store
-        // that masks the source: one entry more.
-        b.verdict("a word an entry, and isr() says that one is ready", entries_ >= want && entries_ <= want + 1u && seen_ready_);
+        // that masks the source: one entry more. One that repeats the word
+        // before it is an entry too, and read() keeps it back.
+        b.verdict("a word an entry, and isr() says that one is ready",
+                  entries_ >= want && entries_ <= want + repeats_ + 1u && seen_ready_);
         b.verdict("and reports no error", !seen_seed_ && !seen_clock_);
         bool different = true;
         for (uint32_t i = 1; i < want; ++i) {
@@ -278,7 +310,7 @@ private:
         pause(patience / 100u);
         b.verdict("with IE clear a word standing raises nothing", Unit::ready() && entries_ == before);
         disarm();
-        say(entries_, " entries");
+        say(entries_, " entries, ", repeats_, " of them for a word that repeated the one before");
     }
 
     // ---- e - the recovery ------------------------------------------------------------------

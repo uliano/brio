@@ -138,7 +138,43 @@ def bdma_v1_extend(h):
                            h.value(f"DMA{controller}_BASE") + 0x90, flags)
 
 
-VERSIONS = {"bdma_v1": bdma_v1, "bdma_v1_extend": bdma_v1_extend}
+def block(h, struct, *registers):
+    """The places of a block that is one struct in a header, for a header that
+    has it: (our register, its member, its fields' macros by our names)."""
+    members = h.structs.get(struct)
+    if members is not None:
+        for ours, member, fields in registers:
+            yield Place(ours, members[member], {name: h.value(macro) for name, macro in fields.items()})
+
+
+def named(h, prefix):
+    """The field macros of one register by their own names, bar the single bits
+    of a field, which WCH names by a number after it (WWDG_CTLR_T0)."""
+    return {m[len(prefix):]: m for m in h.macros if m.startswith(prefix) and not m[-1].isdigit()}
+
+
+def iwdg_v1(h):
+    return block(h, "IWDG_TypeDef", ("KR", "CTLR", {"KEY": "IWDG_KEY"}), ("PR", "PSCR", {"PR": "IWDG_PR"}),
+                 ("RLR", "RLDR", {"RL": "IWDG_RL"}), ("SR", "STATR", {"PVU": "IWDG_PVU", "RVU": "IWDG_RVU"}))
+
+
+def wwdg_v1(h):
+    return block(h, "WWDG_TypeDef", ("CR", "CTLR", named(h, "WWDG_CTLR_")), ("CFR", "CFGR", named(h, "WWDG_CFGR_")),
+                 ("SR", "STATR", named(h, "WWDG_STATR_")))
+
+
+def crc_v1(h):
+    return block(h, "CRC_TypeDef", ("DR", "DATAR", {"DR": "CRC_DATAR_DR"}), ("IDR", "IDATAR", {"IDR": "CRC_IDR_IDATAR"}),
+                 ("CR", "CTLR", {"RESET": "CRC_CTLR_RESET"}))
+
+
+def rng_v1(h):
+    return block(h, "RNG_TypeDef", ("CR", "CR", named(h, "RNG_CR_")), ("SR", "SR", named(h, "RNG_SR_")),
+                 ("DR", "DR", {}))
+
+
+VERSIONS = {"bdma_v1": bdma_v1, "bdma_v1_extend": bdma_v1_extend, "iwdg_v1": iwdg_v1, "wwdg_v1": wwdg_v1,
+            "crc_v1": crc_v1, "rng_v1": rng_v1}
 
 
 MISSING = "described, and no macro in the header"
@@ -166,6 +202,8 @@ KNOWN = [
     Known("bdma_v1_extend", "IFCR", "*1[01]", MISSING, "DMA_CGIF8",
           "the same header names no clear bit past channel 8's; 11.3.12 does"),
     Known("bdma_v1_extend", "IFCR", "*9", MISSING, "DMA_CGIF8", "the same"),
+    Known("rng_v1", "CR", "CED", MISSING, "RNG_CR_RNGEN",
+          "no bit to turn the clock check off: CH32FV2x_V3xRM 29.3.1 reserves bits 31 to 4"),
 ]
 
 

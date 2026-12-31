@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "host/sim_wwdg_v1.hpp"
+#include "../st/sim_orders.hpp"
 #include "../st/sim_reboot.hpp"
 #include "../st/wwdg_v1_suite.hpp"
 
@@ -26,9 +27,9 @@ using namespace brio;
 
 namespace {
 
-template <typename Regs, uint32_t divider, bool gate_closes = true>
+template <typename Regs, uint32_t divider, bool gate_closes = true, bool stands = false>
 struct Desk {
-    using Chip = SimWwdg<Regs, gate_closes>;
+    using Chip = SimWwdg<Regs, gate_closes, stands>;
     using Clock = SimClock<64'000'000>;
     static constexpr uint32_t bus_divider = divider;
     static constexpr uint32_t bus_hz = Clock::hz / divider;
@@ -102,6 +103,33 @@ TEST_CASE("the suite on the model of version 1, its bus at a quarter of the core
 TEST_CASE("the suite on the model of version 2") { suite<Desk<WwdgV2Regs, 1>>(); }
 TEST_CASE("the suite on the model of version 2, its clock gate closed by a reset alone") {
     suite<Desk<WwdgV2Regs, 1, false>>();
+}
+
+TEST_CASE("the suite on the model of version 1 as WCH builds it: the counter waits for the start") {
+    suite<Desk<WwdgV1Regs, 1, true, true>>();
+}
+TEST_CASE("the same, its bus at half the core's clock") { suite<Desk<WwdgV1Regs, 2, true, true>>(); }
+
+TEST_CASE("the letters of z in every order, on a counter that runs and on one that waits for the start") {
+    const auto orders = []<typename D>(D) {
+        using Suite = WwdgV1Suite<D>;
+        if (D::bench.letters().empty()) {
+            Suite::letters();
+        }
+        return letter_orders(
+            D::bench,
+            [] {
+                SimWwdgPace watchdog = cores[1].watchdog;
+                watchdog.bus_divider = D::bus_divider;
+                D::Chip::reset(cores[1].pace, watchdog);
+                D::Chip::block.on_reset = [](const SimWwdgReset&) { SimBus::breach("the board was reset"); };
+                SimBus::handler(D::Chip::irq(), &Suite::isr);
+                Suite::resume();
+            },
+            "twf");
+    };
+    CHECK(orders(Desk<WwdgV2Regs, 1>{}) == "");
+    CHECK(orders(Desk<WwdgV1Regs, 2, true, true>{}) == "");
 }
 
 TEST_CASE("the letters as a board is given them, z twice, with no power cycle in between") {
@@ -200,6 +228,26 @@ TEST_CASE("the clock gate: closed by software where the table says so, and by a 
     CHECK(WwdgV1<Open>::bus_clock());
     WwdgV1<Open>::force_reset();
     CHECK_FALSE(WwdgV1<Open>::bus_clock());
+    CHECK(SimBus::take_breaches().empty());
+}
+
+TEST_CASE_TEMPLATE("configure() and start() open the clock gate, and a refused setting does not", Table, SimWwdg<WwdgV1Regs>,
+                   SimWwdg<WwdgV2Regs>, SimWwdg<WwdgV2Regs, false>, SimWwdg<WwdgV1Regs, true, true>) {
+    using Wdg = WwdgV1<Table>;
+    Table::reset({});
+    CHECK_FALSE(Wdg::configure({.window = 0x20}));
+    CHECK_FALSE(Wdg::bus_clock());
+    CHECK(Wdg::configure({.window = 0x50}));
+    CHECK(Wdg::bus_clock());
+    CHECK(Wdg::window() == 0x50u);
+    // Nothing but start(): the reset setting, and a watchdog that bites.
+    Table::reset({});
+    Wdg::start();
+    CHECK(Wdg::bus_clock());
+    CHECK(Wdg::enabled());
+    SimBus::advance(65u * 4096u);
+    REQUIRE(Table::block.resets().size() == 1u);
+    CHECK(Table::block.resets().front().cause == SimWwdgCause::timeout);
     CHECK(SimBus::take_breaches().empty());
 }
 

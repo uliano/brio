@@ -28,6 +28,13 @@
  *
  * Its words come from a fixed sequence, never zero and never twice in a row.
  *
+ * WCH'S BUILD of the older design (SimRngWch) differs as was measured on a
+ * CH32V303VCT6 (docs/ch32vx03/rng.md), each fact at its worst: no reset line; a
+ * word standing at a disable stands on through the next enable; the first
+ * word after an enable is zero, and so is the second, which was seen once in
+ * thousands; DRDY rises over an unchanged word, one in `repeats_every`; SEIS
+ * stands at power-up.
+ *
  * WHAT IT REPORTS as a breach, beside what the registers' description
  * forbids: any access with the clock gate closed; in the older design RNG_DR
  * read when DRDY says there is no word (24.4.3), or while a seed error
@@ -58,7 +65,10 @@ public:
     using Cr = Regs::Cr;
     using Sr = Regs::Sr;
 
-    SimRngV1(const char* name, bool conditions) : conditions_(conditions), regs_(Regs::block, name) { power_on(); }
+    SimRngV1(const char* name, bool conditions, bool wch = false)
+        : conditions_(conditions), wch_(wch), regs_(Regs::block, name) {
+        power_on();
+    }
     SimRngV1(const SimRngV1&) = delete;
     SimRngV1& operator=(const SimRngV1&) = delete;
 
@@ -85,7 +95,11 @@ public:
         tainted_.clear();
         words_ = 0;
         then_ = nullptr;
+        zeros_ = 0;
         reset();
+        if (wch_) {
+            regs_.set(Sr::reg, Sr::seis, 1);
+        }
     }
 
     // ---- what a test breaks ------------------------------------------------------
@@ -179,11 +193,17 @@ private:
     void start() {
         if (!conditions_) {   // "reinitialize and restart" (24.3.2)
             regs_.set(Sr::reg, Sr::secs, 0);
-            regs_.set(Sr::reg, Sr::drdy, 0);
-            standing_ = 0;
-            taint_ = 0;
+            if (wch_) {
+                taint_ = taint_ != 0u && standing_ != 0u ? 1 : 0;
+                old_ = standing_ != 0u;
+                zeros_ = 2;
+            } else {
+                regs_.set(Sr::reg, Sr::drdy, 0);
+                standing_ = 0;
+                taint_ = 0;
+            }
         }
-        if (clock_ok()) {
+        if (clock_ok() && (conditions_ || standing_ == 0u)) {
             due_ = SimBus::now() + (conditions_ ? 192u * uint64_t{hclk_per_rng_} + 213u : period());
         }
     }
@@ -226,7 +246,7 @@ private:
     }
 
     uint32_t take() {
-        if (!conditions_ && (regs_.get(Sr::reg) & (Sr::secs | Sr::seis)) != 0u) {
+        if (!conditions_ && (regs_.get(Sr::reg) & (Sr::secs | Sr::seis)) != 0u && !(wch_ && !enabled())) {
             regs_.breach("DR read under a seed error (24.3.2)");
         }
         if (standing_ == 0u) {
@@ -236,10 +256,12 @@ private:
             return 0;
         }
         const bool bad = taint_ != 0u;
-        if (conditions_ && bad) {
+        if ((conditions_ || wch_) && bad) {
             --taint_;   // a word gone; a read that found none took nothing
         }
         ++words_;
+        const bool zero = zeros_ != 0u && !old_;
+        old_ = false;
         if (--standing_ == 0u) {
             standing_ = behind_ ? set() : 0;
             behind_ = false;
@@ -253,7 +275,11 @@ private:
             round();
             return 0;
         }
-        if (!repeat_) {
+        if (zero) {
+            --zeros_;
+            return 0;
+        }
+        if (!repeat_ && !(wch_ && words_ % repeats_every == 0u)) {
             do {
                 draw_ ^= draw_ << 13;   // Marsaglia's xorshift: every value but zero, once a turn
                 draw_ ^= draw_ >> 17;
@@ -277,7 +303,10 @@ private:
         return gate_;
     }
 
+    static constexpr uint32_t repeats_every = 7;   // 6 to 15 in a hundred, measured
+
     const bool conditions_;
+    const bool wch_;
     SimRegisters regs_;
     bool gate_ = false;
     uint32_t hclk_per_rng_ = 4;
@@ -288,6 +317,8 @@ private:
     bool raw_ = false;        // the raw bits of one more set, the generator stopped
     uint8_t standing_ = 0;    // words left in the output buffer
     bool behind_ = false;     // a set made and waiting behind them
+    uint8_t zeros_ = 0;       // zero words still to come after the enable
+    bool old_ = false;        // the word standing is of before the enable
     uint8_t taint_ = 0;       // words still to come that may be of the bad noise
     uint64_t due_ = SimBus::never;
     uint32_t words_ = 0;
@@ -298,10 +329,12 @@ private:
 };
 
 /// A chip with one such generator (RngV1Chip), of the later design or of the
-/// older one.
-template <bool with_conditioning>
+/// older one, or of the older one as WCH builds it.
+template <bool with_conditioning, bool wch = false>
 struct SimRng : SimChip {
     static constexpr bool conditions = with_conditioning;
+    static constexpr uint8_t first_words = wch ? 2 : 1;
+    static constexpr bool random_words = !wch;
     static constexpr uint8_t line = 31;
 
     static SimRngV1& model() { return model_; }
@@ -315,7 +348,9 @@ struct SimRng : SimChip {
         SimBus::idle();
         return model_.bus_clock();
     }
-    static void reset() {
+    static void reset()
+        requires(!wch)
+    {
         SimBus::idle();
         model_.reset();
     }
@@ -336,9 +371,10 @@ struct SimRng : SimChip {
     }
 
 private:
-    static inline SimRngV1 model_{"RNG", with_conditioning};
+    static inline SimRngV1 model_{"RNG", with_conditioning, wch};
 };
 
-static_assert(RngV1Chip<SimRng<true>> && RngV1Chip<SimRng<false>>);
+using SimRngWch = SimRng<false, true>;
+static_assert(RngV1Chip<SimRng<true>> && RngV1Chip<SimRng<false>> && RngV1Chip<SimRngWch>);
 
 } // namespace brio

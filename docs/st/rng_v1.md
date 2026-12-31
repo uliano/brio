@@ -5,12 +5,13 @@ a nonce, a key, a seed for a software generator, a jitter - rather than a
 sequence a program could reproduce. The block is version 1 of ST's random
 number generator: analog noise turned into 32-bit words, with two monitors
 that say when its output is not to be trusted, behind three registers. The
-STM32F4, the STM32G4 and the STM32G0 parts with cryptography carry it, and
-its driver is `brio/st/rng_v1.hpp` ([README.md](README.md) says what a
+STM32F4, the STM32G4 and the STM32G0 parts with cryptography carry it, and so do
+WCH's CH32V303RC and CH32V303VC, whose words are far from random ("What the
+silicon does"); its driver is `brio/st/rng_v1.hpp` ([README.md](README.md) says what a
 version is). The generator whose conditioning software configures is
 [rng_v3.md](rng_v3.md)'s. What the chip decides around the block is on [the
-STM32F4's page](../stm32f4/rng.md), [the STM32G4's](../stm32g4/rng.md) and
-[the STM32G0's](../stm32g0/rng.md). Section numbers starting with 24 are
+STM32F4's page](../stm32f4/rng.md), [the STM32G4's](../stm32g4/rng.md),
+[the STM32G0's](../stm32g0/rng.md) and [the CH32V303's](../ch32vx03/rng.md). Section numbers starting with 24 are
 RM0090's, those starting with 26 RM0440's; RM0444's chapter 19 is numbered
 like RM0440's chapter 26.
 
@@ -31,7 +32,8 @@ if (const auto v = brio::Rng::read()) {
 
 Line by line: `init()` takes the clock task's tag object (`clock`), starts
 and selects the generator's clock, opens its gate, resets and enables it and
-throws its first word away, waiting a bounded number of status reads for that
+throws its first word away (the first two on a CH32V303, which has no reset line
+for the block either), waiting a bounded number of status reads for that
 word; it answers false when the word never came. `read()` answers a word, or
 nothing (an empty `std::optional`) when the generator has no new word yet,
 reports an error, or produced the same word twice; `last_error()` says which
@@ -52,7 +54,8 @@ one context, for `read()` remembers the last one.
 
 RM0090 Rev 22 chapter 24 (the STM32F4), RM0386 Rev 6 chapter 19 (the
 STM32F469's own words for it: the older design, 42 RNG clocks a word), RM0440 Rev 9 chapter 26 (the STM32G4),
-RM0444 Rev 6 chapter 19 (the STM32G041, G061, G081 and G0C1). Driver:
+RM0444 Rev 6 chapter 19 (the STM32G041, G061, G081 and G0C1), CH32FV2x_V3xRM V2.3
+chapter 29 (the CH32V303RC and VC). Driver:
 `brio/st/rng_v1.hpp`, over the register description
 `brio/st/regs/rng_v1.hpp`. Test suite: `test/st/rng_v1_suite.hpp`.
 
@@ -105,6 +108,22 @@ alone.
 **One interrupt for three events.** RNG_CR.IE raises the line on DRDY, SEIS
 or CEIS alike, so the ISR body reports all three.
 
+**WCH's is the older design, with differences of its own.** The registers are
+the STM32F4's, bit for bit; the switch of the clock monitor, CED, is reserved
+(CH32FV2x_V3xRM 29.3.1), and WCH's device header has none
+(`test/wch_registers/compare.py`). Measured on a CH32V303VCT6:
+
+- The first word after an enable is zero, and `init()` and `recover()` throw away
+  the word after it too (the table's `first_words`).
+- A word left standing in the data register outlives a disable, so `init()` and
+  `recover()` read it out between the disable and the enable.
+- There is no reset line, so `reset_block()` is not a member, and a seed error
+  latched at power-up stays until `init()` clears it.
+- **The words fail the tests a random source passes** ("Bench findings"): they
+  come from a small set, and one word in seven to seventeen repeats the one
+  before when they are taken as fast as they come. The driver hands them out as
+  they are: do not make a key from them.
+
 ## Types and verbs
 
 | Name | Meaning |
@@ -115,7 +134,7 @@ or CEIS alike, so the ISR body reports all three.
 
 | Purpose | Verbs of `Rng` |
 |---|---|
-| the clock gate and the reset | `clock(bool)`, `clock()`, `reset_block()` |
+| the clock gate and the reset | `clock(bool)`, `clock()`, and where the chip has the line `reset_block()` |
 | the interrupt line | `irq()` |
 | bring-up | `init(clock)`, `discard_first(spins)` |
 | the generator | `enable(bool)`, `enabled()` |
@@ -171,13 +190,14 @@ cannot stage them, which is every board so far: the model
 build-cmake/host/test_st_rng_v1
 ```
 
-On a board it is the application `test_st_rng_v1` of `stm32f4/` and of
-`stm32g4/`.
+On a board it is the application `test_st_rng_v1` of `stm32f4/`, of `stm32g4/`
+and of `ch32vx03/`, where letter `b` prints the poker and the runs tests and
+judges the other two.
 
 ## Bench findings
 
-On an STM32F429 at 180 MHz with the generator's clock at 45 MHz, and the same
-on an STM32F469. No figure comes from the suite above.
+No figure comes from the suite above. On an STM32F429 at 180 MHz with the
+generator's clock at 45 MHz, and the same on an STM32F469:
 
 - **Ten thousand words in 10 ms**, 1000 words a millisecond, where 40 RNG
   clocks a word would allow 1125; the ones 499 per mille of 320000 bits, no
@@ -186,6 +206,26 @@ on an STM32F469. No figure comes from the suite above.
 - **A word already made survives the disable**: with RNGEN cleared the first
   read still answers, and no new word comes after it.
 - **The recovery sequence does a healthy generator no harm.**
+
+On a CH32V303VCT6 at 144 MHz, the only one measured:
+
+- **The words are not random.** 4096 words hold 900 to 3350 distinct values,
+  taken as fast as they come or slowly alike. FIPS PUB 140-2 over 20000 bits:
+  the monobit test passes (9899 to 10149 ones) and so does the long run (17 or
+  18); poker gives 99.75 to 117.03 against 46.17 and fails, and the runs lie
+  outside their intervals. Chi-square over 65536 bytes: 48491.8 to 49200.2 on
+  255 degrees of freedom.
+- **DRDY rises over an unchanged word** in 6 to 15 of a hundred taken raw as fast
+  as they come, and in 1 to 16 of a thousand through `read()`, which refuses them.
+- **A word every 20 core cycles on average**, 9 to 55 from the read to the next
+  DRDY; 2.5 to 2.6 million a second through `read()`.
+- **The first word after an enable that follows a disable is zero**, 62 to 70
+  cycles after it, 256 times of 256. After a power cycle it was not, at three
+  boots of three, and SEIS was up before anything was enabled.
+- **A one written to SEIS or CEIS sets neither, a zero clears it.**
+- **The recovery sequence**, 256 times, and `init()` over a standing word, 64
+  times, on a healthy generator: the first word handed out was never zero.
+- **The interrupt**: a thousand entries with a word taken at each in 1 ms.
 
 ## Not covered yet
 

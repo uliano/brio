@@ -24,9 +24,10 @@
  * peripheral, which binds the two and gives the types the names every brio
  * target uses (brio/stm32g0/spi.hpp: Spi<n>, SpiHost<...>, SpiClient<...>).
  *
- * StLine, the other thing here, is what two drivers on one interrupt line
+ * StLine, the second thing here, is what two drivers on one interrupt line
  * share: the count that keeps the line enabled until the last of them lets
- * it go.
+ * it go. st_route(), the third, is for a chip that moves an instance's
+ * signals between pads as a set.
  */
 
 #pragma once
@@ -125,6 +126,38 @@ template <typename C, typename Clock>
 concept StChipClock = requires {
     { C::template delay_bound<Clock> } -> std::convertible_to<DelayBound>;
 };
+
+/**
+ * st_route<C, n>(column): choose the set of pads instance `n` speaks on.
+ *
+ * An STM32 gives each pad a function number, and a pad's function() is all a
+ * driver calls. A CH32 has one field of its AFIO per instance instead, whose
+ * value moves all its signals together, a COLUMN of the manual's remap table
+ * (CH32FV2x_V3xRM 10.2.11). The table C of a block on such a chip has
+ *
+ *     template <uint8_t n> static bool route(uint8_t column);
+ *
+ * which writes that field, the AFIO's bus clock seen to, and answers false
+ * for a column the instance has not. A driver calls st_route() once, in
+ * init(), before the pads' function(), so that no pad drives while the signal
+ * behind it is still another's, and gives up its init() on a false.
+ *
+ * The first layer of such a chip's tables says `pads_by_column = true`, and
+ * then a table without a route() of this shape - forgotten, misspelt, or of
+ * another argument - does not compile. On a chip that says nothing there is no
+ * column to choose: 0 is `true` and no instruction, any other is false.
+ */
+template <typename C, uint8_t n>
+[[gnu::always_inline]] inline bool st_route(uint8_t column) {
+    if constexpr (requires { C::template route<n>(column); }) {
+        return C::template route<n>(column);
+    } else {
+        static_assert(!requires { requires C::pads_by_column; },
+                      "brio st_route: this chip moves an instance's pads as a column of its AFIO, and "
+                      "the block's table has no `template <uint8_t n> static bool route(uint8_t column)`");
+        return column == 0u;
+    }
+}
 
 /**
  * StLine<Chip, line>: the drivers' hold on one interrupt line.

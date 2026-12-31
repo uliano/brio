@@ -42,7 +42,12 @@
  * On a stopped watchdog nothing crosses on versions 1 and 2; on version 3
  * PR and RLR do, while the LSI runs (`lsi_runs`), and WINR and EWCR do not.
  * On version 1 a reload written before the LSI's first period is what the
- * start itself loads.
+ * start itself loads. On WCH's build of version 1 it is the clock and not the
+ * start that a crossing waits for (docs/st/iwdg_v1.md): `clocked` has it run
+ * from the reset, oscillator_on() from that instant. And CH32X035RM 5.3.4
+ * gives an update "up to 5 HSI cycles", the core's own clock there and not the
+ * one the counter takes (5.2.1): `at_core_rate` has PR and RLR cross in five
+ * core cycles, so that their bits may be down before the next instruction.
  *
  * WHAT IT REPORTS as a breach, beside what the registers' description
  * forbids (brio/host/sim_registers.hpp, the update bits' locks among it): a
@@ -63,6 +68,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <algorithm>
 #include <concepts>
 #include <string>
 #include <vector>
@@ -89,6 +95,8 @@ struct SimIwdgPace {
     uint32_t lsi_hz = 31'700;
     uint32_t start_us = 120;   ///< from the start key to the LSI's first period
     bool lsi_runs = true;      ///< version 3: the LSI on before the start, for something else
+    bool clocked = false;      ///< version 1: the clock runs before the start, and updates cross
+    bool at_core_rate = false; ///< version 1: an update takes five cycles of the core's clock
 };
 
 template <typename Regs>
@@ -126,10 +134,15 @@ public:
         violated_ = false;
         pr_ = rlr_ = winr_ = ewcr_ = {};
         refresh_ = {};
-        if constexpr (v3) {
-            if (pace_.lsi_runs) {
-                clock_from(SimBus::now());
-            }
+        if ((v3 && pace_.lsi_runs) || (v1 && pace_.clocked)) {
+            clock_from(SimBus::now());
+        }
+    }
+
+    /// Version 1: the oscillator started for something else.
+    void oscillator_on() {
+        if (!clocked_) {
+            clock_from(SimBus::now());
         }
     }
 
@@ -218,9 +231,22 @@ public:
         }
     }
 
-    uint64_t next() const { return clocked_ ? edge_ : SimBus::never; }
+    uint64_t next() const {
+        const uint64_t edge = clocked_ ? edge_ : SimBus::never;
+        return std::min({edge, pr_.standing ? pr_.due : SimBus::never, rlr_.standing ? rlr_.due : SimBus::never});
+    }
 
     void run() {
+        const uint64_t now = SimBus::now();
+        if (pr_.standing && pr_.due <= now) {
+            finish_pr();
+        }
+        if (rlr_.standing && rlr_.due <= now) {
+            finish(rlr_, Regs::Rlr::reg, Regs::Sr::rvu);
+        }
+        if (!clocked_ || edge_ > now) {
+            return;
+        }
         ++edges_;
         edge_ = origin_ + (edges_ + 1u) * core_hz_ / pace_.lsi_hz;
         period();
@@ -232,6 +258,7 @@ private:
         bool standing = false;
         uint32_t value = 0;
         uint32_t gone = 0;       ///< periods or steps since the store
+        uint64_t due = SimBus::never;   ///< at_core_rate: when it lands, whatever the periods
         bool before_clock = false;
         bool reloads = false;
         uint32_t reload = 0;
@@ -298,8 +325,16 @@ private:
         u.standing = true;
         u.value = value & r.bits(Access::rw);
         u.gone = 0;
+        u.due = v1 && pace_.at_core_rate ? SimBus::now() + 5u : SimBus::never;
         u.before_clock = false;
         regs_.set(Regs::Sr::reg, bit, 1);
+    }
+    void finish_pr() {
+        finish(pr_, Regs::Pr::reg, Regs::Sr::pvu);
+        next_divider_ = 4u << (pr_.value > most_code ? most_code : pr_.value);
+        if (!started_) {
+            divider_ = next_divider_;
+        }
     }
     void finish(Update& u, const Register& r, const Field& bit) {
         u.standing = false;
@@ -327,11 +362,7 @@ private:
             ++refresh_.gone;
         }
         if (pr_.standing && ++pr_.gone >= update_periods) {
-            finish(pr_, Regs::Pr::reg, Regs::Sr::pvu);
-            next_divider_ = 4u << (pr_.value > most_code ? most_code : pr_.value);
-            if (!started_) {
-                divider_ = next_divider_;
-            }
+            finish_pr();
         }
         if constexpr (!v2) {
             if (rlr_.standing && ++rlr_.gone >= update_periods) {
@@ -467,10 +498,12 @@ private:
 };
 
 /// The table: one independent watchdog of the version `R` on the simulated
-/// chip, its early interrupt on line 1.
-template <typename R>
+/// chip, its early interrupt on line 1. `clocked` is the word of a table whose
+/// watchdog counts a clock that runs before the start.
+template <typename R, bool clocked = false>
 struct SimIwdg : SimChip {
     using Regs = R;
+    static constexpr bool clocked_unstarted = clocked;
 
     /// Slow for a core, so that a time-out of a second is a test of
     /// milliseconds: some 126 cycles to a period of the LSI.

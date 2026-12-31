@@ -231,9 +231,7 @@ with the probe detached is the desk's next step).
   3-12: 90 to 172 kHz for the CH32V006, 100 to 150 kHz for the
   CH32V003). Two dies of one part differ by 17 %, so no figure for "the
   CH32V006's LSI" exists: the
-  timed site measures the LSI at `init()` before it places a window,
-  and `test_ch32_watchdog` letter `i` measures it before it predicts
-  the watchdog's bite. A prescaled window scales as the divider says
+  timed site measures the LSI at `init()` before it places a window. A prescaled window scales as the divider says
   within 1 % on both parts (8 counts at /128 against 64 undivided:
   391087 cycles for 394432 expected on the CH32V006K8U6, 388665 for
   392960 on the CH32V003F4P6).

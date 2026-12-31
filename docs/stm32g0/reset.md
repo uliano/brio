@@ -88,8 +88,8 @@ sign, because an RTC on the LSI forces the oscillator too (below).
 
 **The WWDG** counts PCLK. Its gate is RCC_APBENR1.WWDGEN, clear at reset, and
 a peripheral with no clock does not answer a read or take a store (5.2.17).
-Software sets the bit and only a system reset clears it (5.4.15), so
-`Wwdg::bus_clock(false)` does nothing.
+`Wwdg::configure()` and `Wwdg::start()` set the bit, and only a system reset
+clears it (5.4.15), so `Wwdg::bus_clock(false)` does nothing.
 Its early interrupt is WWDG_IRQn, position 0 of the vector table, shared with
 nothing.
 

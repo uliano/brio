@@ -98,6 +98,7 @@ void wwdg_verbs() {
     Wwdg::bus_clock(true);
     (void)Wwdg::bus_clock();
     static_assert(Wwdg::irq() == WWDG_IRQn);
+    static_assert(Wwdg::counts_unstarted);   // the table says nothing: the counter of 29.3.3
 
     constexpr WwdgConfig cfg{
         .prescaler = WwdgPrescaler::div128,

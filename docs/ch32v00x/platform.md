@@ -166,19 +166,23 @@ such as the platform suite's resetting `i`, runs by its own key).
   in the high half); it reads back as SFTRSTF.
 - **`ebreak` with no debugger attached** is taken to the vector table's
   fault entry (index 3).
-- **The IWDG** (RM ch. 4) is a 12-bit down-counter on the LSI behind a
-  prescaler, started by a key and stopped by nothing but a reset; its
-  two setting registers take a write only after the unlock key and
-  read back only once their update flag has dropped (five LSI cycles).
-- **The WWDG** (RM ch. 5) is a 7-bit down-counter on HCLK/4096 behind
-  a second divider that resets when T6 falls and when it is refreshed
-  above its window, with an early warning one step before; WDGA is
-  cleared only by a reset - the RCC pulse on PB1PRSTR is one. **Its
-  counter does not run unarmed** (measured): 5.2.1's "free operation
-  regardless of whether the watchdog function is turned on" does not
-  describe this silicon.
+- **The two watchdogs** (CH32V003RM and CH32V00XRM ch. 4 and 5) are ST's blocks,
+  version 1 of each; what they do is [../st/iwdg_v1.md](../st/iwdg_v1.md)'s and
+  [../st/wwdg_v1.md](../st/wwdg_v1.md)'s. What this family decides: the
+  independent one counts the LSI, 90 to 172 kHz on the CH32V006 and 100 to 150
+  on the CH32V003 (table 3-12 of each data sheet, [sleep.md](sleep.md) for the
+  rates measured), and it has no clock gate. The window one counts HCLK / 4096
+  behind a second divider, 43.7 ms at the most at 48 MHz. **Its counter does not
+  run until the watchdog is started** (measured), against 5.2.1's "free
+  operation regardless of whether the watchdog function is turned on". Its clock
+  gate is RCC_PB1PCENR.WWDGEN, behind which its registers read as nothing, and a
+  pulse of WWDGRST in RCC_PB1PRSTR stops it once started.
 - **The two debug freezes** (IWDG_STOP, WWDG_STOP) are bits of a core
-  CSR, DBGMCU_CR at 0x7C0 (RM ch. 21), not a peripheral register.
+  CSR, DBGMCU_CR at 0x7C0 (CH32V00XRM 21.2.1, CH32V003RM 18.2.1), not a
+  peripheral register, and `debug_freeze()` reads them. There is no verb that
+  writes them: on the CH32V203 a write to that CSR from the running program resets
+  the part ([../ch32vx03/sleep.md](../ch32vx03/sleep.md)), and it was never tried
+  on a CH32V00x.
 
 ## Types and verbs
 
@@ -252,15 +256,13 @@ under it"), and the failing half
 `Reset::flags/clear_flags/take_flags/software`, `ResetReporter` (the
 panic reporter that resets) and `fault_reset<P>()`, the fault vector's
 body that writes a kernel_fault record - never over one that already
-stands - and resets. The two watchdogs live there too: `Iwdg`
-(`start()`, `configure(IwdgConfig)` - unlock, both fields, the
-bounded wait for the update flags -, `arm()` in the chapter's order,
-`refresh()`, `force_reset()`, `iwdg_timeout_ms(prescaler, reload,
-lsi_hz)` at a stated LSI rate) and `Wwdg` (`configure(WwdgConfig)`
-refusing a window below 0x40, `start(t)`, `refresh(t)` with T6 always
-written set, `force_reset()`, `counter()`, the EWIF verbs and `isr()`,
-`wwdg_timeout_us(hclk, prescaler, t)`), each with its `debug_freeze()`
-over the CSR.
+stands - and resets. The two watchdogs' names are there too, `Iwdg` and `Wwdg`
+with their `Config` and `Prescaler` types: the drivers are ST's versions'
+([../st/iwdg_v1.md](../st/iwdg_v1.md), [../st/wwdg_v1.md](../st/wwdg_v1.md)), and
+this family adds one verb to what every chip has, `Wwdg::reset_block()`, the pulse
+that stops a started window watchdog. `Wwdg::configure()` and `Wwdg::start()` open
+its clock gate; a program that reads its registers before either opens it with
+`Wwdg::bus_clock(true)`.
 
 ## How to use it
 
@@ -387,39 +389,13 @@ built with `CH32V00X_HPE=OFF` (its `z` green too). What it measured:
   a kernel_fault record carrying 0x51. The `.noinit` section does what
   the linker script and the crt promise.
 
-The watchdogs' suite is `test_ch32_watchdog` (13 verdicts in `z` on
-either part, two
-letters ending in real resets):
-
-- **The IWDG bites when the arithmetic says**: /32 and a reload of 999
-  at the LSI the letter measures right before it lets the watchdog go
-  (1024 LSI cycles on the AWU, timed on the STK; the die's LSI, which
-  the sleep chapter shows differs by 17 % between two CH32V006 dies).
-  The feeding stopped, the board rebooted with IWDGRSTF alone where the
-  arithmetic said, within 1 % and 4 ms (a .noinit token counting the
-  loop's last millisecond): 299 to 300 ms against 299 at 106.8 kHz on
-  the CH32V006F8U6, 252 to 253 ms against 252 at 126.5 kHz on the
-  CH32V003F4P6, twelve runs each. Fed every 61 ms it never bites; a
-  fresh boot finds it off.
-- **The update flags cross within five LSI cycles**, as 4.3.4 says: PVU
-  seen, then down 519 to 2391 cycles after the prescaler write on the
-  CH32V006F8U6 and 412 to 2064 on the CH32V003F4P6 (ten runs each) - the
-  write lands anywhere in the LSI's phase. The letter judges the five
-  cycles at the datasheet's slowest LSI and its fastest HSI, 2721 and 2453
-  cycles, plus a ruler read at each end.
-- **The WWDG's step is exact**: armed at /8, the first early warning
-  2064546 cycles after the start for 63 x 32768 = 2064384; fed from
-  its own early-warning handler it runs six warnings in 300 ms and
-  never bites; unfed it reboots with WWDGRSTF alone after 44 ms for
-  43.7 computed; a refresh made ABOVE the window (0x7F written under a
-  window of 0x50) reboots the board at once.
-- **The counter does not run unarmed** (the finding above), EWIF cannot
-  be set by software, and the RCC pulse on PB1PRSTR clears WDGA and
-  EWI - the one way to put an armed WWDG back without a reboot.
+The two watchdogs were measured on the CH32V006F8U6 and the CH32V003F4P6, and the
+figures stand with every other chip's on the versions' pages
+([../st/iwdg_v1.md](../st/iwdg_v1.md), [../st/wwdg_v1.md](../st/wwdg_v1.md)).
 
 ## On the CH32V003F4P6
 
-The same suite on the family's smallest part
+The platform suite on the family's smallest part
 ([../boards/ch32v003f4.md](../boards/ch32v003f4.md)) built as
 `rv32ec_xw`, as two images there (letters `k` and `t` apart: whole the
 suite is over the part's 15 KB): the reset flags and their history,
@@ -685,6 +661,11 @@ Driver gaps, each with its reason:
   does to a running dog is a debugger session, not a suite letter.
 
 Implemented but not bench-verified, each with what would measure it:
+
+- **The two watchdogs over the versions' drivers**: the applications
+  `test_st_iwdg_v1` and `test_st_wwdg_v1` of `ch32v00x/`, no wire. The figures
+  above come from other code over the same sequences, through 16-bit accesses
+  where these drivers make 32-bit ones.
 
 - **`in_handler()` on this silicon**: the read of PFIC_GISR's GACTSTA
   is the manual's on both parts,

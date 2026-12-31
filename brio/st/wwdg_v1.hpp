@@ -18,7 +18,6 @@
  * which binds the driver to the chip's table as `Wwdg` and names the
  * version's own words `WwdgConfig` and `WwdgPrescaler`:
  *
- *     brio::Wwdg::bus_clock(true);
  *     (void)brio::Wwdg::configure<brio::WwdgConfig{     // checked at compile time
  *         .prescaler = brio::WwdgPrescaler::div8, .window = 0x5F}>();
  *     brio::Wwdg::start(0x7F);
@@ -27,10 +26,11 @@
  *         if (brio::Wwdg::in_window()) brio::Wwdg::refresh();
  *     }
  *
- * WHICH CONTEXT CALLS WHAT. bus_clock() and configure() are setup's, in
- * main(). start(), refresh() and force_reset() are one store each and may
- * be made from any context, but a refresh outside the window is a reset, so
- * the caller times it. isr() is the body the program binds to the
+ * WHICH CONTEXT CALLS WHAT. bus_clock(), configure() and start() are
+ * setup's, in main(): each may write the bus clock's register, which other
+ * drivers share. refresh() and force_reset() are one store each and may be
+ * made from any context, but a refresh outside the window is a reset, so the
+ * caller times it. isr() is the body the program binds to the
  * watchdog's vector. Nothing here waits or masks interrupts: the block sits
  * on the bus clock and has no other clock to cross into.
  *
@@ -45,21 +45,30 @@
  *    4096 << WDGTB cycles of the bus clock, and the reset comes when T6
  *    falls, at the step from 0x40 to 0x3F (29.3.4).
  *
- * 2. The bus clock gate is closed after a reset, and through a closed gate
- *    the registers do not answer with their contents. Whether software can
+ * 2. The bus clock gate is closed after a reset. Through a closed gate the
+ *    registers do not answer with their contents, and a store is lost with
+ *    nothing to tell it. So configure() and start() open it where it is
+ *    closed, and a program names the gate for two things only: to read the
+ *    registers before either, and to close it. Whether software can
  *    close it again is the chip's: on the STM32G0 and the STM32G4 only a
  *    system reset clears its enable bit (RM0444 5.4.15, RM0440 7.4.17), on
- *    the STM32F4 and the STM32H5 a store does.
+ *    the STM32F4, the STM32H5 and WCH's parts a store does.
  *
  * 3. The activation bit WDGA and the interrupt's enable EWI are set by
- *    software and cleared by a reset alone (29.5.1, 29.5.2). A setting
- *    without the early interrupt does not switch one off.
+ *    software and cleared by a reset alone (29.5.1, 29.5.2), a chip's own
+ *    reset line of the block included (fact 4). A setting without the early
+ *    interrupt does not switch one off.
  *
  * 4. The counter runs "even if the watchdog is disabled" (29.3.3), and EWIF
  *    rises at 0x40 with the interrupt not enabled (29.5.3). So the timing
  *    can be tried on a watchdog that is not started, with no reset to fear.
  *    The interrupt cannot: with WDGA clear the flag rises and no request is
  *    made (measured on the STM32G0B1RE and the STM32F446RE).
+ *    WCH's CH32 parts carry version 1, and there the counter stands still
+ *    until WDGA is set, though their manuals have the same sentence
+ *    (measured, docs/st/wwdg_v1.md); counts_unstarted says which it is. What
+ *    those parts offer instead is a reset line of the block in the RCC, which
+ *    puts a started watchdog away: reset_block().
  */
 
 #pragma once
@@ -179,6 +188,12 @@ concept WwdgV1Chip = requires(bool on) {
     C::bus_clock(on);
     { C::bus_clock() } -> std::same_as<bool>;
     { C::gate_closes } -> std::convertible_to<bool>;
+    /// Two more a table may state. `counts_unstarted = false`: the counter
+    /// stands still until the watchdog is started (fact 4); a table that says
+    /// nothing has the counter of 29.3.3. And block_reset(), a pulse of
+    /// the block's own reset line, where the chip has one that stops a started
+    /// watchdog: it gives the driver its reset_block().
+
     /// The debug unit's freeze bit for this block: whether the counter
     /// stops while a debugger halts the core. A table whose family leaves
     /// the bit to the debugger has this reader alone; the others also have
@@ -199,11 +214,33 @@ struct WwdgV1 {
     using Prescaler = typename detail::WwdgWords<Regs>::Prescaler;
     using Config = WwdgSetting<Prescaler>;
 
-    /// The bus clock gate (fact 2). A read-modify-write of a register the
-    /// clock task shares: setup's. Where the table's gate_closes is false,
-    /// bus_clock(false) leaves an open gate open until the next reset.
+    /// The bus clock gate (fact 2): opened to read the registers before
+    /// configure() or start(), which open it themselves; closed, the counter
+    /// stands, a started one too, until the gate is open again. A
+    /// read-modify-write of a register the clock task shares: setup's. Where
+    /// the table's gate_closes is false, bus_clock(false) leaves an open gate
+    /// open until the next reset.
     static void bus_clock(bool on) { C::bus_clock(on); }
     static bool bus_clock() { return C::bus_clock(); }
+
+    /// Whether the counter runs before the watchdog is started (fact 4).
+    static constexpr bool counts_unstarted = [] {
+        if constexpr (requires { C::counts_unstarted; }) {
+            return C::counts_unstarted;
+        } else {
+            return true;
+        }
+    }();
+
+    /// The block's reset line, on a chip whose table has one: every register
+    /// at its reset value, WDGA and EWI among them, so the one way a program
+    /// has to stop a watchdog it started. The gate stays as it was. Setup's,
+    /// as the gate is.
+    static void reset_block()
+        requires requires { C::block_reset(); }
+    {
+        C::block_reset();
+    }
 
     /// The early interrupt's line, as the family's interrupt controller
     /// names it.
@@ -235,15 +272,17 @@ struct WwdgV1 {
 
     /**
      * Write the prescaler, the window and the early interrupt's enable: one
-     * store, legal at any time. False, and nothing written, for a setting
-     * that cannot be served. A new prescaler does not start its division
-     * afresh, so the first step after a change may be short or long
-     * (docs/st/wwdg_v1.md); start() or refresh() after it, not before.
+     * store, legal at any time, the bus clock opened before it where it is
+     * closed. False, and nothing touched, for a setting that cannot be
+     * served. A new prescaler does not start its division afresh, so the
+     * first step after a change may be short or long (docs/st/wwdg_v1.md);
+     * start() or refresh() after it, not before.
      */
     static bool configure(const Config& cfg) {
         if (!wwdg_config_valid(cfg)) {
             return false;
         }
+        open();
         C::regs().CFR = Regs::Cfr::wdgtb.of(static_cast<uint32_t>(cfg.prescaler)) | Regs::Cfr::w.of(cfg.window) |
                         (cfg.early_wakeup ? Regs::Cfr::ewi.mask : 0u);
         return true;
@@ -272,16 +311,18 @@ struct WwdgV1 {
         C::regs().CR = Regs::Cr::t.of(counter_value) | Regs::Cr::t6;
     }
 
-    /// Start the watchdog with the counter at `counter_value`. One way
-    /// until the next reset (fact 3). One store.
+    /// Start the watchdog with the counter at `counter_value`, the bus clock
+    /// opened first where it is closed. One way until the next reset (fact 3).
     static void start(uint8_t counter_value = 0x7Fu) {
+        open();
         C::regs().CR = Regs::Cr::wdga.mask | Regs::Cr::t.of(counter_value) | Regs::Cr::t6;
     }
 
     /// Reset the device now: the watchdog started with T6 clear, the use
     /// 29.3.3's own note suggests. The next boot reads the window
     /// watchdog's flag. The core may execute another instruction first, so
-    /// a caller that means to end here spins.
+    /// a caller that means to end here spins. One store, for any context, so
+    /// it opens no gate: through a closed one it is lost (fact 2).
     static void force_reset() { C::regs().CR = Regs::Cr::wdga.mask; }
 
     // ---- the early interrupt -------------------------------------------------
@@ -314,6 +355,14 @@ struct WwdgV1 {
         requires requires { C::debug_freeze(on); }
     {
         C::debug_freeze(on);
+    }
+
+private:
+    /// The bus clock, opened where it is closed (fact 2).
+    static void open() {
+        if (!C::bus_clock()) {
+            C::bus_clock(true);
+        }
     }
 };
 

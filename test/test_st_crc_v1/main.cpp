@@ -23,8 +23,9 @@ using namespace brio;
 
 namespace {
 
+template <typename Table>
 struct Desk {
-    using Chip = SimCrcFixed;
+    using Chip = Table;
     using Clock = SimClock<64'000'000>;
 
     static uint32_t cycles() { return static_cast<uint32_t>(SimBus::now()); }
@@ -50,17 +51,18 @@ std::string joined(const std::vector<std::string>& lines) {
 
 } // namespace
 
-TEST_CASE("the suite of the CRC, version 1, on the model") {
-    if (Desk::bench.letters().empty()) {
-        CrcV1Suite<Desk>::letters();
+TEST_CASE_TEMPLATE("the suite of the CRC, version 1, on the model", Table, SimCrcFixed, SimCrcNoLine) {
+    using D = Desk<Table>;
+    if (D::bench.letters().empty()) {
+        CrcV1Suite<D>::letters();
     }
-    for (const SimLetter& l : Desk::bench.letters()) {
+    for (const SimLetter& l : D::bench.letters()) {
         for (const SimPace& pace : paces) {
             const std::string name =
                 std::string("[") + l.key + "] " + l.title + ", " + std::to_string(pace.access) + " cycles an access";
             SUBCASE(name.c_str()) {
-                SimCrcFixed::power(pace);
-                const SimScore s = Desk::bench.run(l);
+                Table::power(pace);
+                const SimScore s = D::bench.run(l);
                 INFO(s.text);
                 CHECK(s.fail == 0u);
                 CHECK(s.pass + s.skipped > 0u);
@@ -72,11 +74,20 @@ TEST_CASE("the suite of the CRC, version 1, on the model") {
     }
 }
 
-TEST_CASE("the letters in any order") {
-    if (Desk::bench.letters().empty()) {
-        CrcV1Suite<Desk>::letters();
+TEST_CASE_TEMPLATE("the letters in any order", Table, SimCrcFixed, SimCrcNoLine) {
+    using D = Desk<Table>;
+    if (D::bench.letters().empty()) {
+        CrcV1Suite<D>::letters();
     }
-    CHECK(letter_orders(Desk::bench, [] { SimCrcFixed::power(paces[1]); }) == "");
+    CHECK(letter_orders(D::bench, [] { Table::power(paces[1]); }) == "");
+}
+
+TEST_CASE("compute_bytes() is the checksum of the bytes, whatever stood before") {
+    SimCrcFixed::power({.access = 1});
+    Unit::init();
+    Unit::feed(0x1234'5678u);
+    static constexpr uint8_t bytes[8] = {0x31, 0x00, 0xFF, 0x80, 0x01, 0x7E, 0xA5, 0x5A};
+    CHECK(Unit::compute_bytes(bytes) == crc32_ethernet_bytes(bytes, 8));
 }
 
 TEST_CASE("reset() counts the reads it waited, and gives up at its bound") {

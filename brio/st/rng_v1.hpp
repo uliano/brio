@@ -14,7 +14,8 @@
  *
  * One driver for every chip that carries the three registers of this
  * version: the STM32F4 (RM0090 ch. 24), the STM32G4 (RM0440 ch. 26) and the
- * STM32G0 parts with cryptography (RM0444 ch. 19). The generator whose
+ * STM32G0 parts with cryptography (RM0444 ch. 19), and WCH's CH32V303RC and
+ * CH32V303VC (CH32FV2x_V3xRM ch. 29), of the older design. The generator whose
  * conditioning software configures is brio/st/rng_v3.hpp. What the chip
  * decides around the block - its address, its clocks, its interrupt line -
  * comes from the chip's table, the parameter `C` (RngV1Chip); a program
@@ -32,7 +33,7 @@
  * (one word of state, no guard), so the words are taken from one context.
  * Nothing here masks interrupts.
  *
- * Six facts shape the file.
+ * Seven facts shape the file.
  *
  * 1. TWO DESIGNS STAND BEHIND ONE SET OF REGISTERS, and the chip's table
  *    says which (`conditions`). In the older one, the STM32F4's, ring
@@ -80,6 +81,13 @@
  *    alone, so that an error raised since the status was read is not lost.
  *    One interrupt enable serves DRDY, SEIS and CEIS alike, so isr() reports
  *    all three.
+ *
+ * 7. A generator may have no reset line in the RCC (the CH32V303's has none),
+ *    and then a word made before a stop, and a latched error, outlive it. Where
+ *    the table has no reset(), init() puts them away by hand, RNGEN clear, and
+ *    there is no reset_block(). How many words after an enable are not to be
+ *    used is the table's as well (`first_words`): one, but for a chip whose
+ *    first word is no random number at all.
  */
 
 #pragma once
@@ -120,10 +128,14 @@ concept RngV1Chip = StChip<C> && requires(bool on) {
     { C::conditions } -> std::convertible_to<bool>;
     /// The interrupt line, which another block may share.
     { C::line } -> std::convertible_to<typename C::Irq>;
-    /// Its bus clock gate, written and read, and its reset pulse.
+    /// Its bus clock gate, written and read.
     C::bus_clock(on);
     { C::bus_clock() } -> std::same_as<bool>;
-    C::reset();
+    /// Three a table may state. reset(), a pulse of its reset line, where the
+    /// chip has one, and `first_words`, how many words after an enable are
+    /// thrown away, where one is not enough (fact 7). And `random_words =
+    /// false` where the words were measured not to pass for random bits, which
+    /// changes nothing here and is for a program, and for the suite, to read.
     /// One more, a template over the program's clock and checked where a
     /// clock is in hand:
     ///     C::template start_clock<Clock>()
@@ -149,9 +161,14 @@ struct RngV1 {
 
     static void clock(bool on) { C::bus_clock(on); }
     static bool clock() { return C::bus_clock(); }
-    /// The peripheral's reset line: every register at its reset value, the
-    /// analog part restarted.
-    static void reset_block() { C::reset(); }
+    /// The peripheral's reset line, where the chip has one: every register
+    /// at its reset value, the analog part restarted.
+    static constexpr bool has_reset_line = requires { C::reset(); };
+    static void reset_block()
+        requires has_reset_line
+    {
+        C::reset();
+    }
 
     // ---- the control register (26.7.1) ------------------------------------------
 
@@ -250,9 +267,10 @@ struct RngV1 {
     // ---- bring-up and recovery ---------------------------------------------------
 
     /**
-     * The RNG clock, the gate, a reset of the block, so that nothing an
-     * earlier use left - a latched error, a word of faulty noise - outlives
-     * it, the enable and the discard of the first word. Call it after the clock
+     * The RNG clock, the gate, a reset of the block (or, with no reset line,
+     * what stands in for it), so that nothing an earlier use left - a latched
+     * error, a word of faulty noise - outlives it, the enable and the discard
+     * of the first word. Call it after the clock
      * task's init(); the Clock type is checked at compile time by the chip's
      * table. Waits for that word, discard_first()'s bounded wait. False when
      * the RNG clock did not start, when the word never arrived, or when an
@@ -264,7 +282,13 @@ struct RngV1 {
             return false;
         }
         clock(true);
-        reset_block();
+        if constexpr (has_reset_line) {
+            reset_block();
+        } else {
+            regs().CR = 0u;
+            regs().SR = 0u;   // SEIS and CEIS both written 0
+            take_standing();
+        }
         enable(true);
         return discard_first();
     }
@@ -299,15 +323,28 @@ struct RngV1 {
         } else {
             clear_seed_error();
             enable(false);
+            if constexpr (!has_reset_line) {
+                take_standing();
+            }
             enable(true);
         }
         return discard_first();
     }
 
-    /// Throw away one word and remember it as the comparison value (fact 3).
-    /// False when an error stands, or when no word arrived within `spins`
-    /// status reads.
+    /// How many words discard_first() throws away (fact 7).
+    static constexpr uint8_t first_words = [] {
+        if constexpr (requires { C::first_words; }) {
+            return C::first_words;
+        } else {
+            return uint8_t{1};
+        }
+    }();
+
+    /// Throw away the first word, or the chip's first words, and remember the
+    /// last as the comparison value (fact 3). False when an error stands, or
+    /// when they had not all arrived within `spins` status reads.
     static bool discard_first(uint32_t spins = default_spins) {
+        uint8_t left = first_words;
         for (uint32_t i = 0; i < spins; ++i) {
             const uint32_t sr = regs().SR;
             if ((sr & (Sr::secs | Sr::seis | Sr::cecs)) != 0u) {
@@ -315,7 +352,9 @@ struct RngV1 {
             }
             if ((sr & Sr::drdy) != 0u) {
                 previous_ = regs().DR;
-                return true;
+                if (--left == 0u) {
+                    return true;
+                }
             }
         }
         return false;
@@ -360,6 +399,14 @@ struct RngV1 {
     }
 
 private:
+    /// The word a stop left standing, taken: with no reset line it would be
+    /// the first after the enable (fact 7).
+    static void take_standing() {
+        if (ready()) {
+            (void)value();
+        }
+    }
+
     /// Take the words that stand, two sets at most (26.3.8): with both buffers
     /// full nothing samples the noise, and SECS could not fall.
     static void make_room() {

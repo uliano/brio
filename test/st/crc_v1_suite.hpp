@@ -39,13 +39,17 @@ class CrcV1Suite : SuiteTools<Desk> {
 
     using Regs = CrcV1Regs;
     using Unit = CrcV1<typename Desk::Chip>;
+    /// Whether the chip has a reset line for the unit: without one only a
+    /// reset of the system clears CRC_IDR.
+    static constexpr bool line = requires { Unit::reset_block(); };
 
 public:
     CrcV1Suite() = delete;
 
     static void letters() {
         auto& b = Desk::bench;
-        b.letter('a', "the registers against their description, the gate, the two resets", registers);
+        b.letter('a', line ? "the registers against their description, the gate, the two resets"
+                           : "the registers against their description, the gate, the reset", registers);
         b.letter('b', "checksums against the software CRC-32, whole and in pieces", checksums);
         b.letter('c', "what a word costs the core", costs);
     }
@@ -72,8 +76,12 @@ private:
         Unit::init();
         b.verdict("init() opens it, and the calculator is at its initial value",
                   Unit::clock() && Unit::value() == 0xFFFF'FFFFu);
-        Unit::reset_block();
-        b.verdict("the reset line leaves every register at the description's reset value", at_reset());
+        if constexpr (line) {
+            Unit::reset_block();
+            b.verdict("the reset line leaves every register at the description's reset value", at_reset());
+        } else {
+            b.verdict("CRC_CR reads the description's reset value", Unit::regs().CR == Regs::Cr::reg.reset);
+        }
 
         // CR.RESET over a running value: how many reads it takes to show, and
         // that a word fed right after reset() is not lost.
@@ -95,13 +103,17 @@ private:
             keeps = keeps && Unit::idr() == v;
         }
         b.verdict("CRC_IDR keeps a byte, and CR.RESET leaves it (4.4.2)", keeps);
-        Unit::feed(word(4));
-        Unit::reset_block();
-        b.verdict("the reset line clears it, and the running value", at_reset());
+        if constexpr (line) {
+            Unit::feed(word(4));
+            Unit::reset_block();
+            b.verdict("the reset line clears it, and the running value", at_reset());
+        }
 
         Unit::feed(word(4));
+        Unit::idr(0x3C);
         Unit::init();
-        b.verdict("init() resets a calculator already in use", Unit::value() == 0xFFFF'FFFFu);
+        b.verdict("init() resets a calculator already in use, and leaves CRC_IDR",
+                  Unit::value() == 0xFFFF'FFFFu && Unit::idr() == 0x3Cu);
         b.verdict("a copy engine is pointed at CRC_DR", Unit::data_address() == &Unit::regs().DR);
 
         // The gate closed in the middle of a checksum, nothing touched through

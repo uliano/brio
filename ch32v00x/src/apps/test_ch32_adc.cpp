@@ -85,8 +85,8 @@ using P = brio::Ch32v00xPlatform<>;
 using SysClock = brio::Clock<brio::ClockSource::pll, 48'000'000>;
 constexpr SysClock clock;
 
-// The token letter r leaves for the next boot (.noinit, inline, volatile
-// - test_ch32_watchdog says why).
+// The token letter r leaves for the next boot: .noinit, so the start-up code
+// leaves it alone; inline, as the platform's breadcrumb in that section is.
 inline constexpr uint16_t token_magic = 0x5A08;
 struct Token {
     uint16_t magic;

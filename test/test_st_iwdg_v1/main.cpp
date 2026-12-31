@@ -27,9 +27,10 @@ using namespace brio;
 
 namespace {
 
-template <typename Regs>
+template <typename R, bool clocked = false>
 struct Desk {
-    using Chip = SimIwdg<Regs>;
+    using Regs = R;
+    using Chip = SimIwdg<Regs, clocked>;
     using Clock = SimClock<Chip::core_hz>;
     static constexpr uint32_t lsi_low_hz = 29'400;
     static constexpr uint32_t lsi_high_hz = 34'000;
@@ -56,6 +57,19 @@ struct Desk {
     static StReset ended_by() { return SimReboot::ended_by(); }
 };
 
+/// As the CH32V203 is: an oscillator of a wide range that takes milliseconds
+/// to start, and updates that cross once it runs, whoever started it.
+struct SlowStartDesk : Desk<IwdgV1Regs> {
+    static constexpr uint32_t lsi_low_hz = 25'000;
+    static constexpr uint32_t lsi_high_hz = 60'000;
+    static constexpr uint32_t lsi_start_us = 10'000;
+    static bool oscillator_on() {
+        Chip::block.oscillator_on();
+        return true;
+    }
+    static inline SimRebootBench bench{};
+};
+
 struct Core {
     const char* name;
     SimPace pace;
@@ -69,6 +83,21 @@ constexpr Core cores[] = {
      {.lsi_hz = 33'950, .start_us = 40}},
     {"slow", {.access = 60, .jitter = 20, .latency = 40, .seed = 5}, {.lsi_hz = 32'000}},
 };
+constexpr Core slow_starts[] = {
+    {"the oscillator at its slowest, starting at once", {.access = 8}, {.lsi_hz = 25'020, .start_us = 20}},
+    {"at its slowest, starting as late as it may", {.access = 8, .jitter = 3, .latency = 6, .seed = 11},
+     {.lsi_hz = 25'020, .start_us = 9'900}},
+    {"at its fastest, starting as late as it may", {.access = 8, .jitter = 3, .latency = 6, .seed = 3},
+     {.lsi_hz = 59'900, .start_us = 9'900}},
+    {"typical", {.access = 8}, {.lsi_hz = 39'000, .start_us = 5'000}},
+};
+constexpr Core clocked_cores[] = {
+    {"updates that cross on a stopped watchdog", {.access = 8, .jitter = 3, .latency = 6, .seed = 11}, {.clocked = true}},
+    {"updates that wait for the start", {.access = 8}, {}},
+    {"updates over in five cycles of the core, before the next read", {.access = 8, .jitter = 3, .latency = 6, .seed = 7},
+     {.clocked = true, .at_core_rate = true}},
+    {"the same, on a core that still sees the bit", {.access = 1}, {.clocked = true, .at_core_rate = true}},
+};
 
 std::string joined(const std::vector<std::string>& lines) {
     std::string all;
@@ -78,12 +107,12 @@ std::string joined(const std::vector<std::string>& lines) {
     return all;
 }
 
-template <typename Regs>
+template <typename D>
 void power(const SimPace& pace, const SimIwdgPace& watchdog) {
-    using Chip = SimIwdg<Regs>;
+    using Chip = typename D::Chip;
     Chip::reset(pace, watchdog);
     Chip::block.on_reset = [](const SimIwdgReset&) { SimReboot::bite(StReset::independent); };
-    SimBus::handler(Chip::irq(), &IwdgV1Suite<Desk<Regs>>::isr);
+    SimBus::handler(Chip::irq(), &IwdgV1Suite<D>::isr);
 }
 
 constexpr uint32_t resets_of(char key) { return key == 't' || key == 'w' ? 2u : key == 'f' || key == 'e' ? 3u : 0u; }
@@ -91,9 +120,8 @@ constexpr uint32_t resets_of(char key) { return key == 't' || key == 'w' ? 2u : 
 /// The letters named, one after the other on one machine, as their keys are
 /// typed at a board: the power is not cycled in between, and what a letter
 /// left in the registers is what the next one finds.
-template <typename Regs>
+template <typename D>
 SimScore in_a_row(const char* keys, SimBoot first = SimBoot::fresh) {
-    using D = Desk<Regs>;
     using Suite = IwdgV1Suite<D>;
     if (D::bench.letters().empty()) {
         Suite::letters();
@@ -115,9 +143,8 @@ SimScore in_a_row(const char* keys, SimBoot first = SimBoot::fresh) {
     return all;
 }
 
-template <typename Regs>
-void suite() {
-    using D = Desk<Regs>;
+template <typename D, size_t n>
+void suite(const Core (&cores)[n]) {
     using Suite = IwdgV1Suite<D>;
     if (D::bench.letters().empty()) {
         Suite::letters();
@@ -126,7 +153,7 @@ void suite() {
         for (const Core& core : cores) {
             const std::string name = std::string("[") + l.key + "] " + l.title + ", on a core: " + core.name;
             SUBCASE(name.c_str()) {
-                power<Regs>(core.pace, core.watchdog);
+                power<D>(core.pace, core.watchdog);
                 const SimScore s = SimReboot::run_letter(D::bench, l, &Suite::resume);
                 INFO(s.text);
                 CHECK(s.fail == 0u);
@@ -143,16 +170,33 @@ void suite() {
 
 } // namespace
 
-TEST_CASE("the suite on the model of version 1") { suite<IwdgV1Regs>(); }
-TEST_CASE("the suite on the model of version 2") { suite<IwdgV2Regs>(); }
-TEST_CASE("the suite on the model of version 3") { suite<IwdgV3Regs>(); }
+TEST_CASE("the suite on the model of version 1") { suite<Desk<IwdgV1Regs>>(cores); }
+TEST_CASE("the suite on the model of version 2") { suite<Desk<IwdgV2Regs>>(cores); }
+TEST_CASE("the suite on the model of version 3") { suite<Desk<IwdgV3Regs>>(cores); }
+
+TEST_CASE("the suite on version 1 with an oscillator that starts late") { suite<SlowStartDesk>(slow_starts); }
+TEST_CASE("the suite on version 1 with a clock that runs before the start") {
+    suite<Desk<IwdgV1Regs, true>>(clocked_cores);
+}
+
+TEST_CASE("the letters in a row on version 1 as WCH builds it") {
+    for (const Core& core : slow_starts) {
+        CAPTURE(core.name);
+        power<SlowStartDesk>(core.pace, core.watchdog);
+        const SimScore s = in_a_row<SlowStartDesk>("tfabcdg");
+        INFO(s.text);
+        CHECK(s.fail == 0u);
+        CHECK(s.skipped == 0u);
+        CHECK(SimBus::take_breaches().empty());
+    }
+}
 
 TEST_CASE_TEMPLATE("the letters in the order a board is given them: those that reset first, z last", R, IwdgV1Regs, IwdgV2Regs,
                    IwdgV3Regs) {
     for (const Core& core : cores) {
         CAPTURE(core.name);
-        power<R>(core.pace, core.watchdog);
-        const SimScore s = in_a_row<R>("tfweabcdg");
+        power<Desk<R>>(core.pace, core.watchdog);
+        const SimScore s = in_a_row<Desk<R>>("tfweabcdg");
         INFO(s.text);
         CHECK(s.fail == 0u);
         CHECK(s.skipped == 0u);
@@ -162,10 +206,10 @@ TEST_CASE_TEMPLATE("the letters in the order a board is given them: those that r
 
 TEST_CASE_TEMPLATE("a letter that weighs the oscillator over registers already written skips, and starts nothing", R, IwdgV1Regs,
                    IwdgV2Regs, IwdgV3Regs) {
-    power<R>(cores[1].pace, cores[1].watchdog);
-    CHECK(in_a_row<R>("c").fail == 0u);
+    power<Desk<R>>(cores[1].pace, cores[1].watchdog);
+    CHECK(in_a_row<Desk<R>>("c").fail == 0u);
     for (const char* key : {"t", "f", "w", "e"}) {
-        const SimScore s = in_a_row<R>(key, SimBoot::running);
+        const SimScore s = in_a_row<Desk<R>>(key, SimBoot::running);
         INFO(s.text);
         CHECK(s.pass == 0u);
         CHECK(s.fail == 0u);
@@ -174,7 +218,7 @@ TEST_CASE_TEMPLATE("a letter that weighs the oscillator over registers already w
     }
     // After a reset of the board it runs.
     SimIwdg<R>::block.system_reset();
-    const SimScore s = in_a_row<R>("t");
+    const SimScore s = in_a_row<Desk<R>>("t");
     INFO(s.text);
     CHECK(s.fail == 0u);
     CHECK(s.skipped == 0u);

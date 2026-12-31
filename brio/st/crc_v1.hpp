@@ -12,7 +12,8 @@
  *
  * The STM32F4 carries this version, in four manuals that describe it in the
  * same words (chapter 4 of RM0390, RM0090, RM0383 and RM0386), so the
- * section numbers below are any of theirs. The version with a programmable
+ * section numbers below are any of theirs. So do WCH's CH32V203 and CH32V303
+ * (CH32FV2x_V3xRM chapter 5), whose unit has no reset line. The version with a programmable
  * polynomial is another design and another driver, brio/st/crc_v3.hpp. What
  * the chip decides around the unit - its address and its clock gate - comes
  * from the chip's table, the parameter `C` (CrcV1Chip); a program includes
@@ -73,7 +74,9 @@
  *    RESET bit deliberately does not touch (4.3, 4.4.2) - the block's one
  *    piece of state a program can use to remember something across a
  *    checksum. The peripheral's RCC reset line clears it, which is the
- *    difference between `reset()` and `reset_block()`.
+ *    difference between `reset()` and `reset_block()`; on a chip whose RCC
+ *    has no such line there is no `reset_block()`, and the byte stays until
+ *    a reset of the system.
  *
  * 5. No interrupt, no DMA request, no event: a bulk checksum is a loop of
  *    stores and nothing else. What a DMA channel can do is memory-to-memory
@@ -106,10 +109,11 @@ constexpr uint32_t word_be(uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3) {
 template <typename C>
 concept CrcV1Chip = StChip<C> && requires(bool on) {
     { C::regs() } -> std::same_as<CrcV1Regs::Block<typename C::Word>&>;
-    /// Its bus clock gate, written and read, and its reset pulse.
+    /// Its bus clock gate, written and read.
     C::bus_clock(on);
     { C::bus_clock() } -> std::same_as<bool>;
-    C::reset();
+    /// And reset(), a pulse of its reset line, where the chip has one: it
+    /// gives the driver its reset_block().
 };
 
 /// The unit: a family's Crc.
@@ -166,7 +170,11 @@ struct CrcV1 {
 
     /// The peripheral's RCC reset line: the whole block to its reset state,
     /// CRC_IDR included, which `reset()` does not do.
-    static void reset_block() { C::reset(); }
+    static void reset_block()
+        requires requires { C::reset(); }
+    {
+        C::reset();
+    }
 
     // ---- the calculation (4.3) -----------------------------------------------
 
@@ -201,6 +209,25 @@ struct CrcV1 {
     static uint32_t compute(const uint32_t* words, size_t count) {
         (void)reset();
         feed(words, count);
+        return value();
+    }
+
+    /**
+     * The same over a byte array whose length the compiler knows, four bytes
+     * a word, the first the most significant (word_be). A length that is not
+     * a whole number of words does not compile: the unit has no byte grain
+     * (fact 2), and padding is part of what a checksum means.
+     */
+    template <size_t N>
+    static uint32_t compute_bytes(const uint8_t (&bytes)[N]) {
+        static_assert(N % 4u == 0u,
+                      "brio Crc: the unit takes whole 32-bit words and has no byte grain "
+                      "(RM0390 4.3), so a byte run must be a multiple of four: pad it, or use "
+                      "util/crc.hpp's crc32_ethernet_bytes() in software");
+        (void)reset();
+        for (size_t i = 0; i < N; i += 4u) {
+            feed_bytes(bytes[i], bytes[i + 1u], bytes[i + 2u], bytes[i + 3u]);
+        }
         return value();
     }
 

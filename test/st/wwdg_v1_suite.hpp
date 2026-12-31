@@ -14,11 +14,15 @@
  *     Suite::resume();                                        // a letter that a reset interrupted
  *     Desk::serve();
  *
- * TWO KINDS OF LETTER. Those of `z` never start the watchdog. They can
- * judge nearly all of it all the same, because the counter runs and the
- * early flag rises on a watchdog that is not started (29.3.3, 29.5.3 of
- * RM0444). The others are run by name and reset the board, and each goes on
- * by itself after its resets (test/st/reboot.hpp):
+ * TWO KINDS OF LETTER. Those of `z` reset nothing. They can judge nearly all
+ * of the block all the same, because the counter runs and the early flag rises
+ * on a watchdog that is not started (29.3.3, 29.5.3 of RM0444). Where the
+ * chip's table says that the counter stands still until the start
+ * (counts_unstarted false, the CH32 families), letters d and e start the
+ * watchdog and stop it with the block's reset line; they print nothing in
+ * between, for 64 steps are a few milliseconds and a line of the console may
+ * be as long. The other letters are run by name and reset the board, and each
+ * goes on by itself after its resets (test/st/reboot.hpp):
  *
  *   t   the early interrupt as a recovery, then as a last word; the time-out
  *   w   a refresh at the window's edge, and one step above it
@@ -63,6 +67,10 @@ class WwdgV1Suite : SuiteTools<Desk> {
     static constexpr uint8_t codes = 1u << Regs::Cfr::wdgtb.width;
 
     static_assert(Desk::Clock::hz % Desk::bus_hz == 0u, "the bus clock is the core's over a whole number");
+    /// The counter stands still until the watchdog is started, and what a
+    /// letter of z starts it must be able to stop.
+    static constexpr bool stands = !Wdg::counts_unstarted;
+    static_assert(!stands || requires { Wdg::reset_block(); }, "a started watchdog has no way back but the reset line");
     /// The desk's cycles in one step of the counter.
     static constexpr uint32_t step(Prescaler p) { return wwdg_step_cycles(p) * (Desk::Clock::hz / Desk::bus_hz); }
     /// What a loop that polls the counter, and an interrupt that holds it,
@@ -76,8 +84,10 @@ public:
         bench().letter('a', "the clock gate, and the registers as a reset leaves them", &registers);
         bench().letter('b', "settings: written, read back, refused", &settings);
         bench().letter('c', "the time-out's arithmetic", &arithmetic);
-        bench().letter('d', "the counter, not started: loaded, and stepped by the bus clock", &counting);
-        bench().letter('e', "the early flag and the window, not started", &flags);
+        bench().letter('d', stands ? "the counter: loaded, stepped by the bus clock once started, and stopped"
+                                         : "the counter, not started: loaded, and stepped by the bus clock", &counting);
+        bench().letter('e', stands ? "the early flag and the window"
+                                         : "the early flag and the window, not started", &flags);
         bench().letter('g', "the early interrupt, enabled but not started: no request", &unarmed);
         bench().letter('h', "the debugger's freeze bit", &freeze);
         bench().letter('t', "RESETS TWICE: the early interrupt and the time-out", &time_out, false);
@@ -131,8 +141,30 @@ private:
 
     static Prescaler code(uint8_t c) { return static_cast<Prescaler>(c); }
 
+    /// The counter at `t` and running: started where it would stand still.
+    static void run(uint8_t t = 0x7Fu) {
+        if constexpr (stands) {
+            Wdg::start(t);
+        } else {
+            Wdg::refresh(t);
+        }
+    }
+    /// The gate closed, where software can: what comes next opens it itself.
+    static void shut() {
+        if constexpr (Chip::gate_closes) {
+            Wdg::bus_clock(false);
+        }
+    }
+    /// The end of what run() began, after which a letter may print.
+    static void halt() {
+        if constexpr (stands) {
+            Wdg::reset_block();
+            written_ = false;
+        }
+    }
+
     // =========================================================================
-    // The letters of z: the watchdog is never started
+    // The letters of z: nothing resets
     // =========================================================================
 
     static void registers() {
@@ -171,6 +203,19 @@ private:
         (void)Wdg::configure(Config{});
         bench().equals("the default setting is what a reset leaves: CFR", Wdg::cfr() & ~Regs::Cfr::ewi.mask,
                        Regs::Cfr::reg.reset);
+        if constexpr (Chip::gate_closes) {
+            shut();
+            const bool taken = Wdg::configure(Config{.window = 0x55});
+            const bool opened = Wdg::bus_clock();
+            Wdg::bus_clock(true);
+            bench().verdict("the gate closed, configure() opens it and its setting is in force",
+                            taken && opened && Wdg::window() == 0x55u);
+            shut();
+            const bool no = Wdg::configure(Config{.window = 0x3F});
+            bench().verdict("a refused one leaves it closed", !no && !Wdg::bus_clock());
+            Wdg::bus_clock(true);
+            (void)Wdg::configure(Config{});
+        }
         const uint32_t before = Wdg::cfr();
         refused("a window of 0x3F, where no refresh is legal", Config{.window = 0x3F});
         refused("a window of eight bits", Config{.window = 0x80});
@@ -212,28 +257,48 @@ private:
     static void counting() {
         Wdg::bus_clock(true);
         written_ = true;
+        if constexpr (stands) {
+            (void)Wdg::configure(Config{});
+            Wdg::clear_flag();
+            Wdg::refresh(0x65);
+            pause(3u * step(Prescaler::div1));
+            bench().equals("not started, it stands where refresh(0x65) put it", Wdg::counter(), 0x65u);
+        }
         counted(Prescaler::div1, "32 steps at /1");
         counted(Prescaler::div8, "32 steps at /8");
         if constexpr (codes > 4u) {
             // The slowest of version 2; /8 is version 1's.
             counted(code(codes - 1u), "32 steps at the slowest prescaler");
         }
-        bench().verdict("the watchdog is not started", !Wdg::enabled());
+        bench().verdict(stands ? "the reset line stopped it" : "the watchdog is not started", !Wdg::enabled());
+        if constexpr (stands) {
+            bench().equals("and put its setting away: CFR", Wdg::cfr(), Regs::Cfr::reg.reset);
+        }
     }
     static void counted(Prescaler p, const char* what) {
-        bench().verdict("configured", Wdg::configure(Config{.prescaler = p}));
+        const bool set = Wdg::configure(Config{.prescaler = p});
+        if constexpr (stands) {
+            shut();                                 // start() opens it
+        }
+        run();
         const bool fresh = next_step(p);
         Wdg::refresh(0x65);
-        (void)bench().within("refresh(0x65) loads the counter", Wdg::counter(), 0x64u, 0x65u);
+        const uint8_t plain = Wdg::counter();
         Wdg::refresh(0x15);
-        (void)bench().within("refresh(0x15) sets the top bit for the program", Wdg::counter(), 0x54u, 0x55u);
+        const uint8_t topped = Wdg::counter();
         Wdg::refresh();
-        (void)bench().within("refresh() loads the most there is", Wdg::counter(), 0x7Eu, 0x7Fu);
+        const uint8_t most = Wdg::counter();
         const bool stepped = fresh && next_step(p);
         const uint32_t t0 = Desk::cycles();
         const uint8_t from = Wdg::counter();
         const bool down = wait([from] { return Wdg::counter() == from - 32u; }, 40u * step(p));
         const uint32_t spent = Desk::cycles() - t0;
+        const bool started = Wdg::enabled();
+        halt();
+        bench().verdict("configured", set && started == stands);
+        (void)bench().within("refresh(0x65) loads the counter", plain, 0x64u, 0x65u);
+        (void)bench().within("refresh(0x15) sets the top bit for the program", topped, 0x54u, 0x55u);
+        (void)bench().within("refresh() loads the most there is", most, 0x7Eu, 0x7Fu);
         bench().verdict("the counter steps", stepped && down);
         (void)bench().within(what, spent, 32u * step(p) - slack, 32u * step(p) + slack, "cycles");
     }
@@ -244,19 +309,25 @@ private:
         auto& r = Chip::regs();
         constexpr Prescaler p = Prescaler::div2;
         constexpr uint8_t edge = 0x48;
-        bench().verdict("configured", Wdg::configure(Config{.prescaler = p, .window = edge}));
-        (void)next_step(p);
-        Wdg::refresh(0x50);
+        const bool set = Wdg::configure(Config{.prescaler = p, .window = edge});
+        if constexpr (!stands) {
+            (void)next_step(p);
+        }
+        run(0x50);
         Wdg::clear_flag();
-        bench().verdict("the flag is down", !Wdg::flag() && !Wdg::isr());
+        const bool down = !Wdg::flag() && !Wdg::isr();
 
         // Down through the window's edge and past 0x40, the counter read on
         // both sides of the question, so that a step between the two is seen.
+        // A started watchdog resets at the step after 0x40, so there the walk
+        // ends at 0x40: with the flag, or half a step later without it.
         uint32_t wrong = 0;
         uint32_t above = 0;
         uint32_t inside = 0;
         uint32_t below = 0;
         uint8_t rose = 0;
+        uint32_t last = 0;
+        bool at_last = false;
         (void)wait(
             [&] {
                 const uint8_t t = Wdg::counter();
@@ -271,23 +342,45 @@ private:
                 above += t > edge ? 1u : 0u;
                 inside += want ? 1u : 0u;
                 below += t < 0x40u ? 1u : 0u;
-                return t == 0x3Cu;
+                if constexpr (!stands) {
+                    return t == 0x3Cu;
+                }
+                if (t != 0x40u) {
+                    return false;
+                }
+                last = at_last ? last : Desk::cycles();
+                at_last = true;
+                return up || Desk::cycles() - last > step(p) / 2u;
             },
             40u * step(p));
-        bench().equals("the early flag rises with the counter at", rose, 0x40u);
-        bench().equals("in_window() is wrong", wrong, 0u, "times");
-        bench().verdict("having been asked above the window, inside it and below", above != 0u && inside != 0u && below != 0u);
+        Wdg::refresh(0x45);                         // room for what follows; legal, inside the window
 
         r.SR = Regs::Sr::ewif.mask;
-        bench().verdict("a 1 written to the flag leaves it", Wdg::flag());
+        const bool kept = Wdg::flag();
         Wdg::clear_flag();
-        bench().verdict("a 0 clears it", !Wdg::flag());
+        const bool cleared = !Wdg::flag();
         Wdg::refresh(0x41);
-        bench().verdict("and it rises again", wait([] { return Wdg::flag(); }, 4u * step(p)));
+        const bool again = wait([] { return Wdg::flag(); }, 4u * step(p));
         const bool first = Wdg::isr();
         const bool second = Wdg::isr();
-        bench().verdict("isr() reports it once and clears it", first && !second && !Wdg::flag());
-        bench().verdict("the watchdog is not started", !Wdg::enabled());
+        const bool gone = !Wdg::flag();
+        halt();
+
+        bench().verdict("configured", set);
+        bench().verdict("the flag is down", down);
+        bench().equals("the early flag rises with the counter at", rose, 0x40u);
+        bench().equals("in_window() is wrong", wrong, 0u, "times");
+        if constexpr (stands) {
+            bench().verdict("having been asked above the window and inside it", above != 0u && inside != 0u);
+        } else {
+            bench().verdict("having been asked above the window, inside it and below",
+                            above != 0u && inside != 0u && below != 0u);
+        }
+        bench().verdict("a 1 written to the flag leaves it", kept);
+        bench().verdict("a 0 clears it", cleared);
+        bench().verdict("and it rises again", again);
+        bench().verdict("isr() reports it once and clears it", first && !second && gone);
+        bench().verdict(stands ? "the reset line stopped it" : "the watchdog is not started", !Wdg::enabled());
     }
 
     static void unarmed() {
@@ -295,18 +388,29 @@ private:
         written_ = true;
         bench().verdict("configured", Wdg::configure(Config{.early_wakeup = true}));
         bench().verdict("the interrupt is enabled", Wdg::early_wakeup_enabled());
-        (void)next_step(Prescaler::div1);
+        if constexpr (!stands) {
+            (void)next_step(Prescaler::div1);
+        }
         Wdg::clear_flag();
         calls_ = 0;
         Desk::enable(Wdg::irq());
         Wdg::refresh(0x41);
-        bench().verdict("the flag rises", wait([] { return Wdg::flag(); }, 4u * step(Prescaler::div1)));
-        pause(step(Prescaler::div1));
+        if constexpr (stands) {
+            pause(4u * step(Prescaler::div1));
+            bench().verdict("the counter stands and the flag stays down", Wdg::counter() == 0x41u && !Wdg::flag());
+        } else {
+            bench().verdict("the flag rises", wait([] { return Wdg::flag(); }, 4u * step(Prescaler::div1)));
+            pause(step(Prescaler::div1));
+        }
         bench().equals("the watchdog not started, its interrupt comes", calls_, 0u, "times");
         Desk::disable(Wdg::irq());
         Wdg::clear_flag();
         bench().verdict("a setting without the interrupt does not switch it off",
                         Wdg::configure(Config{}) && Wdg::early_wakeup_enabled());
+        if constexpr (stands) {
+            halt();
+            bench().verdict("the reset line does", !Wdg::early_wakeup_enabled());
+        }
         bench().verdict("the watchdog is not started", !Wdg::enabled());
     }
 
@@ -378,6 +482,7 @@ private:
                                  step(t_step) + slack, "cycles");
             Legs::begin('t', 2, "started low, six steps from the end");
             Legs::stage(Wdg::configure(Config{.prescaler = t_step}) ? 1u : 0u);
+            shut();                                 // start() opens it
             const uint32_t t0 = Desk::cycles();
             Wdg::start(0x05);                       // 0x45, the top bit set by the driver
             Legs::wait_for_reset(t0, 64u * step(t_step));
@@ -391,7 +496,7 @@ private:
     static void windowed() {
         constexpr uint8_t edge = 0x5F;
         constexpr Prescaler p = Prescaler::div8;
-        Wdg::bus_clock(true);
+        shut();                                     // configure() opens it
         Legs::begin('w', 1, "refreshes inside the window, then one a step above it");
         const auto at = [](uint8_t t) { return wait([t] { return Wdg::counter() == t; }, 80u * step(p)); };
         uint16_t stage = Wdg::configure(Config{.prescaler = p, .window = edge}) ? 1u : 100u;

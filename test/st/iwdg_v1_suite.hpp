@@ -43,6 +43,14 @@
  *   probe(fn)      runs `fn`, an access the manual forbids, made to see the
  *                  peripheral refuse it; a model drops the breach
  *   enable(line)   an interrupt line enabled in the interrupt controller
+ *
+ * and two a desk may add:
+ *
+ *   lsi_start_us   the longest the oscillator may take to start, 200 where the
+ *                  desk is silent
+ *   oscillator_on()   version 1: the oscillator started and ready for another
+ *                  reason than the watchdog, on a chip where an update then
+ *                  crosses on a stopped watchdog; letter c goes on with it
  */
 
 #pragma once
@@ -71,13 +79,31 @@ class IwdgV1Suite : SuiteTools<Desk> {
     static constexpr bool window = Wdg::has_window;
     static constexpr bool early = Wdg::has_early_wakeup;
 
+    /// The table's word that the watchdog's clock runs before the start, and
+    /// that nothing says whether an update crosses then, or how fast.
+    static constexpr bool clocked = [] {
+        if constexpr (requires { Chip::clocked_unstarted; }) {
+            return Chip::clocked_unstarted;
+        } else {
+            return false;
+        }
+    }();
+    static constexpr uint32_t start_us = [] {
+        if constexpr (requires { Desk::lsi_start_us; }) {
+            return Desk::lsi_start_us;
+        } else {
+            return uint32_t{200};
+        }
+    }();
+
     static auto& bench() { return Desk::bench; }
 
 public:
     static void letters() {
         bench().letter('a', "the registers as a reset leaves them", &registers);
         bench().letter('b', "settings refused, and nothing touched", &refusals);
-        bench().letter('c', "the key, and a stopped watchdog that takes no setting", &stopped);
+        bench().letter('c', clocked ? "the key, and a setting written to a stopped watchdog"
+                                          : "the key, and a stopped watchdog that takes no setting", &stopped);
         bench().letter('d', "the time-out's arithmetic", &arithmetic);
         bench().letter('g', "the debugger's freeze bit", &freeze);
         bench().letter('t', "RESETS TWICE: the time-out, in the watchdog's own clock", &time_out, false);
@@ -205,6 +231,27 @@ private:
         bench().verdict(what, !iwdg_config_valid(c) && !Wdg::configure(c) && !Wdg::arm(c));
     }
 
+    /// Whatever a store began is over. Where the watchdog's clock runs before
+    /// the start an update may be over before its bit can be read, or take
+    /// periods of the counter's clock (CH32X035RM 5.3.4 says "HSI cycles", 5.2.1
+    /// divides the HSI by 1024), so no bit is trusted to say that one began:
+    /// ten periods at the lowest rate of the desk pass first, twice the longest.
+    static bool landed() {
+        if constexpr (clocked) {
+            pause(us(10'000'000UL / Desk::lsi_low_hz + 1u));
+        }
+        return Wdg::sync();
+    }
+    /// The store just made to RLR, locked, was lost: elsewhere by the update bit
+    /// that stays down, and where the clock runs by its effect.
+    static bool no_update() {
+        if constexpr (clocked) {
+            return landed() && Wdg::reload() == 0x0FFFu;
+        } else {
+            return !Wdg::busy();
+        }
+    }
+
     static void stopped() {
         if (written_) {
             bench().skip(not_fresh);
@@ -220,11 +267,11 @@ private:
 
         Wdg::lock();
         Desk::probe([&r] { r.RLR = 0x0123; });
-        bench().verdict("RLR written with the registers locked: no update", !Wdg::busy());
+        bench().verdict("RLR written with the registers locked: no update", no_update());
         Wdg::unlock();
         Wdg::refresh();
         Desk::probe([&r] { r.RLR = 0x0123; });
-        bench().verdict("a refresh locks them", !Wdg::busy());
+        bench().verdict("a refresh locks them", no_update());
         if constexpr (early) {
             Wdg::acknowledge();
             bench().verdict("the early interrupt's acknowledgement needs no key and updates nothing", !Wdg::busy());
@@ -232,28 +279,41 @@ private:
         Wdg::unlock();
         Wdg::lock();
         Desk::probe([&r] { r.RLR = 0x0123; });
-        bench().verdict("so does lock()", !Wdg::busy());
+        bench().verdict("so does lock()", no_update());
 
         Wdg::unlock();
         r.RLR = 0x0ABC;
         const uint32_t at_once = Wdg::status();
-        bench().equals("with the key RVU stands in the very next read", at_once, Regs::Sr::rvu.mask, "SR");
+        if constexpr (clocked) {
+            say("with the key RVU ", (at_once & Regs::Sr::rvu.mask) != 0u ? "stands" : "is down again", " in the very next read");
+        } else {
+            bench().equals("with the key RVU stands in the very next read", at_once, Regs::Sr::rvu.mask, "SR");
+        }
         const uint32_t t0 = Desk::cycles();
         const bool crossed = Wdg::sync(Regs::Sr::rvu);
         say(crossed ? "crossed after " : "still standing after ", (Desk::cycles() - t0) / us(1), " us");
-        bench().verdict(early ? "and falls, the oscillator running" : "and does not fall on a stopped watchdog",
-                        crossed == early);
+        if constexpr (!clocked) {
+            bench().verdict(early ? "and falls, the oscillator running" : "and does not fall on a stopped watchdog",
+                            crossed == early);
+        }
         uint32_t read = 0;
         Desk::probe([&read] { read = Wdg::reload(); });
-        bench().equals(early ? "RLR reads the new value" : "RLR reads the old value", read, early ? 0x0ABCu : 0x0FFFu);
+        bench().equals(crossed ? "RLR reads the new value" : "RLR reads the old value", read,
+                       crossed ? 0x0ABCu : 0x0FFFu);
         Wdg::lock();
 
         Config c{};
         c.prescaler = Prescaler::div8;
         c.reload = 0x0ABD;
         const uint32_t t1 = Desk::cycles();
-        bench().verdict("configure() on a stopped watchdog answers false", !Wdg::configure(c));
-        say("after ", (Desk::cycles() - t1) / us(1), " us");
+        const bool taken = Wdg::configure(c);
+        const uint32_t spent = Desk::cycles() - t1;
+        if (clocked && crossed) {
+            bench().verdict("configure() answers true, and its setting is in force", taken && in_force(c));
+        } else {
+            bench().verdict("configure() on a stopped watchdog answers false", !taken);
+        }
+        say("after ", spent / us(1), " us");
         if constexpr (early) {
             bench().verdict("its prescaler and its reload did cross",
                             Wdg::prescaler() == c.prescaler && Wdg::reload() == c.reload);
@@ -262,7 +322,18 @@ private:
         }
         const uint32_t standing = Wdg::status();
         Desk::probe([&r] { r.PR = 0x3; });
-        bench().equals("it leaves the registers locked", Wdg::status(), standing, "SR");
+        if (clocked && crossed) {
+            bench().verdict("it leaves the registers locked",
+                            landed() && Wdg::prescaler_bits() == static_cast<uint8_t>(c.prescaler));
+        } else {
+            bench().equals("it leaves the registers locked", Wdg::status(), standing, "SR");
+        }
+        if constexpr (!early && requires { Desk::oscillator_on(); }) {
+            bench().verdict("the oscillator started for something else", Desk::oscillator_on());
+            bench().verdict("the updates cross on the stopped watchdog", Wdg::sync());
+            c.reload = 0x0ABE;
+            bench().verdict("and configure() answers true, its setting in force", Wdg::configure(c) && in_force(c));
+        }
         if constexpr (Wdg::has_running) {
             bench().verdict("it started nothing", !Wdg::running());
         }
@@ -335,11 +406,17 @@ private:
     /// three periods and then the next step.
     static constexpr uint32_t landing_steps = 5;
 
+    /// The part of leg 0 that may have been the oscillator's start and not its
+    /// periods: by so much a time reckoned from the weighed rate may be long.
+    static uint32_t start_share(uint32_t cycles) {
+        return static_cast<uint32_t>(static_cast<uint64_t>(cycles) * start_us * rate() / (16'384ull * 1'000'000u));
+    }
+
     /// A time that must be `periods` long and may be up to `late` longer.
     static bool lasted(const char* what, uint32_t cycles, uint32_t periods, uint32_t late) {
         const uint32_t least = cycles_of(periods);
         const uint32_t most = cycles_of(periods + late);
-        return bench().within(what, us_of(cycles), us_of(least - least / wander), us_of(most + most / wander) + 1u, "us");
+        return bench().within(what, us_of(cycles), us_of(least - least / wander - start_share(least)), us_of(most + most / wander) + 1u, "us");
     }
 
     /// Leg 0 of every letter that times the watchdog: start() and no more,
@@ -361,13 +438,15 @@ private:
     /// with, and the letter is closed.
     static bool weighed() {
         bench().verdict("the independent watchdog reset the board", Desk::ended_by() == StReset::independent);
-        // 16'384 periods, the oscillator's start-up (0.2 ms at most) and up
-        // to 8 periods for the start to reach the counter: 1 part in 1500 at
-        // the slowest, which the range takes in.
+        // 16'384 periods, the oscillator's start-up (0.2 ms at most, or what
+        // the desk says) and up to 8 periods for the start to reach the
+        // counter: the rate reads low by as much, and the range's floor with it.
+        constexpr uint32_t floor_hz = static_cast<uint32_t>(
+            16'384ull * Desk::lsi_low_hz / (16'384u + 8u + 1u + start_us * uint64_t{Desk::lsi_low_hz} / 1'000'000u));
         const uint32_t hz = static_cast<uint32_t>(16'384ull * Desk::Clock::hz / (Legs::elapsed() + 1u));
         Legs::note(0, hz);
         const bool ok = bench().within("its oscillator, by 4096 steps of 4 periods", hz,
-                                       Desk::lsi_low_hz - Desk::lsi_low_hz / 1000u, Desk::lsi_high_hz, "Hz");
+                                       floor_hz, Desk::lsi_high_hz, "Hz");
         if (!ok) {
             Legs::end();
         }
@@ -458,10 +537,10 @@ private:
         bench().equals("force_reset() answered true, and arm() before it", Legs::stage(), 1u, "");
         const bool first = Legs::leg() == 1u;
         const uint32_t most = cycles_of(forced_periods(first ? 4u : iwdg_divider(slowest())));
-        // The oscillator's start-up, 0.2 ms at most, is the first call's alone.
+        // The oscillator's start-up is the first call's alone.
         (void)bench().at_most(first ? "from the call on a stopped watchdog to the reset"
                                     : "from the call on a watchdog running at its slowest prescaler to the reset",
-                              us_of(Legs::elapsed()), us_of(most + most / wander) + (first ? 200u : 0u), "us");
+                              us_of(Legs::elapsed()), us_of(most + most / wander) + (first ? start_us : 0u), "us");
         if (first) {
             Config c{};
             c.prescaler = slowest();
@@ -482,7 +561,7 @@ private:
         const uint32_t t0 = Desk::cycles();
         const bool ok = Wdg::force_reset();
         Legs::stage(ok && armed ? 1u : 2u);
-        Legs::wait_for_reset(t0, 4u * cycles_of(forced_periods(iwdg_divider(running_at))));
+        Legs::wait_for_reset(t0, us(start_us) + 4u * cycles_of(forced_periods(iwdg_divider(running_at))));
     }
 
     // =========================================================================

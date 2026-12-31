@@ -10,7 +10,8 @@
  *
  * `power` puts the machine at time zero, handlers included. The answer is
  * empty, or what the first letter that failed in each order printed, and the
- * rules it broke.
+ * rules it broke. A third argument names the keys to leave out, letters that
+ * reset the board and so have no place in a row.
  */
 
 #pragma once
@@ -26,8 +27,9 @@
 namespace brio {
 
 template <typename Power>
-std::string letter_orders(SimBench& bench, Power power) {
-    const std::vector<SimLetter> letters = bench.letters();
+std::string letter_orders(SimBench& bench, Power power, const std::string& without = "") {
+    std::vector<SimLetter> letters = bench.letters();
+    std::erase_if(letters, [&without](const SimLetter& l) { return without.find(l.key) != std::string::npos; });
     std::vector<std::vector<SimLetter>> orders(2);
     for (size_t twice = 0; twice < 2u; ++twice) {
         orders[0].insert(orders[0].end(), letters.begin(), letters.end());

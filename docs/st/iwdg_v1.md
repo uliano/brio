@@ -2,15 +2,16 @@
 
 This page is for a programmer who wants the chip reset when the program
 stops making progress, whatever stopped it. The independent watchdog (IWDG)
-is a counter on a low-speed oscillator of its own, the LSI, about 32 kHz: it
-goes on when the system clock fails, and once started nothing but a reset
-stops it. One driver, `brio/st/iwdg_v1.hpp`, serves the three versions of
+is a counter on a low-speed oscillator of its own, the LSI, about 32 kHz on
+ST's chips: it goes on when the system clock fails, and once started nothing
+but a reset stops it. WCH's CH32 chips carry version 1 too, on low-speed
+clocks of their own. One driver, `brio/st/iwdg_v1.hpp`, serves the three versions of
 the block ([README.md](README.md) says what a version is and how its
 description is proven):
 
 | Version | Carried by | What it has | Manual |
 |---|---|---|---|
-| 1 | STM32F4 | a prescaler and a reload value | RM0090 chapter 21 |
+| 1 | STM32F4; CH32V003, CH32V006, CH32V203, CH32V303, CH32X035 | a prescaler and a reload value | RM0090 chapter 21; WCH's, below |
 | 2 | STM32G0, STM32G4 | and a window: a refresh made too early is a reset as well | RM0444 chapter 28, RM0440 chapter 35 |
 | 3 | STM32H5 | and an early interrupt, a flag that says the watchdog runs, prescalers to /1024 | RM0481 chapter 49 |
 
@@ -20,14 +21,17 @@ Section numbers without a document on this page are RM0444's; RM0440's
 What a chip decides around the block - the oscillator's range, the
 debugger's freeze bit, what its option bytes do - is on the family's page:
 [the STM32F4's](../stm32f4/reset.md), [the STM32G0's](../stm32g0/reset.md),
-[the STM32G4's](../stm32g4/reset.md), [the STM32H5's](../stm32h5/reset.md).
+[the STM32G4's](../stm32g4/reset.md), [the STM32H5's](../stm32h5/reset.md),
+[the CH32V00x's](../ch32v00x/platform.md), [the CH32V203's and
+CH32V303's](../ch32vx03/watchdog.md), [the
+CH32X035's](../ch32x035/watchdog.md).
 
-A program includes its family's `reset.hpp` and writes the names that header
-gives: `Iwdg` the watchdog, `IwdgConfig` a setting, `IwdgPrescaler` its
+A program includes its family's `reset.hpp` - `watchdog.hpp` on the CH32V203,
+the CH32V303 and the CH32X035 - and writes the names that header gives: `Iwdg` the watchdog, `IwdgConfig` a setting, `IwdgPrescaler` its
 divider. They are this driver's `IwdgV1` over the family's table of facts and
 the version's own words, and a program names neither the class nor the table.
-What a version lacks is not a member there: a window asked of an STM32F4 does
-not compile.
+What a version lacks is not a member there: a window asked of an STM32F4 or
+of a CH32 does not compile.
 
 The smallest use, a watchdog with about a second of rope:
 
@@ -47,8 +51,8 @@ for (;;) {
 What decides correctness even there:
 
 - **`arm()` starts the watchdog first and gives it its timing after**, the
-  only order that works: the setting does not reach a watchdog that was
-  never started. `configure()` alone re-times one that runs.
+  only order that works on every chip: the setting does not reach a watchdog
+  whose clock does not run, and the start is what runs it. `configure()` alone re-times one that runs.
 - **From `arm()` on, every path of the program must refresh in time.** Only a
   reset stops the watchdog. The reset it causes does stop it: the next boot
   does not inherit one it must feed.
@@ -57,7 +61,9 @@ What decides correctness even there:
   did not cross leaves the watchdog running with a timing the driver cannot
   vouch for: refresh it all the same, or reset.
 - **The LSI is not a clock to measure by.** It is an uncalibrated oscillator,
-  from 17 to 47 kHz on the STM32F4 and 29.4 to 34 kHz on the others. The
+  from 17 to 47 kHz on the STM32F4, 29.4 to 34 kHz on ST's others, 25 to 60
+  on the CH32V203 and CH32V303, 90 to 172 on the CH32V006, 100 to 150 on the
+  CH32V003; the CH32X035 has none and counts its main oscillator over 1024. The
   loop must refresh within the time-out at the fastest rate the data sheet
   allows.
 
@@ -72,6 +78,13 @@ What decides correctness even there:
 | ES0206 Rev 24, 2.8.1 to 2.8.4 (STM32F42x/43x) | the update flags never fall if the device enters Stop while one stands, or if the APB clock is below twice the LSI; the other STM32F4 parts' sheets have the same items |
 | ES0548 Rev 3 (STM32G0B1/C1) | no item |
 | ES0565 Rev 9, 2.12.1 (STM32H562/563/573) | the early interrupt does not end a Stop |
+| CH32V003RM V1.9 and CH32V00XRM V1.5, chapter 4; CH32FV2x_V3xRM V2.3, chapter 7; CH32X035RM V1.8, chapter 5 | version 1 as WCH's chips carry it |
+
+**WCH's chapters describe version 1 register for register**, under other names:
+IWDG_CTLR for IWDG_KR, PSCR for PR, RLDR for RLR, STATR for SR. The fields, the
+keys, the reset values and the two codes for /256 are the same. WCH's device
+headers declare the same places (`test/wch_registers/compare.py`) and give the
+registers 32 bits, which is how the driver reaches them.
 
 Driver: `brio/st/iwdg_v1.hpp`, over the register descriptions
 `brio/st/regs/iwdg_v1.hpp`, `iwdg_v2.hpp` and `iwdg_v3.hpp`; the names in each
@@ -88,13 +101,16 @@ again, and it reads back an old value (28.4.2, 28.4.3, 28.4.5). The bit rises
 at the store itself; its fall waits for the watchdog's clock.
 
 **The updates are clocked by the watchdog's own start**, and no chapter says
-so. On a watchdog that was never started an update does not complete, whether
-the oscillator runs or not: on versions 1 and 2 none does, on version 3 the
-prescaler's and the reload's do and the window's and the early interrupt's do
-not. The bit stands and the register goes on reading its old value. Every
-sequence the chapters print begins with the start key, and this is why. The
-waits of the driver are bounded, so `configure()` on a stopped watchdog
-answers false instead of hanging.
+so. On an ST chip an update of a watchdog that was never started does not
+complete, whether the oscillator runs or not: on versions 1 and 2 none does,
+on version 3 the prescaler's and the reload's do and the window's and the
+early interrupt's do not. On the CH32V203 and the CH32V303 the oscillator
+alone decides: with the LSI running for another reason the update completes on
+a stopped watchdog, and without it never. Where it does not complete, the bit
+stands and the register goes on reading its old value. Every sequence ST's
+chapters print begins with the start key, and this is why. The waits of the
+driver are bounded, so `configure()` on a stopped watchdog answers false
+instead of hanging, and true where the update could cross.
 
 **A key opens the registers.** PR, RLR, WINR and EWCR take a write only after
 0x5555 in IWDG_KR, and any other key closes them again, the refresh 0xAAAA
@@ -120,8 +136,9 @@ reaches EWIT - 1, on the watchdog's own line. It says that the end is near;
 it does not put it off.
 
 **Nothing says that it runs**, except on version 3, whose ONF does (RM0481
-49.7.4). On an STM32F4 the family's table offers a witness, the oscillator
-found running though the program never switched it on. The STM32G0 and the
+49.7.4). On an STM32F4, a CH32V203 and a CH32V303 the family's table offers a
+witness, the oscillator found running though the program never switched it on.
+The CH32V00x and the CH32X035 have no `Iwdg::running()`. The STM32G0 and the
 STM32G4 have no `Iwdg::running()`: on the STM32G0 an RTC that runs on the LSI
 shows the same signs.
 
@@ -148,7 +165,8 @@ shows the same signs.
     there spins.
   - `prescaler()`, `reload()`, `window()`, `early_wakeup()` - the setting in
     force. Each is good only while no update of its register is on its way.
-  - `running()` - version 3, and the STM32F4 through its witness.
+  - `running()` - version 3, and through a witness the STM32F4, the CH32V203
+    and the CH32V303.
   - `start()`, `unlock()`, `lock()`, `status()`, `busy(mask)`, `sync(mask)` -
     the steps the verbs above are made of.
   - `flag()`, `acknowledge()`, `isr()`, `irq()` - version 3's early
@@ -201,7 +219,9 @@ A handler that calls `Iwdg::refresh()` recovers instead, and the warning
 comes again if the loop does not.
 
 **Sleep.** Whether the counter runs in Stop and Standby is an option byte's
-decision, which brio reads and does not write. Leave no update on its way
+decision on ST's chips, which brio reads and does not write. On the CH32V203
+and the CH32V303 nothing decides it: the counter stands still through a Stop
+and runs through a Standby ([their page](../ch32vx03/watchdog.md)). Leave no update on its way
 when entering a Stop: on the STM32F4 its bit then never falls (ES0206 2.8.1).
 
 ## The sequences, and why each wait is there
@@ -266,7 +286,8 @@ prescaler's and the new one's.
 
 On a stopped watchdog `configure()` gives up after a bound the family's table
 sets: 355 ms on an STM32F446 at 180 MHz, 626 ms on an STM32G0B1 at 64 MHz,
-7.2 ms on an STM32H562 at 250 MHz, all measured.
+7.2 ms on an STM32H562 at 250 MHz, all measured. The CH32 tables' bounds have
+not been timed.
 
 ## The suite
 
@@ -281,7 +302,7 @@ on the block's model only.**
 |---|---|
 | `a` | the registers as a reset leaves them, read by the driver as the default setting |
 | `b` | the settings refused, with no register written and nothing started |
-| `c` | the key: a write without it, after a refresh and after `lock()` lost; the update bit up in the next read; `configure()` on a stopped watchdog false, and what crossed all the same |
+| `c` | the key: a write without it, after a refresh and after `lock()` lost; the update bit up in the next read; `configure()` on a stopped watchdog false, and what crossed all the same. On the CH32X035, whose watchdog has its clock before the start, the update bit is printed and not judged, and a store the key kept out is judged by the register, once an update would have crossed |
 | `d` | the arithmetic: the dividers, the times, the legal extremes |
 | `g` | the debugger's freeze bit, written where the family writes it |
 | `t` | resets twice. The time-out of the reset setting; `arm()`, its setting in force, three refreshes that hold the reset off, the time-out after the last; the next boot outliving it |
@@ -335,8 +356,11 @@ brio run h562r z --app test_st_iwdg_v1
 ## Bench findings
 
 Measured on the chips named, by each family's own suite over the same
-sequences. The one sequence that differs from what was measured is
-`force_reset()`'s on version 3 ("Not covered yet").
+sequences. Two sequences differ from what was measured: `force_reset()`'s on
+version 3 ("Not covered yet"), and `arm()` and `force_reset()` on the CH32V203
+and the CH32V303, where the ones measured waited for no crossing.
+
+On ST's chips:
 
 - **The reset stops the watchdog that caused it.** STM32F446RE, STM32F429ZI
   and STM32F469NI: the boot after it sat for three time-outs with nothing
@@ -401,6 +425,38 @@ sequences. The one sequence that differs from what was measured is
   ran, the early interrupt did not end the Stop (ES0565 2.12.1) and the reset
   did ([../stm32h5/pwr.md](../stm32h5/pwr.md)).
 
+On WCH's, the CH32V00x at 48 MHz and the CH32V203 and CH32V303 at 144:
+
+- **The time-out is the oscillator's and the prescaler's.** /32 with a reload of
+  999, the LSI measured just before by the auto-wakeup unit: 299 to 300 ms where
+  299 were due at 106.8 kHz (CH32V006F8U6), 252 to 253 where 252 were due at
+  126.5 kHz (CH32V003F4P6), 12 runs each. /32 with a reload of 249: 206 and
+  207 ms (CH32V203C8T6), 199 ms in one session and 217 in another
+  (CH32V303VCT6).
+- **Every prescaler divides by 4 << code.** Each of the seven set for about 400
+  ms: the LSI they imply was 38.5 to 38.7 kHz at /4 to /128 and 39.0 to 39.1 at
+  /256 on the CH32V203C8T6, 36.79 to 36.83 at /4 to /64 and 37.00 at /128 and
+  /256 on the CH32V303VCT6, the same in ten runs on each. The slowest reads
+  fast because its first step, 6.6 ms long, may be short.
+- **An update needs the oscillator and not the start** (CH32V203C8T6,
+  CH32V303VCT6). With the LSI stopped, a keyed write of 0x123 left the reload at
+  0xFFF and both update bits standing after 20000 polls. With the LSI started by
+  the program and the watchdog stopped, the same write was read back and the bits
+  were down.
+- **An update crosses within five periods of the LSI**: PVU down 519 to 2391
+  core cycles after the store on the CH32V006F8U6 and 412 to 2064 on the
+  CH32V003F4P6, ten runs each, where five periods of the slowest LSI are 2721
+  and 2453.
+- **The registers stay open until another key** (CH32V203C8T6, CH32V303VCT6): a
+  second store with no key of its own landed, and after a refresh the same store
+  changed nothing.
+- **The reset stops the watchdog**: the next boot found it off (CH32V006F8U6,
+  CH32V003F4P6), and so did the boot after one that ended a Standby
+  (CH32V203C8T6).
+- **`force_reset()`** without the waits for the crossings: back in 0 ms on the
+  CH32V203C8T6 and 3 ms on the CH32V303VCT6, every run, which is the LSI's own
+  start; the reset setting would have taken 273 ms at the least.
+
 ## Not covered yet
 
 Driver gaps, each with its reason:
@@ -415,8 +471,14 @@ Driver gaps, each with its reason:
 
 Implemented, not bench-verified:
 
-- **Everything, in this form.** The driver, the suite and the four tables have
+- **Everything, in this form.** The driver, the suite and the seven tables have
   run on the models alone. On a chip the suite's own letters judge them.
+- **32-bit accesses on a CH32.** The figures of WCH's chips were taken through
+  16-bit ones. WCH's device headers declare the registers as 32 bits wide, and
+  no manual forbids the access.
+- **The CH32X035 whole**: no figure on this page is its own. Its counter's clock
+  runs from the main oscillator and not from the watchdog's start, so an update
+  should cross on a stopped watchdog; letter `c` tells.
 - **Version 3's `force_reset()` waits longer than the one measured**: for any
   update on its way first, and for the window's own reload before the closing
   refresh, 205 us more at /4. The 514 us above are the shorter sequence's.

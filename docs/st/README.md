@@ -84,8 +84,16 @@ line, and a line has ONE driver, named for the oldest version it drives:
 a description of its own, the chip's table says which version it carries,
 and what a version does not have is refused at compile time.
 
-The CH32's DMA is the BDMA v1 as well: [bdma_v1.md](bdma_v1.md), "On a
-CH32".
+WCH's CH32 carry some of these blocks too, and the same drivers serve them
+over tables in `brio/ch32v00x/`, `brio/ch32vx03/` and `brio/ch32x035/`:
+
+| Block | Which CH32 | What WCH's build does differently |
+|---|---|---|
+| BDMA v1 | all | [bdma_v1.md](bdma_v1.md), "On a CH32" |
+| CRC v1 | CH32V203, CH32V303 | [crc_v1.md](crc_v1.md) |
+| IWDG v1 | all | [iwdg_v1.md](iwdg_v1.md) |
+| RNG v1 | CH32V303RC, CH32V303VC | [rng_v1.md](rng_v1.md) |
+| WWDG v1 | all | [wwdg_v1.md](wwdg_v1.md) |
 
 RCC, PWR, FLASH, SYSCFG, DBGMCU and EXTI are not in the table: they
 describe the chip itself, hardly two families have them alike, and each
@@ -136,7 +144,10 @@ files: name, position, width, access, reset value. ST's files have
 mistakes of their own, so a difference is allowed when the version's own
 file, `test/st_registers/versions/<name>.py`, lists it with the manual's
 section that settles it; any other difference fails, and so does a listed
-one that is no longer there.
+one that is no longer there. `ctest -R wch_registers` does the same with WCH's
+device headers for the versions the CH32 carry. Those headers may be used with
+WCH's chips only and are not in the tree: `BRIO_WCH_HEADERS` names the
+directory that holds them, and without it the test is skipped.
 
 **The driver on the model.** `ctest -R test_st_` runs the suite on a PC.
 The model (`brio/host/sim_bus.hpp` is where to start reading) has a bus

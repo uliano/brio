@@ -132,9 +132,10 @@ timebase that keeps counting while the core sleeps and wakes it at the
 next deadline, which the kernel's optional `idle_until()` hook serves:
 the STK interrupts every millisecond, and in a deep sleep, where such a
 timebase would earn its keep, the QingKe V4 manual lets every clock stop
-(6.1). A type for the cause of the last reset, a fault record and the
-two watchdogs are not written for this family (Not covered yet); the
-reset flags are RCC's verbs, in [clock.md](clock.md).
+(6.1). A type for the cause of the last reset and a fault record are not
+written for this family (Not covered yet); the reset flags are RCC's verbs, in
+[clock.md](clock.md), and the two watchdogs are in
+[watchdog.md](watchdog.md).
 
 ## Documents of record
 
@@ -147,8 +148,7 @@ for the priority threshold, 7.5.2.10 for PFIC_CFGR, 7.5.2.11 for
 PFIC_GISR, 7.5.2.12 to 7.5.2.16 for the vector-table-free channels,
 7.5.2.25 for PFIC_IPSR1, 7.5.2.37 for the priority bytes, 7.5.2.38 for
 PFIC_SCTLR - 7.5.3 for INTSYSCR (7.5.3.1) and mtvec (7.5.3.2), 7.5.4 for
-the memory protection unit, 7.5.5 for the STK, ch. 5 and 6 for the two
-watchdogs, 13.4 for TIM3, which the platform suite runs as its rescue
+the memory protection unit, 7.5.5 for the STK, 13.4 for TIM3, which the platform suite runs as its rescue
 timer (its update interrupt ends a try whose wake was lost), ch. 19 and
 19.1 for the electronic signature, 20.3.1 for the flash's wait states,
 23.2.1 for the debug module's DBGMCU_CR. The QingKe V4 microprocessor
@@ -1577,12 +1577,11 @@ Driver gaps, each with its reason:
 - A line the program enables itself (`Pfic::enable`, which takes the line at
   run time and so cannot state a constant): the program's binding, as the
   enable is its own.
-- **Reset as a type, the fault record and the two watchdogs** - the
-  `reset.hpp` of the CH32V00x and the CH32V203/CH32V303 strata (`Reset`,
-  `ResetReporter`, `fault_reset<P>()`, `Iwdg`, `Wwdg`): born with the
-  watchdog chapter (RM ch. 5, 6), their first user. A reboot on purpose,
-  a panic that survives into the next boot and a fault body that records
-  its cause wait for it; the reset flags are `Rcc`'s verbs meanwhile
+- **Reset as a type and the fault record** - the `reset.hpp` of the CH32V00x
+  and the CH32V203/CH32V303 strata (`Reset`, `ResetReporter`,
+  `fault_reset<P>()`). A software reboot, a panic that survives into the next
+  boot and a fault body that records its cause wait for it, and it for its
+  first user; the reset flags are `Rcc`'s verbs meanwhile
   ([clock.md](clock.md)).
 - **A USB controller in the idle guard**: the series' USB controllers
   are bus masters with no driver here, so `idle()` asks the DMA
@@ -1599,7 +1598,8 @@ Driver gaps, each with its reason:
   next boot - that belongs with the fault body of the reset item, its
   first user.
 - **The debug module's freeze bits** (DBGMCU_CR, CSR 0x7C0, RM 23.2.1):
-  no verb reads or writes them; no user, and on the CH32V203 a `csrw` to
+  the watchdogs' two are read ([watchdog.md](watchdog.md)) and no verb writes
+  any; no user, and on the CH32V203 a `csrw` to
   that CSR from the running program resets the part
   ([../ch32vx03/sleep.md](../ch32vx03/sleep.md)), untested here.
 - **The post verb in SRAM**: under `scheduler = ram` `post<Ao, Ev>`

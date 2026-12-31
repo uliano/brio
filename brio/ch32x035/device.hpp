@@ -33,11 +33,11 @@
  * of this stratum programs, erases or unlocks anything). The DMA
  * controller's registers are its own header's (ch32x035/dma.hpp), which
  * a program without an engine never includes, and so are the I2C's
- * (ch32x035/i2c.hpp), the SPI's (ch32x035/spi.hpp) and the two
- * advanced-control timers' (ch32x035/tim.hpp). A block this stratum has
- * no driver for (ADC, TIM3, USBFS, USBPD, PIOC, OPA, AWU, the watchdogs)
- * is not mapped at all; the gap list of docs/ch32x035/README.md names
- * each with its reason.
+ * (ch32x035/i2c.hpp), the SPI's (ch32x035/spi.hpp), the two
+ * advanced-control timers' (ch32x035/tim.hpp) and the two watchdogs'
+ * (ch32x035/watchdog.hpp). A block this stratum has no driver for (ADC,
+ * TIM3, USBFS, USBPD, PIOC, OPA, AWU) is not mapped at all; the gap list of
+ * docs/ch32x035/README.md names each with its reason.
  *
  * Register structs mirror the chapter's own field names and order, so a
  * reader can hold the manual beside the code. They are the only place in

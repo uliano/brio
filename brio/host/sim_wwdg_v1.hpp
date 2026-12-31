@@ -8,7 +8,6 @@
  *     using Table = brio::SimWwdg<brio::WwdgV2Regs>;
  *     using Wwdg = brio::WwdgV1<Table>;
  *     Table::reset({.access = 8}, {.phase = 3000});     // the machine at time zero
- *     Wwdg::bus_clock(true);
  *     Wwdg::start(0x7F);
  *     brio::SimBus::advance(...);
  *     Table::block.resets();                            // did it bite, when, and why
@@ -27,6 +26,11 @@
  * low bits WDGTB selects; with `finishes` it is, as was measured on the
  * STM32H562RG, a count that goes on to its last wrap of 128 after a change
  * to a shorter one.
+ *
+ * A COUNTER THAT STANDS. With `stands` the counter does not move until WDGA is
+ * set and its dividers start from nothing with it, as was measured on WCH's
+ * parts (docs/st/wwdg_v1.md), and the block has the reset line they stop it
+ * with, reset_line().
  *
  * WHAT IT REPORTS as a breach, beside what the registers' description
  * forbids (brio/host/sim_registers.hpp): an access with the clock gate
@@ -73,6 +77,7 @@ struct SimWwdgPace {
     uint32_t bus_divider = 1;   ///< core cycles to a bus cycle
     uint32_t phase = 0;         ///< bus cycles already counted by the dividers when the machine wakes
     bool finishes = false;      ///< a shorter step waits for the second divider's last wrap
+    bool stands = false;        ///< the counter waits for WDGA
 };
 
 template <typename Regs>
@@ -94,6 +99,12 @@ public:
     /// Any reset of the system.
     void system_reset() {
         gate(false);
+        regs_.reset();
+        finishing_ = false;
+    }
+
+    /// The block's own reset line: its registers, and not the gate.
+    void reset_line() {
         regs_.reset();
         finishing_ = false;
     }
@@ -139,6 +150,11 @@ public:
         if (offset != Regs::Cr::reg.offset) {
             return;
         }
+        if (pace_.stands && !was_enabled) {
+            at_ = SimBus::now();
+            first_ = 0;
+            second_ = 0;
+        }
         if (was_enabled && counter > regs_.get(Regs::Cfr::reg, Regs::Cfr::w)) {
             bite(SimWwdgCause::window);
         } else if ((value & Regs::Cr::t6) == 0u) {
@@ -151,7 +167,8 @@ public:
     }
 
     uint64_t next() const {
-        return open_ ? at_ + static_cast<uint64_t>(4096u - first_) * pace_.bus_divider : SimBus::never;
+        const bool runs = open_ && (!pace_.stands || regs_.has(Regs::Cr::reg, Regs::Cr::wdga));
+        return runs ? at_ + static_cast<uint64_t>(4096u - first_) * pace_.bus_divider : SimBus::never;
     }
 
     /// The first divider wraps.
@@ -209,11 +226,13 @@ private:
 
 /// The table: one window watchdog of the version `R` on the simulated chip,
 /// its early interrupt on line 0. `closes` is whether software can close the
-/// clock gate, or a reset alone does.
-template <typename R, bool closes = true>
+/// clock gate, or a reset alone does; `stands`, a counter that waits for the
+/// start on a block with a reset line.
+template <typename R, bool closes = true, bool stands = false>
 struct SimWwdg : SimChip {
     using Regs = R;
     static constexpr bool gate_closes = closes;
+    static constexpr bool counts_unstarted = !stands;
 
     static inline SimWwdgV1<R> block{};
 
@@ -231,12 +250,20 @@ struct SimWwdg : SimChip {
         return block.gate();
     }
 
+    static void block_reset()
+        requires stands
+    {
+        SimBus::idle();
+        block.reset_line();
+    }
+
     static bool debug_freeze() { return frozen; }
     static void debug_freeze(bool on) { frozen = on; }
     static inline bool frozen = false;
 
-    static void reset(const SimPace& pace = {}, const SimWwdgPace& watchdog = {}) {
+    static void reset(const SimPace& pace = {}, SimWwdgPace watchdog = {}) {
         SimChip::reset(pace);
+        watchdog.stands = stands;
         block.power(watchdog);
         SimBus::attach(block, &block.block, sizeof block.block);
         SimBus::wire(irq(), [](const void* m) { return static_cast<const SimWwdgV1<R>*>(m)->raised(); }, &block);

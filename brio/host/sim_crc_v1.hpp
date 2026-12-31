@@ -3,7 +3,8 @@
  *
  * ST's CRC calculation unit, version 1, made of RAM: the peripheral that
  * brio/st/crc_v1.hpp drives. Beside it SimCrcFixed, the chip's table that
- * puts the driver on it.
+ * puts the driver on it, and SimCrcNoLine, the same of a chip whose RCC has no
+ * reset line for the unit.
  *
  *     using Crc = brio::CrcV1<brio::SimCrcFixed>;
  *     brio::SimCrcFixed::power({.access = 2});          // the machine at time zero
@@ -135,8 +136,9 @@ private:
     uint64_t due_ = SimBus::never;   // when the reset asked for lands
 };
 
-/// A chip with one such unit (CrcV1Chip).
-struct SimCrcFixed : SimChip {
+/// A chip with one such unit (CrcV1Chip), with a reset line for it or without.
+template <bool has_line>
+struct SimCrcOne : SimChip {
     static SimCrcV1& model() { return model_; }
 
     static CrcV1Regs::Block<SimWord>& regs() { return model_.block; }
@@ -148,7 +150,9 @@ struct SimCrcFixed : SimChip {
         SimBus::idle();
         return model_.bus_clock();
     }
-    static void reset() {
+    static void reset()
+        requires has_line
+    {
         SimBus::idle();
         model_.reset();
     }
@@ -164,6 +168,8 @@ private:
     static inline SimCrcV1 model_{"CRC"};
 };
 
-static_assert(CrcV1Chip<SimCrcFixed>);
+using SimCrcFixed = SimCrcOne<true>;
+using SimCrcNoLine = SimCrcOne<false>;
+static_assert(CrcV1Chip<SimCrcFixed> && CrcV1Chip<SimCrcNoLine>);
 
 } // namespace brio
