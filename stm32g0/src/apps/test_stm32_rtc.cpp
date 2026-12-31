@@ -1308,7 +1308,7 @@ void th_erratum() {
 void ti_calibration() {
     // THE WORKING PRESCALERS FIRST: CALP cannot be set while PREDIV_A is
     // under 3 (30.3.13), and the RTC domain keeps whatever a program
-    // before this one left in it - test_stm32_lptim runs PREDIV_A 0 - so
+    // before this one left in it, PREDIV_A 0 among them, so
     // the letter puts its own back, the calendar kept.
     if (Rtc::prescalers().async != working_prescalers().async) {
         RtcReading now{};

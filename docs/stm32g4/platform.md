@@ -186,12 +186,12 @@ arithmetic beside the verdict:
 Driver gaps:
 
 - **The tickless timebase** (kernel time on an LPTIM and the LSE, the
-  kernel's `idle_until()`) and **Stop, Standby and Shutdown**: no LPTIM
-  driver and no sleep site on this stratum yet.
+  kernel's `idle_until()`) and **Stop, Standby and Shutdown**: no ticker
+  over the LPTIM ([lptim.md](lptim.md)) and no sleep site on this stratum
+  yet.
 - **`Rubato`, the preemptive kernel**: the cooperative kernel only.
 - **Code in RAM** (`places_fast_text`): the CCM SRAM is its likely home,
   born with the first fast path that needs it.
-- **A watchdog**: no IWDG or WWDG driver on this stratum yet.
 - **ES0430 2.1.3** (a store overlapping an exception return): not worked
   around. Its window needs two more lines pending while a handler ends
   on a store that the bus accepts two cycles after the return - a store

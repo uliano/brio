@@ -345,10 +345,8 @@ subtracted from neither.
 COMP1_BASE, no COMP2_BASE, so `comp_present(n)` is false for every n,
 `comp_count()` is zero and the type `Comp` cannot be named. That is the
 one case `#if defined(COMP1_BASE)` exists for in an app - a template
-cannot reach a type that does not exist - and two suites use it:
-`test_stm32_analog` compiles out its comparator letters, and
-`test_stm32_lptim` its two comparator routes (IN1SEL = COMP1_OUT and the
-comparator OR).
+cannot reach a type that does not exist - and `test_stm32_analog`
+compiles out its comparator letters with it.
 The EXTI lines the comparators own on the bigger parts (17, 18 and 20)
 are not implemented either, which is part of why this part's
 `EXTI_IMR1_IM_Msk` is 0xF2A9FFFF ([exti.md](exti.md)).

@@ -129,8 +129,8 @@ Encoded in code or stated where the code cannot enforce it:
   interrupt line stuck high. All three parts of the workaround are code:
   `clear_flags()` REFUSES from thread mode while IER is nonzero
   (`__get_IPSR() == 0`), and `isr()` clears the disabled-interrupt flags
-  FIRST and the enabled ones second. Both halves are bench-verified
-  (lptim.hpp, test_stm32_lptim letter i).
+  FIRST and the enabled ones second (st/lptim_v1b.hpp; the version's
+  suite judges both, letters `b` and `o`).
 - **2.13.1 Desynchronization under specific condition with edge
   filtering enabled** (workaround: disable edge filtering, or wait for
   the retransmission): `CCCR.EFBI` is a verb of `fdcan.hpp` with the
@@ -193,7 +193,7 @@ partial, "-" = absent.
 | **2.6.2 / 2.6.4** CFGR1 or CFGR2 written with ADEN set resets RES or CKMODE (A) | `adc.hpp` | **ANSWERED STRUCTURALLY**, and audited: every CFGR1 and CFGR2 store in the file is under a cleared ADEN - `configure()` refuses while enabled, `commit()`'s store is behind a `disable()` whose failure aborts it, and `configure_while_enabled()` is the deliberate staging ground. There is no third |
 | **2.6.7** ADC offset out of specification (A on rev B) | `test_stm32_analog` letter `a` prints CALFACT | not reached: the item's condition is VREF+ below 3.0 V and this rail measures 3317 mV. CALFACT came out at 46, neither of the 0x00 / 0x7F extremes |
 | **2.6.6** trigger latency documentation | - | no letter measures a trigger latency, so nothing is judged against the corrected 6.5 / 12.5 / 3.5 PCLK figures |
-| **2.9.1 / 2.9.2** LPTIM stuck (A / P) | the G0B1's 2.8.1 / 2.8.2, structurally and in `test_stm32_lptim` letter `i` | unchanged: 82/82 on this die, both halves of the flag-clear discipline behaving as on the other |
+| **2.9.1 / 2.9.2** LPTIM stuck (A / P) | the G0B1's 2.8.1 / 2.8.2, structurally and in the version's suite, `test_st_lptim_v1b` | unchanged: 82/82 on this die, both halves of the flag-clear discipline behaving as on the other |
 | **2.11.1** I2C tSU;DAT floors (P) | `test_stm32_i2c` letter `m`'s refusals | identical - the floors are the driver's compile-time and run-time refusals and do not depend on the die |
 | **2.11.2** I2C spurious BERR (A) | `test_stm32_i2c` letter `m` counts BERR over the run | not seen |
 | **2.11.6** I2C stalled when PCLK/I2CCLK is in 1.5..3 (A) | `test_stm32_i2c` letter `B`, a ratio of 2.75 | not yet run on this board; on the STM32G0B1RE, whose sheet does not list the item, it judges the host's path in the band ([../i2c.md](../i2c.md)) |

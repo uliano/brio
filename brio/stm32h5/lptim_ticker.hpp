@@ -95,8 +95,7 @@
  *  2. The landing race has a floor: a compare must reach the register
  *     before the counter reaches it, and a write lands within three
  *     counter clocks (48.4.16 gives REPOK's path as four APB clocks plus
- *     three kernel clocks; CCR1's measured the same, test_stm32h5_lptim's
- *     letter b). So
+ *     three kernel clocks; CCR1's was measured the same). So
  *     the first count of a deadline must be at least `min_counts_ahead`
  *     counts past the count `now` was read in; a nearer deadline is not
  *     slept for and the loop spins the few counts through.
@@ -203,7 +202,7 @@ public:
 
     /// Rule 2's floor, in counts past the count `now` was read in: a CCR1
     /// write lands within three counter clocks (measured: 22883 HCLK cycles
-    /// at 250 MHz, 2.999 LSE periods, test_stm32h5_lptim's letter b), one
+    /// at 250 MHz, 2.999 LSE periods), one
     /// more for the phase of the read, two of margin.
     static constexpr uint32_t min_counts_ahead = 6;
     /// Rule 3's bound: a store not landed this many counts after it was

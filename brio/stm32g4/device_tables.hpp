@@ -894,4 +894,63 @@ constexpr IRQn_Type fdcan_irq(uint8_t n, uint8_t line) {
     }
 }
 
+// ---- the low-power timer (RM0440 ch. 33) ----------------------------------------------
+
+/// Register block base of LPTIM1, the family's only one (table 326) and in
+/// every device header; 0 for any other number.
+constexpr uint32_t lptim_base(uint8_t n) {
+#if defined(LPTIM1_BASE)
+    return n == 1u ? LPTIM1_BASE : 0u;
+#else
+    (void)n;
+    return 0u;
+#endif
+}
+constexpr bool lptim_present(uint8_t n) { return lptim_base(n) != 0u; }
+
+/// Its bit in RCC_APB1ENR1 (7.4.17) and, at the same place, in RCC_APB1RSTR1
+/// (7.4.11).
+constexpr uint32_t lptim_bus_clock_mask(uint8_t n) { return lptim_present(n) ? RCC_APB1ENR1_LPTIM1EN : 0u; }
+
+/// The position of LPTIM1SEL in RCC_CCIPR (7.4.26): 00 PCLK, 01 LSI, 10
+/// HSI16, 11 LSE.
+constexpr uint8_t lptim_clock_select_pos(uint8_t n) {
+    return lptim_present(n) ? static_cast<uint8_t>(RCC_CCIPR_LPTIM1SEL_Pos) : uint8_t{0xFF};
+}
+
+/// Its interrupt line, its own on every part (table 100, position 49).
+constexpr IRQn_Type lptim_irq(uint8_t n) { return lptim_present(n) ? LPTIM1_IRQn : NonMaskableInt_IRQn; }
+
+/// The EXTI line of its wake-up, a direct one (table 101).
+constexpr uint8_t lptim_exti_line(uint8_t n) { return lptim_present(n) ? uint8_t{37} : uint8_t{0xFF}; }
+
+/// Whether the device has comparator n (1..7), by its header: three on the
+/// G411, seven on the G473, G474, G483, G484 and G414, four on the others.
+constexpr bool comp_present(uint8_t n) {
+    switch (n) {
+#if defined(COMP1_BASE)
+        case 1: return true;
+#endif
+#if defined(COMP2_BASE)
+        case 2: return true;
+#endif
+#if defined(COMP3_BASE)
+        case 3: return true;
+#endif
+#if defined(COMP4_BASE)
+        case 4: return true;
+#endif
+#if defined(COMP5_BASE)
+        case 5: return true;
+#endif
+#if defined(COMP6_BASE)
+        case 6: return true;
+#endif
+#if defined(COMP7_BASE)
+        case 7: return true;
+#endif
+        default: return false;
+    }
+}
+
 } // namespace brio

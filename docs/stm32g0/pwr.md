@@ -54,8 +54,8 @@ Drivers: `stm32g0/pwr.hpp` (`Pwr`, the whole chapter) and
 `Stm32g0LptimTimedSleepSite`). Family fixture:
 `test/family_stm32g0/sleep.cpp` + seven negatives under
 `brio check stm32g0` (two of them refuse a timed site on a
-tickless platform). Bench suites: `test_stm32_sleep` for the first two
-sites, `test_stm32_lptim` letter h for the third, `test_stm32_tickless`
+tickless platform). Bench suites: `test_stm32_sleep` for the three
+sites (letter j for the third), `test_stm32_tickless`
 letter f for the plain site on the tickless platform (a letter is one command key of the suite's console and the group of verdicts it runs).
 The waking half of the platform is [platform.md](platform.md) - which
 has two timebases, and the sites read differently under each (below); the RTC
@@ -391,8 +391,9 @@ int main() {
 
 ## Bench findings
 
-The reference suite is `test_stm32_sleep` (eight letters in `z`, 50
-verdicts; letters `s` and `u` sit outside it because they reboot the
+The reference suite is `test_stm32_sleep` (ten letters in `z`, 71
+verdicts, letters i and j being LPTIM1 through a Stop and the third site;
+letters `s` and `u` sit outside it because they reboot the
 board). NOTHING IS WIRED: the RTC is the wake-up source and the wall
 clock, and the backstop is the IWDG, armed
 once at about 32 seconds and fed at the top of every letter - it cannot
@@ -490,7 +491,11 @@ clock in the chip stopped.
   to 0x8000), which is why an RTC alarm out of Standby needs nothing set
   in this chapter at all.
 
-### The third site, measured (test_stm32_lptim letter h)
+### The third site, measured
+
+Letter j of `test_stm32_sleep` runs this site. The figures were read on the
+STM32G0B1RE with the same letter over the LPTIM's former driver; no board has
+run it over the present one ([../st/lptim_v1b.md](../st/lptim_v1b.md)).
 
 - **A 500 ms deadline through a Stop 1 matures at 501..502 ms of wall
   and never earlier**, with the LPTIM as both the alarm and the witness
@@ -675,11 +680,10 @@ ARMED from low-power run stops the clocks like any Stop and wakes back
 into low-power run; which regulator held VCORE during it is not
 observable from a register (a meter question).
 
-The LPTIM site's own gaps: its suite states LPTIM1 on LSE for every
-board (each fits a crystal) - LPTIM2 as the site's instance and LSI as
-its source are configurations the family fixture compiles and the
-negatives fence, and the site's letter sleeps on them the moment its
-`site_cfg` says so, which no build of the suite does; and the
+The LPTIM site's own gaps: letter j states LPTIM1 on the LSE for every
+board (each fits a crystal), so LPTIM2 as the site's instance and the LSI as
+its source are configurations the family fixture compiles and the negatives
+fence, and never ran; and the
 once-a-lap wake that consequence 1 predicts (a standing compare firing
 64 seconds after a deadline-less round) is argued from the registers
 and has not been sat out on the bench. That match is served as a lap:
@@ -687,10 +691,10 @@ and has not been sat out on the bench. That match is served as a lap:
 CMPOK served) and falls at disarm(), and `isr()` takes a compare match
 with it down for a lap - acknowledged, the clock restored, the Stop and
 the round's baseline left alone - where it used to consume the baseline
-and put the machine back on Sleep. The LPTIM suite's letter h stages it
-awake (a compare placed, the round disarmed, a Stop armed with nothing
-waiting, the old compare's count waited past, the site judged still
-armed for a Stop); its runs on the STM32G0B1RE would measure it.
+and put the machine back on Sleep. Letter j stages it awake (a compare
+placed, the round disarmed, a Stop armed with nothing waiting, the old
+compare's count waited past, the site judged still armed for a Stop); it has
+not run on a board.
 
 The serial wake's own gaps: USART3's EXTI line is published and never
 armed (USART2 woken from Stop 0 by a host's byte, USART1 from Stop 0 and

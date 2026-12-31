@@ -1,40 +1,19 @@
 # Low-power timers and the tickless timebase (STM32H5)
 
-This document is for a programmer who needs a timer that keeps working
-while the STM32H5 sleeps - a periodic wake, a PWM off the 32.768 kHz
-crystal, the capture of a slow clock, a pulse or quadrature counter - or
-who wants the kernel's time to run on one, with no periodic interrupt.
-`brio/stm32h5/lptim.hpp` drives the six LPTIMs of RM0481 ch. 48:
-`Lptim<n>` is one instance, and `LptimPwm`, `LptimPeriodicTick`,
-`LptimCounter`, `LptimCapture` and `LptimEncoder` are the tasks over it
-- a task being a type that sets a timer up for one job and gives that
-job's verbs (the driver's functions: `setup()`, `duty()`, ...).
-`brio/stm32h5/lptim_ticker.hpp`'s `LptimTicker` is the kernel timebase
-built on LPTIM1 and the LSE, which turns on the platform's `idle_until()`
-(stm32h5/platform.hpp).
+The STM32H5's LPTIM is version 2a of ST's block, and its driver and its
+document are the version's: **read [../st/lptim_v2a.md](../st/lptim_v2a.md)
+first**, for what the silicon does, the types and verbs, the examples and
+the bench findings. This page holds two things: what the STM32H5 decides
+around the block - which instances a part has, their clocks, triggers,
+capture sources, interrupt and wake lines, the pads - and the kernel
+timebase built on one of them, `LptimTicker`, which lets the kernel's time
+run with no periodic interrupt.
 
-The smallest use, a 1 Hz interrupt off the crystal that would keep
-running in Stop, an excerpt that assumes the LSE has been started
-(`brio::Rcc::lse_enable(brio::LseDrive::medium_high)`, ready about 2 s
-later, [clock.md](clock.md)):
-
-```cpp
-#include "stm32h5/lptim.hpp"
-
-using Beat = brio::LptimPeriodicTick<brio::Lptim<1>>;
-
-void beat_setup() {
-    brio::Lptim<1>::init();                                // bus clock on, block reset
-    brio::Lptim<1>::kernel_clock(brio::LptimClock::lse);   // RCC_CCIPR2.LPTIM1SEL
-    (void)Beat::setup(brio::LptimPrescaler::div32, 1023);  // 32768 / 32 / 1024 = 1 Hz
-    brio::Nvic::enable(brio::Lptim<1>::irq());
-}
-
-extern "C" void LPTIM1_IRQHandler() { (void)brio::Lptim<1>::isr(); }
-```
-
-`setup()` answers `false` when a write handshake does not complete -
-with no kernel clock running, for one.
+A program includes `stm32h5/lptim.hpp` and writes `Lptim<n>`,
+`LptimPad<sel>` and the tasks. Two facts of this page decide whether it
+works: the kernel clock it names must be running, and only the LSE and the
+LSI run through a Stop; and the pads are named with the alternate function
+numbers of the part's data sheet, which nothing in the code can check.
 
 And the tickless kernel: the platform type the kernel is given changes,
 the timebase is started in `main()` and its vector bound (an excerpt;
@@ -62,50 +41,42 @@ timebase gives 1000. A program that writes its durations through
 timebase, since the conversion reads `P::ticks_per_second`; a duration
 written as a raw count of ticks lasts 2.3 % less here.
 
-**The prerequisite that decides correctness: this block's registers
-take a write only on one side of ENABLE, and a write is not done when
-the store returns.** CFGR is written with the timer disabled; DIER, ARR,
-RCR and the compares only with it enabled. A write to ARR, RCR or a
-compare lands about three kernel clocks later (90 us on the LSE; 48.4.16
-gives REPOK's path, and ARR and the compares measure the same), a write
-to DIER six and a half to seven and a half (measured; the manual gives
-no figure), and none
-of the five may be followed by a second write to the same register
-before its OK flag (48.4.11, 48.7.9). The driver refuses a write on the
-wrong side and the tasks spend the handshakes; a program that writes
-the registers itself owns both rules.
-
 ## Documents of record
 
-- RM0481 Rev 6, ch. 48 (LPTIM): 48.3 table 527 (the instances), 48.4.3
-  tables 532..538 (triggers, inputs, input captures), 48.4.11 and
-  48.4.16 (the write handshakes), 48.4.14 (the counter's two reads and
-  its two resets), 48.4.15 (encoder),
-  48.4.18 table 541 (the capture offset), 48.4.19 (PWM), 48.5 table 542
-  (low-power modes), 48.7 (registers); 11.4.9 (the clocks in Stop),
-  11.8.41 (RCC_CCIPR2.LPTIMnSEL), 18.3.2 table 157 (the wake lines).
-- ES0565 Rev 9, revision X: 2.11.1, 2.11.2, 2.11.3, 2.11.5 and 2.2.32
-  apply; 2.11.4 is marked for revision A only.
-- ES0621 Rev 3 (the STM32H523, revision A): 2.10.1 to 2.10.4 and 2.2.17
-  are the five items above, word for word, met the same way; no
-  overcapture item. The STM32H523 has LPTIM1 and LPTIM2 alone (DS14540),
-  so the suite's LPTIM3 to LPTIM6 legs are compiled out there with a
-  printed line.
+- RM0481 Rev 6: 48.3 table 527 (the instances), 48.4.3 tables 532 to 538
+  (triggers, inputs, input captures), 48.5 table 542 (low-power modes);
+  11.4.9 (the clocks in Stop), 11.8.41 (RCC_CCIPR2.LPTIMnSEL), 18.3.2
+  table 157 (the wake lines).
+- ES0565 Rev 9 (STM32H562, revision X): 2.11.5 and 2.2.32, around the
+  block; 2.11.1 to 2.11.3 are the block's, on the version's page; 2.11.4 is
+  marked for revision A only.
+- ES0621 Rev 3 (STM32H523, revision A): 2.10.4 and 2.2.17, the same two
+  items.
 - DS14258 Rev 6: table 47 (the LSI, 29.76..33.6 kHz for a junction at
   -40..110 C, 29.4 kHz the floor to 130 C), table 110 (the LPTIM kernel
   clock, up to 250 MHz), tables 15/16 (the pads).
 
-## What the silicon does
+Code: `stm32h5/lptim.hpp`, the family's table of facts and the names, over
+`stm32h5/device_tables.hpp`; `stm32h5/lptim_ticker.hpp`, the timebase.
+Family fixture: `test/family_stm32h5/lptim.cpp` and the units that must not
+compile, under `brio check stm32h5`. Test suites: the version's,
+`test_st_lptim_v2a`, which no STM32H5 has run
+([../st/lptim_v2a.md](../st/lptim_v2a.md), "The suite"), and
+`test_stm32h5_tickless` and `test_stm32h5_tickless_lsi` for the timebase.
 
-A 16-bit up-counter on a kernel clock of its own, a 3-bit power-of-two
-prescaler, an auto-reload, a repetition counter, two capture/compare
-channels (PWM or input capture with filter and prescaler), encoder mode,
-eight trigger inputs, glitch filters, and eleven interrupt sources. Six
-instances on the H56x/H57x (LPTIM1 and LPTIM2 on the other RM0481
-classes); LPTIM4 has no capture, no encoder and no second channel - one
-compare and one output, keeping its inputs and triggers (table 527).
+## The instances
 
-The inventory, each feature used or declined:
+| | LPTIM1 | LPTIM2 | LPTIM3, 5, 6 | LPTIM4 |
+|---|---|---|---|---|
+| on which parts | all of RM0481's | all of RM0481's | H56x, H57x | H56x, H57x |
+| channels | 2 | 2 | 2 | none: one compare, one output |
+| capture, encoder | yes | yes | yes | no |
+| PCLK is | PCLK3 | PCLK1 | PCLK3 | PCLK3 |
+| wake line | EXTI 38 | EXTI 39 | EXTI 54, 56, 57 | EXTI 55 |
+| capture 2 inside the chip | LSI, LSE | HSI/1024, CSI/128, HSI/8 | none | none |
+
+A verb that names what an instance has not got refuses, and a task does not
+compile on it. The wake lines are direct and unmasked out of reset.
 
 - **Kernel clock** (LPTIMnSEL): PCLK (the APB clock: PCLK3, or PCLK1
   for LPTIM2), the LSE, the LSI and per_ck (the RCC's peripheral clock,
@@ -129,50 +100,15 @@ The inventory, each feature used or declined:
   plain `kernel_clock(LptimClock::pclk)`, which knows no clock type,
   refuses nothing: under a `DynamicClock` a counter it puts on the bus
   clock counts at whatever rate the last switch left.
-- **Never clear ENABLE** (ES0565 2.11.1): `disable()` is an RCC reset
-  pulse; no verb stores a zero into ENABLE.
-- **The write handshakes** (ARROK, CMP1OK, CMP2OK, REPOK, DIEROK): the
-  store and the wait are separate verbs; every task spends them.
-- **ES0565 2.11.3** (a DIER write clears the flag it changes): stated on
-  `interrupts()`; the tasks and the ticker write DIER once, at setup.
-- **The counter's double read** (48.4.14): `count()` returns two agreeing
-  reads; `count_raw()` the single one RSTARE allows.
-- **Prescaler, continuous and one-shot, triggers with their edges and
-  filter, timeout, set-once, preload, repetition**: used - `LptimConfig`,
-  `start_continuous()`, `start_single()`, `set_repetition()`. ES0565
-  2.11.2 (one-shot with an odd repetition value and an APB clock slower
-  than the kernel clock: ARR and the compare at least KER / (2 x APB))
-  is the caller's check, which `lptim_one_shot_safe()` computes;
-  `start_single()` does not call it, knowing neither clock's rate. With
-  PCLK, the LSE or the LSI as the kernel clock the erratum cannot bite
-  (the APB clock is HCLK under this stratum's clock task). It can wherever
-  the kernel outruns the system clock: per_ck (the HSI) under a system
-  clock on the CSI or the HSE, and PLL3's R output under any type slower
-  than it - 30 MHz beside an 8 MHz `hsi` system, 100 MHz beside 64 - where
-  the caller runs the check.
-- **Capture/compare channels** (CCMR1, CCR1/CCR2): used -
-  `channel()` writes a channel's fields and its enable in one store
-  (48.7.17: a second CCMR1 write needs PRESC x 3 kernel clocks);
-  `LptimPwm`, `LptimCapture`. The capture offset of table 541 is
-  `lptim_capture_offset()` (it cancels in an interval).
-- **Input capture 2's internal sources**: LPTIM1's LSI and LSE, LPTIM2's
-  HSI/1024, CSI/128 and HSI/8 (behind RCC_CCIPR1.TIMICSEL,
-  `tim_internal_capture_clocks()`): used - `LptimCapture2Source`.
-- **Encoder mode** (IN1/IN2, CKPOL as the sub-mode, UP/DOWN flags): used -
-  `LptimEncoder`; LPTIM4 refused at compile time.
-- **External clock on IN1** (CKSEL, COUNTMODE): used - `LptimConfig`;
-  the first five edges after enable are lost (48.4.12).
-- **COUNTRST and RSTARE** (the two counter resets, 48.4.14):
-  used. Nothing inside the LPTIM keeps them apart (48.4.14's warning), so
-  the driver does: `reset_count()` is refused while RSTARE is set or a
-  COUNTRST is still pending, and `reset_on_read(true)` while a COUNTRST
-  is pending.
-- **The wake line** (table 157: 38, 39, 54..57, direct): `wake_line()`;
-  ES0565 2.2.32 - `channel()` masks EXTI line 49 whenever it enables
-  LPTIM2's channel-1 output.
-- **DMA requests** (update, two captures): not used; born with the
-  first task that streams its captures or its updates through the GPDMA
-  ("Not covered yet").
+- **Trigger rows 4 and 5** are different signals on different instances
+  (table 532): `LptimTrigger` names each for its signal, and a
+  configuration that asks an instance for a row of another is refused.
+- **LPTIM2's internal captures** need RCC_CCIPR1.TIMICSEL,
+  `tim_internal_capture_clocks()` of `stm32h5/tim.hpp`. The HSI there is
+  the HSI after HSIDIV: 32 MHz from reset, not the 64 MHz oscillator.
+- **LPTIM2's channel 1 as an output masks EXTI line 49**: unmasked at
+  reset, the line can hold a wake request that keeps the system out of low
+  power (ES0565 2.2.32, ES0621 2.2.17). `channel()` masks it.
 
 ## The tickless timebase
 
@@ -214,111 +150,22 @@ tickless suite's letter d), and LPTIM1 on the LSE wakes a Stop at SVOS4
 and SVOS5 too, which RM0481 table 108 does not promise and the site
 therefore does not use ([pwr.md](pwr.md)).
 
-## Types and verbs
-
-`brio/stm32h5/lptim.hpp` and `brio/stm32h5/lptim_ticker.hpp` are the
-reference: `LptimClock`, `LptimPrescaler`, `LptimClockPolarity`,
-`LptimFilter`, `LptimTrigger` (rows 4 and 5 named per instance),
-`LptimCapture2Source`, `LptimConfig`, `LptimChannelConfig`, `LptimFlag`,
-`Lptim<n>`, `LptimPad<sel>`, `lptim_bring_up()` and the tasks;
-`LptimTickerConfig` and `LptimTicker`. Channels count from 0 in every
-verb and task: 0 is CH1, 1 is CH2.
-
-Contexts: the bring-up verbs are called from setup in `main()` or from
-an active object's handler (an active object is a brio task the kernel
-serves one event at a time), never from an interrupt handler; the
-handshake waits are bounded (`write_spins`: 2,000,000 polls of at least
-four cycles, at least 32 ms at 250 MHz); `isr()` and `clear_flags()`
-are single accesses; the ticker's `arm_wake()` and `park()` are the
-platform's alone and never wait. `LptimCounter::count32()` may be called
-from any context: it reads the lap count, ARRM, CNT, ARRM and the lap
-count again, and counts a wrap whose interrupt has not run yet, so it is
-right in another handler and under a mask shorter than half a lap.
-
-## How to use it
-
-A PWM off the crystal on PB4 (LPTIM1_CH2, AF4), 100 counts a period, a
-quarter high - an excerpt from setup, the LSE running:
-
-```cpp
-using Pwm = brio::LptimPwm<brio::Lptim<1>, 1, 99>;   // channel 1 is CH2
-brio::Lptim<1>::init();
-brio::Lptim<1>::kernel_clock(brio::LptimClock::lse);
-brio::LptimPad<brio::PinSel{'B', 4, brio::PinFunction::af4}>::claim();
-if (!Pwm::setup() || !Pwm::duty(25)) {   // high while CNT > 74: CNT 75..99, 25 counts
-    // the timer did not come up, or the write never landed: no output
-}
-```
-
-The output can be neither always low nor always high: ARR must stay
-above the compare (48.4.10, 48.7.13), so `duty(0)` gives one count high
-a period (the compare at ARR - 1) and `duty(99)` 99 counts of 100.
-
-The LSE weighed against the core with no pad - LPTIM1's kernel on PCLK3
-divided by 16, channel 2 on the LSE, a capture every eighth edge (an
-excerpt from setup):
-
-```cpp
-using Lse = brio::LptimCapture<brio::Lptim<1>, 1>;   // channel 1 is CH2
-brio::Lptim<1>::init();
-brio::Lptim<1>::kernel_clock(brio::LptimClock::pclk);
-// divider code 3: a capture every eighth edge (CCMR1's IC2PSC)
-const bool ok = Lse::setup(brio::LptimPrescaler::div16, brio::LptimCapture2Source::lptim1_lse, 3);
-// Lse::interval(): eight LSE periods in 15.625 MHz counts, 3814.7 nominal
-```
+The LSI rate and the lap are the program's two duties; the rest of the
+timebase's reference is the header's opening comment. Its verbs `arm_wake()`
+and `park()` are the platform's alone and never wait. The handshake waits of
+the timer itself are bounded by `write_spins`, 2,000,000 polls of at least
+four cycles, at least 32 ms at 250 MHz.
 
 ## Bench findings
 
-On both STM32H562 boards at 250 MHz, release build, unless a finding names one.
-The suite `test_stm32h5_lptim` (a menu of single-letter tests over the
-console, `z` running every letter) with letters a b c d e f g i: every
-run of `z` `ALL: 34 pass, 0 fail`, and the figures below the spread over
-at least ten runs of each letter on each board. The tickless timebase is
-`test_stm32h5_tickless`'s, the last item.
+On both STM32H562 boards at 250 MHz, release build. The block's own are on
+the version's page.
 
-- **The handshakes on the LSE**: ARROK, CMP1OK and REPOK 22874..22900
-  cycles after their stores - three LSE periods (22888), 48.4.16's three
-  kernel clocks; **DIEROK 50805..57480 cycles, six and a half to seven
-  and a half LSE periods**, more than twice the others (the chapter
-  gives no figure for DIER's path). CNTSTRT to the first count:
-  30506..30524 cycles, four periods (48.4.7's three kernel clocks and
-  one count).
-- **The two counter resets kept apart**: with RSTARE set `reset_count()`
-  was refused; a COUNTRST taken, `reset_on_read(true)` was refused while
-  it stood and taken once it had landed, three LSE periods later, every
-  run.
-- **ES0565 2.11.3 reproduced**: with ARRM standing, writing its enable
-  bit cleared it, on every run.
-- **The rate**: 4096 LSE counts in 31251986..31251998 cycles (+63 ppm,
-  STM32H562VGT6) and 31252040..31252063 (+65..+66 ppm, STM32H562RGT6)
-  against HCLK - each board's crystal pair as [clock.md](clock.md) and
-  [tim.md](tim.md) see it.
-- **Captures with no pad**: the LSE on LPTIM1's channel 2, 512 periods in
-  244156 counts of 15.625 MHz (+62 ppm); the LSI through the capture and
-  counted on LPTIM2, 31970..31974 Hz on the STM32H562VGT6 and
-  32345..32350 Hz on the STM32H562RGT6 - each chip's own, inside table
-  47; the HSI's kernel output through LPTIM2's HSI/1024, 32.004 MHz and
-  32.082 MHz - the HSI after HSIDIV (32 MHz from reset), not the 64 MHz
-  oscillator, +0.01 % and +0.26 %.
-- **The PWM on PB4**: 25 LSE periods high and 100 a period, timed on the
-  pad's EXTI line, in every run (high time 190735..190762 cycles: the
-  crystal's jitter over 25 periods, tens of cycles): 48.4.19's
-  "high while CNT > CCRx, low from the ARR match" confirmed to the count.
-  `duty(0)` stored CCR2 = 98 (ARR - 1) and gave one LSE period high a
-  period, every run.
-- **The encoder** on IN1/IN2 walked by their pulls: ten cycles forward 40
-  counts (sub-mode 3, x4), ten back home, a direction flag on the way.
-- **THE 32-BIT COUNT ACROSS A WRAP, UNDER A MASK** (letter g, ten runs on
-  each board). `LptimCounter` on LPTIM2, its kernel on PCLK1 /16, read
-  under a mask from the top quarter of a lap to a quarter past the wrap,
-  where the ARRM vector cannot run: 3119 to 3120 readings a run, not one
-  below the one before it, the high word one more at the end while the
-  lap count had not moved; and the count after the unmask, when the vector
-  ran and counted the lap, 29 to 37 counts ahead of the last masked one -
-  the lap counted once. A read of the high word and CNT alone would, by
-  its arithmetic (not run), fall a whole lap, 65536 counts, at that wrap.
-- **The errata as code**: `disable()` leaves nothing configured; LPTIM2's
-  channel-1 output masked line 49.
+- **The HSI's kernel output** through LPTIM2's HSI/1024: 32.004 MHz on one
+  chip and 32.082 MHz on the other, +0.01 % and +0.26 %.
+- **LPTIM3 to LPTIM6** each counted 4096 periods of the crystal at +63 to
+  +66 ppm over ten runs on each board, as LPTIM1 does.
+- LPTIM2's channel 1 as an output masked line 49.
 - **The tickless timebase** (LPTIM1 on the LSE, 1024 ticks a second),
   `test_stm32h5_tickless` with its Sleep letters a b c e g and its Stop
   letters d and f: every run `ALL: 40 pass, 0 fail`, 3 runs on the
@@ -347,25 +194,13 @@ at least ten runs of each letter on each board. The tickless timebase is
   both deep rungs; the masked `ticks()` costs 101 cycles and an
   `arm_wake()` 193; the 7, 30 and 250-tick events fired 449, 104 and 12
   times in three seconds, none early, none late, awake and through Stop.
-- **LPTIM3 to LPTIM6** (letter c): each counted 4096 LSE periods against
-  HCLK at +63 to +66 ppm over ten runs on each board, as LPTIM1 does.
+
 ## Not covered yet
 
-Driver gaps:
-
-- The DMA requests (the update and the two captures): no task streams
-  its captures or its updates through the GPDMA; born with the first
-  that does.
-
-Implemented, not bench-verified:
-
-- The triggers (ETR pad, RTC alarms, TAMP, the GPDMA transfer-complete
-  rows), the timeout function, one-shot and set-once modes, the
-  repetition counter's update event, the external clock on IN1: compiled
-  on every header, no letter.
-- per_ck as a kernel clock, and the encoder's x2 sub-modes (sub-mode 3,
-  x4, is the one run): no letter.
-- LPTIM3..LPTIM6 beyond letter c's count of the LSE (LPTIM4's reduced
-  set included): their other modes are the same code over another base
-  address.
+- The version's suite on an STM32H5: its program `test_st_lptim_v2a` is
+  built for the STM32H562 and the STM32H523 and has not run.
+- per_ck as a kernel clock: no letter.
+- The internal triggers (the RTC's alarms, TAMP, the GPDMA's transfer
+  complete): no letter.
 - LPTIM2's CSI/128 and HSI/8 capture sources: only the HSI/1024 was run.
+- The DMA requests: the version's page.

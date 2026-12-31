@@ -2067,6 +2067,20 @@ constexpr uint8_t lptim_dmamux_trigger(uint8_t n) {
     }
 }
 
+/// The bit of DBG_APB_FZ1 that stops LPTIMn's counter while a debugger holds
+/// the core (40.10.3); 0 for an instance this device has not got.
+constexpr uint32_t lptim_debug_stop_mask(uint8_t n) {
+    switch (n) {
+#if defined(DBG_APB_FZ1_DBG_LPTIM1_STOP)
+        case 1: return DBG_APB_FZ1_DBG_LPTIM1_STOP;
+#endif
+#if defined(DBG_APB_FZ1_DBG_LPTIM2_STOP)
+        case 2: return DBG_APB_FZ1_DBG_LPTIM2_STOP;
+#endif
+        default: return 0;
+    }
+}
+
 // ---- CRC (RM0444 ch. 14) ----------------------------------------------------
 
 /// Register block base of the CRC calculation unit, 0 where the device

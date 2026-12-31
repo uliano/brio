@@ -388,8 +388,8 @@ is not stageable on a board whose VDD is the probe's -
 and belongs to a kernel pass rather than to this chapter.
 
 Wake-up from **Stop** through a direct line is covered: an LPTIM
-compare match leaves both Stop 0 and Stop 1 through line 29, measured in
-`test_stm32_lptim` letter g, an RTC alarm does the same through line 19
+compare match leaves both Stop 0 and Stop 1 through line 29
+([lptim.md](lptim.md)), an RTC alarm does the same through line 19
 ([pwr.md](pwr.md)), a USART's WUF leaves Stop 0 through line 26 and an
 LPUART's leaves Stop 1 through line 28 ([usart.md](usart.md)). What a
 direct line contributes there is exactly its IMR bit - it has no edge

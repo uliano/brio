@@ -594,8 +594,8 @@ void te_lptim() {
               "; STOPF ", t.stopf, crlf);
         bench.verdict(c.name, ": the Stop happened and ended", armed && t.stopf && first_source != 0u);
         // The compare is 164 counts past the start, and the counter's first
-        // count comes 4 LSE periods after CNTSTRT (test_stm32h5_lptim's
-        // letter b): 168 counts, 5127 us, from an arm a few microseconds
+        // count comes 4 LSE periods after CNTSTRT (measured,
+        // docs/st/lptim_v2a.md): 168 counts, 5127 us, from an arm a few microseconds
         // before the WFI; plus the wake (59 us at worst) and two wall counts
         // (61 us): 5000 .. 5247 us. At SVOS4 and SVOS5 table 108 gives the
         // LPTIMs no wake column - measured, LPTIM1 on the LSE wakes the Stop

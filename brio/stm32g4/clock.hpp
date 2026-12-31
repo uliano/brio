@@ -441,6 +441,11 @@ struct Rcc {
     }
     static bool lse_ready() { return (RCC->BDCR & RCC_BDCR_LSERDY) != 0u; }
 
+    /// The 32 kHz RC on or off (7.4.28), and whether it runs. Does not wait:
+    /// it starts within 130 us (DS12288 table 45).
+    static void lsi_enable(bool on) { RCC->CSR = on ? (RCC->CSR | RCC_CSR_LSION) : (RCC->CSR & ~RCC_CSR_LSION); }
+    static bool lsi_ready() { return (RCC->CSR & RCC_CSR_LSIRDY) != 0u; }
+
 private:
     static void gate(volatile uint32_t& reg, uint32_t mask, bool on) {
         if (on) {

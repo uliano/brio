@@ -369,8 +369,8 @@ no pad.
   CALM is taken - and putting the working prescalers back. The silicon
   drops such a CALP in silence (measured on the STM32F446's twin block,
   [../stm32f4/rtc.md](../stm32f4/rtc.md)), and the RTC domain keeps
-  whatever split a program before left in it - `test_stm32_lptim` runs
-  PREDIV_A 0 - so letter `i` sets its own before it measures.
+  whatever split a program before left in it, PREDIV_A 0 among them,
+  so letter `i` sets its own before it measures.
 - **An alarm lands AT its match**, not a whole period after it - the
   opposite of the SAM's counter compare: alarm A on a seconds match
   fired with the calendar reading second 5, 0 ms into it, and a

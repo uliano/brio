@@ -57,7 +57,7 @@ where the family has a driver for them (its `README.md` says).
 | GPIO | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** | **[v2](gpio_v2.md)** |
 | I2C | v1; the FMPI2C is v2 | v2 | v2 | v3 |
 | IWDG | **[v1](iwdg_v1.md)** | **[v2](iwdg_v1.md)** | **[v2](iwdg_v1.md)** | **[v3](iwdg_v1.md)** |
-| LPTIM | - | v1b | v1b_g4 | v2a |
+| LPTIM | - | **[v1b](lptim_v1b.md)** | **[v1b_g4](lptim_v1b.md)** | **[v2a](lptim_v2a.md)** |
 | QUADSPI | v1 | - | v1 | - |
 | RNG | v1 | - | v1 | v3 |
 | RTC | v2 | v3_g0 | v3_g0 | v3_h5 |

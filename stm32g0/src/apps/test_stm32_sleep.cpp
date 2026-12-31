@@ -1,7 +1,8 @@
 // test_stm32_sleep - the reference bench suite for the STM32G0's
-// STOPPING half: stm32g0/pwr.hpp (RM0444 ch. 4, the whole of it) and
+// STOPPING half: stm32g0/pwr.hpp (RM0444 ch. 4, the whole of it),
 // stm32g0/sleep.hpp (util/power.hpp's depth ladder on this silicon, and
-// the RTC-backed timebase that lifts its restriction).
+// the RTC-backed and LPTIM-backed timebases that lift its restriction)
+// and what a Stop does to the LPTIM.
 //
 // A test_<target>_<subject> suite is a menu of single-letter tests over
 // the console, judged by brio's "ALL: N pass, M fail" grammar
@@ -57,6 +58,13 @@
 //      Stop silently not happen
 //   h  the register surface nothing on the board can stage, and what
 //      it says
+//   i  LPTIM1 THROUGH A STOP: which of its four kernel clocks keep it
+//      counting (table 145), what a compare match is, and the match as
+//      the wake from Stop 0 and Stop 1 through EXTI line 29
+//   j  THE LPTIM SITE (Stm32g0LptimTimedSleepSite): the same deadlines
+//      met on the wall with the RTC left to the application, and the
+//      compare a disarm leaves behind
+//      Neither drives a pad: LPTIM1's input and output stay unrouted.
 //
 //   s  (by name only) STANDBY. The VCORE domain is powered off and the
 //      wake comes back THROUGH THE RESET VECTOR, so this letter reboots
@@ -79,6 +87,8 @@
 #include "kernel/time_event.hpp"
 #include "stm32g0/clock.hpp"
 #include "stm32g0/delay.hpp"
+#include "stm32g0/exti.hpp"
+#include "stm32g0/lptim.hpp"
 #include "stm32g0/nvic.hpp"
 #include "stm32g0/pin.hpp"
 #include "stm32g0/platform.hpp"
@@ -133,6 +143,9 @@ TestBench<Serial> bench;
 // takes and keeps the arithmetic in 32 bits.
 
 constexpr RtcPrescalers wall_prescalers{.async = 0, .sync = 32767};
+/// The chapter's own low-power split (30.3.4), which letter j puts the
+/// calendar on for a while.
+constexpr RtcPrescalers lowpower_prescalers{.async = 127, .sync = 255};
 
 bool wall_ready = false;
 
@@ -339,6 +352,19 @@ constexpr TimedSleepConfig timed_cfg{.rtcclk_hz = 32800,
                                      .source = RtcClockSource::lse};
 using TimedSite = Stm32g0TimedSleepSite<P, SysClock, timed_cfg>;
 
+/// The LPTIM site of letter j. The source is a compile-time configuration
+/// and the root is a board fact: every board this suite is built for fits
+/// a crystal, so the site takes the LSE, whose stated rate is its true one.
+constexpr LptimTimedSleepConfig lptim_cfg{.instance = 1,
+                                          .source = LptimClock::lse,
+                                          .rate_hz = 32'768,
+                                          .prescaler = LptimPrescaler::div32};
+using LptimSite = Stm32g0LptimTimedSleepSite<P, SysClock, lptim_cfg>;
+
+/// Whether the LPTIM site's kernel runs: which manager the probe speaks
+/// to, and which body LPTIM1's vector runs - the site's, or letter i's.
+volatile bool lptim_round = false;
+
 bool within(uint32_t v, uint32_t lo, uint32_t hi) { return v >= lo && v <= hi; }
 
 /// A measurement window a transmit interrupt walks through is not a
@@ -347,18 +373,18 @@ bool within(uint32_t v, uint32_t lo, uint32_t hi) { return v >= lo && v <= hi; }
 /// (letter d) asks brio::console_drain() itself and acts on it.
 void console_drain() { (void)brio::console_drain<Ruler, Serial>(); }
 
-/// Put the RTC back on this suite's own stopwatch split after a letter
-/// that changed it (the timed site owns different prescalers).
-bool wall_up() {
-    if (Rtc::prescalers().sync == wall_prescalers.sync &&
-        Rtc::prescalers().async == wall_prescalers.async) {
+bool wall_split(const RtcPrescalers& p) {
+    if (Rtc::prescalers().sync == p.sync && Rtc::prescalers().async == p.async) {
         return true;
     }
-    return Rtc::init(wall_prescalers,
+    return Rtc::init(p,
                      RtcDateTime{.hour = 0, .minute = 0, .second = 0,
                                  .day = 1, .month = 1, .year = 24,
                                  .weekday = 1});
 }
+/// Put the RTC back on this suite's own stopwatch split after a letter
+/// that changed it (the timed site owns different prescalers).
+bool wall_up() { return wall_split(wall_prescalers); }
 
 /// One bare sleep: arm the RTC's wake-up timer `counts` ticks of
 /// RTCCLK/16 ahead, arm `mode`, stop, and report how long the wall says
@@ -817,7 +843,20 @@ using PlainManager = PowerManager<P, Site, PowerConfig{}, Probe>;
 using TimedManager = PowerManager<P, TimedSite, PowerConfig{}, Probe>;
 using PlainKernel = Tenuto<P, Probe, PlainManager>;
 using TimedKernel = Tenuto<P, Probe, TimedManager>;
+using LptimManager = PowerManager<P, LptimSite, PowerConfig{}, Probe>;
+using LptimKernel = Tenuto<P, Probe, LptimManager>;
 
+/// "Nothing more to do", to the manager of the round under way.
+void ask_none() {
+    const SleepRequested none{SleepDepth::none, reply_to<Probe, SleepVote>()};
+    if (lptim_round) {
+        post<LptimManager>(none);
+    } else if (timed_round) {
+        post<TimedManager>(none);
+    } else {
+        post<PlainManager>(none);
+    }
+}
 
 Probe::Status Probe::only(const Event& e) {
     return match(e,
@@ -846,13 +885,7 @@ Probe::Status Probe::only(const Event& e) {
             // at 16 MHz and the KERNEL'S TICK STAYS PAUSED - so
             // nothing matures, ever.
             ++woke;
-            if (timed_round) {
-                post<TimedManager>(SleepRequested{SleepDepth::none,
-                                                  reply_to<Probe, SleepVote>()});
-            } else {
-                post<PlainManager>(SleepRequested{SleepDepth::none,
-                                                  reply_to<Probe, SleepVote>()});
-            }
+            ask_none();
             return handled();
         },
         [](Blip) {
@@ -860,13 +893,7 @@ Probe::Status Probe::only(const Event& e) {
             blip_wall = wall();
             // THE CONVENTION (util/power.hpp): after a wake, speak to
             // the manager - here, nothing more to do, so say none.
-            if (timed_round) {
-                post<TimedManager>(SleepRequested{SleepDepth::none,
-                                                  reply_to<Probe, SleepVote>()});
-            } else {
-                post<PlainManager>(SleepRequested{SleepDepth::none,
-                                                  reply_to<Probe, SleepVote>()});
-            }
+            ask_none();
             return handled();
         });
 }
@@ -1243,6 +1270,663 @@ void th_declared() {
 }
 
 // =============================================================================
+// i - LPTIM1 through a Stop, and its compare match as the wake
+// =============================================================================
+
+using L1 = Lptim<1>;
+
+/// The 32 kHz root this board's wall runs on, which LPTIM1 takes too: its
+/// rate is `rtcclk_hz`, and its name for the lines that say so.
+LptimClock slow_clock() { return wall_on_lse ? LptimClock::lse : LptimClock::lsi; }
+const char* slow_name() { return wall_on_lse ? "LSE" : "LSI"; }
+
+/// HSI16 at most 1.85 % slow: DS13560 table 44's 15.88 MHz at 3.0 V and
+/// 30 C with its -1 % over 0..85 C and -0.1 % over VDD, 15.705 MHz,
+/// rounded outward. The lowest a rate of `nominal` made from it can be.
+constexpr uint32_t hsi_low(uint32_t nominal) {
+    return static_cast<uint32_t>((static_cast<uint64_t>(nominal) * (10'000u - 185u)) / 10'000u);
+}
+
+volatile uint32_t lptim_irqs = 0;
+volatile uint32_t lptim_served0 = 0;
+volatile uint32_t lptim_served1 = 0;
+/// LPTIM_ISR read in the handler IMMEDIATELY AFTER the ICR store - the
+/// witness of whether a flag clear crosses into the kernel clock domain
+/// before the handler can return.
+volatile uint32_t lptim_isr_after0 = 0;
+volatile uint32_t lptim_wall = 0;
+/// The LPTIM site's vector entries (letter j's stale-compare leg reads them).
+volatile uint32_t site_isrs = 0;
+
+/// LPTIM1 as a reset leaves it, its line closed, its bus clock off. The
+/// NVIC line first: a later letter must not find the site's handler armed.
+void quiet_lptim() {
+    Nvic::disable(L1::irq());
+    Nvic::clear_pending(L1::irq());
+    (void)L1::wake_line(false);
+    L1::init();
+    L1::release();
+}
+
+/// Bring LPTIM1 up on `src` with `p`, running continuously at ARR =
+/// 0xFFFF with no interrupt at all - the plain free-running counter
+/// letter i takes through a Stop.
+bool free_run(LptimClock src, LptimPrescaler p) {
+    L1::init();
+    L1::kernel_clock(src);
+    if (!L1::configure({.prescaler = p})) {
+        return false;
+    }
+    L1::enable();
+    if (!L1::set_arr(0xFFFFu) || !L1::wait_arr_ok()) {
+        return false;
+    }
+    (void)L1::clear_flags(LptimFlag::all);
+    return L1::start_continuous();
+}
+
+/// The counter by the double read of 26.7.8, or by a single one where it
+/// moves too fast for two reads to agree.
+uint16_t counter_now() {
+    const std::optional<uint16_t> v = L1::count();
+    return v.value_or(L1::count_raw());
+}
+
+void ti_lptim_stop() {
+    feed();
+    quiet_lptim();
+    (void)wall_up();
+    lptim_round = false;
+    timed_round = false;
+
+    // Each kernel clock in turn: the counter runs free, the machine
+    // takes a real 250 ms Stop 1 woken by the RTC, and the counts made
+    // across it are weighed against the wall. THIS IS THE HALF OF THE
+    // SUITE THAT CANNOT USE THE CPU AS ITS RULER - the core is stopped -
+    // so a board whose RTC domain has no clock has neither the wake nor
+    // the witness, and both Stop legs below say so and claim nothing.
+    if (!wall_ready) {
+        bench.skip("a Stop is left by the RTC's wake-up timer here and measured "
+                   "on the RTC's own sub-second counter, and this board's RTC "
+                   "domain has no clock this suite could open it with (the boot "
+                   "line says which; RTCSEL is one-way and this suite never "
+                   "resets the domain). Table 145's own claim - which kernel "
+                   "clocks a Stop leaves running - is the one thing on this page "
+                   "that needs a clock outside the VCORE domain to judge.");
+    } else {
+        struct Leg {
+            const char* name;
+            LptimClock code;
+            LptimPrescaler presc;
+            uint32_t nominal;   // counts per second
+            bool expect_running;
+        };
+        // The LSI's rate as this die has it now: what its row is printed
+        // against (zero where the meter saw no edge), never its bound.
+        const uint32_t lsi_nominal = measure_lsi_hz();
+        const Leg legs[] = {
+            {"LSE", LptimClock::lse, LptimPrescaler::div1, 32'768, true},
+            {"LSI", LptimClock::lsi, LptimPrescaler::div1, lsi_nominal, true},
+            {"HSI16/128", LptimClock::hsi16, LptimPrescaler::div128, 125'000,
+             false},
+            {"PCLK/128", LptimClock::pclk, LptimPrescaler::div128, 500'000,
+             false},
+        };
+        Rcc::lsi_enable(true);
+        (void)Rcc::lsi_wait_ready();
+        bool stop_ok = true;
+        bool hsi_ran = false;
+        for (const Leg& leg : legs) {
+            feed();
+            if (leg.code == LptimClock::lse && !wall_on_lse) {
+                bench.skip("the LSE row of table 145 needs a crystal, and none "
+                           "starts on this board. The LSI row below is the other "
+                           "clock that table names as unaffected by a Stop, and it "
+                           "is the one this board runs its wall on.");
+                continue;
+            }
+            if (!free_run(leg.code, leg.presc)) {
+                stop_ok = false;
+                continue;
+            }
+            Nvic::clear_pending(Rtc::irq());
+            Nvic::enable(Rtc::irq());
+            (void)Rtc::set_wakeup(RtcWakeupClock::div16, 512, true);   // 250 ms
+            Nvic::clear_pending(Rtc::irq());
+            console_drain();
+            Ticker::pause();
+            // The double read (26.7.8) at both ends: on a 32 kHz root a
+            // single read of a moving counter can be incoherent.
+            const uint16_t c0 = counter_now();
+            const uint32_t w0 = wall();
+            (void)Pwr::arm(PwrMode::stop1);
+            __DSB();
+            __WFI();
+            (void)Site::resume_clock();
+            const uint16_t c1 = counter_now();
+            const uint32_t span = wall_ms(wall_delta(w0, wall()));
+            Ticker::resume();
+            (void)Pwr::arm(PwrMode::sleep);
+            Rtc::clear_wakeup();
+            Nvic::disable(Rtc::irq());
+            const uint32_t counts = static_cast<uint32_t>((c1 - c0) & 0xFFFFu);
+            const uint32_t expected =
+                span * leg.nominal / 1000u;
+            const uint32_t got_hz = span == 0u ? 0u : counts * 1000u / span;
+            // THE BANDS, DERIVED. The counter is read just before the first
+            // wall reading and just before the last, each under a wall tick
+            // from it, and the span is the wall's ticks truncated to whole
+            // milliseconds: the counts cover more than span - 0.1 ms and
+            // less than span + 1.1 ms, and quantize by one. A clock that
+            // ran through the Stop at a rate in lo..hi counts
+            //   span x lo - 5 <= counts <= (span + 1.1) x hi + 2   (lo, hi in kHz)
+            // with lo = hi = 32.768 for the LSE on the LSE's own wall, and
+            // table 46's 29.5..34 kHz for the LSI (its rate measured at boot
+            // is printed, and not a bound: the LSI may move since). A clock
+            // that stopped counts only the awake moments either side of
+            // the Stop, which no table gives: it is judged as stopped when
+            // it counts under a tenth of the least a running one would.
+            const uint32_t run_lo_hz = leg.code == LptimClock::lse   ? 32'768u
+                                       : leg.code == LptimClock::lsi ? 29'500u
+                                       : leg.code == LptimClock::pclk
+                                           ? hsi_low(500'000u)
+                                           : hsi_low(125'000u);
+            const uint32_t run_hi_hz = leg.code == LptimClock::lse ? 32'768u : 34'000u;
+            const uint32_t least = span > 0u ? (span * run_lo_hz) / 1000u - 5u : 0u;
+            const uint32_t most = static_cast<uint32_t>(
+                ((static_cast<uint64_t>(span) * 10u + 11u) * run_hi_hz + 9999u) / 10000u + 1u);
+            print(serial, "  ", leg.name, ": ", counts, " counts across a ",
+                  span, " ms Stop 1 - ", got_hz, " counts a second against ",
+                  leg.nominal, " running (expected ", expected, "; ",
+                  leg.expect_running ? "the band " : "stopped under ",
+                  leg.expect_running ? least : least / 10u);
+            if (leg.expect_running) {
+                print(serial, "..", most);
+            }
+            print(serial, ")", crlf);
+            if (leg.expect_running) {
+                stop_ok = stop_ok && span > 0u && within(counts, least, most);
+            } else if (leg.code == LptimClock::pclk) {
+                stop_ok = stop_ok && counts < least / 10u;
+            } else {
+                hsi_ran = counts >= least / 10u;
+            }
+        }
+        bench.verdict("26.5's table 145 is exact: on the 32 kHz roots this "
+                      "board has, the counter is UNAFFECTED by a Stop and "
+                      "counts the whole of it, while on PCLK it stops dead "
+                      "with the rest of the VCORE domain",
+                      stop_ok);
+        print(serial, "  HSI16 through a Stop 1: the counter ",
+              hsi_ran ? "KEPT RUNNING" : "STOPPED", crlf);
+        bench.verdict("AND HSI16 IS NOT A STOP CLOCK FOR A FREE-RUNNING "
+                      "COUNTER: 5.3 lists the LPTIMs among the peripherals "
+                      "that can REQUEST HSI16 in Stop, and a counter that "
+                      "merely COUNTS makes no such request - it stops with "
+                      "PCLK. Only LSE and LSI, which table 145 names, keep it "
+                      "running; and ES0548 2.2.4 breaks clock requests on a "
+                      "divided HSI anyway",
+                      !hsi_ran);
+    }
+
+    // WHAT A COMPARE MATCH IS, measured before anything rests on it -
+    // and it is not a one-shot. 26.7.1 says CMPM "is set by hardware to
+    // inform application that LPTIM_CNT register value reached the
+    // LPTIM_CMP register's value", which with a counter that reloads is
+    // ONCE PER LAP, for ever. Both kernel clocks are run AWAKE, with no
+    // Stop anywhere near them, and the count of handler entries is
+    // weighed against the number of laps the window holds.
+    struct MatchLeg {
+        const char* name;
+        LptimClock src;
+        LptimPrescaler presc;
+        uint32_t counter_hz;
+        uint32_t window_ms;
+    };
+    const MatchLeg match_legs[] = {
+        {slow_name(), slow_clock(), LptimPrescaler::div1, rtcclk_hz, 300},
+        {"PCLK/128", LptimClock::pclk, LptimPrescaler::div128, 500'000, 100},
+    };
+    bool per_lap_ok = true;
+    bool clear_lands = true;
+    for (const MatchLeg& leg : match_legs) {
+        feed();
+        L1::init();
+        L1::kernel_clock(leg.src);
+        (void)L1::configure({.prescaler = leg.presc,
+                             .interrupts = LptimFlag::cmpm});
+        L1::enable();
+        (void)L1::set_arr(999);
+        (void)L1::wait_arr_ok();
+        (void)L1::set_cmp(200);
+        // Two to three kernel clocks land the store (about 100 us on the
+        // 32 kHz root): 5 ms of budget, and the verdict needs it landed.
+        const bool cmp_landed = brio::wait_until<Ruler>([] { return L1::cmp_ok(); }, 5'000);
+        lptim_irqs = 0;
+        lptim_served0 = 0;
+        lptim_served1 = 0;
+        lptim_isr_after0 = 0;
+        Nvic::clear_pending(L1::irq());
+        Nvic::enable(L1::irq());
+        console_drain();
+        (void)L1::start_continuous();
+        brio::spin_us<Ruler>(leg.window_ms * 1000u);
+        Nvic::disable(L1::irq());
+        const uint32_t laps =
+            leg.window_ms * leg.counter_hz / 1000u / 1000u;
+        print(serial, "  awake on ", leg.name, ": in ", leg.window_ms,
+              " ms the counter made about ", laps,
+              " laps of ARR = 999 and the handler ran ", lptim_irqs,
+              " time(s), each serving ", hex(lptim_served0),
+              "; LPTIM_ISR read ", hex(lptim_isr_after0),
+              " IMMEDIATELY AFTER the ICR store", crlf);
+        per_lap_ok = per_lap_ok && cmp_landed && lptim_irqs + 1u >= laps &&
+                     lptim_irqs <= laps + 1u &&
+                     lptim_served0 == LptimFlag::cmpm;
+        clear_lands = clear_lands && (lptim_isr_after0 & LptimFlag::cmpm) == 0u;
+        L1::init();
+    }
+    bench.verdict("A COMPARE MATCH IS A PER-LAP EVENT AND NOT A ONE-SHOT: the "
+                  "handler runs once for every time the counter passes CMP, on "
+                  "both kernel clocks and to within one lap of the window's "
+                  "own edges - which is why a compare left standing keeps "
+                  "waking a device for ever",
+                  per_lap_ok);
+    bench.verdict("and the flag clear LANDS AT ONCE even on a 32 kHz kernel "
+                  "clock: LPTIM_ISR already reads it gone in the instruction "
+                  "after the ICR store, so a handler is entered once per event "
+                  "and not once per event plus a spurious re-entry",
+                  clear_lands);
+
+    // THE COMPARE WAKE, through EXTI line 29, from both deep rungs. The
+    // wall is the witness here too - the core is stopped, so nothing
+    // inside it can time the wake - and a board without one skips.
+    for (uint8_t leg = 0; leg < 2u && wall_ready; ++leg) {
+        feed();
+        const PwrMode mode = leg == 0u ? PwrMode::stop0 : PwrMode::stop1;
+        const char* name = leg == 0u ? "Stop 0" : "Stop 1";
+        L1::init();
+        L1::kernel_clock(slow_clock());
+        (void)L1::configure({.prescaler = LptimPrescaler::div32,
+                             .interrupts = LptimFlag::cmpm});
+        L1::enable();
+        (void)L1::set_arr(0xFFFFu);
+        (void)L1::wait_arr_ok();
+        // THE COMPARE IS PLACED BEFORE THE COUNTER IS STARTED, and that
+        // order is not tidiness: CMP comes out of reset at ZERO, so a
+        // counter started first matches it on its very first tick and
+        // spends the interrupt before the sleep. (It did, and the wake
+        // measurement then reported a wall span of nearly a minute -
+        // the stamp belonging to a match that happened before the
+        // window opened.)
+        // Half a second of the root: 512 counts at 32768/32, and the
+        // same half second whatever an RC root measures, because the
+        // prediction below is made with THIS BOARD'S rate.
+        const uint16_t compare = static_cast<uint16_t>(rtcclk_hz / 64u);
+        (void)L1::set_cmp(compare);
+        // With CMPMIE armed only the handler may clear a flag (ES0548
+        // 2.8.2), so the completion is waited for as a flag READ: two to
+        // three counts of the /32 counter, about 3 ms at the slowest -
+        // 20 ms of budget, and the first verdict below needs it landed.
+        const bool wake_cmp_landed =
+            brio::wait_until<Ruler>([] { return L1::cmp_ok(); }, 20'000);
+        (void)L1::wake_line(true);
+        lptim_irqs = 0;
+        lptim_served0 = 0;
+        lptim_served1 = 0;
+        Nvic::clear_pending(L1::irq());
+        Nvic::enable(L1::irq());
+        console_drain();
+        Ticker::pause();
+        (void)L1::start_continuous();
+        const uint16_t at_sleep = 0;
+        const uint32_t w0 = wall();
+        (void)Pwr::arm(mode);
+        __DSB();
+        __WFI();
+        (void)Site::resume_clock();
+        const uint32_t woke_at = lptim_wall;
+        const uint32_t span = wall_us(wall_delta(w0, woke_at));
+        Ticker::resume();
+        (void)Pwr::arm(PwrMode::sleep);
+        Nvic::disable(L1::irq());
+        const uint32_t distance =
+            static_cast<uint32_t>((compare - at_sleep) & 0xFFFFu);
+        // The counter is the root divided by 32 - 1024 counts a second
+        // on a crystal - and the wall runs on that same root, so this
+        // prediction is exact whatever the root's absolute rate is.
+        const uint32_t want_us = distance * 1'000'000UL / (rtcclk_hz / 32u);
+        print(serial, "  ", name, ": the compare was ", distance,
+              " counts ahead when the core stopped, and the match woke it "
+              "after ", span, " us of wall against ", want_us,
+              " predicted, with ", lptim_irqs, " interrupt(s) - the first "
+              "served ", hex(lptim_served0), " and the second ",
+              hex(lptim_served1), crlf);
+        bench.verdict(name, " is left by an LPTIM compare match through EXTI "
+                            "line 29 - a DIRECT line whose pending state is "
+                            "the peripheral's own flag - and it lands where "
+                            "the counter said it would",
+                      wake_cmp_landed && lptim_irqs >= 1u &&
+                          lptim_served0 == LptimFlag::cmpm &&
+                          span + 8'000u >= want_us && span <= want_us + 8'000u);
+        bench.verdict(name, ": and ONE match is one handler run - the "
+                            "compare was placed before the counter started, "
+                            "so no unrequested match at count zero spent the "
+                            "interrupt before the sleep",
+                      lptim_irqs == 1u && lptim_served1 == 0u);
+        L1::init();
+    }
+    if (!wall_ready) {
+        bench.skip("the compare wake from Stop 0 and Stop 1 is measured on the "
+                   "RTC's sub-second counter, which is the only clock left "
+                   "running while the core is stopped, and this board's RTC "
+                   "domain has none this suite could open. Both rungs are "
+                   "skipped together: what they claim is WHERE the wake lands, "
+                   "and there is no instrument here to say.");
+    }
+
+    quiet_lptim();
+}
+
+// =============================================================================
+// j - the LPTIM site
+// =============================================================================
+
+/// The WALL span a deadline of `ms` kernel milliseconds is expected to
+/// take. The site places its alarm with the STATED rate and the wall
+/// reads on the root's REAL one, so a statement above the truth - the
+/// contract's own direction - makes every nap proportionally long in the
+/// world while staying right in kernel ticks. On a crystal the two rates
+/// are the same number and this is the identity, which is why letter j's
+/// bands below are literally the ones written there.
+uint32_t site_span_ms(uint32_t ms) {
+    return static_cast<uint32_t>((static_cast<uint64_t>(ms) * LptimSite::rate_hz) /
+                                 rtcclk_hz);
+}
+
+/// Wait for the very next SysTick edge, and THIS IS A METROLOGY VERB,
+/// not tidiness. A TimeEvent armed for N ticks matures at the (now + N)
+/// tick EDGE, and the arming happens at an unknown phase inside the
+/// current tick - so without this the deadline is anywhere from N - 1 to
+/// N milliseconds of real time away and a wall reading of N - 1 would be
+/// perfectly honest. Synchronizing first puts the phase at a few
+/// microseconds, which is what lets "never early" be judged against the
+/// nominal instead of against the nominal minus a tick.
+void sync_to_tick() {
+    const uint32_t t = Ticker::ticks();
+    // A wait on the tick itself, which the ruler is built on: its bound
+    // stays a loop count (two million turns, a fraction of a second).
+    uint32_t guard = 2'000'000u;
+    while (Ticker::ticks() == t && guard-- != 0u) {
+    }
+}
+
+/// THE COMPARE A DISARM LEAVES BEHIND (stm32g0/sleep.hpp, the LPTIM
+/// site's consequence 1): a round places its compare and is disarmed
+/// before it matches - what the manager's first event after a foreign
+/// wake does - and the next round arms a Stop with NOTHING waiting. The
+/// compare cannot be cleared, so the counter still meets it; the vector
+/// must serve that match as a lap and leave the Stop armed, where a site
+/// that took it for the round's alarm would consume the round's baseline
+/// and put the machine back on Sleep. Staged AWAKE: the Stop armed and
+/// never entered, the tick the deep arm paused resumed by the letter so
+/// that the HCLK ruler runs - which changes nothing the vector decides.
+constexpr uint32_t stale_deadline_ms = 200;
+/// The wait past the old compare: 200 ms of deadline in whole counts plus
+/// the one the site adds (consequence 4), the 2 to 3 counts a compare
+/// lands late on this block, one more for the vector - under 206 ms at
+/// the default 1024 Hz - with the HSI-rooted HCLK's 1 % and a margin of
+/// more than a third: 300 ms on the ruler.
+constexpr uint32_t stale_wait_us = 300'000;
+
+void tj_stale_compare() {
+    Probe::deadline.arm(stale_deadline_ms);
+    const bool first = LptimSite::arm(SleepDepth::deep) && LptimSite::alarm_armed();
+    const uint32_t placed = LptimSite::last_counts();
+    LptimSite::disarm();
+    Probe::deadline.disarm();
+    const bool second = LptimSite::arm(SleepDepth::deep) && !LptimSite::alarm_armed();
+    P::Timebase::resume();   // the HCLK ruler again; the site's mode stays as armed
+    const uint32_t isrs0 = site_isrs;
+    brio::spin_us<Ruler>(stale_wait_us);
+    const uint32_t isrs = site_isrs - isrs0;
+    const SleepDepth still = LptimSite::armed();
+    LptimSite::disarm();
+    print(serial, "  the compare a disarm leaves behind: ", placed, " counts placed and disarmed, a Stop "
+          "armed with nothing waiting; ", stale_wait_us / 1000u, " ms later the vector had run ", isrs,
+          " time(s) and the site was armed at depth ", static_cast<uint32_t>(still), crlf);
+    bench.verdict("the round placed its compare and the next one, with no deadline, placed none",
+                  first && placed != 0u && second);
+    bench.verdict("THE COMPARE A DISARM LEAVES BEHIND IS SERVED AS A LAP: the counter met it inside the "
+                  "window (the vector ran) and the Stop armed after it is still a Stop, where a site "
+                  "that took it for the round's alarm would have put it back to a Sleep",
+                  isrs >= 1u && still == SleepDepth::deep);
+}
+
+void tj_lptim_site() {
+    feed();
+    quiet_lptim();
+    // THE SITE NEEDS NO RTC - that is its whole point - BUT THIS LETTER
+    // DOES: every claim below is about where a deadline lands in the
+    // world, and while the core is stopped the RTC is the only clock
+    // left to say. A board whose domain holds no clock this suite can
+    // open therefore skips the letter whole rather than judging a site
+    // it cannot watch.
+    if (!wall_ready) {
+        bench.skip("the third site places its alarm on the LPTIM and needs "
+                   "nothing else, but every verdict here is a WALL reading taken "
+                   "across a Stop - and this board's RTC domain has no clock this "
+                   "suite could open it with (the boot line says which; RTCSEL is "
+                   "one-way and this suite never resets the domain). The site's "
+                   "arithmetic is the same on any part; what is missing is the "
+                   "witness.");
+        return;
+    }
+    (void)wall_up();
+    lptim_round = true;
+
+    const bool up = LptimSite::init();
+    print(serial, "  the LPTIM site ", up ? "initialized" : "REFUSED",
+          " on LPTIM", static_cast<uint32_t>(lptim_cfg.instance),
+          ": stated rate ", LptimSite::rate_hz, " Hz, counter ", LptimSite::counter_hz,
+          " Hz, one lap is ", LptimSite::span_ticks, " kernel ticks", crlf);
+    bench.verdict("the third site comes up on the root this board runs its "
+                  "wall on, with the RTC untouched", up);
+    if (!up) {
+        lptim_round = false;
+        return;
+    }
+
+    // THE SITE'S OWN CONTRACT, in the open: it converts with a STATED
+    // rate, and every promise it makes - late, never early - holds only
+    // while that statement is at or above the true rate. On a crystal
+    // the two are the same number by construction; on an RC root the
+    // statement is a compile-time number and the rate is what this boot
+    // MEASURED, so the two are printed side by side and the wall bands
+    // below are scaled by the ratio. A die found running FASTER than the
+    // number stated for it would show up here first and in the "not one
+    // was early" verdict second.
+    print(serial, "  the site states ", LptimSite::rate_hz, " Hz against the ",
+          rtcclk_hz, wall_on_lse ? " Hz of the crystal" : " Hz measured on LSI",
+          LptimSite::rate_hz >= rtcclk_hz
+              ? " - at or above it, which is the direction the contract wants; "
+                "a nap is that much long on the wall and exact in ticks"
+              : " - BELOW IT, which is the one direction that can mature an "
+                "event early",
+          crlf);
+
+    // The alarm's arithmetic, checked before any sleep.
+    LptimKernel::init_all();
+    Probe::clear();
+    Probe::deadline.arm(500u);
+    const bool armed = LptimSite::arm(SleepDepth::deep);
+    const uint32_t counts = LptimSite::last_counts();
+    LptimSite::disarm();
+    Probe::deadline.disarm();
+    const uint32_t want =
+        (500u * LptimSite::counter_hz + P::ticks_per_second - 1u) / P::ticks_per_second +
+        1u;
+    print(serial, "  a 500 ms deadline placed the compare ", counts,
+          " counts ahead; the arithmetic says ", want,
+          " (ceil, plus the one count that pays for the phase of the "
+          "reading it is measured from)", crlf);
+    bench.verdict("the alarm lands where the stated arithmetic puts it",
+                  armed && counts == want);
+
+    // NOTHING MAY BE PRINTED BETWEEN arm() AND disarm(): arm() pauses
+    // the kernel's tick for a deep rung, so the frozen span the resync
+    // hands back is the WHOLE armed window, and a verdict line is four
+    // milliseconds of console.
+    const bool no_deadline = LptimSite::arm(SleepDepth::deep);
+    const bool no_alarm = !LptimSite::alarm_armed();
+    LptimSite::disarm();
+    const uint32_t napless = LptimSite::last_advance();
+    bench.verdict("a deadline-less round places no alarm at all", no_deadline && no_alarm);
+    bench.verdict("and a round that never slept advances at most a tick",
+                  napless <= 1u);
+
+    tj_stale_compare();
+
+    // THE ROUND TRIP.
+    LptimKernel::init_all();
+    Probe::clear();
+    console_drain();
+    sync_to_tick();
+    const uint32_t w0 = wall();
+    const uint32_t k0 = Ticker::millis();
+    Probe::deadline.arm(500u);
+    post<LptimManager>(SleepRequested{SleepDepth::deep, reply_to<Probe, SleepVote>()});
+    pump_until_blip<LptimKernel>(3000u);
+    const uint32_t to_blip = wall_ms(wall_delta(w0, Probe::blip_wall));
+    const uint32_t kernel_ms = Ticker::millis() - k0;
+    // THE BAND, DERIVED. Never early is the kernel's promise. Late: the
+    // alarm counts ceil(ms x 1024 / 1000) + 1 of the site's 1024 Hz
+    // counter from a reading taken somewhere inside a count, so it fires
+    // under one count (0.98 ms) after the deadline, on the stated rate
+    // (site_span_ms() scales it to the wall's). The wake is under 11.2 us
+    // (DS13560 table 37, Stop 1 to Run from flash) and the PLL's relock
+    // under 40 us (table 47's tLOCK); the dispatch after the resync may
+    // wait one kernel tick in idle_if_empty() (1 ms); the wall's two
+    // readings are each a 30.5 us tick, and wall_ms() truncates. Each term
+    // rounded up to a whole millisecond: site_span_ms(ms) + 3.
+    print(serial, "  a 500 ms event through a Stop matured after ", to_blip,
+          " ms of wall (", kernel_ms, " ms of kernel tick; the band 500..",
+          site_span_ms(500u) + 3u, "); the resync put back ", LptimSite::last_advance(), " ticks",
+          crlf);
+    bench.verdict("THE EVENT MATURED THROUGH A STOP, on the wall, with the "
+                  "LPTIM as both the alarm and the witness",
+                  Probe::blips == 1u &&
+                      within(to_blip, 500u, site_span_ms(500u) + 3u));
+    bench.verdict("and NEVER EARLY - the lower bound is the kernel's own "
+                  "promise", to_blip >= 500u);
+    // THE ADVANCE, DERIVED from the site's own arithmetic (sleep.hpp's
+    // place_alarm() and resync()), in kernel ticks and so free of any
+    // clock's error. The deadline is 500 ticks from k0 and the site arms
+    // e ticks later, e at most 1 (three dispatches with no wait between
+    // the time event's arm and the site's, microseconds after a tick
+    // edge), so the alarm is placed for n = 500 - e ticks: c =
+    // ceil(1.024 n) + 1 counts. It fires with the counter c counts past
+    // the reading place_alarm() took, which follows arm()'s own baseline
+    // reading by 0 or 1 count; the ISR reads the counter in the matching
+    // count or the next (its wake and relock, about 50 us, are far
+    // under a 977 us count). So elapsed is c .. c + 2, resync() converts
+    // elapsed - 1 counts rounding down - n .. n + 1 ticks for n = 499 or
+    // 500 - and subtracts what SysTick counted between arm() and the
+    // pause, 0 or 1: 498..501.
+    bench.verdict("the sleep was real: the resync handed back the frozen span the "
+                  "site's arithmetic gives a 500 ms deadline, 498..501 ticks (derived)",
+                  LptimSite::last_advance() >= 498u && LptimSite::last_advance() <= 501u);
+    bench.verdict("and the round closed by the convention",
+                  Probe::wakes >= 1u && LptimSite::armed() == SleepDepth::none);
+
+    // NEVER EARLY, REPEATED.
+    constexpr uint16_t repeats = 6;
+    constexpr uint32_t nominal = 150;
+    uint16_t on_time = 0;
+    uint32_t worst_lo = 0xFFFFFFFFu;
+    uint32_t worst_hi = 0;
+    for (uint16_t i = 0; i < repeats; ++i) {
+        feed();
+        LptimKernel::init_all();
+        Probe::clear();
+        console_drain();
+        sync_to_tick();
+        const uint32_t a = wall();
+        Probe::deadline.arm(nominal);
+        post<LptimManager>(SleepRequested{SleepDepth::deep, reply_to<Probe, SleepVote>()});
+        pump_until_blip<LptimKernel>(1000u);
+        if (Probe::blips != 1u) {
+            continue;
+        }
+        const uint32_t ms = wall_ms(wall_delta(a, Probe::blip_wall));
+        if (ms < worst_lo) {
+            worst_lo = ms;
+        }
+        if (ms > worst_hi) {
+            worst_hi = ms;
+        }
+        // The band of the 500 ms round, derived there.
+        if (within(ms, nominal, site_span_ms(nominal) + 3u)) {
+            ++on_time;
+        }
+    }
+    print(serial, "  ", repeats, " rounds of ", nominal,
+          " ms through a Stop: wall spans ", worst_lo, "..", worst_hi, " ms (the band ",
+          nominal, "..", site_span_ms(nominal) + 3u, ")", crlf);
+    bench.verdict("every one of six shorter rounds matured inside the band",
+                  on_time == repeats);
+    bench.verdict("and not one of them was early", worst_lo >= nominal);
+
+    // THE POINT OF THIS SITE: the RTC is the APPLICATION'S. The calendar
+    // is put on the chapter's own low-power split (30.3.4's PREDIV_A
+    // 127) and an alarm of the application's own is armed - and the site
+    // still meets its deadline through a Stop.
+    feed();
+    const bool split_moved = wall_split(lowpower_prescalers);
+    const bool alarm_mine = Rtc::set_alarm(RtcAlarmId::a, RtcAlarm{}, false);
+    LptimKernel::init_all();
+    Probe::clear();
+    console_drain();
+    sync_to_tick();
+    const uint32_t lw0 = wall();
+    Probe::deadline.arm(300u);
+    post<LptimManager>(SleepRequested{SleepDepth::deep, reply_to<Probe, SleepVote>()});
+    pump_until_blip<LptimKernel>(3000u);
+    const uint32_t low_span = wall_ms(wall_delta(lw0, Probe::blip_wall));
+    const uint32_t low_wall_hz = wall_hz();
+    const uint32_t low_advance = LptimSite::last_advance();
+    const bool alarm_survived = Rtc::alarm_enabled(RtcAlarmId::a);
+    const RtcPrescalers left = Rtc::prescalers();
+    Rtc::clear_alarm(RtcAlarmId::a);
+    // THE JUDGE IS COARSE HERE AND THE VERDICT SAYS SO: at PREDIV_A 127
+    // one sub-second tick is 1/256 s, so this wall reads in steps of
+    // about 4 ms and a maturity exactly on the deadline can print as
+    // 296. The lower bound is therefore the nominal LESS ONE QUANTUM,
+    // and it is the instrument that is being allowed for, not the site -
+    // the fine-split rounds above are where "never early" is judged. The
+    // upper bound is the fine rounds' (site_span_ms() + 3) plus the same
+    // quantum, which the two readings can add.
+    const uint32_t quantum_ms = (1000u + low_wall_hz - 1u) / low_wall_hz;
+    print(serial, "  with the RTC at the chapter's own split (PREDIV_A ",
+          left.async, " / PREDIV_S ", left.sync,
+          ") and ALARM A armed for the application, a 300 ms deadline matured "
+          "after ", low_span, " ms of wall; the resync put back ", low_advance,
+          " ticks - and this wall's own quantum is ", quantum_ms, " ms", crlf);
+    bench.verdict("THE SITE DOES NOT NEED THE RTC: the same deadline is met "
+                  "with the calendar at 30.3.4's low-power split - a "
+                  "resolution the RTC-backed site refuses at compile time - "
+                  "and with an application alarm standing untouched",
+                  split_moved && alarm_mine && Probe::blips == 1u &&
+                      low_span + quantum_ms >= 300u &&
+                      low_span <= site_span_ms(300u) + 3u + quantum_ms && alarm_survived &&
+                      left.async == 127u && left.sync == 255u);
+
+    (void)wall_up();
+    lptim_round = false;
+    quiet_lptim();
+}
+
+// =============================================================================
 // s / u - Standby and Shutdown (outside z: they come back through reset)
 // =============================================================================
 //
@@ -1271,6 +1955,7 @@ bool deep_wake() {
 void deep_leg(PwrMode mode, const char* name, uint8_t leg_id) {
     feed();
     timed_round = false;
+    lptim_round = false;
     const uint32_t token = Tamp::backup(token_reg);
     if ((token & 0xFFFF0000u) == token_magic &&
         static_cast<uint8_t>(token >> 8) == leg_id) {
@@ -1404,7 +2089,7 @@ void tu_shutdown() { deep_leg(PwrMode::shutdown, "Shutdown", 2); }
 
 void banner() {
     print(serial, crlf,
-          "test_stm32_sleep - PWR and the two sleep sites (no wires)",
+          "test_stm32_sleep - PWR and the three sleep sites (no wires)",
           crlf);
     bench.menu();
     print(serial, "  z  run them all", crlf);
@@ -1426,6 +2111,28 @@ extern "C" void RTC_TAMP_IRQHandler() {
             brio::post<Probe>(Woke{});
         }
     }
+}
+
+/// LPTIM1's vector, shared with TIM6 and the DAC where the part has them
+/// (table 61); neither runs here.
+extern "C" void BRIO_STM32G0_LPTIM1_HANDLER() {
+    if (lptim_round) {
+        LptimSite::isr();
+        site_isrs = site_isrs + 1u;
+        return;
+    }
+    const uint32_t n = lptim_irqs;
+    if (n == 0u) {
+        lptim_wall = wall();
+    }
+    const uint32_t served = brio::Lptim<1>::isr();
+    if (n == 0u) {
+        lptim_served0 = served;
+        lptim_isr_after0 = brio::Lptim<1>::status();
+    } else if (n == 1u) {
+        lptim_served1 = served;
+    }
+    lptim_irqs = n + 1u;
 }
 
 int main() {
@@ -1494,6 +2201,10 @@ int main() {
                  tg_entry);
     bench.letter('h', "what this desk cannot stage, and what it still says",
                  th_declared);
+    bench.letter('i', "LPTIM1 through a Stop: the count, and the compare as the wake",
+                 ti_lptim_stop);
+    bench.letter('j', "THE LPTIM SITE: the deadline met with the RTC left alone",
+                 tj_lptim_site);
     bench.letter('s', "STANDBY: off the ladder, back through the reset vector",
                  ts_standby, false);
     bench.letter('u', "SHUTDOWN: the same, one rung deeper", tu_shutdown,

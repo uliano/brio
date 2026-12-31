@@ -223,6 +223,8 @@ Implemented but not bench-verified:
   ([fdcan.md](fdcan.md)).
 - **The timers**: compiled on every header, run on no board
   ([tim.md](tim.md)).
+- **The low-power timer**: compiled on every header, run on no board
+  ([lptim.md](lptim.md)).
 - **The two watchdogs**: compiled on every header, run on no board
   ([reset.md](reset.md)).
 - **The `<app>-upload` target**, and the ST-LINK, J-Link and Black Magic
@@ -249,6 +251,7 @@ the driver.
 | [spi.md](spi.md) | SPI and I2S: this family's facts for version 3 of ST's block, whose driver and document are [../st/spi_v3.md](../st/spi_v3.md): SPI1 to SPI4 and which part has which, their clock gates, vectors and DMAMUX requests, the I2S in SPI2 and SPI3 on one shared clock selector, the pads the UFQFPN48 gives each instance, the data sheet's 75 MHz that /2 passes at 170 MHz; the host polled or on two DMA engines; compiled on every header, NOT RUN ON SILICON |
 | [dma.md](dma.md) | DMA and DMAMUX: this family's facts for version 1 of ST's basic DMA and of its request multiplexer, whose drivers and documents are [../st/bdma_v1.md](../st/bdma_v1.md) and [../st/dmamux_v1.md](../st/dmamux_v1.md): six or eight channels a controller, a line a channel, the multiplexer's own clock gate; compiled on every header, NOT RUN ON SILICON |
 | [tim.md](tim.md) | The timers: this family's facts for version 2 of ST's block, whose driver and document are [../st/timer_v1.md](../st/timer_v1.md): which part has TIM5 and TIM20, the three vectors TIM1 shares with TIM15, TIM16 and TIM17, what is behind the internal triggers and the input codes, the DMAMUX requests; compiled on every header, NOT RUN ON SILICON |
+| [lptim.md](lptim.md) | The low-power timer: this family's facts for version 1b of ST's block, whose driver and document are [../st/lptim_v1b.md](../st/lptim_v1b.md): the one instance, its four kernel clocks, thirteen triggers, the inputs' sources in the option register, the wake line, the pads; compiled on every header, NOT RUN ON SILICON |
 | [fdcan.md](fdcan.md) | FDCAN: this family's facts for version 1 of ST's block, whose driver and document are [../st/fdcan_v1.md](../st/fdcan_v1.md): one, two or three modules by the part, one enable, reset and kernel clock selector for all, which a reset leaves on the HSE, the vectors, the pads of the UFQFPN48; compiled on every header, NOT RUN ON SILICON |
 | [reset.md](reset.md) | The two watchdogs: this family's facts for version 2 of ST's IWDG and WWDG, whose drivers and documents are [../st/iwdg_v1.md](../st/iwdg_v1.md) and [../st/wwdg_v1.md](../st/wwdg_v1.md); no driver of the reset flags, of the faults or of a reporter; compiled on every header, NOT RUN ON SILICON |
 | [vendor/README.md](vendor/README.md) | The reference manual, the data sheet, the errata and the core manuals by revision, the vendored cmsis-device-g4 headers and the SVD |
