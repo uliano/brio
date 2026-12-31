@@ -2,9 +2,9 @@
  * dma_engine.hpp
  *
  * What a driver with an optional DMA engine slot names without the DMA
- * controller itself: the empty engine every slot of this stratum holds
- * today (NoDmaEngine: the Uart's two, the SpiHost's two), the level an
- * engine would arm at (DmaPriority), which of a channel's events would
+ * controller itself: the empty engine a slot holds by default
+ * (NoDmaEngine: the Uart's two, the SpiHost's two), the level an
+ * engine arms at (DmaPriority), which of a channel's events
  * interrupt (DmaIrq), whether a buffer is aligned for a beat of a given
  * width (dma_beat_aligned) and the claim that gives an engine's channel to
  * one owner. A program meets it as a default template argument it never
@@ -12,11 +12,8 @@
  *
  * These are types and constants, read at compile time, but for
  * dma_beat_aligned(), a test of an address callable from any context,
- * which waits for nothing and masks nothing. This stratum has no DMA driver yet (the STM32G4's DMA1, DMA2 and
- * DMAMUX: docs/stm32g4/README.md, "What is not in this stratum, and
- * why"), so no engine exists
- * to put in a slot; the vocabulary is the controller's own, so that the
- * driver, when it is written, fills the slots without a change to a task.
+ * which waits for nothing and masks nothing. The engines themselves are in
+ * stm32g4/dma.hpp, which only a program that uses one includes.
  */
 
 #pragma once

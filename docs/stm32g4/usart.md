@@ -48,7 +48,8 @@ contract ([../st_usart/README.md](../st_usart/README.md)).
 
 - RM0440 Rev 9: chapter 40 (USART/UART; 40.4 and table 370 the
   instances' features, 40.8 the registers), chapter 41 (LPUART), 7.4.17
-  to 7.4.19 (the clock gates), 7.4.26 (RCC_CCIPR, the kernel clock).
+  to 7.4.19 (the clock gates), 7.4.26 (RCC_CCIPR, the kernel clock), 13.3.2
+  and table 93 (the DMAMUX requests).
 - DS12288 Rev 6: table 13 (the alternate functions), table 56 (the
   output speeds).
 - ES0430 Rev 10: 2.16.1 to 2.16.4 (USART) and 2.17.1 (LPUART).
@@ -81,9 +82,11 @@ declined:
   `SyncHost`, `IrdaLink` and `Smartcard` have no `commit()` and are
   refused under a dynamic clock.
 - **The prescaler** (USART_PRESC, every instance): offered.
-- **DMA**: DECLINED for now - the stratum has no DMA driver, so both
-  engine slots hold `NoDmaEngine`, and the receive and transmit paths
-  are the interrupt's.
+- **DMA**: offered. `Uart`'s two engine slots take a `DmaTxEngine` and a
+  `DmaRxEngine` of `stm32g4/dma.hpp` ([dma.md](dma.md)); empty, the default,
+  the receive and transmit paths are the interrupt's. The requests (table
+  93), receive and transmit: USART1 24 and 25, USART2 26 and 27, USART3 28
+  and 29, UART4 30 and 31, UART5 32 and 33, LPUART1 34 and 35.
 - **The wake from Stop**: declined, the stratum has no Stop.
 - **The errata** (ES0430): 2.16.2, a glitch on RX in the second half of
   a stop bit may corrupt the byte (a clean line is the board's
@@ -140,8 +143,6 @@ console at 115200 on PCLK1 = HCLK = 170 MHz (BRR 1476, an actual rate of
 
 Driver gaps:
 
-- **A DMA engine**: no DMA driver on this stratum yet, so both slots
-  hold `NoDmaEngine`.
 - **The wake from Stop**: no Stop on this stratum yet.
 - **`SyncHost`, `IrdaLink` and `Smartcard` under a dynamic clock**: none
   follows a switch (no `commit()`), so each is refused; each is born a

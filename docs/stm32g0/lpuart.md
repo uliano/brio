@@ -258,18 +258,18 @@ millisecond, so the byte has to be waited for; reading RDR the instant
 the WFI returns reads an empty register and calls a working wake a lost
 byte.
 
-**THE ENGINES ON AN LPUART** (`test_stm32_dma` letter `x`). LPUART1 in
+**THE ENGINES ON AN LPUART**, measured and repeated by no test. LPUART1 in
 the single-wire loop on PB11 (AF1), driven (`single_wire_push_pull`), its
 transmit engine on DMA1 channel 2 and its receive engine on channel 3 in
-the CIRCULAR shape over a 64-byte ring, at 1 Mbaud - the USART letter
-`o`'s legs run through the same helpers: the channel circular at rest
+the CIRCULAR shape over a 64-byte ring, at 1 Mbaud, as USART1
+([../st/bdma_v1.md](../st/bdma_v1.md), "Bench findings"): the channel circular at rest
 with its three marks armed; 4096 bytes back byte-exact in 40991 us
 against 40960 of wire through 64 laps, each counted once, no ring
 overrun, no ORE, no fault; a 60-byte burst with the consumer away read
 whole; a consumer a lap behind told by one overrun and the next 20 exact;
 and 1024 frames through the transmit engine in 1001 thousandths of
 their wire time. The LPUART's request codes (table 55's 14 and 15) are
-what moved; everything above them is the USART's. Ten runs of `z`.
+what moved; everything above them is the USART's.
 
 ## On the STM32G071RB
 
@@ -333,8 +333,7 @@ USART's own code, measured there on a USART):
 - The receive FIFO's kick on an LPUART: the LPUART's FIFO and its
   request are the USART's, and whether they wedge the same way behind a
   starved channel is read, not measured - the engines themselves run
-  (letter `x` of `test_stm32_dma`, above); a ring on an LPUART ranked
-  below two copies, as `test_stm32_dma` letter `q` does on the console,
+  (above); a ring on an LPUART ranked below two copies
   would measure it.
 - 7- and 9-bit words, parity and two stop bits.
 - LPUART2 on any kernel clock but PCLK, and LPUART2 as a wake source

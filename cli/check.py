@@ -66,9 +66,8 @@ the image's debug information), and the guard fails the check on an image
 that left such a line at the startup code's default handler, or that
 states one and holds no table the guard knows. On the strata whose
 recipes run the same guard after every link and whose fixture runs
-(rp2040, rp2350, ch32v00x, ch32vx03, ch32x035, stm32f4 and stm32g0,
-NEEDS_GUARDED; the stm32g4's recipe runs it too, its fixture waiting for
-a driver that states a line) every input its link map shows linked must be a unit the
+(rp2040, rp2350, ch32v00x, ch32vx03, ch32x035, stm32f4, stm32g0 and
+stm32g4, NEEDS_GUARDED) every input its link map shows linked must be a unit the
 guard can read at the recipe's -g, or one the program names as unjudged,
 or it fails; and the guard's fixture,
 test/vector_needs/, is built for every release preset, form by form: the
@@ -76,8 +75,8 @@ image that leaves the line unbound, the one at -g1, the one whose
 driver sits in an unnamed library of the program's own built without -g,
 the one whose library member carries the name of another unit of the
 image, and the one that arms one more DMA engine through its plainest call
-with its line unbound (not on the STM32F4 and the STM32G0, whose DMA engines
-state nothing yet, NEEDS_SPI_ONLY) must each be refused by their own build,
+with its line unbound (not on the STM32F4, the STM32G0 and the STM32G4, whose DMA
+engines state nothing yet, NEEDS_SPI_ONLY) must each be refused by their own build,
 leaving no .bin, and the bound
 image and the named library's must build, or the check fails - the
 guard's negative cases.
@@ -170,18 +169,14 @@ GUARDED = ("ch32vx03",)
 # (util/vector_need.hpp; cli/vector_needs.py has the startup codes it reads):
 # every input of their images' link maps is judged, and the fixture
 # test/vector_needs/ runs on them. On the first five every driver states, in
-# the image, the lines it enables; on the STM32F4 and the STM32G0 the SPI host
-# with engines alone does today (NEEDS_SPI_ONLY). Every other stratum's images
-# are read too, for a need stated. The STM32G4 is out though its recipe runs
-# the guard with --units after every link: the fixture's forms are an SPI
-# host with DMA engines leaving a stated line unbound, and the STM32G4 has
-# no DMA driver: its SPI host has no engines and states no line, so no form
-# has anything to be refused for; it joins with its first DMA engine.
-NEEDS_GUARDED = ("rp2040", "rp2350", "ch32v00x", "ch32vx03", "ch32x035", "stm32f4", "stm32g0")
+# the image, the lines it enables; on the STM32F4, the STM32G0 and the STM32G4
+# the SPI host with engines alone does today (NEEDS_SPI_ONLY). Every other
+# stratum's images are read too, for a need stated.
+NEEDS_GUARDED = ("rp2040", "rp2350", "ch32v00x", "ch32vx03", "ch32x035", "stm32f4", "stm32g0", "stm32g4")
 # The guarded strata whose DMA engines state nothing yet: the fixture's
 # engine_default form - an engine armed through its plainest call, its line
 # unbound - has no statement to be refused for there, and is not built.
-NEEDS_SPI_ONLY = ("stm32f4", "stm32g0")
+NEEDS_SPI_ONLY = ("stm32f4", "stm32g0", "stm32g4")
 
 
 def vector_guard(project):

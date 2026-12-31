@@ -98,7 +98,7 @@ public:
             switch (f.access) {
                 case Access::rw:
                 case Access::w:
-                    if (given != held && locked(f)) {
+                    if (given != held && locked(f, *r, offset)) {
                         breach(std::string(r->name) + "." + f.name + " changed with " + f.lock->name + " set");
                     }
                     next = (next & ~f.mask) | given;
@@ -138,8 +138,20 @@ private:
         }
         return nullptr;
     }
-    bool locked(const Field& f) const {
-        return f.lock != nullptr && (word_[f.lock->offset / 4u] & f.lock->mask) != 0u;
+    /// Whether the bit that locks a field stands. A lock in a register the
+    /// block repeats as often as this one (a DMA channel's enable) is
+    /// described by its first copy, and each copy has its own.
+    bool locked(const Field& f, const Register& r, uint32_t offset) const {
+        if (f.lock == nullptr) {
+            return false;
+        }
+        uint32_t holder = f.lock->offset;
+        const Register* l = at(holder);
+        if (l != nullptr && r.repeat.count > 1u && l->repeat.count == r.repeat.count &&
+            l->repeat.stride == r.repeat.stride) {
+            holder += offset - r.offset;
+        }
+        return (word_[holder / 4u] & f.lock->mask) != 0u;
     }
 
     const RegisterBlock* block_;

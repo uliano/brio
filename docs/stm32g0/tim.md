@@ -302,12 +302,12 @@ a peripheral owns its own vocabulary. **TIM14 has no DMA request of any
 kind** (DS13560 table 7), so every verb answers `dma_request_none` for it
 and `has_dma_request` is false.
 
-Measured by the DMA's suite, `test_stm32_dma`: an eight-entry duty table
-played into TIM2's CCR1 on its own update request, at a 16 kHz PWM, reads
-521..522 per mille off LD4's pad against the table's mean of 525, with the
-CPU touching not one compare value; and TIM16's capture of the LSI - reached
-through TISEL with no pad - streamed out by a ping-pong engine, four blocks
-of 32 with every consecutive pair 30 us apart.
+Measured on the STM32G0B1RE, and repeated by no test: an eight-entry duty
+table played into TIM2's CCR1 on its own update request, at a 16 kHz PWM,
+reads 521..522 per mille off LD4's pad against the table's mean of 525, with
+the CPU touching not one compare value; and TIM16's capture of the LSI -
+reached through TISEL with no pad - streamed out by a ping-pong engine, four
+blocks of 32 with every consecutive pair 30 us apart.
 
 ### The DMA burst engine
 

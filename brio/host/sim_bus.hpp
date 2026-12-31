@@ -262,6 +262,12 @@ struct SimBus {
         d.write(d.self, offset(d, at), value, bytes);
         last_beat_ = false;
     }
+    /// Whether an address is a model's register, for a channel whose two ends
+    /// may each be one or plain memory.
+    static bool mapped(const volatile void* at) {
+        const uintptr_t a = reinterpret_cast<uintptr_t>(at);
+        return std::any_of(devices_.begin(), devices_.end(), [a](const Device& d) { return a - d.at < d.bytes; });
+    }
     static bool last_beat() { return last_beat_; }
     /// A peripheral's request level, asked by a channel whose next beat is
     /// its `last` or not.

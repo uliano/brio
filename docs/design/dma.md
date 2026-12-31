@@ -93,7 +93,7 @@ forces is that family's DMA page's to list.
 The compiler checks claims, by `util/dma_owner.hpp`. The type that binds a
 slot to its request claims the pair, and the claim binds it both ways.
 Where it does so differs: in its class body for the transports of the
-STM32G0, the STM32F4, the STM32H5, the CH32V203 and CH32V303, the SAM C21 and the IP
+STM32G0, the STM32G4, the STM32F4, the STM32H5, the CH32V203 and CH32V303, the SAM C21 and the IP
 strata and for the copy engines of those families that have them; in the
 verb that programs the channel on the CH32V00x and the CH32X035, and for
 the CH32V203 and CH32V303's converter and DAC streams. A second
@@ -122,10 +122,10 @@ reach more than one channel. The RP families route any request to any
 channel and forbid two channels on one ("multiple channels should not be
 connected to the same DREQ", RP2040 2.5.3.2; "must not", RP2350
 12.6.4.2): the owner being the request, that is this direction, with no
-key of its own. The STM32G0's DMAMUX forbids one request id on two
-channels unless "the application guarantees that the two connected DMA
-channels are not simultaneously active" (RM0444 11.4.4, the caution) -
-in-turn use, which the rule forbids anyway. An STM32F4 request the map
+key of its own. The DMAMUX of the STM32G0 and the STM32G4 forbids one
+request id on two channels unless "the application guarantees that the two
+connected DMA channels are not simultaneously active" (RM0444 11.4.4 and
+RM0440 13.4.4, the caution) - in-turn use, which the rule forbids anyway. An STM32F4 request the map
 offers on two or three streams takes one of them. On the WCH families each
 request is wired to one channel, so a transport cannot reach this
 direction: it fires only on a program that claims one named request or
@@ -148,8 +148,8 @@ arms by hand, or a channel it programs itself, depends on the family:
   the engine's kind. Two kinds on one channel do not compile. One engine
   type armed for two requests of its channel under its default tag does:
   the tag does not say which request it serves.
-- **The STM32G0, the STM32F4, the STM32H5, the CH32V203 and CH32V303 and the RP
-  families:** a bare engine claims nothing. The program writes the claim
+- **The STM32G0, the STM32G4, the STM32F4, the STM32H5, the CH32V203 and
+  CH32V303 and the RP families:** a bare engine claims nothing. The program writes the claim
   beside it, and nothing checks that it did, so two hand-armed engines on
   one channel, for two requests in turn, compile if neither is claimed.
 - **The SAM C21:** a program names its engines in a transport and does not
@@ -171,6 +171,7 @@ block.
 | avrxt | none | the AVR DA, DB and EA have no DMA controller |
 | samc21 | the DMAC's channel 0 or 1, `DmaSlotId<0, ch>` | any trigger on any channel, within the image's budget of two |
 | stm32g0 | a channel of DMA1 or DMA2 (DMA2 on the STM32G0B1 class alone), `DmaSlotId<c, ch>`; the request id the DMAMUX routes is not part of the key | any request on any channel |
+| stm32g4 | a channel of DMA1 or DMA2, eight each or six on category 2, `DmaSlotId<c, ch>`; the request id is not part of the key, as on the STM32G0 | any request on any channel |
 | stm32f4 | a stream of DMA1 or DMA2, `DmaSlotId<c, stream>`, never the cell | the cell: each request on one or two (stream, cell) pairs, three for a few on the STM32F411 |
 | stm32h5 | a channel of GPDMA1 or GPDMA2, `DmaSlotId<c, ch>` | any request on any channel (REQSEL, no multiplexer); the channel's class - an 8- or a 32-byte FIFO, 2D addressing on 6 and 7 - is the program's to choose ([the STM32H5 GPDMA page](../stm32h5/dma.md)) |
 | ch32v00x | a channel of DMA1, `DmaSlotId<1, ch>` | the instance: each request wired to one channel, several ORed onto it |
@@ -410,6 +411,7 @@ modes).
 | avrxt | none: the AVR DA, DB and EA have no DMA controller | |
 | samc21 | `DmaTxEngine<ch>` at level 2 and `DmaRxEngine<ch>` at level 3 of four (CHCTRLB.LVL), CTRL.LVLEN enabling those (`samc21/dmac.hpp`) | the Uart takes the transmit engine or the pair, the SPI host the pair or the transmit engine alone, the I2C host the transmit engine alone |
 | stm32g0 | `DmaPriority` (`stm32g0/dma_engine.hpp`); receive and ping-pong source very_high, transmit and player high, copy low (`stm32g0/dma.hpp`) | the UART's ring at `rx_priority`, its transmit high; the SPI host's receive very_high, transmit high; the I2C host's two high |
+| stm32g4 | `DmaPriority` (`stm32g4/dma_engine.hpp`); the engines and their levels are the STM32G0's, one driver (`st/bdma_v1.hpp`) | as the STM32G0 for the UART and the SPI host |
 | stm32f4 | `DmaPriority` (`stm32f4/dma_engine.hpp`); receive (both shapes) very_high, transmit high, copy low (`stm32f4/dma.hpp`) | as the STM32G0; the FMPI2C host's two high |
 | stm32h5 | `DmaPriority` (`stm32h5/dma_engine.hpp`), GPDMA_CxCR.PRIO's two tiers; receive `high`, transmit and the player `low_weight_high`, copy `low_weight_low` (`stm32h5/dma.hpp`) | the UART's ring at `rx_priority`, its transmit at `low_weight_high`; the SPI host's receive at `high` and its transmit at `low_weight_high`; the I2C host's two at `low_weight_high` (its receive stretches the clock rather than overrun); the ADC's ring at `high` and the DAC's player at `low_weight_high`, each a parameter of the converter's `claim_stream()` |
 | ch32v00x | `DmaPriority` (`ch32v00x/dma_engine.hpp`); receive very_high, transmit high, copy low (`ch32v00x/dma.hpp`) | as the STM32G0 |

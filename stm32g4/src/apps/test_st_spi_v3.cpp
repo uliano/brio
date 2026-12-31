@@ -4,10 +4,9 @@
 // The letters, what each judges and why no verdict depends on this chip are
 // test/st/spi_v3_suite.hpp and, for the I2S, test/st/spi_v3_i2s_suite.hpp; the
 // driver under test is brio/st/spi_v3.hpp through this family's table
-// (brio/stm32g4/spi.hpp). This file states the pads and the vectors; the clock,
-// the counter and the console are the family's desk
-// (test/st/desk_stm32g4.hpp). The family has no DMA driver, so the letter that
-// asks for engines skips itself.
+// (brio/stm32g4/spi.hpp). This file states the pads, the four DMA channels and
+// the vectors; the clock, the counter and the console are the family's desk
+// (test/st/desk_stm32g4.hpp).
 //
 // THE WIRES. SPI3 is the host and SPI2 the client, the two instances that are
 // also an I2S (RM0440 table 390), on four short jumpers:
@@ -30,6 +29,7 @@
 #include "../../../test/st/desk_stm32g4.hpp"
 #include "../../../test/st/spi_v3_i2s_suite.hpp"
 #include "../../../test/st/spi_v3_suite.hpp"
+#include "stm32g4/dma.hpp"
 #include "stm32g4/spi.hpp"
 
 namespace {
@@ -57,10 +57,11 @@ struct Desk : Stm32g4Desk {
     /// most (DS12288 table 89), and PCLK / 4 is 42.5.
     static constexpr SpiClock fastest = SpiClock::div8;
 
-    using HostTx = NoDmaEngine;
-    using HostRx = NoDmaEngine;
-    using ClientTx = NoDmaEngine;
-    using ClientRx = NoDmaEngine;
+    using HostTx = DmaTxEngine<1, 1, uint16_t>;
+    using HostRx = DmaRxEngine<1, 2, uint16_t>;
+    using ClientTx = DmaTxEngine<1, 3, uint16_t>;
+    using ClientRx = DmaRxEngine<1, 4, uint16_t>;
+    /// A frame of 8 bits lasts 64 cycles at PCLK / 8, for four beats.
     static constexpr SpiClock dma_fastest = fastest;
 };
 static_assert(Desk::Clock::hz == 170'000'000u, "the rates above are written for this clock");
@@ -82,6 +83,10 @@ extern "C" void SPI2_IRQHandler() {
         Suite::client_isr();
     }
 }
+extern "C" void DMA1_Channel1_IRQHandler() { Suite::dma_isr(); }
+extern "C" void DMA1_Channel2_IRQHandler() { Suite::dma_isr(); }
+extern "C" void DMA1_Channel3_IRQHandler() { Suite::dma_isr(); }
+extern "C" void DMA1_Channel4_IRQHandler() { Suite::dma_isr(); }
 extern "C" void USART2_IRQHandler() { (void)Desk::Console::isr(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 

@@ -376,7 +376,6 @@ board (I2C1 to I2C2), and a peer is a second board on the other end of a link.
 | `test_stm32_lptim` | 85 | **82** | nothing |
 | `test_stm32_tickless` | 47 | **45** | letter `i`'s awake-time meter needs TIM2's ETR taking MCO, which this part's ETRSEL has not got |
 | `test_stm32_clock` | 49, counted on the G0B1CB | **40** | letter `h` (`delay_us` at 20 us) needs that same 4 us wall; the rest runs on an LSE wall instead |
-| `test_stm32_dma` | 83 (+ `p` 4, `q` 5, `u` 3) | **76**, counted on the one image it was before it split into three | DMA2's five channels, and letter `m`'s peripheral-to-peripheral destination ([dma.md](dma.md)) |
 | `test_stm32_analog` | 133 | **136** | COMP3's register block and its whole signal path |
 | `test_stm32_serial` | 121 (+ y/w/v/x; + `t` 172, the STM32F446RE as peer) | **112** (+ y/w/v) | LPUART2 (two verdicts), and four to ES0418 2.2.4 ([usart.md](usart.md)) |
 | `test_stm32_i2c` | 198 (+ `w` 35, the STM32F446RE as peer) | **54** (peer) | the self-link letters, as on the G0B1RE when its two I2C jumpers are not fitted, and the peer set's `s` and `t`, whose third node is the self-link's I2C2; I2C3 is absent and I2C2 has no independent clock |
@@ -443,7 +442,6 @@ the G071RB:
 | `test_stm32_lptim` | 85 | 82 | **78** | the two comparator routes, the comparator trigger row and the two-owner vector (no COMP, no TIM7); the LSE rows are measured |
 | `test_stm32_tickless` | 47 | 45 | **45** (+ `u` 1) | the awake-time meter, which needs TIM2's ETR taking MCO |
 | `test_stm32_clock` | 49, counted on the G0B1CB | 40 | **40** | letter `h`: the 4 us wall needs TIM2's ETR taking MCO, a G0B1 code; the LSE code is the wall here, as on the G071 ([clock.md](clock.md)) |
-| `test_stm32_dma` | 83 | 76 | **62** (+ `u` 3, `w` 0), counted on the one image it was before it split into three | DMA2, the console's DMA-fed rate (five channels, and the letters own all five) and the peripheral-to-peripheral leg; letters `o` (6) and `r` (4) are built and not run here, nor letter `h`'s rate verdict on the interrupt console, and `p` and `q` skip by name (no console engines) |
 | `test_stm32_analog` | 133 | 136 | **67** | the DAC's letters and the comparators' - this part has neither block, so eight of the eighteen letters are compiled out ([adc.md](adc.md)) |
 | `test_stm32_serial` | 121 (+ y/w/v) | 112 | **79** (+ `y` 1, `v` 2, `w` 0), counted on the one image it was before it outgrew the part and before its letters timed the wire | USART2 is a basic instance here (no kernel-clock multiplexer, no wake), LPUART1's only bonded pads are the console's, and there is no LPUART2 |
 | `test_stm32_i2c` | 198 (+ `w` 35) | 54 (peer) | **54** (peer), not re-counted on its group images | the self-link letters, skipped on the probe's answer like everywhere else - this package does bond I2C2's PA11/PA12, so what rules them out is the desk and not the plastic |
@@ -456,13 +454,7 @@ How the images fit: `brio check stm32g0` links each, `brio fit stm32g0`
 lists what each takes, and two suites do not fit whole.
 `test_stm32_serial` is built as five group images on the G031K8 (its
 groups line): 48.9, 43.1, 20.7, 51.8 and 42.7 KB, the tightest with 19 %
-left; on the G071RB as two (97.6 and 78.4 KB of its 128). The hungriest
-in RAM is `test_stm32_dma`, at about 6.4 KB of the 8, which leaves the
-stack some 1.7 KB (the DMA suite's deepest letter's frame is 120 bytes,
-by `-fstack-usage`). One suite makes a real cut rather than losing
-letters: `test_stm32_dma` gives its three memory-to-memory buffers 256
-words there instead of 512 (every claim restated for the length that
-fits) and gives the console's two DMA channels back to the letters.
+left; on the G071RB as two (97.6 and 78.4 KB of its 128).
 `test_stm32_i2c` keeps every letter it has anywhere and builds as two, the
 self-link's and the peer's (its groups line: 55.0 and 28.0 KB).
 
@@ -523,7 +515,7 @@ the pair's wires as they do on the Nucleos, and run with the far board dark
 (held in reset, its pads analog); each suite's header names its pads.
 
 `test_stm32_serial` builds as two images there, as on the G071RB, and
-`test_stm32_dma`, `bench_stm32` and `bench_stm32_ram` carry their G0B1RE
+`bench_stm32` and `bench_stm32_ram` carry their G0B1RE
 groups (their channel owners would collide in one image). The debug preset
 links every application but `test_stm32_i2c` and `test_stm32_serial-1`, which
 outgrow 128 KB at `-Og -fno-inline`, as the same two G071RB debug images do.
@@ -566,7 +558,7 @@ in the document.
 | [exti.md](exti.md) | Where this family keeps its pin interrupts: sixteen lines whose number is the pin number and whose port is the one choice (PA3 and PB3 cannot both be armed), edges only, rising and falling in separate pending registers, three shared vectors; a pending bit is set only for an unmasked interrupt, so a line cannot be polled without arming it |
 | [nvm.md](nvm.md) | The flash program/erase engine (page 2048, row 256, double word 8), the option bytes as a read-only decode, the ECC status; the storage design that gives bank 2 to the NV heap and journal while the image stays in bank 1, refused at compile time on a part of another size (the 128 KB STM32G0B1CB has one bank); a malformed program found to wedge CFGBSY until the next reset |
 | [tim.md](tim.md) | Ten timers, this family's facts for version 3 of ST's block, whose driver and document are [../st/timer_v1.md](../st/timer_v1.md): which part has which timer, the vectors they share, what is behind the triggers and the input multiplexer that makes a capture measurable with no pad, the DMA requests; and what was measured on three chips with the family's earlier driver |
-| [dma.md](dma.md) | DMA and DMAMUX: two controllers behind one request multiplexer, three vectors for twelve channels, the request vocabulary each peripheral publishes; a request is a level served on enable, not an edge; the engines' two moments (`arm()` once, five stores per block) and the circular receive ring; the priority rule measured; what a Stop does to a running channel; one owner a channel, claimed at compile time - a transport for its request, a copy for its own tag, a program for what it arms by hand - and the count the one conflict the free map leaves; a request a release left raised, withdrawn by the reset that starts every `init()` |
+| [dma.md](dma.md) | DMA and DMAMUX: this family's facts for version 1 of ST's basic DMA and of its request multiplexer, whose drivers and documents are [../st/bdma_v1.md](../st/bdma_v1.md) and [../st/dmamux_v1.md](../st/dmamux_v1.md): the channels of each part, three vectors for all of them, the inputs the EXTI cannot drive on some dies |
 | [usart.md](usart.md) | RM0444 chapter 33 whole, almost all of it measured on one board with no wires through the single-wire loop-back; full and basic instances compared on three authorities; the FIFO as the transport's default (a 4096-byte print in 515 interrupts where the one-register transport took 4098); every frame format, both oversamplings, the prescaler, auto-baud, LIN, smartcard, IrDA, RS-485, the wake from Stop; the receive FIFO's wedge behind a starved DMA channel and the kick that cures it; every rate timed against the wire; the errata reproduced with their controls; the far-board measurements |
 | [lpuart.md](lpuart.md) | Chapter 34, which is chapter 33 minus several modes plus a baud generator of its own; `LpUart` is the USART's own task over the other resource; a whole console moved onto LPUART1 at 9600 on the 32768 Hz crystal, and an LPUART on the crystal bringing the part out of Stop 1 on a start bit |
 | [irtim.md](irtim.md) | The infrared interface: one pad and an AND gate, TIM17 as the carrier and a timer or a USART as the envelope, neither needing a pad; the USART envelope is active low where TIM16's is active high |

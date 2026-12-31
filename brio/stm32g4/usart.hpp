@@ -82,9 +82,10 @@
  *    and 4 (LpUart's to avoid). docs/stm32g4/usart.md says what each
  *    means for a program.
  *
- * What this family does not give the IP yet, each with its reason in
- * docs/stm32g4/usart.md: a DMA engine (no DMA driver on this stratum: both
- * slots hold NoDmaEngine) and the wake from Stop (no Stop site).
+ * What this family does not give the IP yet, with its reason in
+ * docs/stm32g4/usart.md: the wake from Stop (no Stop site). The Uart's two
+ * engine slots take the engines of stm32g4/dma.hpp; both are empty by
+ * default (NoDmaEngine).
  */
 #pragma once
 
@@ -343,15 +344,17 @@ struct Stm32g4Usart {
         return static_cast<UsartClock>(Rcc::kernel_clock(pos));
     }
 
-    /// The instance's two DMAMUX requests: none on this stratum yet (no
-    /// DMA driver), 0xFF.
-    template <StUsartKind, uint8_t>
+    /// The instance's two DMAMUX requests (RM0440 table 93): the receive
+    /// one, and the transmit one after it. No device header declares them.
+    template <StUsartKind k, uint8_t n>
     static constexpr uint8_t dma_rx_request() {
-        return 0xFFu;
+        static_assert(k == StUsartKind::usart ? n >= 1u && n <= 5u : n == 1u,
+                      "brio Usart: no DMA request is known for this instance (RM0440 table 93)");
+        return k == StUsartKind::usart ? static_cast<uint8_t>(22u + 2u * n) : uint8_t{34};
     }
-    template <StUsartKind, uint8_t>
+    template <StUsartKind k, uint8_t n>
     static constexpr uint8_t dma_tx_request() {
-        return 0xFFu;
+        return static_cast<uint8_t>(dma_rx_request<k, n>() + 1u);
     }
 
     /// The kernel clocks: PCLK and SYSCLK follow the clock task's rate;

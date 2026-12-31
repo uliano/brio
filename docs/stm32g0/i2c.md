@@ -300,7 +300,7 @@ errors alone, so a tenure takes the I2C's interrupts and no DMA one. On a write
 half the STOP after NBYTES proves every byte went through TXDR, and the tenure's one
 exit (`finish()`, run by the vector that ends it: the status set, the enables put
 back, the flags swept) closes the transmit engine's DMA block on that proof
-([dma.md](dma.md), "Two moments"). On a read half it proves only the wire: the STOPF
+([../st/bdma_v1.md](../st/bdma_v1.md), "Two moments"). On a read half it proves only the wire: the STOPF
 entry reads the receive channel's count and settles a channel that has not finished
 ("The receive channel at STOPF" below), so the requester has every byte or the status
 `i2c_dma_fault`. A channel's transfer
@@ -319,7 +319,7 @@ whatever the channel has done, and the STOPF entry settles it. The resource's `r
 disables the peripheral and gates its clock, no reset pulse; the tasks'
 `init()` start from the reset line, so a DMA enable a tenure left set
 cannot raise its request again when the clock returns
-([dma.md](dma.md), "A released requester holds nothing here").
+([../st/bdma_v1.md](../st/bdma_v1.md), "A released requester holds nothing here").
 
 `I2cClient<n, pins>` is the target: `init(clock, addresses, speed,
 kernel, filters, no_stretch)`, `addressed()`, `host_reads()`,
@@ -1626,12 +1626,11 @@ Implemented but not bench-verified:
   0x00, this chip's own and the peer board's. A controller that sends a
   general call would measure it.
 
-- **The held request of an I2C.** `test_stm32_dma` letter `r` measures a
-  released requester on USART1, SPI1 and TIM3 with no wire; an I2C's
-  TXIS or RXNE stands only inside a tenure on a wire, so no letter there
-  can raise one, and the claim that `init()`'s reset pulse withdraws
-  it rests on what that letter measures of the other three requesters
-  ([dma.md](dma.md), "A released requester holds nothing here") - the
+- **The held request of an I2C.** A released requester was measured on
+  USART1, SPI1 and TIM3 with no wire; an I2C's TXIS or RXNE stands only
+  inside a tenure on a wire, and the claim that `init()`'s reset pulse
+  withdraws it rests on what the other three showed
+  ([../st/bdma_v1.md](../st/bdma_v1.md), "A released requester holds nothing here") - the
   self-link's engined letters pass with the pulse in place. A
   tenure abandoned mid DMA block, then released and initialized again, would
   measure it.

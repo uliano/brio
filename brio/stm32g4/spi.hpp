@@ -9,7 +9,7 @@
  *
  *   Spi<n>        the resource, instance n
  *   SpiHost<...>  the host task: Spi<n>, its pads, two DMA engine slots, which
- *                 stay empty (this stratum has no DMA driver), and the
+ *                 take the engines of stm32g4/dma.hpp or stay empty, and the
  *                 placement of its hot path, which stays InFlash (its
  *                 platform places no code in SRAM)
  *   SpiClient<..> the client task
@@ -130,10 +130,12 @@ struct Stm32g4Spi : Stm32g4Chip {
     /// The DMAMUX request numbers (table 93).
     template <uint8_t n>
     static constexpr uint8_t dma_rx_request() {
+        static_assert(spi_dma_rx_request(n) != 0u, "brio Spi: no DMA request is known for this instance (RM0440 table 93)");
         return spi_dma_rx_request(n);
     }
     template <uint8_t n>
     static constexpr uint8_t dma_tx_request() {
+        static_assert(spi_dma_tx_request(n) != 0u, "brio Spi: no DMA request is known for this instance (RM0440 table 93)");
         return spi_dma_tx_request(n);
     }
 };

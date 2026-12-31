@@ -9,8 +9,8 @@
  * DMA ping-pong engine over a converter, say) lists a BlockRelay over
  * the source after its subscribers, posts BlockDone from the source's
  * completion handler, and each subscriber reads every filled block in
- * place, once. The smallest use, as the STM32G0's DMA suite
- * (test_stm32_dma) spells it:
+ * place, once. The smallest use, over the ping-pong
+ * engine of the STM32G0's and the STM32G4's DMA:
  *
  *     using Pong = brio::DmaPingPongEngine<1, 4, uint32_t>;   // the source
  *     class Relay : public brio::BlockRelay<P, brio::Subscribers<Consumer>, Pong> {};

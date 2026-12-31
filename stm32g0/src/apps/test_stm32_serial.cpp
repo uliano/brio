@@ -8176,7 +8176,7 @@ void tE_edges() {
 // ---------------------------------------------------------------------------
 //
 // The receive engine on USART1 ranked LOW (UartOptions::rx_priority) beside
-// test_stm32_dma q's pair - two copies on DMA1's channels 1 and 2, each
+// a pair of memory copies - two on DMA1's channels 1 and 2, each
 // alternating with the other (RM0444 10.4.4), launched together every 5 ms
 // - while the far board blasts a counting stream with no gap for about
 // 2.5 s at 1, 2, 3.2 and 6.4 Mbaud. Every byte is judged in sequence; a
@@ -10340,7 +10340,7 @@ using BridgeSerial = Uart<2, console_pins, bridge_ring, 16, NoDmaEngine, BridgeR
 volatile bool bridge_live = false;
 
 /// The host's xorshift with gaps allowed: a byte out of sequence opens a
-/// hunt that four received bytes decide - test_stm32_dma's GapCheck.
+/// hunt that four received bytes decide.
 struct XorCheck {
     static constexpr uint32_t max_gap = 2048;
     uint32_t state = 0x12345678u, base = 0;

@@ -13,8 +13,7 @@ THE PROTOCOL, printed by the board and parsed here:
       op       echo | sink | source | burst | poke | sink_bursts
       mode     0 irqTX+irqRX, 1 dmaTX+irqRX, 3 dmaTX+dmaRX - the board's
                transport shape, carried into the leg's result and not acted
-               on (test_samc_uart announces 0 and 1, test_stm32_serial 0,
-               test_stm32_dma 3)
+               on (test_samc_uart announces 0 and 1, test_stm32_serial 0)
       baud     the rate the board is about to switch to
       format   e.g. 8N1, 8E1, 7O2 - bits, parity, stop bits
       window   how long the board's window lasts, in milliseconds
@@ -53,8 +52,7 @@ it as MENU LETTERS and the letter's closing tally is lost with it. So a
 HOST line announcing a rate above VCP_CEILING is run PASSIVELY by
 default (the port follows the announced rate and drains, but nothing is
 pumped) and is run in full only with --beyond-vcp. The firmware's own
-default ladders stop there too; test_stm32_dma keeps the rungs above it
-in a separate letter, `w`, outside `z`.
+default ladders stop there too.
 
 THE PATTERN is a 32-bit xorshift, low byte per step, seeded 0x12345678:
 the same three shifts the firmware runs, so either end can verify the
@@ -110,13 +108,6 @@ ST-LINK's own virtual COM port and is therefore addressed by-id:
     brio flash <board> test_stm32_serial
     brio stress --letters ywv --board <board>
     brio stress --letters x --board <board>     # ten minutes: back to back, then bursts
-
-and test_stm32_dma's letter u, whose ladder stops at that bridge's own
-ceiling - with letter w, and only with --beyond-vcp, for the rungs above:
-
-    brio flash <board> test_stm32_dma
-    brio stress --letters u --port <the Nucleo's console>
-    brio stress --letters w --beyond-vcp --port <the same>
 """
 import argparse
 import re
@@ -136,7 +127,7 @@ LFSR_SEED = 0x12345678
 VCP_CEILING = 921600
 # The highest rate at which a source leg's stream is JUDGED by default: the
 # rung the suites' default ladders hold as the bridges' ceiling
-# (test_stm32_dma's letter u, the RP serial suites' sink verdicts); above
+# (the RP serial suites' sink verdicts); above
 # it the Debug Probe's bridge has lost bytes at 2 and 3 Mbaud, so a leg
 # there measures the bridge and is printed, not judged. --judge-to moves it.
 JUDGE_CEILING = 921600
@@ -154,7 +145,7 @@ SOURCE_QUIET_S = 0.08
 EXACT_ECHO_BAUD = 115200
 SOURCE_TAIL_S = 0.5
 # The board's own count of a source leg, on its report line after the leg:
-# test_stm32_dma and bench_ch32 ("source at B: N bytes" / "N sent"), the
+# bench_ch32 ("source at B: N bytes" / "N sent"), the
 # RP serial suites ("B baud to the host: N of M bytes sent"),
 # test_samc_uart ("source ...: received=R sent=N").
 BOARD_SENT_RES = (re.compile(r"source at \d+: (\d+) (?:bytes|sent)"),
@@ -238,7 +229,7 @@ class Board:
         self.reconfigure(baud, fmt)
         # THE BOARD'S OWN SETTLE IS READ THROUGH, NEVER SLEPT: a source leg
         # starts on the board about 100 ms after its HOST line
-        # (test_stm32_dma: the drain, 50 ms, the rate moved, 50 ms), and a
+        # (the drain, 50 ms, the rate moved, 50 ms), and a
         # host that sleeps 140 ms unread leaves 40 ms of the stream queued
         # in the bridge and the driver - 3.7 KB at 921600 - before its
         # first read. What arrives here is the leg's own first bytes.
@@ -265,9 +256,8 @@ class Board:
         #
         # (test_stm32_serial repairs this from the FIRMWARE side, by
         # waiting out the window plus nine hundred milliseconds before it
-        # speaks. test_stm32_dma does not, and its letter u lost its
-        # closing tally to exactly this. Fixing it here fixes it for both
-        # and for anything written next.)
+        # speaks. A suite that does not would lose its closing tally to
+        # exactly this, so it is mended here for every one.)
         if t_host is None:
             t_host = time.time()
         deadline = t_host + window_ms / 1000.0
@@ -417,9 +407,8 @@ class Board:
         THE DEADLINE GROWS WITH THE WORK. `timeout` bounds how long the
         script waits for the board to say ANYTHING, not how long a letter
         may take: a letter of ten legs whose windows are 600 ms each is
-        not a hung board, and test_stm32_dma's letter u used to be
-        declared one at the flat two-minute mark - the legs all ran and
-        the tally was never waited for. Every announced window is added
+        not a hung board, and a flat two-minute mark would declare it one
+        with every leg run and the tally not waited for. Every announced window is added
         back, so the budget is spent on silence and never on work.
         """
         self.send(key)
@@ -478,8 +467,8 @@ def source_required(leg):
     second of line in 1.5 s; test_samc_uart's letter j, 12000 bytes at
     115200 in 1.4 s; bench_ch32, a quarter second in 1.5 s - each letter's
     contract is the whole stream), else the window's worth, less 1 per cent
-    for a divisor that runs slow (test_stm32_dma's letter u at 115200,
-    whose own verdict asks for a full window of 600 ms)."""
+    for a divisor that runs slow (a source that fills
+    a window of 600 ms at 115200)."""
     carry = int(leg["baud"] / frame_bits(leg["format"]) * leg.get("window_ms", 0) / 1000.0 * 0.99)
     if leg["count"] * frame_bits(leg["format"]) <= leg["baud"] * leg.get("window_ms", 0) / 1000.0:
         return leg["count"]
@@ -546,8 +535,7 @@ def main():
     ap.add_argument("--letters", default="efhijklmnp",
                     help="which suite letters to drive, in order (the "
                          "default is the SAM's test_samc_uart; the STM32G0's "
-                         "test_stm32_serial wants 'ywv', test_stm32_dma "
-                         "wants 'u' - or 'w' with --beyond-vcp)")
+                         "test_stm32_serial wants 'ywv')")
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--ceiling", type=int, default=None,
                     help="the highest rate this bridge is trusted to carry "
@@ -558,9 +546,8 @@ def main():
                          "none for any other port - the CH340s carry 3 Mbaud")
     ap.add_argument("--beyond-vcp", action="store_true",
                     help="lift that ceiling and pump at whatever the board "
-                         "announces (test_stm32_dma's letter w wants this; "
-                         "what comes back above the ceiling is the bridge's "
-                         "noise, and the letter judges nothing)")
+                         "announces (what comes back above the ceiling is the "
+                         "bridge's noise)")
     ap.add_argument("--judge-to", type=int, default=JUDGE_CEILING, metavar="BAUD",
                     help="the highest rate at which a source leg's stream is "
                          "judged here (default %d); a leg above it is printed "

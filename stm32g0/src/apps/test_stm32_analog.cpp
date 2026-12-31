@@ -2791,8 +2791,8 @@ void tk_chain() {
           "tim_present(6) is false here, so table 73's EXTSEL 101 and table "
           "85's dac_ch1_trg5 name a timer this part has not got. There is no "
           "half of this letter left to run - a stream with no table to compare "
-          "it against would be a claim about the DMA, which test_stm32_dma "
-          "makes.", crlf);
+          "it against would be a claim about the DMA, which has a suite "
+          "of its own.", crlf);
 }
 
 #endif  // DAC1_BASE

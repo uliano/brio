@@ -34,11 +34,15 @@ using Bus = brio::SpiHost<1, bus_pins>;
 bool bus_up() { return Bus::init(clock, 10'000'000); }   // a 10 MHz ceiling, after the clock's init()
 ```
 
-This family has no DMA driver, so a host has no engines: a request names
-`SpiEngine::polled` and runs inside `start()`, which blocks its caller for
-the whole transfer, and one that names `SpiEngine::dma` is refused
-(`spi_rejected`, nothing on the wire). Such a host takes no interrupt
-line. A `SpiClient` does take its instance's line in `init()`, so the
+This host has no engines: a request names `SpiEngine::polled` and runs
+inside `start()`, which blocks its caller for the whole transfer, and one
+that names `SpiEngine::dma` is refused (`spi_rejected`, nothing on the
+wire). It takes no interrupt line. A host whose requests ride the DMA names
+two engines of `stm32g4/dma.hpp` after its pads, `brio::SpiHost<1, bus_pins,
+brio::DmaTxEngine<1, 1>, brio::DmaRxEngine<1, 2>>`, and the program binds
+`DMA1_Channel1_IRQHandler` and `DMA1_Channel2_IRQHandler` to its `dma_isr()`
+and `SPI1_IRQHandler` to its `error_isr()`; the build refuses an image that
+leaves the last unbound ([dma.md](dma.md) has the channels). A `SpiClient` does take its instance's line in `init()`, so the
 program binds the vector.
 
 ## Documents of record
@@ -78,7 +82,7 @@ program binds the vector.
   ceiling, and a request above it runs at the fastest rate under it.
 - The request numbers are RM0440's. No device header declares them, and
   the G411, the G414 and the GBK1CB are not in RM0440, so there they are
-  unchecked. No code uses them until this family has a DMA driver.
+  unchecked.
 
 ## The I2S
 
@@ -147,8 +151,6 @@ written around both ([../st/spi_v3.md](../st/spi_v3.md)).
 
 Driver gaps:
 
-- **DMA engines**: no DMA driver on this stratum yet, so both engine slots
-  of a host hold `NoDmaEngine`.
 - **The hot path in SRAM**: this family's platform places no code there,
   so a host's placement is `InFlash` and `InRam` does not compile.
 - **The data sheet's SCK ceiling and the I2S kernel clock's floor**: stated

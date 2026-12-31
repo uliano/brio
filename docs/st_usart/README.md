@@ -697,7 +697,7 @@ from"):
 The bench findings are each family's. The STM32G0's are
 [../stm32g0/usart.md](../stm32g0/usart.md) and
 [../stm32g0/lpuart.md](../stm32g0/lpuart.md), the chapter exercised
-by `test_stm32_serial` and the engines by `test_stm32_dma`;
+by `test_stm32_serial`, its engines on USART2;
 two of them belong to the block and are the reason for code here: the
 error flags cleared before the RDR read that pops their entry (six
 parity errors read as three otherwise), and WUF's re-entry when nobody

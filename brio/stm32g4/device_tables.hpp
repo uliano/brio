@@ -608,6 +608,89 @@ constexpr uint8_t spi_dma_tx_request(uint8_t n) {
     }
 }
 
+// ---- DMA and DMAMUX (RM0440 ch. 12, 13) -----------------------------------------
+
+/// Register block base of DMAn, 0 when the part has none.
+constexpr uint32_t dma_base(uint8_t n) { return n == 1u ? DMA1_BASE : n == 2u ? DMA2_BASE : 0u; }
+constexpr bool dma_present(uint8_t n) { return dma_base(n) != 0u; }
+
+/// How many channels each controller has, counted from the channels the
+/// header declares: six on the STM32G431, G441, G411xB and GBK1, eight on
+/// the others (RM0440 table 87), both controllers alike.
+constexpr uint8_t dma_channels(uint8_t n) {
+#if defined(DMA1_Channel8_BASE) && defined(DMA2_Channel8_BASE)
+    return dma_present(n) ? 8u : 0u;
+#elif !defined(DMA1_Channel7_BASE) && !defined(DMA2_Channel7_BASE)
+    return dma_present(n) ? 6u : 0u;
+#else
+#error "brio: this header declares neither six nor eight channels a DMA controller"
+#endif
+}
+
+/// DMAn's clock gate and reset bit in RCC_AHB1ENR and RCC_AHB1RSTR (7.4.14,
+/// 7.4.8), and the DMAMUX's own beside them.
+constexpr uint32_t dma_clock_mask(uint8_t n) {
+    return n == 1u ? RCC_AHB1ENR_DMA1EN : n == 2u ? RCC_AHB1ENR_DMA2EN : 0u;
+}
+constexpr uint32_t dma_reset_mask(uint8_t n) {
+    return n == 1u ? RCC_AHB1RSTR_DMA1RST : n == 2u ? RCC_AHB1RSTR_DMA2RST : 0u;
+}
+inline constexpr uint32_t dmamux_clock_mask = RCC_AHB1ENR_DMAMUX1EN;
+
+/// The interrupt line of a DMA channel: each has its own (RM0440 table 100).
+constexpr IRQn_Type dma_channel_irq(uint8_t n, uint8_t ch) {
+    if (n == 1u) {
+        switch (ch) {
+            case 1: return DMA1_Channel1_IRQn;
+            case 2: return DMA1_Channel2_IRQn;
+            case 3: return DMA1_Channel3_IRQn;
+            case 4: return DMA1_Channel4_IRQn;
+            case 5: return DMA1_Channel5_IRQn;
+#if defined(DMA1_Channel7_BASE)
+            case 7: return DMA1_Channel7_IRQn;
+#endif
+#if defined(DMA1_Channel8_BASE)
+            case 8: return DMA1_Channel8_IRQn;
+#endif
+            default: return DMA1_Channel6_IRQn;
+        }
+    }
+    switch (ch) {
+        case 1: return DMA2_Channel1_IRQn;
+        case 2: return DMA2_Channel2_IRQn;
+        case 3: return DMA2_Channel3_IRQn;
+        case 4: return DMA2_Channel4_IRQn;
+        case 5: return DMA2_Channel5_IRQn;
+#if defined(DMA2_Channel7_BASE)
+        case 7: return DMA2_Channel7_IRQn;
+#endif
+#if defined(DMA2_Channel8_BASE)
+        case 8: return DMA2_Channel8_IRQn;
+#endif
+        default: return DMA2_Channel6_IRQn;
+    }
+}
+/// And the multiplexer's overruns' own.
+constexpr IRQn_Type dmamux_irq() { return DMAMUX_OVR_IRQn; }
+
+/// The multiplexer's channels, one behind each DMA channel: DMA1's first,
+/// DMA2's after them (13.3.2). 0xFF for a channel the part has not.
+constexpr uint8_t dmamux_channels() { return static_cast<uint8_t>(dma_channels(1) + dma_channels(2)); }
+constexpr uint8_t dmamux_channel_of(uint8_t n, uint8_t ch) {
+    if (ch == 0u || ch > dma_channels(n)) {
+        return 0xFFu;
+    }
+    return static_cast<uint8_t>((n == 1u ? 0u : dma_channels(1)) + ch - 1u);
+}
+/// Which register of the block, x of CxCR, is channel `channel`'s. Where a
+/// controller has six channels the multiplexer's 6 to 11, DMA2's, sit at x = 8
+/// to 13 (13.6.1, its footnote; the header's DMAMUX1_Channel6_BASE), and
+/// everywhere else the two are one number.
+constexpr uint8_t dmamux_register_of(uint8_t channel) {
+    return channel < 6u ? channel
+                        : static_cast<uint8_t>(channel + (DMAMUX1_Channel6_BASE - DMAMUX1_BASE) / 4u - 6u);
+}
+
 // ---- the UCPD's dead-battery pull-downs ---------------------------------------
 
 /// PWR_CR3's bit that removes the UCPD1 dead-battery pull-downs on PB4 and

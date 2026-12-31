@@ -459,14 +459,14 @@ neither. `uart_engines_distinct()` lives here.
   leaving the line idle. RM0444 10.4.4 alternates a memory-to-memory
   channel with any other requester, so one copy never starves the ring;
   two copies alternate with each other and do, and the ring at
-  `very_high` beside the same pair loses nothing (`test_stm32_dma`
-  letter `p`, below).
+  `very_high` beside the same pair loses nothing ("The receive
+  FIFO under a starved channel", below).
 - **`dma_isr()`** is the body of whichever channel vector the engines
   report on; each engine reads only its own channel's flags. On the
   receive channel the ring's HALF and FULL marks arrive: the full one is
   a LAP, counted, and both at one entry count two, so a lap a vector held
   past half a lap missed is counted and skipped by the ring
-  ([dma.md](dma.md), "The circular receive: a ring the channel writes");
+  ([../st/bdma_v1.md](../st/bdma_v1.md), "The circular receive: a ring the channel writes");
   either runs `harvest()`, whose
   edge `dma_isr()` returns - a stream with no silence is told twice a
   lap (letter `p` of `test_stm32_serial`: 200 bytes at 1 Mbaud across a
@@ -474,14 +474,14 @@ neither. `uart_engines_distinct()` lives here.
   completion is no edge.
 - **THE RECEIVE ENGINE RUNS A RING, NOT RUNS.** `init()` arms it in its
   circular shape over the whole receive ring's storage
-  ([dma.md](dma.md), "The circular receive: a ring the channel writes"): the channel writes the
+  ([../st/bdma_v1.md](../st/bdma_v1.md), "The circular receive: a ring the channel writes"): the channel writes the
   storage lap after lap and is never re-armed, the ring's producer index
   is its count register, and the receive ring is the consumer half of
   that, `util/ring.hpp`'s `HardwareRing`. A byte that lands is readable
   at once through `read_span()`, `read_byte()` and `read_bulk()`; a
   burst longer than the run to the end of the storage wraps with no CPU;
-  and nothing is lost between runs, there being none (letter `o` of
-  `test_stm32_dma`: 60 bytes landing with the consumer away, all 60 read
+  and nothing is lost between runs, there being none (measured on USART1's
+  single wire: 60 bytes landing with the consumer away, all 60 read
   back, where a one-shot run to the storage's end delivered 22 and an
   ORE). The ring is ONE circular block, so `rx_size` is refused past
   32768 where the transport is named (CNDTR counts 65535).
@@ -497,7 +497,8 @@ neither. `uart_engines_distinct()` lives here.
   `dma_faults()` counts), and reports the EDGE a ring with no publish
   step cannot give by itself ("The receive side" above). It stays a
   public verb and is idempotent. It costs 71 cycles with the consumer
-  told and still reading and 106 on a drained ring (letter `o`).
+  told and still reading and 106 on a drained ring
+  ([../st/bdma_v1.md](../st/bdma_v1.md), "Bench findings").
 - **The errors are counted one by one**: EIE and PEIE enter `isr()` on
   each, the character it belongs to is not transferred (DDRE clear), and
   no clear reads RDR - letter `p`: 64 slots with 4 breaks, 60 bytes
@@ -514,7 +515,7 @@ neither. `uart_engines_distinct()` lives here.
   platform's guard - seven instructions - and programs the channel
   unmasked: a free engine has no block in flight, so no completion,
   error or `consume()` can run under the five stores
-  ([dma.md](dma.md), "Two moments"). A `claim()` that finds the ring empty
+  ([../st/bdma_v1.md](../st/bdma_v1.md), "Two moments"). A `claim()` that finds the ring empty
   is given back.
 - **In FIFO mode** - the default where the instance has one - the two
   requests are TXFNF and RXFNE (33.5.19's two notes): still one request
@@ -600,7 +601,7 @@ DRIVEN LOOP** (the pad push-pull at very high speed while a frame goes
 out, `single_wire_push_pull`'s shape) **is byte-exact at every rung,
 115200 to 4 Mbaud, and at OVER8's 8 Mbaud**, 16 of 16 each, on the same
 loaded wire: the generator's ceiling, the wire no longer in it - which
-is why letter `p`, `test_stm32_dma` letter `o` and `bench_stm32` letter
+is why letter `p` and `bench_stm32` letter
 `u` run their 1 and 2 Mbaud streams on a driven single wire. The open
 drain's ceiling stays a figure of the desk. The generator is not in
 either: every rung runs at its rate on the wire (below).
@@ -918,7 +919,7 @@ RTC's wake-up timer as the backstop:
   explained. A USART on the LSE kernel, on the same divided HSI, IS
   woken (letter `u`, "Against a far board"): 2.2.4 is the HSI16 kernel's.
 
-### The receive FIFO under a starved channel (`test_stm32_dma` letters `p` and `q`)
+### The receive FIFO under a starved channel
 
 **A RECEIVE FIFO BEHIND A STARVED CHANNEL CAN WEDGE, AND IT IS THE
 SILICON.** Measured on the STM32G0B1RE (revision Z) with USART2's ring on
@@ -1025,8 +1026,8 @@ With no look at the ring until the load ends, the pair started from its own comp
 vectors so the thread cannot end it by being held out, half a second at 1 and 2 Mbaud: 8 to 23
 entries against some 80000 with the watch left up. At the default level one entry a leg, whatever the pair.
 
-WHAT THE KICK COSTS, read in the release listing of `test_stm32_dma`'s
-USART2 vector: an entry that does not kick pays a literal load, a mask
+WHAT THE KICK COSTS, read in a release listing of
+a USART2 vector: an entry that does not kick pays a literal load, a mask
 test, one more ISR load and a branch over the vector it already had; a
 kick is a call to `rx_request_restart()` - the guard, a CR3 load, a BICS
 and two stores, the mask held for six instructions - and the saturating
@@ -1183,7 +1184,7 @@ letter `7`'s control through the bridge (below).
   region past it is broken by clean cells, and the two runs disagree
   cell by cell (the open finding below).
 - **The receive ring beyond the bridge** (`6`): the receive engine ranked
-  LOW beside test_stm32_dma q's pair (two copies alternating on DMA1's
+  LOW beside a pair of memory copies (two alternating on DMA1's
   channels 1 and 2, every 5 ms), a counting stream from the far chip
   with no gap for 2.5 s at 1, 2, 3.2 and 6.4 Mbaud. With no pair nothing
   is lost at any rung; a 512 B pair at 1 Mbaud loses nothing (the kick
@@ -1818,10 +1819,8 @@ Implemented, not bench-verified:
   to feed (its `send_mpcm`, its `stage`, its IrDA both ways and its
   `brk` are the far suite's letters `s`, `7`, `r`, `0` and `4`).
 - `usart_peer` on the STM32G071RB: built, never run (not on the desk).
-- The receive ring on the STM32G031K8: `test_stm32_dma`'s letter `o` is
-  built for it and has not run there (the board is not on the desk); one
-  run of the suite measures it. The ring under an `LpUart` runs
-  (`test_stm32_dma` letter `x`); its kick is read, not measured
+- The receive ring on the STM32G031K8: it has not run there, and no suite
+  built for that board runs it. The ring under an `LpUart` ran; its kick is read, not measured
   ([lpuart.md](lpuart.md)).
 - The wake from Stop on any instance but USART1 and USART2 (and the
   LPUARTs, docs/stm32g0/lpuart.md).
@@ -1853,9 +1852,6 @@ Findings left open, with what would settle them:
   draws each glitch where its `stage` op is told at that rate; only a
   drawing found exact leaves the receiver itself to explain.
 
-The DMA half is bench-verified in `test_stm32_dma`, whose own console
-carries both engines - so every verdict line of that suite left the chip
-through a `DmaTxEngine` and every letter arrived through a `DmaRxEngine`
-ring, and its letter `o` judges the ring on USART1's single wire
-(docs/stm32g0/dma.md has the throughput table and the ST-LINK VCP's own
-921600 ceiling).
+The DMA half was measured on a console with both engines and on USART1's
+single wire ([../st/bdma_v1.md](../st/bdma_v1.md), "Bench findings"; the
+ST-LINK port's own 921600 ceiling is in [dma.md](dma.md)).

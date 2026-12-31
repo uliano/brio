@@ -4,10 +4,10 @@
 // SPI4 where the header declares them. The pads are DS12288 table 13's:
 // SPI1 PA5/PA6/PA7 with PA4 as NSS and SPI2 PB13/PB14/PB15 with PB12, AF5,
 // SPI3 PB3/PB4/PB5, AF6 - bonded in every package - and SPI4 PE12/PE13/PE14,
-// AF5, where the package bonds port E. The shared templates that want DMA
-// engines, or a platform that places code in SRAM, are not instantiated:
-// this family has neither.
+// AF5, where the package bonds port E. The shared templates that want a platform that places code in SRAM are not
+// instantiated: this family has none.
 #include "stm32g4/clock.hpp"
+#include "stm32g4/dma.hpp"
 #include "stm32g4/spi.hpp"
 
 #include "../st/spi_v3_verbs.hpp"
@@ -96,6 +96,9 @@ static_assert(host_pins.has_nss() && client_pins.has_nss());
 static_assert(spi_v3_test::spi_v3_pins_rules<PinSel>());
 
 using Host = SpiHost<1, host_pins>;
+// DMA engines, of bytes alone and of half-words.
+using EngineHost = SpiHost<1, host_pins, DmaTxEngine<1, 1>, DmaRxEngine<1, 2>>;
+using WideHost = SpiHost<1, host_pins, DmaTxEngine<1, 1, uint16_t>, DmaRxEngine<1, 2, uint16_t>>;
 using Peer = SpiClient<2, client_pins>;
 using NoSelectPeer = SpiClient<2, client_no_select>;
 
@@ -119,6 +122,8 @@ void spi_verbs() {
     // The first APB register, and an instance with the I2S half.
     spi_v3_test::spi_v3_resource_verbs<Spi<2>>(I2sClock::hsi16);
     spi_v3_test::spi_v3_host_verbs<Host, SysClock>();
+    spi_v3_test::spi_v3_engine_host_verbs<EngineHost, SysClock>();
+    spi_v3_test::spi_v3_wide_host_verbs<WideHost, SysClock>();
     spi_v3_test::spi_v3_client_verbs<Peer, NoSelectPeer, SysClock>();
     spi_where_present<3, third_pins>();
     spi_where_present<4, fourth_pins>();

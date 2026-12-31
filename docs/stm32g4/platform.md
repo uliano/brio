@@ -121,7 +121,8 @@ asks and what is done:
 | 2.2.8 PC13 disturbs the LSE | no workaround | no test drives PC13; the board page says so |
 | 2.2.9 no Standby on the HSE in bypass | switch to the HSI16 first | no Standby on this stratum |
 
-The other blocks' items (DMA, DMAMUX, FMC, QUADSPI, ADC, VREFBUF, COMP,
+The DMA's and the DMAMUX's items have not been read
+([dma.md](dma.md)). The other blocks' (FMC, QUADSPI, ADC, VREFBUF, COMP,
 OPAMP, HRTIM, LPTIM, RTC, I2C, SPI, FDCAN, USB, UCPD) are their drivers',
 none on this stratum yet; the timers' (2.12.x) are read in
 [clock.md](clock.md), the USART's and LPUART's (2.16.x, 2.17.1) in

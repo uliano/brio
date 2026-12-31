@@ -200,23 +200,16 @@ there is.
 
 This stratum holds the platform, the clock, the pins and, for each
 peripheral with a document below, this chip's table; every other chapter
-of RM0440 is born with its first user - DMA and DMAMUX, EXTI, the HRTIM,
-the ADCs, DACs, comparators and op-amps, I2C, FDCAN, USB, UCPD, the RTC,
-the CORDIC and FMAC, the RNG, the CRC, the flash's write and erase, the
-sleep modes, the tickless timebase. The order they come in is a decision
-for the project's plan, not this page.
+of RM0440 is born with its first user - EXTI, the HRTIM, the ADCs, DACs,
+comparators and op-amps, I2C, FDCAN, USB, UCPD, the RTC, the CORDIC and
+FMAC, the RNG, the CRC, the flash's write and erase, the sleep modes, the
+tickless timebase. The order they come in is a decision for the project's
+plan, not this page.
 
 ## Not covered yet
 
 Driver gaps:
 
-- **The vector needs fixture** (`test/vector_needs/`, run by `brio check`
-  on the strata listed in `cli/check.py`'s `NEEDS_GUARDED`): its forms
-  are an SPI host on DMA engines leaving a stated line unbound, and this
-  stratum has no DMA driver: its SPI host has no engines and states no
-  line, so no form has anything to be refused for. The guard itself runs with
-  `--units` after every link of this project. The fixture joins with the
-  first driver that states a line.
 - **Every chapter without a document below**: "What is not in this
   stratum, and why" above.
 
@@ -224,6 +217,8 @@ Implemented but not bench-verified:
 
 - **The SPI**: compiled on every header, run on no board
   ([spi.md](spi.md)).
+- **The DMA and its request multiplexer**: compiled on every header, run on
+  no board ([dma.md](dma.md)).
 - **The timers**: compiled on every header, run on no board
   ([tim.md](tim.md)).
 - **The two watchdogs**: compiled on every header, run on no board
@@ -248,8 +243,9 @@ the driver.
 | [platform.md](platform.md) | What the kernel stands on: `Stm32g4Platform<TB>`, PRIMASK the one mask, a WFI idle followed by the ISB of ES0430 2.2.7, the 16 + 102-entry vector table from the device header with the FPU enabled and ES0430 2.2.6's SRAM workaround before a line of C++, SysTick at 1000 Hz, `delay_us`, the DWT's cycle counter, the panic record at the top of SRAM2; ES0430's core and system items inventoried, 2.1.3 not worked around (a decision pending); measured at 170 MHz, each against a bound derived from the release disassembly: a critical section 5 cycles, the tick's body 21, an `idle()` with SysTick pending 67, the tick it lets in included; the cooperative kernel, Tenuto, only |
 | [clock.md](clock.md) | RCC, the PLL, the core voltage range, the flash latency and the fetch aids: `Clock<src, hz, regime, hse_hz>` folded at compile time, every refusal a negative (above 170/150/26 MHz, no exact PLL ratio, an HSE without a rate or out of range, an unread manual or data sheet); RM0440 7.4.4's PLLM up to 16 where 7.2.4's prose says 8; each rate's sequence from any state through the HSI16, the AHB at /2 around a switch on 7.2.7's rule (above 80 MHz) and on 6.1.5's (into boost, at any rate), the decision proven at compile time; every rung (each rate the suite sets) counted against the LSE through TIM16's capture: the crystal's within +13..+33 ppm against a bound of 61 derived from the schematic and NDK's NX3215SA page (21 ppm of it assumed: three named unknowns), the HSI16's within -43..+924 against DS12288's figures at the bench's temperature, a boost rate at 64 MHz entered and left; the fetch at 170 MHz in the dual-bank layout: 203 cycles a 256-byte pass uncached, 170 with the prefetch (the flash's limit 160), 68 from the I-cache, loads 197 against 100 from the D-cache; a `DynamicClock` over a pack of such rates, its switch each rate's own sequence, the HSI16 never turned off, the wait states never under the HSI16's, every wait bounded from the data sheet's time for its flag, `restore()` after a Stop and the crystal's failure on the NMI; its suite `test_stm32g4_clock` run on the bench: every move between six rates, the users at each, each switch's cost (50 to 171 us, nothing masked) beside its derivation, the PLL's lock, VOSF and the crystal's start timed; a real Stop and a real crystal failure not run |
 | [port.md](port.md) | GPIO: this family's facts for version 2 of ST's block ([../st/gpio_v2.md](../st/gpio_v2.md)): the port clocks on AHB2 off at reset; the package a build axis, the two 48-pin pinouts told apart, a pad the named package does not bond refused at compile time; the pads that are not plain out of reset (the debug port, PB4/PB6's dead-battery pull-downs armed by PA10/PA9 and released by every verb that configures either and written by none once released, `test_stm32g4_port`'s letter `t` staging and judging both twenty runs of twenty, PB8-BOOT0, PG10-NRST, the crystals' pads, PC13 against the LSE); PC6 driven by `blink` and read back halted |
-| [usart.md](usart.md) | USART, UART, LPUART: ST's block, its engine in the `st_usart/` IP stratum and this family's facts in `Stm32g4Usart` (USART1..3 full, UART4/5 basic, LPUART1, eight-deep FIFOs, four kernel clocks per instance in RCC_CCIPR, ES0430 2.16.x and 2.17.1); the console measured at 115200: 34 interrupts for 256 bytes, 23 cycles a byte in the interrupt, the wire never waiting; no DMA engine, no wake from Stop |
-| [spi.md](spi.md) | SPI and I2S: this family's facts for version 3 of ST's block, whose driver and document are [../st/spi_v3.md](../st/spi_v3.md): SPI1 to SPI4 and which part has which, their clock gates, vectors and DMAMUX requests, the I2S in SPI2 and SPI3 on one shared clock selector, the pads the UFQFPN48 gives each instance, the data sheet's 75 MHz that /2 passes at 170 MHz; the host polled only, no DMA engine; compiled on every header, NOT RUN ON SILICON |
+| [usart.md](usart.md) | USART, UART, LPUART: ST's block, its engine in the `st_usart/` IP stratum and this family's facts in `Stm32g4Usart` (USART1..3 full, UART4/5 basic, LPUART1, eight-deep FIFOs, four kernel clocks per instance in RCC_CCIPR, ES0430 2.16.x and 2.17.1); the console measured at 115200: 34 interrupts for 256 bytes, 23 cycles a byte in the interrupt, the wire never waiting; engines optional, no wake from Stop |
+| [spi.md](spi.md) | SPI and I2S: this family's facts for version 3 of ST's block, whose driver and document are [../st/spi_v3.md](../st/spi_v3.md): SPI1 to SPI4 and which part has which, their clock gates, vectors and DMAMUX requests, the I2S in SPI2 and SPI3 on one shared clock selector, the pads the UFQFPN48 gives each instance, the data sheet's 75 MHz that /2 passes at 170 MHz; the host polled or on two DMA engines; compiled on every header, NOT RUN ON SILICON |
+| [dma.md](dma.md) | DMA and DMAMUX: this family's facts for version 1 of ST's basic DMA and of its request multiplexer, whose drivers and documents are [../st/bdma_v1.md](../st/bdma_v1.md) and [../st/dmamux_v1.md](../st/dmamux_v1.md): six or eight channels a controller, a line a channel, the multiplexer's own clock gate; compiled on every header, NOT RUN ON SILICON |
 | [tim.md](tim.md) | The timers: this family's facts for version 2 of ST's block, whose driver and document are [../st/timer_v1.md](../st/timer_v1.md): which part has TIM5 and TIM20, the three vectors TIM1 shares with TIM15, TIM16 and TIM17, what is behind the internal triggers and the input codes, the DMAMUX requests; compiled on every header, NOT RUN ON SILICON |
 | [reset.md](reset.md) | The two watchdogs: this family's facts for version 2 of ST's IWDG and WWDG, whose drivers and documents are [../st/iwdg_v1.md](../st/iwdg_v1.md) and [../st/wwdg_v1.md](../st/wwdg_v1.md); no driver of the reset flags, of the faults or of a reporter; compiled on every header, NOT RUN ON SILICON |
 | [vendor/README.md](vendor/README.md) | The reference manual, the data sheet, the errata and the core manuals by revision, the vendored cmsis-device-g4 headers and the SVD |

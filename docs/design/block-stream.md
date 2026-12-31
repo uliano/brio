@@ -195,9 +195,9 @@ never stops, so "skip rather than tear" can only be decided after the
 edge, by which time the controller is already writing the half the
 caller holds (measured: 0 to 6 elements had landed before a handler
 whose whole body was disable-and-read could act). So that engine stops
-itself at every block, and nothing above it changed: `test_stm32_dma`
-runs the relay over a timer-paced capture stream in a real kernel, and
-the family fixture concept-checks both engines. The contract is about
+itself at every block, and nothing above it changed: the suite of ST's
+basic DMA judges both engines ([../st/bdma_v1.md](../st/bdma_v1.md)), and
+the family fixtures concept-check them. The contract is about
 blocks and not about DMA, proven the hard way: the controller's
 natural streaming mode is the one the contract cannot use for a
 source.
