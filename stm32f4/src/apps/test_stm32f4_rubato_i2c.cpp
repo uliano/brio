@@ -57,28 +57,26 @@
 //   (docs/stm32f4/i2c.md).
 //
 //   FMPI2C1 (the twin). FmpI2cHost<1> on PC6 (SCL) and PC7 (SDA) at AF4
-//   (DS10693 table 11), its engines on DMA1 stream 5 (transmit) and stream
-//   2 (receive), both on channel 2 (RM0390 table 28) - test_stm32f4_fmpi2c's
-//   engined host - its kernel clock APB1 at 45 MHz, the port's own pull-ups
-//   asked for beside the bench's 2.2 kOhm pair as that suite asks. The
-//   STM32G0's register file (23.4.9): NBYTES with AUTOEND carries a tenure,
-//   a write-then-read's repeated START is the one CR2 store at TC, STOPF the
-//   completion edge of every shape, a NACK recorded on the event vector and
-//   closed by the STOP the block sends itself; THIS SUITE NAMES `dma` FOR
-//   EVERY REQUEST (EngineNamed below), so every data byte rides the
-//   engines, whatever the length (23.4.16: the engines started
-//   before the START; only the address phase and the end stay on the
-//   vectors); ES0298 2.12.3's spurious BERR counted; the APB-to-kernel
-//   ratio's place in ES0298 2.12.8's band printed. start()
-//   waits for nothing and its LAST act is the CR2 store that carries START
-//   (transfer_now), after the engines are armed. THE PREDICTION: the
-//   STM32G0's - strict, a preemption in start() a later START; three speeds,
-//   100, 400 and 1000 kHz (the G0 peer is solved for Fm+). THE HELD WIRE:
-//   the requirement judged; a START at the speed in force parks behind
-//   BUSY, and one after a PE cycle (a speed change, recover(): 23.4.6, PE =
-//   0 clears BUSY) goes out into the held line. A refused DATA byte under
-//   the engines is told from a refused address by the transmit stream's own
-//   count (fmpi2c.hpp's nacked_address()), which letter q judges.
+//   (DS10693 table 11), its engines on DMA1 stream 5 (transmit) and stream 2
+//   (receive), both on channel 2 (RM0390 table 28), its kernel clock APB1 at
+//   45 MHz, the port's own pull-ups asked for beside the bench's 2.2 kOhm
+//   pair. The STM32G0's register file (23.4.9): NBYTES with AUTOEND carries a
+//   tenure, a write-then-read's repeated START is the one CR2 store at TC,
+//   STOPF the completion edge of every shape, a NACK recorded on the event
+//   vector and closed by the STOP the block sends itself; THIS SUITE NAMES
+//   `dma` FOR EVERY REQUEST (EngineNamed below), so every data byte rides the
+//   engines, whatever the length (23.4.16: the engines started before the
+//   START; only the address phase and the end stay on the vectors); ES0298
+//   2.12.3's spurious BERR counted; the APB-to-kernel ratio's place in ES0298
+//   2.12.8's band printed. start() waits for nothing and its LAST act is the
+//   CR2 store that carries START (transfer_now), after the engines are armed.
+//   THE PREDICTION: the STM32G0's - strict, a preemption in start() a later
+//   START; three speeds, 100, 400 and 1000 kHz (the G0 peer is solved for
+//   Fm+). THE HELD WIRE: the requirement judged; a START at the speed in force
+//   parks behind BUSY, and one after a PE cycle (a speed change, recover():
+//   23.4.6, PE = 0 clears BUSY) goes out into the held line. A refused DATA
+//   byte under the engines is told from a refused address by the transmit
+//   stream's own count (fmpi2c.hpp's nacked_address()), which letter q judges.
 //
 //   THE PRESSURE. TIM2's update interrupt, 32 bits on APB1's timer clock,
 //   2 x PCLK1 = 90 MHz at prescaler 0: 97 / 193 / 389 us are 8730 / 17370 /
@@ -104,14 +102,13 @@
 // already ended - and re-inits its block there (its run_serve), which is why
 // every counted serve of the shared body ends on a plain write.
 //
-// THE WIRES, fixed on the desk (test_stm32f4_i2c's and test_stm32f4_fmpi2c's
-// key t): this board's PB8 (SCL) to the G0's PB8, PB9 (SDA) to its PB9 - on
-// both Nucleo-64s the Arduino header's D15 and D14 (UM1724 Rev 17, UM2324
-// Rev 5 table 12) - and a ground; this board's PC6 and PC7 (FMPI2C1) and the
-// G0's PA11 and PA12 (its I2C2) tap the same two nodes, with the self-links'
-// 2.2 kOhm pull-ups to 3.3 V. Each image claims the pads of its own host
-// alone and leaves the other host's at their reset state. NOTHING LIT: no
-// letter drives the LED's pad.
+// THE WIRES, fixed on the desk (test_stm32f4_i2c's key t): this board's PB8
+// (SCL) to the G0's PB8, PB9 (SDA) to its PB9 - on both Nucleo-64s the Arduino
+// header's D15 and D14 (UM1724 Rev 17, UM2324 Rev 5 table 12) - and a ground;
+// this board's PC6 and PC7 (FMPI2C1) and the G0's PA11 and PA12 (its I2C2) tap
+// the same two nodes, with the self-links' 2.2 kOhm pull-ups to 3.3 V. Each
+// image claims the pads of its own host alone and leaves the other host's at
+// their reset state. NOTHING LIT: no letter drives the LED's pad.
 //
 // The letters (z: i; y: n o p q w h, each proving twi_peer
 // first - util/testbench.hpp's "The peer proved first", the shared body's
@@ -451,11 +448,10 @@ struct OnFmpi2c1 {
         static_assert(Host::has_engines, "the table names engine paths");
     };
 
-    /// test_stm32f4_fmpi2c's configuration: the APB1 kernel clock, no
-    /// filters, the port's pull-ups beside the bench's 2.2 kOhm pair; and
-    /// the 20 mA pad drive a Fast-mode Plus bus wants, which nothing turns
-    /// on by itself (docs/stm32f4/fmpi2c.md) - this image runs the 1 MHz
-    /// row.
+    /// The FMPI2C host's configuration: the APB1 kernel clock, no filters, the
+    /// port's pull-ups beside the bench's 2.2 kOhm pair; and the 20 mA pad
+    /// drive a Fast-mode Plus bus wants, which nothing turns on by itself
+    /// (docs/stm32f4/fmpi2c.md) - this image runs the 1 MHz row.
     static bool init() {
         const bool ok = Host::init(clock, FmpI2cHostConfig{.kernel = FmpI2cClock::pclk, .filters = {},
                                                            .internal_pull_up = true, .bus = {}});

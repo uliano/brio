@@ -15,6 +15,8 @@
 #include "stm32h5/platform.hpp"
 #include "util/i2c_bus.hpp"
 
+#include "../st/i2c_v2_verbs.hpp"
+
 using namespace brio;
 
 // The reserve: the four instances, their gates, selectors, requests and
@@ -93,43 +95,14 @@ using Host2 = I2cHost<2, i2c2_pins, DmaTxEngine<2, 6>, DmaRxEngine<2, 7>>;
 using Client = I2cClient<1, i2c1_pins>;
 static_assert(!Host::has_dma && DmaHost::has_dma);
 
+/// The driver's every verb (test/st/i2c_v2_verbs.hpp), and the kernel
+/// clocks only this family has.
 template <typename H>
 void host_verbs() {
-    (void)H::init(clock);
+    i2c_v2_test::i2c_v2_host_verbs<H, SysClock>();
     (void)H::init(clock, I2cClock::pclk, I2cFilters{.analog = false, .digital = 2});
     (void)H::init(clock, I2cClock::csi, {}, I2cBusTiming{300, 300, 100, 400});
     (void)H::init(PllClock{}, I2cClock::pll3_r);
-    static uint8_t buf[8];
-    typename H::Request r{};
-    r.addr = 0x50;
-    r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(buf));
-    r.tx_len = 2;
-    r.rx = lend<Lease::reply>(buf);
-    r.rx_len = 4;
-    r.speed = I2cSpeed::fast_400k;
-    (void)H::start(r);
-    r.engine = I2cEngine::dma;
-    (void)H::start(r);
-    (void)H::isr();
-    (void)H::error_isr();
-    (void)H::dma_isr();
-    (void)H::status();
-    (void)H::speed_ok(I2cSpeed::fast_plus_1m);
-    (void)H::scl_hz(I2cSpeed::fast_400k);
-    (void)H::timing_of(I2cSpeed::standard_100k);
-    (void)H::kernel_hz();
-    (void)H::reference_hz();
-    H::fast_plus_drive(true);
-    (void)H::fast_plus_drive();
-    (void)H::idle();
-    (void)H::spurious_bus_errors();
-    H::claim_smba_pad(true);
-    H::commit(64'000'000u);
-    (void)H::fail_over(64'000'000u);
-    (void)H::clock_lost();
-    (void)H::unstick();
-    (void)H::recover();
-    H::release();
 }
 
 /// The arbiter over the engined host, posted to and stepped.
@@ -169,60 +142,12 @@ void verbs() {
     host_verbs<DmaHost>();
     host_verbs<Host2>();
 
-    // The client: the addresses, both clears, byte control, the wake.
-    (void)Client::init(clock, {.own = 0x2C}, I2cSpeed::fast_plus_1m);
-    (void)Client::init(clock, {.own = 0x2C5, .mode = I2cAddressMode::ten_bit, .second = 0x40,
-                               .second_mask = I2cOa2Mask::low_2, .second_enable = true},
-                       I2cSpeed::fast_400k, I2cClock::pclk, {}, true);
-    Client::general_call(true);
-    (void)Client::byte_control(true);
-    Client::auto_clear(true, true);
-    (void)Client::addressed();
-    (void)Client::host_reads();
-    (void)Client::matched_address();
-    Client::answer_address();
-    (void)Client::data_ready();
-    (void)Client::take();
-    (void)Client::data_wanted();
-    Client::give(0x55);
-    Client::flush();
-    (void)Client::answer_byte(false);
-    (void)Client::stop_seen();
-    Client::clear_stop();
-    (void)Client::host_nacked();
-    Client::clear_nack();
-    (void)Client::overrun();
-    Client::clear_overrun();
-    (void)Client::smbus_timeout_release();
-    (void)Client::wake_from_stop(true);
-    (void)Client::isr();
-    (void)Client::error_isr();
-    Client::interrupt(I2cInterrupt::addr, true);
-    (void)Client::kernel_hz();
-    Client::release();
-
-    // The resource, the verbs a task does not use.
-    using S = I2c<1>;
-    S::bus_clock(true);
-    S::reset();
-    (void)S::kernel_clock(I2cClock::hsi);
-    (void)S::kernel_clock();
-    (void)S::configure(I2cConfig{.timing = *i2c_timing_for(32'000'000u, I2cSpeed::fast_400k), .pec = true,
-                                 .fast_plus = true, .addr_auto_clear = true});
-    (void)S::filters(I2cFilters{});
-    (void)S::no_stretch(true);
-    (void)S::transfer(0x2C5, true, 3, true, false, I2cAddressMode::ten_bit, true);
-    (void)S::reload(4, true, false);
-    (void)S::pec_byte(true);
-    (void)S::pec();
-    S::raise_txis();
-    (void)S::timeouts(*i2c_timeout_code_for(32'000'000u, 25'000u, false), false, true, 0x3E, true);
-    (void)S::timeouts();
-    S::dma_transmit(true);
-    (void)S::dma_receive();
-    (void)S::pending_errors();
-    (void)S::cycle();
-    S::release();
+    i2c_v2_test::i2c_v2_client_verbs<Client, SysClock>();
+    i2c_v2_test::i2c_v2_resource_verbs<I2c<1>>(I2cClock::hsi);
+    // Version 3's own configuration bits.
+    static_assert(I2c<1>::has_auto_clear && !I2c<1>::one_line);
+    (void)I2c<1>::configure(I2cConfig{.timing = *i2c_timing_for(32'000'000u, I2cSpeed::fast_400k), .pec = true,
+                                      .fast_plus = true, .addr_auto_clear = true});
 #if defined(I2C3_BASE)
 #if defined(BRIO_STM32H5_PACKAGE_PINS) && BRIO_STM32H5_PACKAGE_PINS == 48
     // No PC9 on the STM32H523's LQFP48: I2C3_SDA on PB4 at AF9 (DS14540 table 15).

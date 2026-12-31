@@ -95,7 +95,7 @@ pins, the data sheet DS13560 ([../stm32g0/vendor/README.md](../stm32g0/vendor/RE
   and PB8/PB9 (I2C1). A letter is one test of a suite, run by its key on
   the suite's console; a single-board letter that drives one of those pads
   runs with the far board dark, held in reset with its pads analog. The
-  SPI, I2C, serial and Rubato two-board sets are judged against that
+  serial and Rubato two-board sets are judged against that
   partner ([../stm32g0/README.md](../stm32g0/README.md), "The WeAct
   STM32G0B1CB").
 
@@ -119,7 +119,7 @@ erased twice and pages 32..63, the image's upper 64 KB, not at all. The
 first image over 64 KB writes a blank upper half and verifies; the next
 one over 64 KB is programmed over what the last left there and fails its
 verify (or the write stops on a programming error). Several suites of
-the stratum are over 64 KB on this part (the analog, I2C, serial and SPI
+the stratum are over 64 KB on this part (the analog and serial
 suites' images among them).
 
 So, on any unit other than the bench unit, read FLASH_OPTR before

@@ -8,14 +8,15 @@
  *
  *     [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::irq())> vector_need{};
  *
- * On five of the seven strata the check covers - rp2040, rp2350, ch32v00x,
- * ch32vx03 and ch32x035 - every driver that enables a line of the interrupt
- * controller writes it there (on stm32f4 and stm32g0, the SPI host with DMA
- * engines alone, today; the drivers of avrxt, samc21 and stm32h5 state
- * nothing), wherever the use of the line is fixed when the program is
- * compiled (docs/design/overview.md, "ISR binding pattern"; a line enabled on
- * a choice the program makes at run time states nothing, and the family's
- * platform page lists where): a line enabled and left unbound sends its first
+ * On rp2040, rp2350, ch32v00x, ch32vx03 and ch32x035 every driver that
+ * enables a line of the interrupt controller writes it there, wherever the use
+ * of the line is fixed when the program is compiled
+ * (docs/design/overview.md, "ISR binding pattern"; a line enabled on a choice
+ * the program makes at run time states nothing, and the family's platform page
+ * lists where). On the STM32 strata a driver may enable a line and state
+ * nothing: the ones that state theirs are those that declare this type, and
+ * nothing is said here of the others. The drivers of avrxt and samc21 state
+ * nothing. What it is for: a line enabled and left unbound sends its first
  * interrupt into the startup code's default handler, a spin that stops the
  * program and that no time-out can answer.
  * Each family whose recipe carries the check runs cli/vector_needs.py on

@@ -252,6 +252,9 @@ void banner() {
 
 }   // namespace
 
+/// The I2C host enables its instance's line at init().
+extern "C" void BRIO_STM32G0_I2C2_HANDLER() { (void)Wire::isr(); }
+
 extern "C" void BRIO_STM32G0_USART2_HANDLER() { (void)Serial::isr(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 /// The select's falls on PB12 and SCK's rises on PB13: one vector for both

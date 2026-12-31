@@ -866,6 +866,170 @@ constexpr uint32_t adc_shadowed_channels(uint8_t owner, uint8_t seer, uint32_t d
     return m;
 }
 
+// ---- I2C instances (RM0440 ch. 39, 39.3) ----------------------------------------------
+
+/// Register block base of I2C1..4 by their number, 0 when the device does
+/// not have it: I2C1 and I2C2 on every header, I2C3 on every header but
+/// the G411s, I2C4 on category 3 (the G471, G473, G474, G483 and G484).
+constexpr uint32_t i2c_base(uint8_t n) {
+    switch (n) {
+#if defined(I2C1_BASE)
+        case 1: return I2C1_BASE;
+#endif
+#if defined(I2C2_BASE)
+        case 2: return I2C2_BASE;
+#endif
+#if defined(I2C3_BASE)
+        case 3: return I2C3_BASE;
+#endif
+#if defined(I2C4_BASE)
+        case 4: return I2C4_BASE;
+#endif
+        default: return 0;
+    }
+}
+constexpr bool i2c_present(uint8_t n) { return i2c_base(n) != 0u; }
+
+/// Which of APB1's two enable registers gates an instance, and which bit:
+/// I2C1, I2C2 and I2C3 in RCC_APB1ENR1 (7.4.17), I2C4 in RCC_APB1ENR2
+/// (7.4.18). The reset bits sit at the same positions (7.4.11, 7.4.12), so
+/// one mask serves both.
+struct I2cBusClock {
+    bool second = false;
+    uint32_t mask = 0;
+};
+
+constexpr I2cBusClock i2c_bus_clock(uint8_t n) {
+    switch (n) {
+#if defined(RCC_APB1ENR1_I2C1EN)
+        case 1: return {false, RCC_APB1ENR1_I2C1EN};
+#endif
+#if defined(RCC_APB1ENR1_I2C2EN)
+        case 2: return {false, RCC_APB1ENR1_I2C2EN};
+#endif
+#if defined(RCC_APB1ENR1_I2C3EN)
+        case 3: return {false, RCC_APB1ENR1_I2C3EN};
+#endif
+#if defined(RCC_APB1ENR2_I2C4EN)
+        case 4: return {true, RCC_APB1ENR2_I2C4EN};
+#endif
+        default: return {};
+    }
+}
+
+/// The instance's two interrupt lines, the events' (which the wake-up line
+/// of the EXTI joins) and the errors'. NonMaskableInt_IRQn for an instance
+/// the device does not have, which I2c<n> refuses first.
+constexpr IRQn_Type i2c_event_irq(uint8_t n) {
+    switch (n) {
+        case 1: return I2C1_EV_IRQn;
+        case 2: return I2C2_EV_IRQn;
+#if defined(I2C3_BASE)
+        case 3: return I2C3_EV_IRQn;
+#endif
+#if defined(I2C4_BASE)
+        case 4: return I2C4_EV_IRQn;
+#endif
+        default: return NonMaskableInt_IRQn;
+    }
+}
+constexpr IRQn_Type i2c_error_irq(uint8_t n) {
+    switch (n) {
+        case 1: return I2C1_ER_IRQn;
+        case 2: return I2C2_ER_IRQn;
+#if defined(I2C3_BASE)
+        case 3: return I2C3_ER_IRQn;
+#endif
+#if defined(I2C4_BASE)
+        case 4: return I2C4_ER_IRQn;
+#endif
+        default: return NonMaskableInt_IRQn;
+    }
+}
+
+/// The instance's two-bit kernel-clock field: I2C1SEL to I2C3SEL in
+/// RCC_CCIPR (7.4.26), I2C4SEL in RCC_CCIPR2 (7.4.30).
+struct I2cClockSelect {
+    bool second = false;
+    uint8_t pos = 0xFF;
+};
+
+constexpr I2cClockSelect i2c_clock_select(uint8_t n) {
+    switch (n) {
+#if defined(RCC_CCIPR_I2C1SEL_Pos)
+        case 1: return {false, RCC_CCIPR_I2C1SEL_Pos};
+#endif
+#if defined(RCC_CCIPR_I2C2SEL_Pos)
+        case 2: return {false, RCC_CCIPR_I2C2SEL_Pos};
+#endif
+#if defined(RCC_CCIPR_I2C3SEL_Pos)
+        case 3: return {false, RCC_CCIPR_I2C3SEL_Pos};
+#endif
+#if defined(RCC_CCIPR2_I2C4SEL_Pos)
+        case 4: return {true, RCC_CCIPR2_I2C4SEL_Pos};
+#endif
+        default: return {};
+    }
+}
+
+/// The EXTI's direct line of the instance's wake-up (table 101), 0xFF for
+/// no such instance.
+constexpr uint8_t i2c_exti_line(uint8_t n) {
+    if (!i2c_present(n)) {
+        return 0xFF;
+    }
+    switch (n) {
+        case 1: return 23;
+        case 2: return 24;
+        case 3: return 27;
+        default: return 42;
+    }
+}
+
+/// SYSCFG_CFGR1's bit that gives the pads of instance n the 20 mA drive
+/// (10.2.2, I2Cn_FMP: "on I2Cn pins selected through AF selection bits"), 0 for no
+/// such instance.
+constexpr uint32_t i2c_instance_fmp_bit(uint8_t n) {
+    switch (n) {
+#if defined(SYSCFG_CFGR1_I2C1_FMP)
+        case 1: return SYSCFG_CFGR1_I2C1_FMP;
+#endif
+#if defined(SYSCFG_CFGR1_I2C2_FMP)
+        case 2: return SYSCFG_CFGR1_I2C2_FMP;
+#endif
+#if defined(SYSCFG_CFGR1_I2C3_FMP)
+        case 3: return SYSCFG_CFGR1_I2C3_FMP;
+#endif
+#if defined(SYSCFG_CFGR1_I2C4_FMP)
+        case 4: return SYSCFG_CFGR1_I2C4_FMP;
+#endif
+        default: return 0;
+    }
+}
+
+/// The DMAMUX request lines I2Cn publishes (table 93), 0 for no such
+/// instance. No device header declares them: the numbers are the manual's,
+/// so on a header RM0440 does not cover (`rm0440_part` false) they are
+/// unchecked.
+constexpr uint8_t i2c_dma_rx_request(uint8_t n) {
+    switch (n) {
+        case 1: return 16;
+        case 2: return 18;
+        case 3: return 20;
+        case 4: return 22;
+        default: return 0;
+    }
+}
+constexpr uint8_t i2c_dma_tx_request(uint8_t n) {
+    switch (n) {
+        case 1: return 17;
+        case 2: return 19;
+        case 3: return 21;
+        case 4: return 23;
+        default: return 0;
+    }
+}
+
 // ---- the UCPD's dead-battery pull-downs ---------------------------------------
 
 /// PWR_CR3's bit that removes the UCPD1 dead-battery pull-downs on PB4 and

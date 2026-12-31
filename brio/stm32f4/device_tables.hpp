@@ -3177,9 +3177,8 @@ constexpr bool fmpi2c_has_wakeup() {
 /// Whether a manual on this desk CLAIMS the SMBus/PMBus half for this
 /// part's FMPI2C1 (RM0390 table 127's row, for the F446). False means "no
 /// manual read", not "absent": the other three part classes that carry the
-/// block have their own manuals and this project has not got them. Nothing
-/// refuses on it - 23.7.6 makes TIMEOUTR read back zero where the half is
-/// missing, so the SILICON answers, and FmpI2c::smbus_probe() asks it.
+/// block have their own manuals and this project has not got them. There
+/// FmpI2c's timeouts() and pec_byte() answer false (stm32f4/fmpi2c.hpp).
 constexpr bool fmpi2c_smbus_claimed() {
 #if defined(STM32F446xx)
     return true;

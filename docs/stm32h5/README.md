@@ -78,13 +78,11 @@ THE PAIR for the letters that need a peer (a second board running
 `spi_peer`, `twi_peer` or `usart_peer`) is the STM32H523CE board and the
 WeAct STM32G0B1CB
 ([../boards/weact-h523ce.md](../boards/weact-h523ce.md), "In a pair"): on
-the H523, PA4..PA8 carry SPI1, PB6/PB7 I2C1 with 1.5 kOhm pull-ups (the
-I2C letters derive their rate bounds from that value), PA2/PA3 USART2
+the H523, PA4..PA8 carry SPI1, PB6/PB7 I2C1 with 1.5 kOhm pull-ups, PA2/PA3 USART2
 crossed, and the grounds are joined. The figures these pages give for an
 STM32H562 against another were measured between the two STM32H562 boards,
-wired pad to pad on the same numbers. The I2C letters that only a partner
-of this family can serve, `u` and `e`, have none in the pair, and are in
-the gap list of [i2c.md](i2c.md).
+wired pad to pad on the same numbers. The I2C's own suite needs no partner:
+it runs between two instances of one chip ([../st/i2c_v2.md](../st/i2c_v2.md)).
 The DAC and
 ADC letters that read PA4 and PA5 ([dac.md](dac.md), [adc.md](adc.md))
 derive their bounds for those pads free; with the pair's wires in place
@@ -161,7 +159,10 @@ Applications are discovered at every configure from
 `// build:` lines in each file's header comment; an app with no `boards`
 line builds for every board. Build outputs land in
 `build-cmake/<preset>/` at the repository root: `<app>.elf`, `.bin`,
-`.hex`, `firmware-<app>.map` and `<app>.lst`. The project's app roster,
+`.hex`, `firmware-<app>.map` and `<app>.lst`. After each link the vector
+needs guard reads the image (`cli/vector_needs.py`) and refuses one that
+leaves at the crt's default handler a line a driver states: the I2C host's
+two. The project's app roster,
 `build-cmake/apps_stm32h5.json`, is what `bin/brio` reads. `bin/brio`
 names a board by its entry in the bench manifest (the file that says
 which board sits behind which probe and serial port), and the example
@@ -403,7 +404,7 @@ document.
 | [rtc.md](rtc.md) | The RTC's domain and this family's facts for the STM32H5's version 3 of ST's block and its TAMP, whose drivers and document are [../st/rtc_v2.md](../st/rtc_v2.md): DBP, RTCSEL one-way, 32 backup registers, 4 Kbytes of backup SRAM and its regulator; the copies of the calendar not trusted on the STM32H523, H533, H543 and H553; measured: CALP and CALM within 0.11 ppm of 51.3.16's formula, VSWRST takes effect only with DBP set and so erases SRAM2 (ES0565 2.2.14) for 16384 cycles, which the domain reset waits out, a backup SRAM store without DBP is a bus error (the driver refuses it), BKBLOCK does not block the backup SRAM on this chip (against RM0481 52.4.10) |
 | [pwr.md](pwr.md) | Power control and the sleep sites: Sleep, Stop at three regulator scales with the flash and SRAM prices, Standby, the wake-up pins, the monitors; the plain site and the RTC-backed timed site; what a Stop turns off and what comes back, oscillator by oscillator; measured: every wake latency inside DS14258 table 39, the clock back 0.2 to 1.3 ms after a wake (the crystal's start), LPTIM1 waking a Stop at SVOS4 and SVOS5 against table 108, CSION cleared by a Stop against 11.4.9 |
 | [spi.md](spi.md) | SPI1..SPI6: this family's facts for version 5 of ST's block, whose driver and document are [../st/spi_v5.md](../st/spi_v5.md): the two classes, the kernel clock (the HSI, a PLL output, or on SPI4..6 the CSI, the HSE or the bus clock), the lines, the requests, the pads and what they carry; measured between two boards: every frame both ways in both roles, the polled loop at the wire's pace up to 32 MHz |
-| [i2c.md](i2c.md) | I2C1..I2C4, the STM32G0's register file plus STOPFACLR, ADDRACLR and FMP, two NVIC lines an instance, the HSI as kernel clock or PLL3's R output (`init()` refuses the 250 MHz PCLK unless told the bus's edges: Sm, a request's default speed, does not fit the standard's worst rise), the pad map checked at compile time on the H562/H563 and the H523, each against its own data sheet, the 20 mA Fm+ drive never set on the H523's five I2C pads that are not FT_f (PB3, PB4, PB12, PD6, PD7); the host on the interrupt (one entry a byte, the first preloaded, the last read at the STOP) or on the GPDMA (one interrupt a half), the target polled with both automatic clears; measured across the pair: every byte both ways on I2C1 and I2C4 at Sm, Fm and Fm+, the engines cheaper than the pump from two bytes written (the shortest write they carry) and two read at every speed, a 10-bit header nobody answers ending at one NACK (53.4.9 says it loops), a target on the GPDMA alone under ADDRACLR, ES0565 2.14.1 not reproduced at 94 ns of setup |
+| [i2c.md](i2c.md) | I2C: this family's facts for version 3 of ST's block, whose driver and document are [../st/i2c_v2.md](../st/i2c_v2.md): I2C1 to I2C4, two vectors each, the HSI, the CSI, PLL3's R output or the bus clock as kernel clock and why 250 MHz of it does not serve 100 kHz on the standard's worst edges, the pad maps of the H562/H563 and the H523 and the five pads without the 20 mA drive; and what was measured across two boards: every byte both ways at the three speeds, the engines cheaper than the pump from two bytes, a read that STOP alone does not end |
 | [usb.md](usb.md) | The USB device: this family's facts for version 4 of ST's block, whose driver and document are [../st/usb_v4.md](../st/usb_v4.md): its 48 MHz the HSI48 trimmed by the CRS (the STM32H562/H563 and the H523) or a PLL's Q output from the crystal, VDDUSB, the erratum's 800 ns, the hand-over's window clock by clock, the measurements on three boards |
 | [crs.md](crs.md) | The clock recovery system: the trimming step and the 90 ticks it makes of the tolerance limit, the parts whose data sheet was not read; the driver, its document and the measurements are [../st/crs_v1.md](../st/crs_v1.md) |
 | [vendor/README.md](vendor/README.md) | The reference manual, the data sheet, the errata and the core manuals by revision, the vendored cmsis-device-h5 headers and the SVD |

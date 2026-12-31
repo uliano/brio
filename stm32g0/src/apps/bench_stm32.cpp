@@ -230,38 +230,34 @@
 //      memcpy at the lengths a run takes, ends aligned alike and not.
 //      2 Mbaud is the loop's top rate: the single wire's rise on the
 //      pad's own pull-up (docs/stm32g0/usart.md).
-//   i  THE I2C HOST ON THE BOARD'S SELF-LINK (stm32g0/i2c.hpp's I2cHost):
-//      I2C1 the host on PB8/PB9, I2C2 a client at 0x42 on PA11/PA12
-//      answering from its own vector - the wiring test_stm32_i2c's
-//      self-link letters use, 2.2 kOhm to 3V3 on each line, both
-//      kernels on PCLK. The letter asks the wire first - each host pad
-//      driven both ways against its client pad's opposite internal pull -
-//      and skips itself when a jumper is absent; with the jumpers there,
-//      lines that read low at rest (no pull-ups) or a client that does
-//      not answer a probe of 0x42 fail it. First each line's rise from a
-//      released low (the poll's turn included), then at 100 kHz, 400 kHz and 1 MHz (the Fm+ drive on
-//      both instances for the last): the SCL period MEASURED as the
-//      slope of two engined writes of 16 and 255 bytes, and every op
-//      through the engineless host (`i2c.*`) and through the engined host
-//      with every Request naming `dma` (`i2c.*.dma`, DmaTxEngine<1, 2> +
-//      DmaRxEngine<1, 3>, every half with a buffer on the engines, a read
-//      of one included, a write's first byte the preload's):
-//      i2c.write and i2c.read of
-//      1, 2, 16 and 255 bytes, i2c.wr (one written, a repeated START, 1,
-//      2 and 16 read; n counts both), i2c.probe (the client's address)
-//      and i2c.probe.nack (0x23, nobody), i2c.write.nack (1 and 2 bytes
-//      to 0x23: the NACK named from the address). Each the best of 8
-//      runs, the client's received bytes and the host's read bytes and
-//      the client's address matches judged after every run; the line's
-//      irq and isr are I2C1's vector, the DMA's and the tick's - the
-//      client's vector is the instrument's and printed apart, with
-//      start() alone (launch_cost) and "the rest" above the wire.
-//      Then i2c.cost, the figures a program names its engine by: one
-//      Request on the engined host, a write and a read of 1, 2, 3, 4, 8 and
-//      16 bytes, its `engine` field the only change between
-//      I2cEngine::interrupt and I2cEngine::dma, each side start() plus the
-//      host's vector plus the DMA's in one run, the difference printed
-//      (i2c_cost_of_engines() below).
+//   i  THE I2C HOST ON THE BOARD'S SELF-LINK (stm32g0/i2c.hpp's I2cHost): I2C1
+//      the host on PB8/PB9, I2C2 a client at 0x42 on PA11/PA12 answering from
+//      its own vector, 2.2 kOhm to 3V3 on each line, both kernels on PCLK. The
+//      letter asks the wire first - each host pad driven both ways against its
+//      client pad's opposite internal pull - and skips itself when a jumper is
+//      absent; with the jumpers there, lines that read low at rest (no
+//      pull-ups) or a client that does not answer a probe of 0x42 fail it.
+//      First each line's rise from a released low (the poll's turn included),
+//      then at 100 kHz, 400 kHz and 1 MHz (the Fm+ drive on both instances for
+//      the last): the SCL period MEASURED as the slope of two engined writes
+//      of 16 and 255 bytes, and every op through the engineless host (`i2c.*`)
+//      and through the engined host with every Request naming `dma`
+//      (`i2c.*.dma`, DmaTxEngine<1, 2> + DmaRxEngine<1, 3>, every half with a
+//      buffer on the engines, a read of one included, a write's first byte the
+//      preload's): i2c.write and i2c.read of 1, 2, 16 and 255 bytes, i2c.wr
+//      (one written, a repeated START, 1, 2 and 16 read; n counts both),
+//      i2c.probe (the client's address) and i2c.probe.nack (0x23, nobody),
+//      i2c.write.nack (1 and 2 bytes to 0x23: the NACK named from the
+//      address). Each the best of 8 runs, the client's received bytes and the
+//      host's read bytes and the client's address matches judged after every
+//      run; the line's irq and isr are I2C1's vector, the DMA's and the tick's
+//      - the client's vector is the instrument's and printed apart, with
+//      start() alone (launch_cost) and "the rest" above the wire. Then
+//      i2c.cost, the figures a program names its engine by: one Request on the
+//      engined host, a write and a read of 1, 2, 3, 4, 8 and 16 bytes, its
+//      `engine` field the only change between I2cEngine::interrupt and
+//      I2cEngine::dma, each side start() plus the host's vector plus the DMA's
+//      in one run, the difference printed (i2c_cost_of_engines() below).
 //
 //      The rise is printed beside the same steps timed on a line already
 //      high: the difference is the edge to the input's threshold, to the
@@ -2139,10 +2135,9 @@ std::optional<uint32_t> rise_cycles(bool from_low = true) {
 }
 
 /// Does driving `Drv` really move `Rd`? Both levels, each against the far
-/// pad's OPPOSITE internal pull, so a far pad left alone on its own pull,
-/// or held at one rail by something else, cannot answer yes to both;
-/// 200 us for each level to settle. The self-link's question, asked as
-/// test_stm32_i2c asks it.
+/// pad's OPPOSITE internal pull, so a far pad left alone on its own pull, or
+/// held at one rail by something else, cannot answer yes to both; 200 us for
+/// each level to settle. The self-link's question.
 template <typename Drv, typename Rd>
 bool wire_follows() {
     Rd::input(PinPull::up);
@@ -2226,7 +2221,7 @@ void ti_i2c() {
     (void)target_up();
     // The client answers before anything is measured on it: a probe of
     // 0x42 at 100 kHz through the engineless host.
-    I2c<2>::instance_fast_plus(false);
+    (void)i2c_instance_fast_plus(2, false);
     i2c_bring_up<I2cPump>(I2cMode::pump);
     const bool client_there =
         i2c_run<I2cPump>(i2c_request<I2cPump>(I2cShape::probe_ack, 0, I2cSpeed::standard_100k)) &&
@@ -2249,7 +2244,7 @@ void ti_i2c() {
     for (const I2cSpeed speed :
          {I2cSpeed::standard_100k, I2cSpeed::fast_400k, I2cSpeed::fast_plus_1m}) {
         const bool plus = speed == I2cSpeed::fast_plus_1m;
-        I2c<2>::instance_fast_plus(plus);
+        (void)i2c_instance_fast_plus(2, plus);
         i2c_bring_up<I2cDma>(I2cMode::dma);
         I2cDma::fast_plus_drive(plus);
         measure_period(speed);
@@ -2261,7 +2256,7 @@ void ti_i2c() {
     }
     i2c_mode = I2cMode::none;
     I2cDma::fast_plus_drive(false);
-    I2c<2>::instance_fast_plus(false);
+    (void)i2c_instance_fast_plus(2, false);
     I2cDma::release();
     target_live = false;
     I2cTarget::release();
@@ -2376,7 +2371,7 @@ extern "C" void I2C1_IRQHandler() {
             done = I2cDma::isr();
             break;
         default:
-            Nvic::disable(I2c<1>::irq());
+            Nvic::disable(I2c<1>::event_irq);
             break;
     }
     i2c_meter.leave();
@@ -2391,7 +2386,7 @@ extern "C" void BRIO_STM32G0_I2C2_HANDLER() {
     if (target_live) {
         target_service();
     } else {
-        Nvic::disable(I2c<2>::irq());
+        Nvic::disable(I2c<2>::event_irq);
     }
     target_meter.leave();
 }

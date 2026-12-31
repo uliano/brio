@@ -14,7 +14,7 @@
 #                   plainest call, which arms its interrupts every
 #                   time, its line left unbound (not built by
 #                   brio check where the stratum's DMA engines state
-#                   nothing yet, cli/check.py's NEEDS_SPI_ONLY)
+#                   nothing yet, cli/check.py's NEEDS_NO_ENGINE)
 #    library_renamed  the same unnamed library, its member's object      refused
 #                   named as the program's own unit is (renamed/), so a
 #                   unit matched by base name would vouch for it

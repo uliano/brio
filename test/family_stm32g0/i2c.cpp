@@ -8,6 +8,8 @@
 #include "stm32g0/dma.hpp"
 #include "stm32g0/i2c.hpp"
 
+#include "../st/i2c_v2_verbs.hpp"
+
 using namespace brio;
 
 using SysClock = Clock<ClockSource::pll, 64'000'000>;
@@ -168,10 +170,6 @@ static_assert(i2c_clock_requirements_met(64'000'000UL, I2cSpeed::fast_plus_1m,
                                          I2cFilters{}));
 static_assert(!i2c_clock_requirements_met(64'000'000UL, I2cSpeed::fast_plus_1m,
                                           I2cFilters{true, 15}));
-static_assert(i2c_datasheet_min_kernel_hz(I2cSpeed::fast_plus_1m, I2cFilters{}) ==
-              18'000'000UL);
-static_assert(i2c_datasheet_min_kernel_hz(I2cSpeed::fast_plus_1m,
-                                          I2cFilters{false, 1}) == 16'000'000UL);
 
 // ---- the time-out arithmetic (32.4.13, tables 177..179) ---------------------
 
@@ -232,9 +230,9 @@ static_assert(!i2c_pins_valid(I2cPins{.scl = {'B', 8, PinFunction::af6},
 
 using One = I2c<1>;
 using Two = I2c<2>;
-static_assert(One::has_independent_clock && One::has_smbus && One::wakes_from_stop);
-static_assert(One::exti_line == 23);
-static_assert(One::has_ten_bit && One::has_fast_plus);
+static_assert(One::has_smbus && One::wakes_from_stop && One::one_line);
+static_assert(One::exti_line == 23 && !One::has_auto_clear);
+static_assert(Two::has_smbus == i2c_has_smbus(2) && Two::wakes_from_stop == i2c_wakes_from_stop(2));
 
 using Host = I2cHost<1, host_pins>;
 using Peer = I2cClient<2, client_pins>;
@@ -249,7 +247,7 @@ static_assert(DmaHost::has_dma);
 
 #if defined(I2C3_BASE)
 using Three = I2c<3>;
-static_assert(!Three::has_independent_clock && !Three::has_smbus);
+static_assert(!Three::has_smbus && !Three::wakes_from_stop);
 static_assert(Three::exti_line == 0xFF);
 // I2C3's pads on the G0B1: PB3/PB4 at AF6 (DS13560 table 15).
 constexpr I2cPins third_pins{
@@ -259,161 +257,28 @@ constexpr I2cPins third_pins{
 using ThirdHost = I2cHost<3, third_pins>;
 #endif
 
-void use() {
-    SysClock clock;
-    (void)One::regs();
-    (void)Two::regs();
-    (void)One::irq();
-    (void)One::dma_rx_request();
-    (void)One::tx_address();
-    (void)One::rx_address();
-    One::bus_clock(true);
-    One::reset();
-    (void)One::kernel_clock(I2cClock::hsi16);
-    (void)One::kernel_clock();
-    (void)One::kernel_hz(64'000'000UL);
-    (void)One::enabled();
-    One::enable();
-    (void)One::disable();
-    (void)One::cycle();
-    (void)One::configure(good);
-    (void)One::timing(good.timing);
-    (void)One::timing();
-    (void)One::timing_reg();
-    (void)One::filters(I2cFilters{});
-    (void)One::filters();
-    (void)One::no_stretch(true);
-    (void)One::no_stretch();
-    One::byte_control(true);
-    (void)One::byte_control();
-    One::general_call(true);
-    (void)One::general_call();
-    (void)One::addresses(addr7);
-    (void)One::oar1();
-    (void)One::oar2();
-    (void)One::own_address();
-    (void)One::own_address10();
-    (void)One::transfer(0x42, false, 4, true);
-    (void)One::transfer(0x155, true, 4, true, false, I2cAddressMode::ten_bit, true);
-    One::start();
-    (void)One::starting();
-    One::stop();
-    (void)One::reload(255, true, false);
-    (void)One::nbytes();
-    (void)One::cr2();
-    One::nack_next(true);
-    (void)One::pec_byte(true);
-    (void)One::pec();
-    (void)One::data();
-    One::data(0x5A);
-    One::flush_tx();
-    (void)One::flags();
-    (void)One::flag(I2cFlag::busy);
-    One::clear(I2cClear::all);
-    One::clear_all();
-    (void)One::busy();
-    (void)One::host_reads();
-    (void)One::matched_address();
-    One::interrupt(I2cInterrupt::all, true);
-    (void)One::interrupts();
-    (void)One::pending();
-    One::dma_transmit(true);
-    One::dma_receive(true);
-    (void)One::dma_transmit();
-    (void)One::dma_receive();
-    (void)One::timeouts(0xC3, false, true, 0x3E, true);
-    (void)One::timeouts();
-    (void)One::smbus_probe();
-    (void)One::wake_from_stop(true);
-    (void)One::wake_from_stop();
-    One::instance_fast_plus(true);
-    (void)One::instance_fast_plus();
-    (void)One::pad_fast_plus('B', 8, true);
-    (void)One::isr();
-    One::release();
+// ---- the driver, over this table ---------------------------------------------
 
-    (void)Host::init(clock, I2cClock::hsi16);
-    Host::commit(16'000'000UL);
-    (void)Host::fail_over(16'000'000UL);
-    (void)Host::clock_lost();
-    (void)Host::speed_ok(I2cSpeed::fast_400k);
-    (void)Host::scl_hz(I2cSpeed::fast_400k);
-    (void)Host::timing_of(I2cSpeed::fast_400k);
-    (void)Host::kernel_hz();
-    (void)Host::reference_hz();
-    Host::fast_plus_drive(true);
-    (void)Host::fast_plus_drive();
-    (void)Host::idle();
-    (void)Host::spurious_bus_errors();
-    Host::Request r{};
-    r.addr = 0x42;
-    r.tx_len = 0;
-    r.rx_len = 0;
-    (void)Host::start(r);
-    (void)Host::status();
-    (void)Host::isr();
-    (void)Host::dma_isr();
-    (void)Host::unstick();
-    (void)Host::recover();
-    Host::release();
-
-    (void)DmaHost::init(clock);
-    (void)DmaHost::dma_isr();
-    // Request::engine: the two values, each host taking both at compile
-    // time, a Request naming nothing getting `interrupt`; `dma` on the
-    // engineless host is start()'s run-time refusal, a program's
-    // compile-time check being has_dma.
-    static_assert(!Host::has_dma && DmaHost::has_dma);
-    static_assert(sizeof(Host::Request) == sizeof(DmaHost::Request));
-    static_assert(Host::Request{}.engine == brio::I2cEngine::interrupt);
-    static_assert(DmaHost::Request{}.engine == brio::I2cEngine::interrupt);
-    r.engine = brio::I2cEngine::dma;
-    (void)Host::start(r);
-    const DmaHost::Request d{.addr = 0x42,
-                             .tx = {},
-                             .tx_len = 0,
-                             .rx = {},
-                             .rx_len = 0,
-                             .reply = {},
-                             .speed = brio::I2cSpeed::fast_400k,
-                             .engine = brio::I2cEngine::dma};
-    (void)DmaHost::start(d);
-    (void)DmaHost::isr();
-    DmaHost::release();
-
-    (void)Peer::init(clock, addr7, I2cSpeed::fast_400k);
-    Peer::general_call(true);
-    (void)Peer::byte_control(true);
-    (void)Peer::addressed();
-    (void)Peer::host_reads();
-    (void)Peer::matched_address();
-    Peer::answer_address();
-    (void)Peer::data_ready();
-    (void)Peer::take();
-    (void)Peer::data_wanted();
-    Peer::give(0x5A);
-    Peer::flush();
-    (void)Peer::answer_byte(true);
-    (void)Peer::stop_seen();
-    Peer::clear_stop();
-    (void)Peer::host_nacked();
-    Peer::clear_nack();
-    (void)Peer::overrun();
-    Peer::clear_overrun();
-    (void)Peer::flags();
-    Peer::clear(I2cClear::all);
-    (void)Peer::wake_from_stop(true);
-    (void)Peer::wake_from_stop();
-    (void)Peer::isr();
-    Peer::interrupt(I2cInterrupt::addr, true);
-    Peer::release();
-
+void i2c_verbs() {
+    i2c_v2_test::i2c_v2_resource_verbs<One>(I2cClock::hsi16);
+    i2c_v2_test::i2c_v2_resource_verbs<Two>(I2cClock::pclk);
+    i2c_v2_test::i2c_v2_host_verbs<Host, SysClock>();
+    i2c_v2_test::i2c_v2_engine_host_verbs<DmaHost, SysClock>();
+    i2c_v2_test::i2c_v2_client_verbs<Peer, SysClock>();
+    (void)i2c_instance_fast_plus(1, true);
+    (void)i2c_pad_fast_plus('B', 8, true);
 #if defined(I2C3_BASE)
-    (void)Three::regs();
-    (void)Three::kernel_clock(I2cClock::hsi16);   // no multiplexer: false
-    (void)Three::timeouts(1, false, true, 1, true);   // no SMBus: false
-    (void)Three::wake_from_stop(true);                // no wake: false
-    (void)ThirdHost::init(clock);
-    ThirdHost::release();
+    // An instance with no selector, no SMBus and no wake.
+    i2c_v2_test::i2c_v2_resource_verbs<Three>(I2cClock::hsi16);
+    i2c_v2_test::i2c_v2_host_verbs<ThirdHost, SysClock>();
 #endif
+}
+
+// ---- a host and a client among a dynamic clock's users -------------------------
+
+using Dyn = DynamicClock<Rates<SysClock, Clock<ClockSource::internal, 16'000'000>>, Host, Peer>;
+void i2c_on_a_dynamic_clock() {
+    (void)Host::init(Dyn{});
+    (void)Peer::init(Dyn{}, addr7);
+    (void)Dyn::init();
 }

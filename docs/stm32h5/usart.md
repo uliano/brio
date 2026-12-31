@@ -423,10 +423,10 @@ Driver gaps:
 - **The vector the task needs, stated in the image**: the task enables
   its USART's line itself, so a program that does not bind the vector
   spins in the crt's default handler at its first transfer (Bench
-  findings, the peer that hung). No driver of this stratum states its
-  lines (`util/vector_need.hpp`) and the family's recipe runs no vector
-  needs guard ([../design/overview.md](../design/overview.md)); with both,
-  such an image would be refused at its link.
+  findings, the peer that hung). The family's recipe runs the vector needs
+  guard ([../design/overview.md](../design/overview.md)), which would refuse
+  such an image at its link if the task stated its line
+  (`util/vector_need.hpp`).
 
 Implemented but not bench-verified:
 

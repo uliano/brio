@@ -933,11 +933,14 @@ about one desk.
 A driver that enables a line of the NVIC leaves the vector to the program
 (the program binds the driver's body under the crt's name), and a vector it
 does not bind is the crt's weak alias of `Default_Handler`, a spin the line's
-first interrupt parks the core in. On this family one driver states its line in
-the image (`util/vector_need.hpp`): the SPI host with DMA engines, which enables
-the instance's own line at `init()` for `error_isr()` (st/spi_v3.hpp), the body on
-which a block that lost a frame ends; the program binds it (SPI1_IRQHandler, or the reserve's BRIO_STM32G0_SPI2_HANDLER for SPI2 and SPI3) beside the
-DMA vectors.
+first interrupt parks the core in. A driver can state its line in the image
+(`util/vector_need.hpp`), and on this family not every one does. Two that do: the
+SPI host with DMA engines, which enables the instance's own line at `init()` for
+`error_isr()` (st/spi_v3.hpp), the body on which a block that lost a frame ends,
+and which the program binds beside the DMA vectors (SPI1_IRQHandler, or the
+reserve's BRIO_STM32G0_SPI2_HANDLER for SPI2 and SPI3); and the I2C host, with
+engines or without, whose one line runs `isr()` (st/i2c_v2.hpp: I2C1_IRQHandler,
+or BRIO_STM32G0_I2C2_HANDLER for I2C2 and I2C3).
 
 The recipe (`cmake/family.cmake`) runs `cli/vector_needs.py` on every image
 right after its link, as the RP2040's and the WCH families' do: every input the
@@ -954,16 +957,17 @@ form is not built: this family's DMA engines state nothing). Which images
 state which lines, and that each is bound, is the check's own line (`brio
 check: vector needs guard`), which counts them at every run.
 
-What the guard does not see: the line of every other driver that enables one -
-a DMA engine armed with its interrupts, among them - which states nothing yet
+What the guard does not see: the line of a driver that enables one and does not
+state it - a DMA engine armed with its interrupts, among them
 ("Not covered yet"); a line the program enables itself through `Nvic::enable`;
 and the core's exceptions.
 
 ## Not covered yet
 
 Driver gaps (this chapter's option space the stratum does not touch):
-- Every driver's line but the engined SPI host's as a stated vector
-  ("The vectors a program binds"): the drivers that enable a line of the
+- The other drivers' lines as stated vectors
+  ("The vectors a program binds" names the drivers that state theirs): the rest
+  of those that enable a line of the
   NVIC themselves - a DMA engine armed with its interrupts among them - state
   none yet; each is born stated with the sweep that gives the whole stratum
   its records, as the RP2040's and the WCH families' were, and until then an

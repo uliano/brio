@@ -66,8 +66,8 @@ the image's debug information), and the guard fails the check on an image
 that left such a line at the startup code's default handler, or that
 states one and holds no table the guard knows. On the strata whose
 recipes run the same guard after every link and whose fixture runs
-(rp2040, rp2350, ch32v00x, ch32vx03, ch32x035, stm32f4, stm32g0 and
-stm32g4, NEEDS_GUARDED) every input its link map shows linked must be a unit the
+(rp2040, rp2350, ch32v00x, ch32vx03, ch32x035, stm32f4, stm32g0,
+stm32g4 and stm32h5, NEEDS_GUARDED) every input its link map shows linked must be a unit the
 guard can read at the recipe's -g, or one the program names as unjudged,
 or it fails; and the guard's fixture,
 test/vector_needs/, is built for every release preset, form by form: the
@@ -75,8 +75,8 @@ image that leaves the line unbound, the one at -g1, the one whose
 driver sits in an unnamed library of the program's own built without -g,
 the one whose library member carries the name of another unit of the
 image, and the one that arms one more DMA engine through its plainest call
-with its line unbound (not on the STM32F4, the STM32G0 and the STM32G4, whose DMA
-engines state nothing yet, NEEDS_SPI_ONLY) must each be refused by their own build,
+with its line unbound (not on the four STM32 strata, whose DMA engines
+state nothing yet, NEEDS_NO_ENGINE) must each be refused by their own build,
 leaving no .bin, and the bound
 image and the named library's must build, or the check fails - the
 guard's negative cases.
@@ -169,14 +169,15 @@ GUARDED = ("ch32vx03",)
 # (util/vector_need.hpp; cli/vector_needs.py has the startup codes it reads):
 # every input of their images' link maps is judged, and the fixture
 # test/vector_needs/ runs on them. On the first five every driver states, in
-# the image, the lines it enables; on the STM32F4, the STM32G0 and the STM32G4
-# the SPI host with engines alone does today (NEEDS_SPI_ONLY). Every other
-# stratum's images are read too, for a need stated.
-NEEDS_GUARDED = ("rp2040", "rp2350", "ch32v00x", "ch32vx03", "ch32x035", "stm32f4", "stm32g0", "stm32g4")
+# the image, the lines it enables; on the STM32 strata some drivers do, each
+# saying so where it enables the line. Every other stratum's images are read
+# too, for a need stated.
+NEEDS_GUARDED = ("rp2040", "rp2350", "ch32v00x", "ch32vx03", "ch32x035", "stm32f4", "stm32g0", "stm32g4",
+                 "stm32h5")
 # The guarded strata whose DMA engines state nothing yet: the fixture's
 # engine_default form - an engine armed through its plainest call, its line
 # unbound - has no statement to be refused for there, and is not built.
-NEEDS_SPI_ONLY = ("stm32f4", "stm32g0", "stm32g4")
+NEEDS_NO_ENGINE = ("stm32f4", "stm32g0", "stm32g4", "stm32h5")
 
 
 def vector_guard(project):
@@ -300,7 +301,7 @@ def vector_needs_guard(project):
                 return why
             wrong = []
             refused_forms = tuple(f for f in NEEDS_FORMS_REFUSED
-                                  if not (project in NEEDS_SPI_ONLY and f == "engine_default"))
+                                  if not (project in NEEDS_NO_ENGINE and f == "engine_default"))
             for form in NEEDS_FORMS_PASS + refused_forms:
                 res = pool.run(["cmake", "--build", odir, "--target", form, "--"] + jobs.build_args())
                 refused = res.returncode != 0 and "vector needs guard FAILED" in res.stdout + res.stderr
@@ -324,7 +325,7 @@ def vector_needs_guard(project):
             told.append(preset)
     for preset, why in failed:
         print("brio check: vector needs fixture FAILED %s: %s" % (preset, why))
-    refused_named = tuple(f for f in NEEDS_FORMS_REFUSED if not (project in NEEDS_SPI_ONLY and f == "engine_default"))
+    refused_named = tuple(f for f in NEEDS_FORMS_REFUSED if not (project in NEEDS_NO_ENGINE and f == "engine_default"))
     print("brio check: vector needs fixture (test/vector_needs) - %s built, %s refused at their link, on %d "
           "preset%s%s, %d failed"
           % ("/".join(NEEDS_FORMS_PASS), "/".join(refused_named), len(told), "" if len(told) == 1 else "s",

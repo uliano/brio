@@ -349,8 +349,8 @@ differ. All on the STM32F446RE, each row a count of stops of the kind the second
 
 | the requester | the clear | DR read with the enable up: stops that left a stray beat | the enable down first |
 |---|---|---|---|
-| FMPI2C1's receive, DMA1 stream 2 (`test_stm32f4_fmpi2c` letter `r`, its enable let up and EN cleared in the next store) | ahead of the DMA request | 1500 of 1500 | 0 of 1500 |
-| the same, under a load past what APB1 takes (letter `v`, which `z` does not run) | over a DMA request not yet granted | 300 of 300, seen as the next read wrong under `i2c_ok`, the host's order changed for a control | 0 of 1500 |
+| FMPI2C1's receive, DMA1 stream 2 (its enable let up and EN cleared in the next store) | ahead of the DMA request | 1500 of 1500 | 0 of 1500 |
+| the same, under a load past what APB1 takes | over a DMA request not yet granted | 300 of 300, seen as the next read wrong under `i2c_ok`, the host's order changed for a control | 0 of 1500 |
 | USART6's receive, DMA2 stream 1 (`test_stm32f4_serial` letter `i`) | any time before the frame's end | 98839 of 98839, a frame left in DR each | 0 of 98559 |
 | I2C1's receive, DMA1 stream 0 (`test_stm32f4_i2c` letter `p`) | ahead of the DMA request | 0 of 1500 | 0 of 1500 |
 
@@ -362,20 +362,22 @@ I2C host reads a data register over a stream it stopped ([usart.md](usart.md), [
 The SPI host takes both its enables down ahead of any stream's stop, on every end of a request
 ([spi.md](spi.md)), and no letter stages the stray beat on it (the second list below).
 
-**DMA1 can take all of APB1, and what stands below it then is not served.** A stream of DMA1 pointed
-at a timer's counter on APB1, a word to one cell of SRAM, moves at most 1502 beats in 100 us at
-180 MHz by itself, one every 12 core cycles however fast it is paced, and two together move no more.
-Three or more together reach 2250, 45 MHz at two clocks an access, and no pacing went past it (a sweep
-of `test_stm32f4_fmpi2c` letter `u`'s load in a scratch build; the suite's own rows print the rate
-of the pacing each one runs). Paced past that figure, three
-streams every 5, asking 5400 beats in 100 us, a stream at `high` under them at `very_high` is not
-served at all while they stand (letter `v`). Below it, four copies on DMA2 with three paced streams
-have held a stream at `high` past twice the wire and three ticks of the tenure ([i2c.md](i2c.md)
-has the rows), and made one late against a wire that does not wait for it
-([fmpi2c.md](fmpi2c.md)). A timer's gate closed over its raised request, with a stream at
-`very_high` left on that cell, seen once with no log kept, does the same with one stream, and
-EN's clear on a stream below it ran out `abort()`'s whole bound, 200000 reads of SxCR: the
-release contract above is what keeps a correct program out of that.
+**DMA1 can take all of APB1, and what stands below it then is not served.** A
+stream of DMA1 pointed at a timer's counter on APB1, a word to one cell of
+SRAM, moves at most 1502 beats in 100 us at 180 MHz by itself, one every 12
+core cycles however fast it is paced, and two together move no more. Three or
+more together reach 2250, 45 MHz at two clocks an access, and no pacing went
+past it (a sweep of the loads of [fmpi2c.md](fmpi2c.md), "A load makes a stream
+late by itself"). Paced past that figure, three streams every 5, asking 5400
+beats in 100 us, a stream at `high` under them at `very_high` is not served at
+all while they stand. Below it, four copies on DMA2 with three paced streams
+have held a stream at `high` past twice the wire and three ticks of the tenure
+([i2c.md](i2c.md) has the rows), and made one late against a wire that does not
+wait for it ([fmpi2c.md](fmpi2c.md)). A timer's gate closed over its raised
+request, with a stream at `very_high` left on that cell, seen once with no log
+kept, does the same with one stream, and EN's clear on a stream below it ran
+out `abort()`'s whole bound, 200000 reads of SxCR: the release contract above
+is what keeps a correct program out of that.
 
 **The abort's wait is real and short**: EN comes down in 32 core cycles on
 an idle stream and 74 on one in the middle of a memory-to-memory block -
@@ -523,20 +525,24 @@ Implemented but not bench-verified, each with what would measure it:
   and on the STM32F411CE would judge it, with no wire: it borrows USART6 on PC6
   on the first and USART2 on PA2 on the second, a pad each that must not be
   driven from outside.
-- What stands a core still under a load near all of APB1. One form is explained and closed: an
-  I2C host's event vector re-entering on BTF under a starved stream ([i2c.md](i2c.md)), which leaves the
-  core in Handler mode and answers a halt. The two recorded here did not, and stay open. Twice, each on a load of 2250 beats in 100 us or
-  near it (four streams every 8 at 2251 in a sweep; three every 12 and the copies with a 1 MHz partner
-  and a host's `init()` under it), the core stood in Thread mode with SysTick and USART2 pending until a
-  reset. The probe's halt timed out, the probe read the private peripheral bus and the flash and not
-  SRAM or the peripherals, and the program counter, sampled through DWT_PCSR, stood on a load from
-  the RCC. These are observations with no log kept. They read as the core's System-bus access
-  waiting behind a store to APB1, which nothing here establishes. Fifteen runs each of
-  `test_stm32f4_fmpi2c` letter `v` and `test_stm32f4_i2c` letter `r`, some 3000 starts of such a load,
-  did not repeat it, so those two letters run by their own keys and not under `z`. What load a program
-  may keep under is not established beyond this: these two stands were at or near 2250 beats, and
-  every row a suite runs under `z` stops at 2120. That load repeated under the independent watchdog,
-  with the probe reading what stands at its reset, would measure it.
+- What stands a core still under a load near all of APB1. One form is explained
+  and closed: an I2C host's event vector re-entering on BTF under a starved
+  stream ([i2c.md](i2c.md)), which leaves the core in Handler mode and answers
+  a halt. The two recorded here did not, and stay open. Twice, each on a load
+  of 2250 beats in 100 us or near it (four streams every 8 at 2251 in a sweep;
+  three every 12 and the copies with a 1 MHz partner and a host's `init()`
+  under it), the core stood in Thread mode with SysTick and USART2 pending
+  until a reset. The probe's halt timed out, the probe read the private
+  peripheral bus and the flash and not SRAM or the peripherals, and the program
+  counter, sampled through DWT_PCSR, stood on a load from the RCC. These are
+  observations with no log kept. They read as the core's System-bus access
+  waiting behind a store to APB1, which nothing here establishes. Fifteen runs
+  over FMPI2C1 and fifteen of `test_stm32f4_i2c` letter `r`, some 3000 starts
+  of such a load, did not repeat it, so that letter runs by its own key and not
+  under `z`. What load a program may keep under is not established beyond this:
+  these two stands were at or near 2250 beats, and every row a suite runs under
+  `z` stops at 2120. That load repeated under the independent watchdog, with
+  the probe reading what stands at its reset, would measure it.
 - The stray beat on the SPI hosts: the order above is read from the code. The orders of
   `test_stm32f4_serial` letter `i` on an SPI's receive stream would measure whether that peripheral
   remembers a DMA request as FMPI2C1 does.

@@ -1,6 +1,6 @@
 // twi_peer - a scriptable second chip on the bus for the other end of a
-// two-board I2C test: the far board is the DUT (test_stm32_i2c) and
-// drives this one IN BAND over the very bus both are testing.
+// two-board I2C test: the far board is the DUT and drives this one IN BAND
+// over the very bus both are testing.
 //
 // The wire format is twi_link.hpp, included by relative path: one file
 // is the single source of truth for every board that speaks it,
@@ -42,9 +42,9 @@
 //    three - and the same delays serve the slower rungs.
 //
 // FOR AN STM32H5 HOST (the pair header, stm32g0_pair.hpp, names the STM32H5
-// peer: the far board runs test_stm32h5_i2c, the STM32G0B1CB beside the
-// STM32H523CE), what that suite asks beyond the base repertoire, decided at
-// compile time so no other board's image carries it:
+// peer: the STM32G0B1CB beside the STM32H523CE), what such a host may ask
+// beyond the base repertoire, decided at compile time so no other board's
+// image carries it:
 //  - host_read (twi_link.hpp's extended repertoire): arb's rendezvous,
 //    then this end's host READS `count` bytes from `target`, `aux8` reads
 //    back to back (four at most), each at 100 kHz.
@@ -54,7 +54,7 @@
 //    whole (OA2MSK 7) and turns the general call on, so every address but
 //    the reserved ones, and 0x00, is acknowledged (32.4.8, 32.9.4);
 //    opt_fmp raises the Fm+ drive on PB8 and PB9 and on the instance
-//    (SYSCFG_CFGR1's bits, stm32g0/i2c.hpp's instance_fast_plus()) for the
+//    (SYSCFG_CFGR1's bits, stm32g0/i2c.hpp's i2c_instance_fast_plus()) for the
 //    serve. The options this I2C does not have -
 //    I2C4, ADDRACLR, STOPFACLR, the CSI - and those the suite does not ask
 //    of this peer - NOSTRETCH and the DMA serves, asked only beside the
@@ -271,9 +271,9 @@ bool apply_client_h5(const twilink::Params& a) {
         Client::general_call(true);
     }
     const bool fmp = (serve_h5_opt & h5twi::opt_fmp) != 0u;
-    Raw::instance_fast_plus(fmp);
-    (void)Raw::pad_fast_plus(bus_pins.scl.port, bus_pins.scl.pin, fmp);
-    (void)Raw::pad_fast_plus(bus_pins.sda.port, bus_pins.sda.pin, fmp);
+    (void)i2c_instance_fast_plus(Raw::index, fmp);
+    (void)i2c_pad_fast_plus(bus_pins.scl.port, bus_pins.scl.pin, fmp);
+    (void)i2c_pad_fast_plus(bus_pins.sda.port, bus_pins.sda.pin, fmp);
     return true;
 }
 
@@ -400,9 +400,9 @@ void prepare(const twilink::Frame& f) {
 /// spent BEFORE the answer, which is exactly where this silicon
 /// stretches SCL (the flag holds the clock until software speaks).
 ///
-/// THE REFUSAL RIDES TARGET BYTE CONTROL and its ordering is the one
-/// test_stm32_i2c's own pump proved: NBYTES armed to ONE at the address
-/// match, the decision taken at TCR on TCR's own count, and TCIE never armed
+/// THE REFUSAL RIDES TARGET BYTE CONTROL and its ordering is RM0444 32.4.8's:
+/// NBYTES armed to ONE at the address match, the decision taken at TCR on
+/// TCR's own count, and TCIE never armed
 /// - the flag is polled, because an armed transfer-complete interrupt with no
 /// owner is a level the ICR cannot clear. TCR comes once a byte; RXNE rises
 /// for the same byte a moment ahead of it, so a pass may serve either first
@@ -528,12 +528,11 @@ twilink::Report run_serve(const twilink::Params& a, bool fixed_byte) {
     return r;
 }
 
-/// THE HOST ACTION, and on this silicon it is a ROLE SWITCH and not a
-/// second half (see the header). The rendezvous is the bus going BUSY -
-/// the DUT's own tenure, or a line it holds - and after the lead-in this
-/// end writes one tenure of its own: test_stm32_i2c's letter s releases
-/// it against the DUT's own held START, and its letter t sends it to
-/// wake the DUT's client from Stop.
+/// THE HOST ACTION, and on this silicon it is a ROLE SWITCH and not a second
+/// half (see the header). The rendezvous is the bus going BUSY - the DUT's own
+/// tenure, or a line it holds - and after the lead-in this end writes one
+/// tenure of its own: against the DUT's own held START, or to wake the DUT's
+/// client from Stop.
 twilink::Report run_arb(const twilink::Params& a) {
     twilink::Report r{};
     Client::release();
@@ -835,9 +834,9 @@ void run_pending() {
                         serve_h5_opt = a.aux8;
                         r = run_serve(a, false);
                         serve_h5_live = false;
-                        Raw::instance_fast_plus(false);
-                        (void)Raw::pad_fast_plus(bus_pins.scl.port, bus_pins.scl.pin, false);
-                        (void)Raw::pad_fast_plus(bus_pins.sda.port, bus_pins.sda.pin, false);
+                        (void)i2c_instance_fast_plus(Raw::index, false);
+                        (void)i2c_pad_fast_plus(bus_pins.scl.port, bus_pins.scl.pin, false);
+                        (void)i2c_pad_fast_plus(bus_pins.sda.port, bus_pins.sda.pin, false);
                     }
                 }
             }

@@ -280,12 +280,11 @@ and port F only on 0 and 1.
 input**, whatever its own level is: measured here, and told on the version's
 page ([../st/gpio_v2.md](../st/gpio_v2.md), "Bench findings").
 
-**Open-drain outputs are measured**, and by two users at once: an
-I2C bus IS an open-drain pair (both ends of `test_stm32_i2c`'s self-link
-run at AF6 with `open_drain`, carrying bytes at 100 k, 400 k and 1 M),
-and that suite's `unstick()` drives the same pads as open-drain GPIO -
-low by ODR, released to the bus's own pull-ups - to clock a stuck client
-free. See [i2c.md](i2c.md).
+**Open-drain outputs are measured**, and by two users at once: an I2C bus IS an
+open-drain pair (both ends of the I2C's self-link run at AF6 with `open_drain`,
+carrying bytes at 100 k, 400 k and 1 M), and `I2cHost::unstick()` drives the
+same pads as open-drain GPIO - low by ODR, released to the bus's own pull-ups -
+to clock a stuck client free. See [i2c.md](i2c.md).
 
 **A SECOND DRIVE STRENGTH LIVES IN SYSCFG AND NOT IN GPIO**, which is
 worth knowing before reading `OSPEEDR` as the whole story:

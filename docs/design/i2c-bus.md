@@ -108,31 +108,24 @@ before it writes a START, declared in `util/i2c_bus.hpp`:
 
 A host with DMA engines adds a fifth, its own: `i2c_dma_fault`, the
 value `bus_engine_status + 4`. Every such host answers it when a DMA channel
-reports a transfer error in the middle of a tenure, and three kinds of host when
+reports a transfer error in the middle of a tenure, and these when
 a channel's end disagrees with the wire:
 
 - on the CH32V00x, the CH32X035 and the CH32V203/V303, when a write's completion
   finds BTF up and a client holds SCL past the bound on its last byte's end;
-- on the STM32G0, when the STOPF entry finds the receive channel's count
-  standing over a byte nobody has;
-- on the STM32H5, when the STOPF entry finds the receive channel still
-  running and, after its bound, the bytes the channel has read from RXDR, or
-  those it has written into memory, fewer than the read asked for;
+- on ST's I2C of versions 2 and 3 (the STM32G0, the STM32G4, the STM32H5 and
+  the STM32F4's FMPI2C1), when the STOPF entry finds the receive channel still
+  running and, after its bound, a byte neither in memory nor in RXDR;
 - on the DesignWare peripheral, when the STOP's entry finds the receive channel
   still counting and what it moved with what stands in the FIFO short of the
   read, or its abort's poll running out.
-
-The STM32F4's FMPI2C1 answers it for a transfer error alone: a byte in neither
-memory nor RXDR stays `i2c_ok` there, which only a program's own read of RXDR
-inside a tenure reaches.
 
 After a transfer error or that bound the wire is still held, so the host ends the
 tenure and releases the bus (a STOP, or on the DesignWare peripheral an abort,
 which sends one). At STOPF or STOP_DET the wire is already over, and it issues
 neither. `util/i2c_bus.hpp` does not declare the status: each stratum whose
 host has engine parameters defines it, with the same value, and the STM32F4's
-second design names it `fmpi2c_dma_fault` (`stm32f4/fmpi2c.hpp`), for the transfer
-error alone. The AVR's host, which has no DMA, never produces it. A requester that
+second design names it `fmpi2c_dma_fault` (`stm32f4/fmpi2c.hpp`). The AVR's host, which has no DMA, never produces it. A requester that
 compares against it names its family's constant; a portable one treats
 any code it does not know as a failure.
 
@@ -172,8 +165,8 @@ host's functions `init`, `start`, `isr`, `status`, `commit`,
 served by every row, on the DesignWare peripheral as a one-byte read, its
 command FIFO having no address-only entry; `start()`'s refusal of an
 address outside 0x08..0x77 (below); and the vocabulary `I2cDone` and
-`i2c_*`, produced on the wire. Every silicon row's host is measured on
-the bench against a partner its family's I2C page names: another board's
+`i2c_*`, produced on the wire. Every silicon row's host but the STM32G4's,
+which no board has run, is measured on the bench against a partner its family's I2C page names: another board's
 `twi_peer`, the chip's own other instance or client on a self-link, or
 a device its board carries. What differs is the resource
 under the task and the shape of the rate arithmetic each chapter
@@ -213,10 +206,11 @@ not bench-verified.
 |---|---|---|
 | avrxt | `I2cHost<n, route>` over `Twi<n>` (`avrxt/twi.hpp`), a resource that carries the client half too | no DMA controller, so no `engine` field |
 | samc21 | `I2cHost<n, pads, generator, TxEngine>` over `I2cm<n>` (`samc21/i2c.hpp`; `I2cs<n>` is the client's resource, two over one SERCOM) | a transmit engine alone, inside the DMA controller's budget of two channels an image; a read is always the pump's |
-| stm32g0 | `I2cHost<n, pins, TxEngine, RxEngine>` over `I2c<n>` (`stm32g0/i2c.hpp`, one TIMINGR word) | a byte counter and AUTOEND, no FIFO; two optional engines |
+| stm32g0 | `I2cHost<n, pins, TxEngine, RxEngine>` over `I2c<n>` (`stm32g0/i2c.hpp`, over `st/i2c_v2.hpp`; one TIMINGR word) | a byte counter and AUTOEND, no FIFO; two optional engines |
+| stm32g4 | `I2cHost<n, pins, TxEngine, RxEngine>` over `I2c<n>` (`stm32g4/i2c.hpp`, over `st/i2c_v2.hpp`) | the STM32G0's, with an event line and an error line an instance |
 | stm32f4 | `I2cHost<n, pins, TxEngine, RxEngine>` over `I2c<n>` (`stm32f4/i2c.hpp`, the F1's event machine with the rise-time register the CH32V00x's has not) | `start()` waits for the last STOP; two speeds; a bus error never ends a tenure |
-| stm32f4 (2) | `FmpI2cHost<n, pins, TxEngine, RxEngine>` over `FmpI2c<n>` (`stm32f4/fmpi2c.hpp`, the second I2C design of this family: the STM32G0's register file under the name FMPI2C1, on the F410, F412, F413/F423 and F446) | three speeds under `FmpI2cSpeed`; `start()` does not wait for the last STOP |
-| stm32h5 | `I2cHost<n, pins, TxEngine, RxEngine>` over `I2c<n>` (`stm32h5/i2c.hpp`, the STM32G0's register file plus STOPFACLR, ADDRACLR and FMP in I2C_CR1, so a driver of its own) | an event line and an error line an instance; a byte counter and AUTOEND, no FIFO; two optional engines on any GPDMA channels |
+| stm32f4 (2) | `FmpI2cHost<n, pins, TxEngine, RxEngine>` over `FmpI2c<n>` (`stm32f4/fmpi2c.hpp`, over `st/i2c_v2.hpp`: the second I2C design of this family, the STM32G0's block under the name FMPI2C1, on the F410, F412, F413/F423 and F446) | three speeds under `FmpI2cSpeed`; `start()` does not wait for the last STOP |
+| stm32h5 | `I2cHost<n, pins, TxEngine, RxEngine>` over `I2c<n>` (`stm32h5/i2c.hpp`, over `st/i2c_v2.hpp`: the STM32G0's block plus STOPFACLR, ADDRACLR and FMP in I2C_CR1) | an event line and an error line an instance; a byte counter and AUTOEND, no FIFO; two optional engines on any GPDMA channels |
 | ch32v00x | `I2cHost<1, pins, TxEngine, RxEngine>` over `I2c<1>` (`ch32v00x/i2c.hpp`, the F1's event machine with no rise-time register) | `start()` waits for the last STOP; two speeds; the channels fixed |
 | ch32vx03 | `I2cHost<n, pins, TxEngine, RxEngine>` over `I2c<n>` (`ch32vx03/i2c.hpp`, the F1's event machine with a rise-time register, two instances on PB1) | `start()` waits for the last STOP; the bus clock refused outside 4..60 MHz; the channels fixed per instance |
 | ch32x035 | `I2cHost<1, pins, TxEngine, RxEngine, Placement>` over `I2c<1>` (`ch32x035/i2c.hpp`, the F1's event machine with no rise-time register, one instance, every bus at HCLK) | `start()` waits for the last STOP; the peripheral asked for at `init()`, some lots having none; no open-drain GPIO |
@@ -229,7 +223,7 @@ The client side is an `I2cClient` on each stratum, over `Twi<n>`,
 being the application's. Every stratum but the AVR speaks
 one vocabulary back (`addressed`, `data_ready`, `stop_seen`,
 `give`/`take`, `host_reads`; the CH32V00x, the CH32V203, the CH32X035,
-the STM32F4 and the DesignWare families add `service()`, one
+the STM32 and the DesignWare families add `service()`, one
 `I2cClientEvent` per interrupt body; the DesignWare peripheral has no
 `addressed`, raising no address-match event, so a tenure is known by its
 first byte or its first read request, and the clock stretch of a read
@@ -358,7 +352,7 @@ its own; the halves the engines leave to the pump are:
 
 - on the CH32V303's DMA1, a half whose run crosses a 64 KB boundary, found
   before the half moves;
-- on the STM32G0, the STM32H5 and the STM32F4's FMPI2C1, a write's first
+- on the STM32G0, the STM32G4, the STM32H5 and the STM32F4's FMPI2C1, a write's first
   byte, which goes into TXDR before the START so that a write of one starts
   no channel, and a half with no buffer;
 - on the DesignWare peripheral, the read half's first and last commands, the
@@ -574,7 +568,7 @@ Three decisions worth their line:
   bus is free ("A wire that is not free", the table), and the AVR's can
   lose it in a BUSERR that raises no interrupt at all; there the
   declaration asks for the timeout. Every host in the tree states it and
-  asks for one: the AVR TWI's, the SAM C21's, the STM32G0's, both STM32F4
+  asks for one: the AVR TWI's, the SAM C21's, the STM32G0's, the STM32G4's, both STM32F4
   peripherals', the STM32H5's, the CH32V00x's, the CH32V203 and
   CH32V303's, the CH32X035's and the DesignWare host of the RP2040 and the
   RP2350 (whose tenure waits for another master's STOP). A host that does
@@ -611,13 +605,13 @@ it:
 | host | answered `i2c_bus_busy` | answered `i2c_line_held` |
 |---|---|---|
 | AVR TWI, SAM C21 | BUSSTATE Busy with a tenure on the wire (the AVR watches 100 us: the lines moving or one low; still and high, it forces Idle and goes; the SAM C21's armed inactive-bus time-out returns such a Busy to IDLE by itself) | a line low with BUSSTATE Idle or Unknown (Owner is this host's own STOP still going out, and is left to the address write as before) |
-| STM32G0, STM32H5, STM32F4's FMPI2C1 | BUSY standing through a 100 us watch with the lines moving or one low (it rises on a START and falls on a STOP or with PE; this host's own STOP after a transfer error falls in the watch; still and high, a PE cycle in place and the START goes) | a line low with BUSY clear |
+| STM32G0, STM32G4, STM32H5, STM32F4's FMPI2C1 | BUSY standing through a 100 us watch with the lines moving or one low (it rises on a START and falls on a STOP or with PE; this host's own STOP after a transfer error falls in the watch; still and high, a PE cycle in place and the START goes) | a line low with BUSY clear |
 | STM32F4's classic I2C, CH32V00x, CH32V203/V303, CH32X035 | BUSY standing past `bus_free_us` (100 us) with the lines moving: another controller's clock (still and high, the block reset in place, SWRST, and the START goes) | BUSY standing past `bus_free_us` with the lines still and one low, or a line low with BUSY clear |
 | RP2040, RP2350 (DesignWare) | never: the block shows a program no state for another controller's tenure (its own START waits for that tenure's STOP) | a line low before the first command |
 
 A held SDA that fell while SCL was high is a START to the peripherals that
-watch for one (the AVR, the SAM C21, the STM32G0, the STM32H5 and the
-FMPI2C1), so there it reads `i2c_bus_busy` until a STOP or a `recover()`,
+watch for one (the AVR, the SAM C21, the STM32G0, the STM32G4, the STM32H5 and
+the FMPI2C1), so there it reads `i2c_bus_busy` until a STOP or a `recover()`,
 after which the same held line reads `i2c_line_held`. The F1 lineage's BUSY
 rises on a low line as well as on a START, and its host tells the two cases
 apart by the lines over the bound alone: a clock that moves is another
@@ -706,7 +700,7 @@ multi-host backoff remain on demand.
   is the application's, or a future policy type's, born with the
   device that needs it.
 - **An unstick that could not be timed.** On the STM32F4, the STM32G0,
-  the STM32H5 and the QingKe families the pulses' half bit is a wait on the
+  the STM32G4, the STM32H5 and the QingKe families the pulses' half bit is a wait on the
   core's counter (SysTick, the STK), and
   `unstick()` answers `i2c_unstick_untimed` when that wait cannot be
   served: the counter not started yet, or a dynamic clock's rate not settled.
@@ -776,7 +770,8 @@ under `dma`, a write of one starting no channel: that is ES0418 2.11.6's first
 workaround on the STM32G071, so the host takes one path inside that erratum's
 band of clock ratios and outside it. A read's last byte is taken at STOPF; on a channel that entry reads the count
 first; with the count standing it takes the channel's DMA request down, stores what
-the channel had not taken at `rx_len - remaining` and stops it. DMA channels of a
+the channel had not taken at `rx_len - remaining`, stops it and counts the read
+(`late_reads()`). DMA channels of a
 higher priority make one late by themselves (the [STM32G0 page](../stm32g0/i2c.md)). A NACK is named at STOPF with no NACKIE
 armed; it is the address's when TXE is
 clear and nothing refilled TXDR, which the pump's position or the transmit
@@ -785,14 +780,22 @@ enables go in one CR1 store each way (`enables()`), so an engined tenure
 leaves no enable behind. `dma` carries a half at any length, a half with no
 buffer staying on the pump.
 
-**STM32H5 (`stm32h5`).** The STM32G0's surface but for two vectors an
+The driver is the version's, `st/i2c_v2.hpp`, one for this family and the three
+below that say so ([ST's I2C, versions 2 and 3](../st/i2c_v2.md)).
+
+**STM32G4 (`stm32g4`).** The STM32G0's driver and surface, with two vectors an
+instance: `isr()` for the event line and `error_isr()` for the error line. Its
+engines sit on any two DMA channels. No board has run it ([the STM32G4 I2C
+page](../stm32g4/i2c.md)).
+
+**STM32H5 (`stm32h5`).** The same driver, over version 3 of the block. The
+STM32G0's surface but for two vectors an
 instance, `isr()` for the event line and `error_isr()` for the error line,
 on which a lost arbitration arrives; `init()` takes the kernel clock (the
 HSI by default, the PCLK or the CSI) and `kernel_hz()` and `reference_hz()`
 report the kernel's and the core's rates separately; `fast_plus_drive()` the instance's own FMP bit,
-`spurious_bus_errors()` ES0565 2.14.2's counter and `late_reads()` the reads
-whose receive channel was still running at STOPF. The engine is the
-STM32G0's in shape, each choice taken from RM0481's chapter: the first byte
+`spurious_bus_errors()` ES0565 2.14.2's counter. The host's choices are the
+STM32G0's, each of them RM0481's chapter's too: the first byte
 before the START under either mechanism (for its cost: no erratum asks it
 here), a read's last byte at STOPF, NACKIE down; under `dma` the receive
 channel is asked one load at STOPF, its block's completion. ADDRACLR and
@@ -867,7 +870,7 @@ the request mapping's own cells. On the pump the first two data bytes load in
 the ADDR entry, so a one- or two-byte write and a register index take no TxE
 interrupt. `claim_smba_pad()` is for the SMBus alert.
 
-**STM32F4's FMPI2C1 (`stm32f4 (2)`).** The STM32G0's surface almost entire,
+**STM32F4's FMPI2C1 (`stm32f4 (2)`).** The STM32G0's driver and its surface almost entire,
 `recover()` being 23.4.6's PE cycle and nothing more, and three speeds where
 the family's other host has two. `reference_hz()` is the APB clock the
 registers are on and `kernel_hz()` the clock the arithmetic divides: the same

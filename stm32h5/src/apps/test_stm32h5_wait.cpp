@@ -769,6 +769,9 @@ void banner() {
 }   // namespace
 
 extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
+/// The I2C host enables both of its instance's lines at init().
+extern "C" void I2C2_EV_IRQHandler() { (void)Wire::isr(); }
+extern "C" void I2C2_ER_IRQHandler() { (void)Wire::error_isr(); }
 extern "C" void SysTick_Handler() { on_tick(); }
 /// TIM2's compare: letter d's failures.
 extern "C" void TIM2_IRQHandler() { Falls::isr(); }

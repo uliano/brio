@@ -4,7 +4,7 @@
 // list the client among its users would move a PCLK or SYSCLK kernel
 // under a TIMINGR solved for the old rate, and is refused where the
 // client is brought up.
-// expect: this FmpI2cClient is initialized with a DynamicClock that does not list it
+// expect: this I2cClient is initialized with a DynamicClock that does not list it
 #include "stm32f4/clock.hpp"
 #include "stm32f4/fmpi2c.hpp"
 using namespace brio;

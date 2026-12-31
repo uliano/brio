@@ -376,19 +376,12 @@ board (I2C1 to I2C2), and a peer is a second board on the other end of a link.
 | `test_stm32_tickless` | 47 | **45** | letter `i`'s awake-time meter needs TIM2's ETR taking MCO, which this part's ETRSEL has not got |
 | `test_stm32_clock` | 49, counted on the G0B1CB | **40** | letter `h` (`delay_us` at 20 us) needs that same 4 us wall; the rest runs on an LSE wall instead |
 | `test_stm32_analog` | 133 | **136** | COMP3's register block and its whole signal path |
-| `test_stm32_i2c` | 198 (+ `w` 35, the STM32F446RE as peer) | **54** (peer) | the self-link letters, as on the G0B1RE when its two I2C jumpers are not fitted, and the peer set's `s` and `t`, whose third node is the self-link's I2C2; I2C3 is absent and I2C2 has no independent clock |
 | `test_stm32_nvm` | 85 | - | one flash bank: no storage attic ([nvm.md](nvm.md)) |
 | `test_stm32_journal` | 46 | - | the same |
 | `test_stm32_rubato` | 39 | - | built for the two G0B1 boards alone (its boards line); TIM2 and TIM14, its ruler and its interrupt, exist on this part ([platform.md](platform.md)) |
 | `test_stm32_rubato_clock` | 4, counted on the G0B1CB | - | built for the two G0B1 boards alone (its boards line): its wall is TIM2's ETR taking MCO, a G0B1 code ([clock.md](clock.md)) |
 | `test_stm32_rubato_link` | 133 (`y`, the STM32F446RE's `spi_peer`) + 111 (`t`, `u` and `v` by name, its `usart_peer`) | - | built for the two G0B1 boards alone (its boards line): a two-board suite runs only where its partner is wired ([platform.md](platform.md)) |
 | `test_stm32_rubato_i2c` | 202 (`y`, the STM32F446RE's `twi_peer`) | - | built for the two G0B1 boards alone (its boards line): a two-board suite runs only where its partner is wired ([i2c.md](i2c.md), [platform.md](platform.md)) |
-
-The I2C suite's figures on this part were measured with the other board as its
-peer, roles exchanged, in one set (the peer letters have since moved to their
-own all-key, `w`); its G0B1RE figures were measured against an STM32F446RE.
-The pair these letters run on is the STM32G0B1CB's, with an STM32H523CE ("The
-WeAct STM32G0B1CB" below).
 
 What the part has not got, all of it read off the header by the
 reserve: TIM4, USART5, USART6, LPUART2, I2C3, SPI3 (and with it SPI2's
@@ -438,15 +431,14 @@ The same suites build for it as for the G071RB:
 | `test_stm32_tickless` | 47 | 45 | **45** (+ `u` 1) | the awake-time meter, which needs TIM2's ETR taking MCO |
 | `test_stm32_clock` | 49, counted on the G0B1CB | 40 | **40** | letter `h`: the 4 us wall needs TIM2's ETR taking MCO, a G0B1 code; the LSE code is the wall here, as on the G071 ([clock.md](clock.md)) |
 | `test_stm32_analog` | 133 | 136 | **67** | the DAC's letters and the comparators' - this part has neither block, so eight of the eighteen letters are compiled out ([adc.md](adc.md)) |
-| `test_stm32_i2c` | 198 (+ `w` 35) | 54 (peer) | **54** (peer), not re-counted on its group images | the self-link letters, skipped on the probe's answer like everywhere else - this package does bond I2C2's PA11/PA12, so what rules them out is the desk and not the plastic |
 | `test_stm32_nvm`, `test_stm32_journal` | 85, 46 | - | - | one flash bank: no storage attic |
 | `test_stm32_rubato` | 39 | - | - | built for the two G0B1 boards alone (its boards line); TIM2 and TIM14 exist on this part too |
 | `test_stm32_rubato_clock` | 4, counted on the G0B1CB | - | - | built for the two G0B1 boards alone (its boards line): its wall needs TIM2's ETR taking MCO |
 
 How the images fit: `brio check stm32g0` links each, `brio fit stm32g0`
-lists what each takes, and one suite does not fit whole.
-`test_stm32_i2c` keeps every letter it has anywhere and builds as two, the
-self-link's and the peer's (its groups line: 55.0 and 28.0 KB).
+lists what each takes. No suite is split; the two benchmarks,
+`bench_stm32` and `bench_stm32_ram`, build as group images (their groups
+lines).
 
 What the part has not got, all of it read off the header by the
 reserve: TIM4, TIM6, TIM7, TIM15, USART3..6, LPUART2, I2C3, SPI3, DMA2
@@ -470,8 +462,8 @@ flash, on WeAct's core board ([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb
 Every application of the project builds for it but the two storage
 suites, `test_stm32_nvm` and `test_stm32_journal`: the 128 KB part has
 one flash bank (RM0444 3.3.2), so `nvm_flash.hpp` does not compile there
-([nvm.md](nvm.md)). Every suite's single-board set runs green on it (the
-I2C set's self-link letters skip: no such wire is fitted). The
+([nvm.md](nvm.md)). Every suite's single-board set runs green on it, the
+versions' suites apart ([../st/README.md](../st/README.md)). The
 bench unit is revision Z (DBG_IDCODE 0x10016467,
 [vendor/README.md](vendor/README.md)). Where a suite's pad on the
 Nucleo-64s is not bonded on the LQFP48, or carries the board's LED, the
@@ -487,21 +479,21 @@ the leg is compiled out and prints a SKIP line with its reason:
 THE PAIR. The board's partner on the desk is the STM32H523CE
 ([../stm32h5/README.md](../stm32h5/README.md)), over the Nucleo-64s' link
 pads: USART1 on PA9/PA10, SPI1 on PA15/PB3/PB4/PB5, I2C1 on PB8/PB9 and the
-MCO on PA8. The two-board sets of `test_stm32_i2c`, `test_stm32_rubato_link`
-and `test_stm32_rubato_i2c` expect that board's peers (peer kind 0x0A, which
-each suite's ident verdict names); the three read the partner from the pair
+MCO on PA8. The two-board sets of `test_stm32_rubato_link` and
+`test_stm32_rubato_i2c` expect that board's peers (peer kind 0x0A, which
+each suite's ident verdict names); the two read the partner from the pair
 header beside them, `stm32g0/src/apps/stm32g0_pair.hpp`, keyed on the board
-type, which gives every board with no board file the STM32F446RE's peers. All
-three sets are judged against it, twenty runs of twenty ([i2c.md](i2c.md), "On
+type, which gives every board with no board file the STM32F446RE's peers. Both
+sets are judged against it, twenty runs of twenty ([i2c.md](i2c.md), "On
 the STM32G0B1CB"; the Rubato suites' sets the same way). The single-board
 letters that drive one of those pads - in `test_stm32_analog` and
-`test_stm32_exti`, and the I2C self-link probe - drive the pair's wires as
+`test_stm32_exti` - drive the pair's wires as
 they do on the Nucleos, and run with the far board dark (held in reset, its
 pads analog); each suite's header names its pads.
 
 `bench_stm32` and `bench_stm32_ram` carry their G0B1RE groups there (their
 channel owners would collide in one image). The debug preset links every
-application but `test_stm32_i2c` and `test_st_usart_v4`, which outgrow 128 KB
+application but `test_st_usart_v4`, which outgrows 128 KB
 at `-Og -fno-inline`. Before writing an image over 64 KB to a unit other than
 the bench unit, read its DUAL_BANK option bit: OpenOCD erases the wrong pages
 when it is set ([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md), "The
@@ -556,7 +548,7 @@ in the document.
 | [rng.md](rng.md) | The random number generator of the G041, G061, G081 and G0C1: this family's facts for version 1 of ST's block, whose driver and document are [../st/rng_v1.md](../st/rng_v1.md) |
 | [crs.md](crs.md) | The clock recovery system of the G0B1 and G0C1: this family's facts for version 1 of ST's block, whose driver and document are [../st/crs_v1.md](../st/crs_v1.md) |
 | [usb.md](usb.md) | The USB device of the STM32G0B1 and G0C1: this family's facts for version 4 of ST's block, whose driver and document are [../st/usb_v4.md](../st/usb_v4.md): the HSI48 trimmed by the CRS, VDDIO2, the vector shared with the UCPDs, what a Cortex-M0+ changes; compiled on every header, NOT RUN ON SILICON |
-| [i2c.md](i2c.md) | Chapter 32 whole, both roles, over the Nucleo's own self-link; the `I2cHost` request the other targets share verbatim, the data on the interrupt or the DMA engines as each Request names (`Request::engine`: the interrupt by default, the engines at any length on request, cheaper to the core from two bytes); the timing register's arithmetic both ways; a repeated START as one CR2 store, RXNE before STOPF, a held SDA as a park and not an error; the errata's floors against a 2 MHz core; the far-board tenures and the wake from Stop by the other chip's address; the I2C stack under the preemptive kernel (`test_stm32_rubato_i2c`), and the held wire's two answers told apart by the PE cycle |
+| [i2c.md](i2c.md) | I2C: this family's facts for version 2 of ST's block, whose driver and document are [../st/i2c_v2.md](../st/i2c_v2.md): the instances of each part, their clocks, vectors and pads, the 20 mA drive; and what was measured here: the pump and the engines by the cycle (the engines cheaper from two bytes), the receive channel still running at STOPF, ES0418's band and the mechanism of its stall, two controllers and a held START against a second board, the stack under the preemptive kernel (`test_stm32_rubato_i2c`) |
 | [spi.md](spi.md) | What the STM32G0 decides around its SPI / I2S: the instances of each part, their addresses, gates, interrupt lines (SPI2 and SPI3 on one vector) and DMAMUX requests, the I2S kernel clocks; the pads by package and what each slew class reaches, the FT_c pads that lack the upper ones; what each bench board carries |
 | [../st/spi_v3.md](../st/spi_v3.md) | The driver and its document, shared with the STM32G4 ([../st/README.md](../st/README.md)): chapter 35 whole, both roles; the silicon enforces none of the configuration rule, so the driver's refusals are the only protection; the disable procedure as the erratum's workaround; the host's two ways, a request running on the one it names at any length - polled, and the DMA engines, refusing what they cannot carry (a wide frame off a half-word or on byte engines) and on a host with none, a command before data in the loop; one busy check, the host's own block in flight, before the select or D/C moves; select and D/C high at every request's end, a stall or a transfer error included; the polled wait bounded by a count of polls derived from the request's wire time at the applied rate, some 11 to 34 times the wire in time; when a request ends the wire has ended, the receive loop's tail waiting for the SCK pad's idle level after its early last RXNE; the engines cost the core less from 18 frames of a byte read at PCLK/2 and 4 at PCLK/16, as guidance; every baud code to PCLK/2 with the host pacing and PCLK/4 with both ends on DMA; hardware NSS against a GPIO chip select; the CRC and its window; I2S; the client's polled runs; the extended exchange against the F446; the next request exact after a stall or a bus error on either channel with `recover()` never called, directly and through the arbiter |
 | [fdcan.md](fdcan.md) | FDCAN: this family's facts for version 1 of ST's block, whose driver and document are [../st/fdcan_v1.md](../st/fdcan_v1.md): the STM32G0B1 and G0C1 alone have it, two modules on one enable and one reset, PCLK the kernel clock, the two lines shared with TIM16 and TIM17, the pads at AF3 |

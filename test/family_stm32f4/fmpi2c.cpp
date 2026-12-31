@@ -13,6 +13,8 @@
 #include "stm32f4/fmpi2c.hpp"
 #include "stm32f4/syscfg.hpp"
 
+#include "../st/i2c_v2_verbs.hpp"
+
 using namespace brio;
 
 // ---- the reserve's facts, against the header's own symbols -------------------------
@@ -145,280 +147,47 @@ constexpr SysClock sys_clock;
 
 #if defined(FMPI2C1_BASE)
 
-// ---- the resource, verb by verb ---------------------------------------------------------
+// ---- the driver, over this table --------------------------------------------------------
 
-void resource_smoke() {
-    using S = FmpI2c<1>;
-    static_assert(S::number == 1);
-    static_assert(S::event_irq == fmpi2c_event_irq() && S::error_irq == fmpi2c_error_irq());
-    static_assert(S::has_ten_bit && S::has_fast_plus);
-    static_assert(!S::wakes_from_stop);
-    static_assert(S::smbus_claimed == fmpi2c_smbus_claimed());
+using One = FmpI2c<1>;
+static_assert(One::index == 1 && !One::one_line && !One::has_auto_clear);
+static_assert(One::event_irq == fmpi2c_event_irq() && One::error_irq == fmpi2c_error_irq());
+static_assert(!One::wakes_from_stop && One::exti_line == 0xFF);
+static_assert(One::has_smbus == fmpi2c_smbus_claimed());
 
-    S::bus_clock(true);
-    (void)S::bus_clock();
-    S::reset();
-
-    (void)S::kernel_clock(FmpI2cClock::hsi);
-    (void)S::kernel_clock(FmpI2cClock::sysclk);
-    (void)S::kernel_clock(FmpI2cClock::pclk);
-    (void)S::kernel_clock(static_cast<FmpI2cClock>(3));   // refused
-    (void)S::kernel_clock();
-    (void)S::kernel_hz(16'000'000UL, 16'000'000UL);
-
-    const auto t = fmpi2c_timing_for(16'000'000UL, FmpI2cSpeed::fast_400k);
-    (void)S::timing(t.value_or(FmpI2cTiming{}));
-    (void)S::timing();
-    (void)S::timing_reg();
-    (void)S::filters(FmpI2cFilters{.analog = false, .digital = 4});
-    (void)S::filters(FmpI2cFilters{.digital = 16});   // refused
-    (void)S::filters(FmpI2cFilters{});
-    (void)S::filters();
-    (void)S::no_stretch(true);
-    (void)S::no_stretch(false);
-    (void)S::no_stretch();
-    S::byte_control(true);
-    (void)S::byte_control();
-    S::byte_control(false);
-    S::general_call(true);
-    (void)S::general_call();
-    S::general_call(false);
-
-    FmpI2cConfig cfg{};
-    cfg.timing = t.value_or(FmpI2cTiming{});
-    cfg.smbus_host = true;
-    cfg.smbus_device = true;
-    cfg.smbus_alert = true;
-    cfg.pec = true;
-    (void)S::configure(cfg);
-    cfg.no_stretch = true;
-    cfg.byte_control = true;
-    (void)S::configure(cfg);   // refused: 23.4.8's incompatible pair
-
-    (void)S::addresses(FmpI2cAddressConfig{.own = 0x41});
-    (void)S::addresses(FmpI2cAddressConfig{.own = 0x41,
-                                           .second = 0x42,
-                                           .second_mask = FmpI2cOa2Mask::low_2,
-                                           .second_enable = true});
-    (void)S::addresses(FmpI2cAddressConfig{.own = 0x123, .mode = FmpI2cAddressMode::ten_bit});
-    (void)S::addresses(FmpI2cAddressConfig{.own = 0x800});   // refused
-    (void)S::oar1();
-    (void)S::oar2();
-    (void)S::own_address();
-    (void)S::own_address10();
-
-    S::enable();
-    (void)S::enabled();
-    (void)S::disable();
-    (void)S::cycle();
-    (void)S::disable();
-
-    (void)S::transfer(0x41, false, 2, true);
-    (void)S::transfer(0x123, true, 1, false, false, FmpI2cAddressMode::ten_bit, true);
-    (void)S::transfer(0x41, false, 1, true, true);   // refused: RELOAD with AUTOEND
-    (void)S::transfer_now(0x41, true, 4, true);
-    (void)S::cr2_word(0x41, false, 1, true, false, FmpI2cAddressMode::seven_bit, false);
-    S::start();
-    (void)S::starting();
-    S::stop();
-    (void)S::reload(1, true, false);
-    (void)S::reload(0, false, false);   // refused: a zero NBYTES clears nothing
-    (void)S::nbytes();
-    (void)S::cr2();
-    S::nack_next(true);
-    S::nack_next(false);
-    S::pec_byte(true);
-    S::pec_byte(false);
-    (void)S::pec();
-    (void)S::ten_bit_nack_stuck();
-
-    S::data(0x5Au);
-    (void)S::data();
-    S::flush_tx();
-    (void)S::tx_address();
-    (void)S::rx_address();
-
-    (void)S::flags();
-    (void)S::flag(FmpI2cFlag::busy);
-    S::clear(FmpI2cClear::nack);
-    S::clear_all();
-    (void)S::busy();
-    (void)S::host_reads();
-    (void)S::matched_address();
-
-    S::interrupt(FmpI2cInterrupt::all, true);
-    (void)S::interrupts();
-    (void)S::pending();
-    (void)S::pending_event();
-    (void)S::pending_error();
-    S::interrupt(FmpI2cInterrupt::all, false);
-
-    S::dma_transmit(true);
-    S::dma_receive(true);
-    (void)S::dma_transmit();
-    (void)S::dma_receive();
-    S::dma_transmit(false);
-    S::dma_receive(false);
-
-    (void)S::timeouts(0x61, false, true, 0x1F, true);
-    (void)S::timeouts(4096, false, false, 0, false);   // refused: past twelve bits
-    (void)S::timeouts();
-    (void)S::smbus_probe();
-
-    // Table 127's dash, as a verb that refuses.
-    (void)S::wake_from_stop(true);
-    (void)S::wake_from_stop();
-
-    S::fast_plus_drive(true, true);
-    (void)S::fast_plus_scl();
-    (void)S::fast_plus_sda();
-    S::fast_plus_drive(false, false);
-
-    (void)S::isr();
-    (void)S::error_isr();
-    S::release();
-}
-
-// ---- the host task -----------------------------------------------------------------------
-
-void host_smoke() {
-    using Bus = FmpI2cHost<1, fmp_pins>;
-    static_assert(!Bus::has_engines && !Bus::has_dma);
-    // Request::engine: a Request naming nothing gets `interrupt`; `dma` on
-    // this engineless host is start()'s run-time refusal, a program's
-    // compile-time check being has_dma.
-    static_assert(Bus::Request{}.engine == I2cEngine::interrupt);
-    static_assert(sizeof(Bus::Request) == 28u);
-    static_assert(std::is_same_v<Bus::Resource, FmpI2c<1>>);
-    static_assert(Bus::pin_sel.scl.pin == 6);
-    // THE REQUEST IS THE ARBITER'S, field for field - the whole point of
-    // the task layer (docs/design/i2c-bus.md).
-    static_assert(std::is_trivially_copyable_v<Bus::Request>);
-    static_assert(std::is_same_v<decltype(Bus::Request::addr), uint8_t>);
-    static_assert(std::is_same_v<decltype(Bus::Request::reply), ReplyTo<I2cDone>>);
-
-    (void)Bus::init(sys_clock);
-    (void)Bus::init(sys_clock, FmpI2cHostConfig{.kernel = FmpI2cClock::hsi,
-                                                .filters = {.analog = true, .digital = 1},
-                                                .internal_pull_up = true,
-                                                .bus = FmpI2cBusTiming{200, 200, 250, 1000}});
-    Bus::commit(16'000'000UL);
-    (void)Bus::fail_over(16'000'000UL);
-    (void)Bus::clock_lost();
-    (void)Bus::speed_ok(FmpI2cSpeed::fast_plus_1m);
-    (void)Bus::timing_of(FmpI2cSpeed::standard_100k);
-    (void)Bus::scl_hz(FmpI2cSpeed::standard_100k);
-    (void)Bus::kernel_hz();
-    (void)Bus::reference_hz();
-    (void)Bus::spurious_bus_errors();
-    (void)Bus::idle();
-    Bus::fast_plus_drive(true);
-    (void)Bus::fast_plus_drive();
-    Bus::claim_smba_pad(true);   // no alert pad named: a no-op
-
-    static uint8_t out[4] = {1, 2, 3, 4};
-    static uint8_t in[4] = {};
-    Bus::Request r{};
-    r.addr = 0x41;
-    r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(out));
-    r.tx_len = 1;
-    r.rx = lend<Lease::reply>(static_cast<uint8_t*>(in));
-    r.rx_len = 2;
-    r.speed = FmpI2cSpeed::fast_400k;
-    (void)Bus::start(r);
-    r.engine = I2cEngine::dma;   // refused at run time: no engines bound
-    (void)Bus::start(r);
-    (void)Bus::isr();
-    (void)Bus::error_isr();
-    (void)Bus::dma_isr();
-    (void)Bus::status();
-    (void)Bus::unstick();
-    (void)Bus::recover();
-    Bus::release();
-
-    // The SMBus alert pad, on a bus that names one.
-    using Alerted = FmpI2cHost<1, fmp_alt>;
-    (void)Alerted::init(sys_clock);
-    Alerted::claim_smba_pad(true);
-    Alerted::claim_smba_pad(false);
-    Alerted::release();
-}
+using Bus = FmpI2cHost<1, fmp_pins>;
+static_assert(!Bus::has_dma && Bus::fast_plus_drive_offered);
+static_assert(std::is_same_v<Bus::Resource, FmpI2c<1>>);
+static_assert(Bus::pin_pads.scl.pin == 6);
+// The Request is the arbiter's, field for field (docs/design/i2c-bus.md).
+static_assert(sizeof(Bus::Request) == 28u);
+static_assert(std::is_same_v<decltype(Bus::Request::addr), uint8_t>);
+static_assert(std::is_same_v<decltype(Bus::Request::reply), ReplyTo<I2cDone>>);
 
 /// The engine slots are behind the reserve's `known`: on a part class whose
 /// request table was not read the two slots stay empty, because a stream on
 /// a guessed channel is exactly what the static_assert refuses.
 template <bool known = fmpi2c_dma_placements(true).known>
-void engined_smoke() {
-    using Tx = std::conditional_t<known, DmaTxEngine<1, 5, 2>, NoDmaEngine>;
-    using Rx = std::conditional_t<known, DmaRxEngine<1, 2, 2>, NoDmaEngine>;
-    using EnginedBus = FmpI2cHost<1, fmp_pins, Tx, Rx>;
-    static_assert(EnginedBus::has_engines == known && EnginedBus::has_dma == known);
-    (void)EnginedBus::init(sys_clock);
-    static uint8_t out[2] = {0, 1};
-    static uint8_t in[8] = {};
-    typename EnginedBus::Request r{};
-    r.addr = 0x41;
-    r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(out));
-    r.tx_len = 1;
-    r.rx = lend<Lease::reply>(static_cast<uint8_t*>(in));
-    r.rx_len = 8;
-    (void)EnginedBus::start(r);
-    r.engine = I2cEngine::dma;
-    (void)EnginedBus::start(r);
-    (void)EnginedBus::dma_isr();
-    (void)EnginedBus::isr();
-    (void)EnginedBus::error_isr();
-    (void)EnginedBus::status();
-    (void)EnginedBus::recover();
-    EnginedBus::release();
+void engined_verbs() {
+    if constexpr (known) {
+        using Tx = std::conditional_t<known, DmaTxEngine<1, 5, 2>, NoDmaEngine>;
+        using Rx = std::conditional_t<known, DmaRxEngine<1, 2, 2>, NoDmaEngine>;
+        i2c_v2_test::i2c_v2_engine_host_verbs<FmpI2cHost<1, fmp_pins, Tx, Rx>, SysClock>();
+    }
 }
 
-// ---- the client task ---------------------------------------------------------------------
-
-void client_smoke() {
-    using Peer = FmpI2cClient<1, fmp_pins>;
-    static_assert(std::is_same_v<Peer::Resource, FmpI2c<1>>);
-
-    (void)Peer::init(sys_clock, FmpI2cAddressConfig{.own = 0x2A});
-    (void)Peer::init(sys_clock,
-                     FmpI2cAddressConfig{.own = 0x2A,
-                                         .second = 0x2B,
-                                         .second_mask = FmpI2cOa2Mask::all,
-                                         .second_enable = true},
-                     FmpI2cSpeed::fast_400k, FmpI2cHostConfig{.kernel = FmpI2cClock::hsi}, true);
-    (void)Peer::kernel_hz();
-    Peer::general_call(true);
-    (void)Peer::byte_control(true);
-    (void)Peer::addressed();
-    (void)Peer::host_reads();
-    (void)Peer::matched_address();
-    Peer::answer_address();
-    (void)Peer::data_ready();
-    (void)Peer::take();
-    (void)Peer::data_wanted();
-    Peer::give(0x33u);
-    Peer::flush();
-    (void)Peer::answer_byte(true);
-    (void)Peer::stop_seen();
-    Peer::clear_stop();
-    (void)Peer::host_nacked();
-    Peer::clear_nack();
-    (void)Peer::overrun();
-    Peer::clear_overrun();
-    (void)Peer::flags();
-    Peer::clear(FmpI2cClear::all);
-    Peer::interrupt(FmpI2cInterrupt::addr, true);
-    (void)Peer::service();
-    (void)Peer::error_service();
-    (void)Peer::host_reads_last();
-    Peer::release();
+void driver_verbs() {
+    i2c_v2_test::i2c_v2_resource_verbs<One>(FmpI2cClock::hsi);
+    i2c_v2_test::i2c_v2_host_verbs<Bus, SysClock>();
+    i2c_v2_test::i2c_v2_host_verbs<FmpI2cHost<1, fmp_alt>, SysClock>();   // with the alert's pad
+    i2c_v2_test::i2c_v2_client_verbs<FmpI2cClient<1, fmp_pins>, SysClock>();
+    engined_verbs();
 }
 
 // ---- the client as a clock user ------------------------------------------------------
 //
-// No program of the tree but the STM32F446RE's I2C suite lists an
-// FmpI2cClient in a DynamicClock, so this is what instantiates its verbs on
-// every header with the block: the client in a pack, init() given the
+// What instantiates the client's clock verbs on every header with the block:
+// the client in a pack, init() given the
 // pack's tag (on each kernel clock), serves(), prepare(), commit() and
 // fail_over() called. A one-rate pack (the HSI) everywhere, a two-rate
 // pack where the part's frequency ladder is known (behind a template
@@ -451,10 +220,7 @@ void client_round_smoke() {
 
 int main() {
 #if defined(FMPI2C1_BASE)
-    resource_smoke();
-    host_smoke();
-    engined_smoke();
-    client_smoke();
+    driver_verbs();
     client_round_smoke();
 #endif
     return 0;

@@ -6,7 +6,7 @@
 // is defined. Where VECTOR_NEEDS_LIBRARY is defined this is a library of the
 // program's own and library_main.cpp holds main(). The engine_default form is
 // not built here: this stratum's DMA engines state nothing yet
-// (cli/check.py, NEEDS_SPI_ONLY). Built and linked, never run: the guard
+// (cli/check.py, NEEDS_NO_ENGINE). Built and linked, never run: the guard
 // reads the images. SPI2 on PB13, PB14 and PB15 and its cells on DMA1
 // streams 4 and 3 are the same on every part with a preset.
 

@@ -22,7 +22,9 @@
  * SPI's NSS).
  *
  * A level changes at the instant the peripheral that drives it changes it:
- * no slew, no delay. A chip's pad types (brio/host/sim_chip.hpp) put the
+ * no slew, no delay. The one exception is asked for: slow() gives a wire the
+ * time a pad's pull-up takes to raise it, which an output's edge and a
+ * resistor off the chip never take here. A chip's pad types (brio/host/sim_chip.hpp) put the
  * cost of a register access on every verb; the test's own hands on a wire,
  * drive() and let_go(), take no time.
  */
@@ -86,6 +88,8 @@ struct Net {
     bool fighting = false;
     uint32_t rises = 0;
     uint32_t falls = 0;
+    uint32_t rise = 0;              ///< cycles one pad's pull-up takes to raise it
+    uint64_t due = SimBus::never;   ///< when a rise under way is seen
 };
 struct Route {
     uint8_t pad;
@@ -109,6 +113,7 @@ struct SimPads {
             pad_[i].net = static_cast<uint8_t>(i);
         }
         routes_.clear();
+        slow_.clear();
     }
 
     /// The chip's table: alternate function `function` on this pad is this
@@ -131,7 +136,25 @@ struct SimPads {
             net_[to].pads.push_back(p);
         }
         net_[from].pads.clear();
+        const uint32_t both = net_[to].rise + net_[from].rise;   // two wires' capacitances add
+        if (both != 0u) {
+            slow(a, both);
+        }
         settle(to);
+    }
+    /// The pad's wire has a capacitance: raised by one pad's pull-up it reads
+    /// high `cycles` after the last output let it go, and by several pads'
+    /// after that divided by their number. Zero, as after reset(), is at once.
+    /// Asked for after SimBus::reset() and reset().
+    static void slow(SimPadName at, uint32_t cycles) {
+        const uint8_t which = pad_[at.index()].net;
+        net_[which].rise = cycles;
+        if (slow_.empty()) {
+            SimBus::attach(risers_);
+        }
+        if (std::find(slow_.begin(), slow_.end(), which) == slow_.end()) {
+            slow_.push_back(which);
+        }
     }
 
     // ---- what a pad's registers do ------------------------------------------
@@ -260,6 +283,7 @@ private:
         bool high = false;
         bool up = false;
         bool down = false;
+        uint32_t pulls = 0;
         SimPull leans = SimPull::none;
         for (const uint8_t i : net.pads) {
             const Pad& p = pad_[i];
@@ -271,10 +295,11 @@ private:
             if (p.held) {
                 (p.held_level ? high : low) = true;
             }
-            up = up || (p.mode != SimPadMode::analog && p.pull == SimPull::up);
+            pulls += p.mode != SimPadMode::analog && p.pull == SimPull::up ? 1u : 0u;
             down = down || (p.mode != SimPadMode::analog && p.pull == SimPull::down);
             leans = p.leans != SimPull::none ? p.leans : leans;
         }
+        up = pulls != 0u;
         if (leans != SimPull::none) {
             up = leans == SimPull::up;
             down = !up;
@@ -288,6 +313,14 @@ private:
             net.fighting = false;
         }
         const bool level = low ? false : high ? true : up != down ? up : net.level;
+        if (level && !net.level && !high && leans == SimPull::none && net.rise != 0u) {
+            net.due = std::min(net.due, SimBus::now() + net.rise / pulls);
+            return;
+        }
+        move(net, level);
+    }
+    static void move(Net& net, bool level) {
+        net.due = SimBus::never;
         if (level == net.level) {
             return;
         }
@@ -301,9 +334,32 @@ private:
         }
     }
 
+    /// The rises under way, as a device of the bus.
+    struct Risers {
+        uint32_t read(uint32_t, uint8_t) { return 0; }
+        void write(uint32_t, uint32_t, uint8_t) {}
+        uint64_t next() const {
+            uint64_t first = SimBus::never;
+            for (const uint8_t n : slow_) {
+                first = std::min(first, net_[n].due);
+            }
+            return first;
+        }
+        void run() {
+            for (const uint8_t n : slow_) {
+                if (net_[n].due <= SimBus::now()) {
+                    move(net_[n], true);
+                    return;
+                }
+            }
+        }
+    };
+
     static inline std::array<Pad, count> pad_{};
     static inline std::array<Net, count> net_{};
     static inline std::vector<Route> routes_{};
+    static inline Risers risers_{};
+    static inline std::vector<uint8_t> slow_{};   ///< the nets with a rise
 };
 
 } // namespace brio

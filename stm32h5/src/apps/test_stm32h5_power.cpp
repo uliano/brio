@@ -1489,8 +1489,7 @@ void ts_resume() {
 // far board's `twi_peer` holding SDA low and letting it go at a deadline is
 // an edge on a wake-up pin this board does not drive. The peer is driven in
 // band (twi_link.hpp): its command frames written to the command address
-// on I2C1, the answers read back - the exchange test_stm32h5_i2c uses, kept
-// to what this letter needs.
+// on I2C1, the answers read back - kept to what this letter needs.
 constexpr I2cPins twi_pins{.scl = {'B', 6, PinFunction::af4}, .sda = {'B', 7, PinFunction::af4}};
 using Twi = I2cHost<1, twi_pins>;
 using SdaPad = Pin<'B', 7>;
@@ -1572,9 +1571,8 @@ bool twi_command_once(twilink::Op op, const uint8_t* p, uint8_t len) {
     return twi_read_frame(f) && f.op == twilink::Op::ack && f.len == 2 && f.data[0] == twilink::byte_of(op);
 }
 
-/// The peer's report of its last action: the report command, the peer's
-/// arm_ms and 1 ms more (test_stm32h5_i2c's spacing), its data frame read
-/// back. Three tries, 50 ms apart.
+/// The peer's report of its last action: the report command, the peer's arm_ms
+/// and 1 ms more, its data frame read back. Three tries, 50 ms apart.
 bool twi_report(twilink::Report& out) {
     for (uint8_t k = 0; k < 3; ++k) {
         if (twi_command_once(twilink::Op::report, nullptr, 0)) {

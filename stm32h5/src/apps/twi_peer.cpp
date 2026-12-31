@@ -1,12 +1,11 @@
 // twi_peer - a scriptable second chip on the bus for the other end of a
-// two-board I2C test: the far board is the DUT and the bus host
-// (test_stm32h5_i2c) and drives this one IN BAND over the bus both are
-// testing, every command a checksummed frame of twi_link.hpp
-// (avrxt/src/apps/twi_link.hpp) written to the command address and its
-// answer read back. What this peer adds to that protocol - a serve on
-// I2C4, a 10-bit address, the two automatic clears, NOSTRETCH, a slow
-// kernel clock, a target that acknowledges every address, and a target
-// that moves its data on the GPDMA alone - is twi_link_h5.hpp's.
+// two-board I2C test: the far board is the DUT and the bus host and drives
+// this one IN BAND over the bus both are testing, every command a checksummed
+// frame of twi_link.hpp (avrxt/src/apps/twi_link.hpp) written to the command
+// address and its answer read back. What this peer adds to that protocol - a
+// serve on I2C4, a 10-bit address, the two automatic clears, NOSTRETCH, a slow
+// kernel clock, a target that acknowledges every address, and a target that
+// moves its data on the GPDMA alone - is twi_link_h5.hpp's.
 //
 // What this silicon makes of the protocol:
 //

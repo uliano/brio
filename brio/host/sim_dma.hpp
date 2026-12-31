@@ -138,6 +138,11 @@ struct SimDma {
     /// Beats moved on a channel since reset().
     static uint64_t beats(uint8_t channel) { return channel_[channel].beats; }
     static bool running(uint8_t channel) { return channel_[channel].on; }
+    /// Beats the channel's block has still to move: a real channel's counter.
+    static uint16_t left(uint8_t channel) {
+        SimBus::idle();
+        return static_cast<uint16_t>(channel_[channel].left);
+    }
 
 private:
     template <uint8_t, typename>

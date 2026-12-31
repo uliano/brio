@@ -1,12 +1,11 @@
-// test_stm32_rubato_i2c - the bench suite of the STM32G0 stratum's I2C
-// stack under Rubato, the preemptive kernel (kernel/rubato.hpp):
-// util/i2c_bus.hpp's arbiter over stm32g0/i2c.hpp's I2cHost and its DMA
-// engines, run against the desk's Nucleo-F446RE and its unchanged
-// instrument (stm32f4/src/apps/twi_peer.cpp) while an object of the highest
-// priority preempts it at moments the traffic does not choose. Every
-// verdict is the traffic judged byte-exact and every status the one the
-// wire produced, as the Tenuto suite's peer letters (test_stm32_i2c, key w)
-// judge them; nothing here changes a driver or a service.
+// test_stm32_rubato_i2c - the bench suite of the STM32G0 stratum's I2C stack
+// under Rubato, the preemptive kernel (kernel/rubato.hpp): util/i2c_bus.hpp's
+// arbiter over stm32g0/i2c.hpp's I2cHost and its DMA engines, run against the
+// desk's Nucleo-F446RE and its unchanged instrument
+// (stm32f4/src/apps/twi_peer.cpp) while an object of the highest priority
+// preempts it at moments the traffic does not choose. Every verdict is the
+// traffic judged byte-exact and every status the one the wire produced;
+// nothing here changes a driver or a service.
 //
 // A test_<target>_<subject> suite in the bench grammar (util/testbench.hpp)
 // that runs inside the kernel it tests: the program is one Rubato pack of
@@ -18,16 +17,15 @@
 // this family's is here, each choice from RM0444 and the driver header:
 //
 //   THE HOST. I2cHost<1> on PB8 (SCL) and PB9 (SDA) at AF6 with the DMA
-//   engines on DMA1 channels 1 (transmit) and 2 (receive) - test_stm32_i2c's
-//   engined host - its kernel clock PCLK under the static PLL at 64 MHz (a
-//   DynamicClock would move TIMINGR, which no tenure may see). Its engine,
-//   from the chapter (stm32g0/i2c.hpp's class comment, docs/stm32g0/i2c.md):
-//   the byte counter NBYTES with AUTOEND carries the tenure (32.4.9),
-//   RELOAD never used (a Request's lengths are bytes); a write half's first
-//   byte PRELOADED into TXDR before the START; a read's last byte
-//   taken at STOPF; a NACK read at STOPF with no NACKIE; one interrupt a
-//   data byte on the pump (no FIFO: TXDR, RXDR and the shifter); the
-//   engines carry every half of a Request that names `dma`, at any length
+//   engines on DMA1 channels 1 (transmit) and 2 (receive), its kernel clock
+//   PCLK under the static PLL at 64 MHz (a DynamicClock would move TIMINGR,
+//   which no tenure may see). Its engine, from the chapter (stm32g0/i2c.hpp's
+//   class comment, docs/stm32g0/i2c.md): the byte counter NBYTES with AUTOEND
+//   carries the tenure (32.4.9), RELOAD never used (a Request's lengths are
+//   bytes); a write half's first byte PRELOADED into TXDR before the START; a
+//   read's last byte taken at STOPF; a NACK read at STOPF with no NACKIE; one
+//   interrupt a data byte on the pump (no FIFO: TXDR, RXDR and the shifter);
+//   the engines carry every half of a Request that names `dma`, at any length
 //   - and THIS SUITE NAMES IT (EngineByLength below): `dma` when either
 //   half carries two bytes or more, `interrupt` otherwise, so letter o's
 //   shapes run on both paths - armed for their errors alone, STOPF the
@@ -63,25 +61,23 @@
 //   clock, so judge_pressure()'s arithmetic is exact.
 //
 // THE PEER, unchanged: twi_peer on the Nucleo-F446RE, kind 0x04, its I2C1 on
-// PB8/PB9 a POLLED target that stretches by construction, one byte late
-// (its header: it takes the next byte into its shifter while the last
-// still sits in DR, so a hold shorter than a byte time never reaches the
-// wire), whose commanded hold is spent at the address match and before
-// every data byte it takes or gives. No Fm+ on that block (RM0390 27.3.3:
-// I2C1 is the F1 event machine, Sm and Fm), so the speeds are 100 and
-// 400 kHz, what test_stm32_i2c's letter q judges against it. It ends a
-// counted serve at the byte that reaches the count, re-initing its block
-// there (twi_peer.cpp's run_serve), which is why every counted serve of the
-// shared body ends on a plain write.
+// PB8/PB9 a POLLED target that stretches by construction, one byte late (its
+// header: it takes the next byte into its shifter while the last still sits in
+// DR, so a hold shorter than a byte time never reaches the wire), whose
+// commanded hold is spent at the address match and before every data byte it
+// takes or gives. No Fm+ on that block (RM0390 27.3.3: I2C1 is the F1 event
+// machine, Sm and Fm), so the speeds are 100 and 400 kHz. It ends a counted
+// serve at the byte that reaches the count, re-initing its block there
+// (twi_peer.cpp's run_serve), which is why every counted serve of the shared
+// body ends on a plain write.
 //
-// THE WIRES, fixed on the desk (test_stm32_i2c's peer letters and
-// test_stm32f4_i2c's key t): this board's PB8 (SCL) to the F446's PB8,
-// PB9 (SDA) to its PB9 - on both Nucleo-64s the Arduino header's D15 and
-// D14, CN5 pins 10 and 9 (UM2324 Rev 5 table 12, UM1724 Rev 17) - and a
-// ground. The same two nodes carry both boards' self-link taps (this
-// board's PA11/PA12, the F446's PC6/PC7) with their 2.2 kOhm pull-ups to
-// 3.3 V; neither image claims those pads, which stay at their reset state.
-// NOTHING LIT: no letter drives the LED's pad.
+// THE WIRES, fixed on the desk (test_stm32f4_i2c's key t): this board's PB8
+// (SCL) to the F446's PB8, PB9 (SDA) to its PB9 - on both Nucleo-64s the
+// Arduino header's D15 and D14, CN5 pins 10 and 9 (UM2324 Rev 5 table 12,
+// UM1724 Rev 17) - and a ground. The same two nodes carry both boards'
+// self-link taps (this board's PA11/PA12, the F446's PC6/PC7) with their 2.2
+// kOhm pull-ups to 3.3 V; neither image claims those pads, which stay at their
+// reset state. NOTHING LIT: no letter drives the LED's pad.
 //
 // The letters (z: i; y: n o p q w h, each proving twi_peer
 // first - util/testbench.hpp's "The peer proved first", the shared body's
@@ -231,10 +227,9 @@ using SdaPin = Pin<'B', 9>;
 constexpr uint8_t peer_kind = stm32g0pair::peer_kind;
 static_assert(peer_kind == twilink::peer_stm32h5 || peer_kind == twilink::peer_stm32f4,
               "the passes are written for these two partners alone");
-/// The F446's I2C1 serves Sm and Fm (RM0390 27.3.3), what test_stm32_i2c's
-/// letter q judges against it; the H523CE's serves Fm+ beside them, which
-/// test_stm32_i2c judges against it - this suite's subject is the stack
-/// under preemption, at the two speeds both partners serve.
+/// The F446's I2C1 serves Sm and Fm (RM0390 27.3.3), the H523CE's Fm+ beside
+/// them - this suite's subject is the stack under preemption, at the two
+/// speeds both partners serve.
 constexpr I2cSpeed speeds[] = {I2cSpeed::standard_100k, I2cSpeed::fast_400k};
 constexpr uint32_t speed_hz(I2cSpeed s) { return i2c_speed_hz(s); }
 

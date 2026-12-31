@@ -5,5 +5,6 @@
 // got. The chapter's pure arithmetic still compiles everywhere; only the
 // register half is behind the guard.
 // mcu: stm32f429xx stm32f411xe stm32f405xx stm32f401xe
+// expect: this device has no such I2C instance
 #include "stm32f4/fmpi2c.hpp"
-void f() { (void)brio::FmpI2c<1>::number; }
+void f() { (void)brio::FmpI2c<1>::index; }

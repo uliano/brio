@@ -338,7 +338,7 @@ family's DMA page:
 - **the STM32G0**: a gated block withdraws it, and so does the DMA
   enable cleared with the clock on; a DMA enable left set asks again the
   moment anything opens the clock without a reset (SPI1, TIM3; [the
-  STM32G0 DMA page](../stm32g0/dma.md), "A released requester holds
+  basic DMA's page](../st/bdma_v1.md), "A released requester holds
   nothing here");
 - **the STM32H5**: a USART's transmit request no channel has served yet
   stands behind a gated clock, and a channel enabled there takes it with

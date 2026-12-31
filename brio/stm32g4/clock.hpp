@@ -443,6 +443,11 @@ struct Rcc {
         RCC->CCIPR = (RCC->CCIPR & ~(3u << pos)) | ((code & 3u) << pos);
     }
     static uint32_t kernel_clock(uint8_t pos) { return (RCC->CCIPR >> pos) & 3u; }
+    /// The same over RCC_CCIPR2 (7.4.30), where I2C4's field is.
+    static void kernel_clock2(uint8_t pos, uint32_t code) {
+        RCC->CCIPR2 = (RCC->CCIPR2 & ~(3u << pos)) | ((code & 3u) << pos);
+    }
+    static uint32_t kernel_clock2(uint8_t pos) { return (RCC->CCIPR2 >> pos) & 3u; }
 
     /// The LSE crystal on at `drive` (7.2.5, 7.4.27): backup-domain write
     /// access opened (Pwr::backup_access), the drive written while LSEON is

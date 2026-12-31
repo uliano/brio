@@ -866,21 +866,21 @@ test: letter `n`, 13 verdicts, green in every run of `t` (below).
   partner stretches 40 ms at its address is answered `i2c_timeout` by
   `I2cBus` at its 20 ms limit (20 ms on the tick), and the
   same host carries the command channel again after `recover()`.
-- **The STOP behind a completion, counted by the partner** (the partner's
-  `test_stm32_i2c`, letter `E`, [../stm32g0/i2c.md](../stm32g0/i2c.md)). This
-  board's I2C1 as the controller, in a program that initializes the same
-  instance as a target once a tenure completes, writes six bytes at 100 kHz
-  to the STM32G0B1RE's I2C2, which logs each STOP event with the matches and
-  the bytes taken when it came. With the host's `release()` between the
-  completion and the target's `init()`: exactly one STOP event behind the
-  bytes and none before the match or among them in 230 rounds of 230, and
-  in the 115 of them where it was counted, BUSY down at both of the
-  partner's instances 2 ms later every time. With the target's `init()`
-  straight after the completion: no STOP event in 25 rounds of 25, the
-  bytes whole and the tenure `i2c_ok` at this end; BUSY stood at the
-  partner's I2C2 in all 25 and at its I2C1 in 17. The two instances watch
-  the same wire through different filters and kernel clocks; why I2C1's
-  BUSY fell in the other 8 was not established - the lines were not sampled.
+- **The STOP behind a completion, counted by the partner**
+  ([../stm32g0/i2c.md](../stm32g0/i2c.md), "The peer bus"). This board's I2C1
+  as the controller, in a program that initializes the same instance as a
+  target once a tenure completes, writes six bytes at 100 kHz to the
+  STM32G0B1RE's I2C2, which logs each STOP event with the matches and the bytes
+  taken when it came. With the host's `release()` between the completion and
+  the target's `init()`: exactly one STOP event behind the bytes and none
+  before the match or among them in 230 rounds of 230, and in the 115 of them
+  where it was counted, BUSY down at both of the partner's instances 2 ms later
+  every time. With the target's `init()` straight after the completion: no STOP
+  event in 25 rounds of 25, the bytes whole and the tenure `i2c_ok` at this
+  end; BUSY stood at the partner's I2C2 in all 25 and at its I2C1 in 17. The
+  two instances watch the same wire through different filters and kernel
+  clocks; why I2C1's BUSY fell in the other 8 was not established - the lines
+  were not sampled.
 
 - **`start()`'s two bounds are what they say** (letter `q`, ten stages a case, fifteen
   runs). The far pads of the self-link, driven low from here, hold a STOP standing and
@@ -1128,19 +1128,19 @@ the DMA clocked (RM0390 6.3.15: DMA1LPEN is set at reset and written by
 no verb here) - so on this family `dma` costs no sleep, only its fixed
 cycles.
 
-**The target follows a clock round, never brought up again** (letter `w` of
-`test_stm32f4_fmpi2c` on the self-link, FMPI2C1 the controller, ten runs). Brought up
-once under the `DynamicClock` (OAR1 0x4074, FREQ 45, CCR 225, TRISE 46), the target
-told not to acknowledge was still silent after a round to 48 MHz (`i2c_nack_addr`
-before and after) and answered once told to. At 48 MHz and at 16 MHz, never brought up
-again, it read FREQ back as the rung's APB1 (24, 16) with `init()`'s CCR and TRISE, and
-the nine shapes of letter `m` of that suite were exact at 100 and 400 kHz. With its
-error interrupt off and a read's closing NACK (AF) unread, its `prepare()` was ready,
-the round back to the boot rate was done and AF still stood after it, FREQ 45; read, the
-nine shapes were exact again. In the same suite's letter `x`, both roles of this I2C1
-and of FMPI2C1 in one clock, the targets up and the hosts not, I2C1 kept acknowledging
-with OAR1, `init()`'s CCR and TRISE and FREQ the rung's across a round to 16 MHz and
-back.
+**The target follows a clock round, never brought up again** (on the self-link,
+FMPI2C1 the controller, ten runs). Brought up once under the `DynamicClock`
+(OAR1 0x4074, FREQ 45, CCR 225, TRISE 46), the target told not to acknowledge
+was still silent after a round to 48 MHz (`i2c_nack_addr` before and after) and
+answered once told to. At 48 MHz and at 16 MHz, never brought up again, it read
+FREQ back as the rung's APB1 (24, 16) with `init()`'s CCR and TRISE, and the
+nine shapes of letter `m` of that suite were exact at 100 and 400 kHz. With its
+error interrupt off and a read's closing NACK (AF) unread, its `prepare()` was
+ready, the round back to the boot rate was done and AF still stood after it,
+FREQ 45; read, the nine shapes were exact again. In the same suite's letter
+`x`, both roles of this I2C1 and of FMPI2C1 in one clock, the targets up and
+the hosts not, I2C1 kept acknowledging with OAR1, `init()`'s CCR and TRISE and
+FREQ the rung's across a round to 16 MHz and back.
 
 **This controller's tenure ends with its STOP requested, not sent.** A write's
 completion comes at the last byte's BTF with CR1.STOP set (27.6.1), the STOP still to
@@ -1374,16 +1374,15 @@ Driver gaps, each with its reason:
   target object.
 
 Implemented, not bench-verified (each with what would measure it):
-- `I2cClient::flush()` as the driver's verb: the same sequence - PE down
-  across three reads of CR1, then up, at every closing NACK - ran by hand in
-  the instrument that measured it (the target-half finding above), now with
-  the window masked; as a verb it runs in `twi_peer` on the Nucleo-F446RE at
-  the close of every command read and in `test_stm32f4_fmpi2c`'s far end, and
-  runs of that suite and of `test_stm32_i2c` on the STM32G0B1RE against the
-  peer would establish it there. ACK and ALERT written back as
-  found (`pe_cycle()`) are read from the code alone: no letter of this
-  target lowers ACK or raises ALERT before a flush; a target letter that
-  does, its next address judged by a controller, would measure it.
+- `I2cClient::flush()` as the driver's verb: the same sequence - PE down across
+  three reads of CR1, then up, at every closing NACK - ran by hand in the
+  instrument that measured it (the target-half finding above), now with the
+  window masked; as a verb it runs in `twi_peer` on the Nucleo-F446RE at the
+  close of every command read, and a run of `test_stm32_rubato_i2c` on the
+  STM32G0B1RE against that peer would establish it there. ACK and ALERT written
+  back as found (`pe_cycle()`) are read from the code alone: no letter of this
+  target lowers ACK or raises ALERT before a flush; a target letter that does,
+  its next address judged by a controller, would measure it.
 - Both roles of one instance in one clock: letter v of `test_stm32f4_i2c` on the
   STM32F411CE (I2C1 on PB8/PB9, nothing on the pads but their pull-ups) lists
   `I2cHost<1>` and `I2cClient<1>` in one `DynamicClock` and judges, the client up and
@@ -1461,8 +1460,7 @@ Implemented, not bench-verified (each with what would measure it):
   the partner board, and still no race: two held STARTs released
   by one STOP serialize, this controller's going out about 2 us after
   the STOP and the partner's waiting behind it
-  ([../stm32g0/i2c.md](../stm32g0/i2c.md), "Two held STARTs released by one STOP
-  serialize"). What
+  ([../stm32g0/i2c.md](../stm32g0/i2c.md), "The peer bus"). What
   would measure it is a peer releasing its START by software at a delay
   swept across this one's.
 - A bus error status (`i2c_bus_error`): the host answers it for an

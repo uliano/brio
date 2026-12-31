@@ -194,9 +194,9 @@ partial, "-" = absent.
 | **2.6.7** ADC offset out of specification (A on rev B) | `test_stm32_analog` letter `a` prints CALFACT | not reached: the item's condition is VREF+ below 3.0 V and this rail measures 3317 mV. CALFACT came out at 46, neither of the 0x00 / 0x7F extremes |
 | **2.6.6** trigger latency documentation | - | no letter measures a trigger latency, so nothing is judged against the corrected 6.5 / 12.5 / 3.5 PCLK figures |
 | **2.9.1 / 2.9.2** LPTIM stuck (A / P) | the G0B1's 2.8.1 / 2.8.2, structurally and in the version's suite, `test_st_lptim_v1b` | unchanged: 82/82 on this die, both halves of the flag-clear discipline behaving as on the other |
-| **2.11.1** I2C tSU;DAT floors (P) | `test_stm32_i2c` letter `m`'s refusals | identical - the floors are the driver's compile-time and run-time refusals and do not depend on the die |
-| **2.11.2** I2C spurious BERR (A) | `test_stm32_i2c` letter `m` counts BERR over the run | not seen |
-| **2.11.6** I2C stalled when PCLK/I2CCLK is in 1.5..3 (A) | `test_stm32_i2c` letter `B`, a ratio of 2.75 | not yet run on this board; on the STM32G0B1RE, whose sheet does not list the item, it judges the host's path in the band ([../i2c.md](../i2c.md)) |
+| **2.11.1** I2C tSU;DAT floors (P) | the refusals, compiled (`test/family_stm32g0/i2c.cpp`) and in the version's suite | identical - the floors are the driver's compile-time and run-time refusals and do not depend on the die |
+| **2.11.2** I2C spurious BERR (A) | BERR counted over the bench's tenures ([../i2c.md](../i2c.md)) | not seen |
+| **2.11.6** I2C stalled when PCLK/I2CCLK is in 1.5..3 (A) | writes at a ratio of 2.75 | not run on this board; on the STM32G0B1RE, whose sheet does not list the item, no write stalled ([../i2c.md](../i2c.md)) |
 | **2.11.3 / 2.11.5 / 2.11.7** own-address match, NOSTRETCH underrun, SMBus slave timeout | multi-master, the NOSTRETCH target and the SMBus target are SELF-LINK roles | not staged on this board: its I2C1 faces a peer, not a second instance of its own |
 | **2.12.2** noisy receive line (A) | none today | the G0B1's 2.11.1, staged identically |
 | **2.12.3** prescaler documentation | none today | measured on this die too, and worse than a missing divider: a BASIC instance takes the PRESC value, reads it back and transmits nothing |
@@ -252,8 +252,8 @@ were written, the sheet arrived after), and the verdict is here.
 | **2.6.1, 2.6.3** the one-pulse trigger, output-compare clear - P/P; **2.6.4** TIM1's sync trigger missed by a slower slave - N/N; **2.6.5** TIM16/17 clocked by SYSCLK | 2.7.1, 2.7.3; none; none | - | not staged (2.6.1 needs a trigger placed at CNT = ARR of a cascaded master, 2.6.3 an `ocref_clr` this part has no comparator for, 2.6.4 has no G0B1 twin and no letter); 2.6.5 is Z only |
 | **2.7.1, 2.7.2** LPTIM stuck in its interrupt on a disable / on a flag clear - A/A, P/P | 2.8.1, 2.8.2 | lptim.hpp, as code | unchanged: `disable()` IS the RCC reset, a thread-mode clear with an interrupt enabled is refused |
 | **2.8.1** calendar initialization fails on consecutive INIT entries - A/A | 2.9.1 | `exit_init()` always waits; `test_st_rtc_v2` letter `c`, twenty in a row | did not reproduce on the unguarded path here either; the guarded path never corrupts a calendar |
-| **2.9.1** tSU;DAT shorter than one kernel clock - P/P | 2.10.1 | `test_stm32_i2c` letter `m` | the floors (4, 10, 20 MHz) are stricter than the datasheet's and the driver refuses below them |
-| **2.9.2** spurious BERR in master mode - A/A | 2.10.2 | `test_stm32_i2c` letter `m` | not seen: BERR swept 0 times; the driver counts it and never reports it - the workaround |
+| **2.9.1** tSU;DAT shorter than one kernel clock - P/P | 2.10.1 | the refusals, compiled and in the version's suite | the floors (4, 10, 20 MHz) are stricter than the datasheet's and the driver refuses below them |
+| **2.9.2** spurious BERR in master mode - A/A | 2.10.2 | BERR counted over the bench's tenures | not seen: BERR swept 0 times; the driver counts it and never reports it - the workaround |
 | **2.9.3** spurious master transfer upon own slave address match - P/P | none | - | not staged: it wants one node that is master and slave at once while a second master addresses it |
 | **2.10.1** data corruption from a glitch in the stop bit's second half - **A/A here, N/N on the G0B1** | 2.11.1 | none today | REPRODUCES on this die: the glitch in the second half reaches the byte, the one in the first half does not |
 | **2.11.1, 2.11.2** SPI BSY high after a disable / at the end of a slave transfer - A/A | 2.12.1, 2.12.2 | the driver's disable procedure and its client ([../../st/spi_v3.md](../../st/spi_v3.md)) | NOT STAGED on this board, whose SPI2 is wired to nothing |

@@ -796,6 +796,11 @@ extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
 extern "C" void USART2_IRQHandler() { (void)Serial::isr(); }
 #endif
 extern "C" void SysTick_Handler() { on_tick(); }
+#if defined(STM32F446xx)
+/// The FMPI2C host enables both of its lines at init().
+extern "C" void FMPI2C1_EV_IRQHandler() { (void)Fmp::isr(); }
+extern "C" void FMPI2C1_ER_IRQHandler() { (void)Fmp::error_isr(); }
+#endif
 /// TIM2's compare: letter e's failures.
 extern "C" void TIM2_IRQHandler() { Falls::isr(); }
 /// The crystal's ready flag: the leads counted from it.

@@ -1118,10 +1118,9 @@ G071RB: 0 and 1 of 4). ES0548 2.11.1's twin, **ES0487 2.10.1**, applies on Y and
 its control: the glitch in the stop bit's second half
 reaches the byte, the one in the first half does not.
 
-**AND IT IS WHY TWO OTHER SUITES MOVE THEIR CONSOLE TO LPUART1**
-(`test_stm32_clock`, `test_stm32_i2c`): a console whose
-divisor follows the switch under test cannot report on it, and every
-LPUART has a multiplexer (34.4.6). LPUART1_TX/RX reach PA2/PA3 at AF6 -
+**AND IT IS WHY ANOTHER SUITE MOVES ITS CONSOLE TO LPUART1**
+(`test_stm32_clock`): a console whose divisor follows the switch under test
+cannot report on it, and every LPUART has a multiplexer (34.4.6). LPUART1_TX/RX reach PA2/PA3 at AF6 -
 the same two pads.
 
 USART1 is FULL here, its CK, DE, RTS and CTS on **PB3 and PB4 at AF4**
