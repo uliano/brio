@@ -149,7 +149,9 @@ whether the manual tells the truth.
 
 **The chip's table.** `brio check <family>` compiles the driver over the
 table for every part of the family, and refuses what the part has not
-got. One run of the suite on the chip proves the lines and the pads.
+got. The addresses, the gates and the interrupt lines come from the
+device header by name; the pads, their function numbers and the DMA
+requests are copied from the data sheet, and are the lines to read twice.
 
 A verdict is on bytes, bits, order, flags, and on times counted in the
 block's own clock. What an operation costs the core is measured and
@@ -160,11 +162,17 @@ printed, and it fails nothing.
 | What changed | What is run again |
 |---|---|
 | the driver, the description, the model or the suite of a version | that version: on the PC, and once on one chip that carries it |
-| a chip's table | that table: `brio check` of its family, and the suite once on that chip |
+| a chip's table | that table: `brio check` of its family. The suite runs on that chip the next time its board is connected; no board is fetched for it |
 | anything else: another driver, a program, the place the linker gave the code | nothing |
 
 An image whose bytes moved is not a reason to run anything. Relocating
-code is the linker's work.
+code is the linker's work: a driver tested once is good in every program
+it is put in.
+
+One board at a time is enough. A suite's link has two instances of the
+same chip at its two ends, joined by short jumpers, so no suite asks for a
+second board, and a board is connected for the versions that no other
+board has proven yet.
 
 ## Adding a chip to a version
 
@@ -181,7 +189,8 @@ code is the linker's work.
 4. Compile it for every part: a unit in `test/family_<family>/`, and one
    in its `neg/` for each thing that must be refused.
 5. Write the desk of the suite, `<family>/src/apps/test_st_<name>.cpp`,
-   over `test/st/desk_<family>.hpp`, and run it once on a board.
+   over `test/st/desk_<family>.hpp`. It runs when the chip's board is next
+   connected.
 
 ## Adding a version
 
