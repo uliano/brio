@@ -8,6 +8,7 @@ does, so that a reader can check it, and compare.py fails on a record that
 no longer matches anything.
 """
 
+import copy
 import glob
 import os
 
@@ -36,12 +37,24 @@ class Version:
     {ours: [theirs, ...]}.
     names: a field the headers or the SVD spell otherwise, as
     {"REGISTER.THEIRS": "OURS"}.
+    elsewhere: a family whose files give the block another name (the
+    STM32F4's FMPI2C), as {family: {"instances": ..., "prefixes": ...,
+    "structs": ...}}.
     known: the disagreements."""
 
-    def __init__(self, families, instances, prefixes, structs, registers=None, names=None, known=()):
+    def __init__(self, families, instances, prefixes, structs, registers=None, names=None, known=(),
+                 elsewhere=None):
         self.families, self.instances, self.prefixes = families, instances, prefixes
         self.structs = structs
         self.registers, self.names, self.known = registers or {}, names or {}, list(known)
+        self.elsewhere = elsewhere or {}
+
+    def within(self, family):
+        """This version with the names that family's files give it."""
+        there = copy.copy(self)
+        for what, value in self.elsewhere.get(family, {}).items():
+            setattr(there, what, value)
+        return there
 
 
 def load():

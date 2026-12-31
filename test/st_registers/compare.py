@@ -77,7 +77,7 @@ def header(path):
     """A device header's register structs and field macros."""
     text = open(path, encoding="utf-8", errors="replace").read()
     structs = {}
-    for body, name in re.findall(r"typedef struct\s*\{(.*?)\}\s*(\w+_TypeDef)\s*;", text, re.S):
+    for body, name in re.findall(r"typedef struct\s*\{(.*?)\}\s*(\w+TypeDef)\s*;", text, re.S):
         body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
         at, members = 0, {}
         for width, member, dim in re.findall(r"uint(8|16|32)_t\s+(\w+)\s*(?:\[\s*(\w+)\s*\])?\s*;", body):
@@ -94,16 +94,16 @@ def header(path):
         structs[name] = members
     pos = {m: int(v, 0) for m, v in re.findall(r"#define\s+(\w+)_Pos\s+\(?(\d+)U?L?\)?", text)}
     fields = {}
-    for m, value in re.findall(r"#define\s+(\w+)_Msk\s+\(?\s*(0x[0-9A-Fa-f]+)U?L?\s*<<\s*\w+_Pos\s*\)?", text):
+    for m, value in re.findall(r"#define\s+(\w+)_Msk\s+\(?\s*(0x[0-9A-Fa-f]+|\d+)U?L?\s*<<\s*\w+_Pos\s*\)?", text):
         if m in pos:
-            fields[m] = (pos[m], bin(int(value, 16)).count("1"))
+            fields[m] = (pos[m], bin(int(value, 0)).count("1"))
     return structs, fields
 
 
 def number(text):
-    """An SVD's number. A few reset values (the STM32F4's SPI_I2SPR) are the
-    manual's eight hexadecimal digits without their prefix."""
-    return int(text, 16 if len(text) == 8 and text.isdigit() else 0)
+    """An SVD's number. A few (the STM32F4's SPI_I2SPR reset value) are the
+    manual's hexadecimal digits without their 0x: 00000010 is 0x10."""
+    return int(text, 16) if re.fullmatch(r"0[0-9A-Fa-f]+", text) else int(text, 0)
 
 
 @functools.lru_cache(maxsize=None)
@@ -117,8 +117,7 @@ def svd(path):
         regs = []
         for r in source.iter("register"):
             reset = r.findtext("resetValue") or source.findtext("resetValue")
-            reg = Reg(r.findtext("name"), int(r.findtext("addressOffset"), 0),
-                      number(reset) if reset else None)
+            reg = Reg(r.findtext("name"), number(r.findtext("addressOffset")), number(reset) if reset else None)
             for x in r.iter("field"):
                 span = x.findtext("bitRange")
                 if span:
@@ -140,12 +139,11 @@ def plain(name):
     return name.upper().replace("_", "")
 
 
-WRITABLE = {"rw": True, "w": True, "rc_w0": True, "rc_w1": True, "rs": True, "port": True, "r": False}
+WRITABLE = {"rw": True, "w": True, "rc_w0": True, "rc_w1": True, "rs": True, "t": True, "port": True, "r": False}
 
 
-def against_header(version, regs, path, say):
+def against_header(version, where, regs, path, say):
     structs, macros = header(path)
-    where = VERSIONS[version]
     present = False
     for struct, base, copies, stride, first in where.structs:
         if struct not in structs:
@@ -171,27 +169,38 @@ def against_header(version, regs, path, say):
                 for m, span in macros.items():
                     if m.startswith(head):
                         theirs.setdefault(m[len(head):], span)
-        compare_fields(version, r, {n: (p, w, None) for n, (p, w) in theirs.items()}, say, header_view=True)
+        compare_fields(version, r, {n: (p, w, None) for n, (p, w) in theirs.items()}, say, other_readings(regs, r),
+                       header_view=True)
     return True
 
 
 def against_svd(version, regs, peripheral, say):
-    theirs = {r.offset: r for r in peripheral}
+    theirs, resets = {}, {}
+    for t in peripheral:    # an SVD gives a register of two readings twice, at one offset
+        whole = theirs.setdefault(t.offset, Reg(t.name, t.offset, t.reset))
+        whole.fields += t.fields
+        resets.setdefault(t.offset, []).append(t.reset)
     for r in regs:
         if r.offset not in theirs:
             if r.view is None:
                 say(r.name, "", "absent", f"no register at 0x{r.offset:02x}")
             continue
         t = theirs[r.offset]
-        if r.view is None and t.reset is not None and t.reset != r.reset:
+        if r.view is None and t.reset is not None and r.reset not in resets[r.offset]:
             say(r.name, "", "reset", f"0x{t.reset:x}, described 0x{r.reset:x}")
-        compare_fields(version, r, {f.name: (f.pos, f.width, f.access) for f in t.fields}, say)
+        compare_fields(version, r, {f.name: (f.pos, f.width, f.access) for f in t.fields}, say, other_readings(regs, r))
     for offset, t in theirs.items():
         if not any(r.offset == offset for r in regs):
             say(t.name, "", "extra", f"at 0x{offset:02x}")
 
 
-def compare_fields(version, r, theirs, say, header_view=False):
+def other_readings(regs, r):
+    """The fields of the other readings of r's offset (a timer's capture and
+    compare modes share a register): not r's, and not extra."""
+    return {plain(f.name) for q in regs if q is not r and q.offset == r.offset for f in q.fields}
+
+
+def compare_fields(version, r, theirs, say, others, header_view=False):
     names = VERSIONS[version].names
     left = {}
     for name, span in theirs.items():
@@ -209,7 +218,9 @@ def compare_fields(version, r, theirs, say, header_view=False):
             say(r.name, f.name, "position", f"at {pos}, {width} bits; described at {f.pos}, {f.width} bits")
         if access is not None and (access != "read-only") != WRITABLE[f.access]:
             say(r.name, f.name, "access", f"{access}, described {f.access}")
-    for name, pos, width, _ in left.values():
+    for ours, (name, pos, width, _) in left.items():
+        if ours in others:
+            continue
         inside = [f for f in r.fields if f.pos <= pos and pos + width <= f.pos + f.width]
         if header_view and inside:
             continue    # a header names one bit or one value of a field too (BR_0)
@@ -239,13 +250,14 @@ def main():
             return say
 
         for family in where.families:
+            there = where.within(family)
             for path in sorted(glob.glob(f"{ROOT}/third_party/cmsis-device-{family[5:]}/Include/stm32*.h")):
                 name = os.path.basename(path)
-                if name != f"{family}xx.h" and against_header(version, regs, path, sayer(name)):
+                if name != f"{family}xx.h" and against_header(version, there, regs, path, sayer(name)):
                     sources += 1
             for path in sorted(glob.glob(f"{ROOT}/{family}/svd/*.svd")):
                 for name, peripheral in svd(path).items():
-                    if re.fullmatch(where.instances, name):
+                    if re.fullmatch(there.instances, name):
                         against_svd(version, regs, peripheral, sayer(f"{os.path.basename(path)}:{name}"))
                         sources += 1
         fields = sum(len(r.fields) for r in regs)
