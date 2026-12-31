@@ -3071,14 +3071,16 @@ constexpr uint8_t can_filter_banks(uint8_t n) {
 /// the other's begin?
 constexpr bool can_dual() { return can_present(2); }
 
-#if defined(CAN1_BASE)
 /// The four vectors an instance has (30.8): the three transmit mailboxes
 /// share one, each receive FIFO has its own, and the error, wake-up and
 /// sleep events share the fourth. None of them is shared with another
-/// peripheral on any header of this family.
+/// peripheral on any header of this family. NonMaskableInt_IRQn, a
+/// number no line has, where the part has no such instance.
 constexpr IRQn_Type can_tx_irq(uint8_t n) {
     switch (n) {
+#if defined(CAN1_BASE)
         case 1: return CAN1_TX_IRQn;
+#endif
 #if defined(CAN2_BASE)
         case 2: return CAN2_TX_IRQn;
 #endif
@@ -3090,9 +3092,11 @@ constexpr IRQn_Type can_tx_irq(uint8_t n) {
 }
 
 /// The vector receive FIFO `fifo` (0 or 1) of instance `n` raises.
-constexpr IRQn_Type can_rx_irq(uint8_t n, uint8_t fifo) {
+constexpr IRQn_Type can_rx_irq(uint8_t n, [[maybe_unused]] uint8_t fifo) {
     switch (n) {
+#if defined(CAN1_BASE)
         case 1: return fifo == 0u ? CAN1_RX0_IRQn : CAN1_RX1_IRQn;
+#endif
 #if defined(CAN2_BASE)
         case 2: return fifo == 0u ? CAN2_RX0_IRQn : CAN2_RX1_IRQn;
 #endif
@@ -3106,7 +3110,9 @@ constexpr IRQn_Type can_rx_irq(uint8_t n, uint8_t fifo) {
 /// The status-change and error vector of instance `n`.
 constexpr IRQn_Type can_sce_irq(uint8_t n) {
     switch (n) {
+#if defined(CAN1_BASE)
         case 1: return CAN1_SCE_IRQn;
+#endif
 #if defined(CAN2_BASE)
         case 2: return CAN2_SCE_IRQn;
 #endif
@@ -3116,24 +3122,24 @@ constexpr IRQn_Type can_sce_irq(uint8_t n) {
         default: return NonMaskableInt_IRQn;
     }
 }
-#endif
 
 /**
- * IS THE TIME-TRIGGERED COMMUNICATION ERRATUM LIVE ON THIS PART CLASS?
- * ES0206 2.13.1 (every revision of the F427/F437/F429/F439), ES0298
- * 2.15.1 (every revision of the F446) and ES0321 2.15.1 (every revision
- * of the F469/F479) say the same thing in the same words: the mode "is
- * not supported", no time stamp is available, and CAN_MCR.TTCM "must be
- * kept cleared" - with no workaround. Keyed on the part class because an
- * erratum is a document and not a register, and TRUE only for the
- * classes whose errata sheet was read: on the others stm32f4/can.hpp
- * lets the bit be written and the document says which sheets were not
- * read.
+ * WHETHER THE TIME-TRIGGERED MODE IS UNDER ERRATUM ON THIS PART CLASS.
+ * "bxCAN time-triggered communication mode not supported": no time stamp is
+ * available and CAN_MCR.TTCM "must be kept cleared", on every revision and
+ * with no workaround. The sheets that say it: the F405/F407 and F415/F417's
+ * (ES0182 2.13.1), ES0206 2.13.1 (F427, F437, F429, F439), ES0298
+ * 2.15.1 (F446), ES0321 2.15.1 (F469, F479) and ES0372 2.15.1 (F413, F423).
+ * Keyed on the part class because an erratum is a document and not a
+ * register, and true only for the classes whose sheet was read: the F412's
+ * was not, and there the bit can be written.
  */
 constexpr bool can_ttcm_erratum() {
-#if defined(STM32F427xx) || defined(STM32F437xx) || defined(STM32F429xx) || \
-    defined(STM32F439xx) || defined(STM32F446xx) || defined(STM32F469xx) || \
-    defined(STM32F479xx)
+#if defined(STM32F405xx) || defined(STM32F407xx) || defined(STM32F415xx) || \
+    defined(STM32F417xx) || defined(STM32F427xx) || defined(STM32F437xx) || \
+    defined(STM32F429xx) || defined(STM32F439xx) || defined(STM32F446xx) || \
+    defined(STM32F469xx) || defined(STM32F479xx) || defined(STM32F413xx) || \
+    defined(STM32F423xx)
     return true;
 #else
     return false;

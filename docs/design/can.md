@@ -121,7 +121,7 @@ the active object does.
 - **The transmit outcome.** A bxCAN's mailbox flags (completed, sent
   and acknowledged, arbitration lost, error) and an M_CAN's transmit
   event (completed, or completed in spite of a cancellation, with the
-  marker the program gave the frame). The bxCAN stratum carries it as
+  marker the program gave the frame). The bxCAN's driver carries it as
   `CanTxResult`; it becomes the vocabulary's if another controller
   reports the same four facts.
 - **The modes.** Loopback, silent, the M_CAN's restricted operation
@@ -162,5 +162,5 @@ state is read.
 | stratum | realization | beyond the vocabulary |
 |---|---|---|
 | stm32g0, stm32g4, stm32h5 | `Fdcan` (`st/fdcan_v1.hpp` over each family's `fdcan.hpp`), the M_CAN | `FdcanFrame`, the FD superset (sixty-four bytes, FD, BRS, ESI, the marker, the non-matching flag) with its own codecs; `FdcanBitTiming` in register units for both phases and `fdcan_bit_timing_for` / `fdcan_data_timing_for` under the smallest-prescaler rule; the error state as three flags of `FdcanStatus` and `FdcanErrorCounters` with the receive-passive flag and the logging counter beside the two; `FdcanError` is `CanError` under the chapter's name ([the FDCAN's page](../st/fdcan_v1.md)) |
-| stm32f4 | `Can<1|2|3>` (`stm32f4/can.hpp`) over the bxCAN | `CanFrame` and `CanTiming` as the vocabulary has them; `can_timing_limits` from RM0390 30.9.7 (a ten-bit divider, four-, three- and two-bit segments, three to twenty-five quanta) bound into `can_timing_for` / `can_timing_valid`; the error state as `error_warning()` / `error_passive()` / `bus_off()` and the counters as `tec()` / `rec()`, with `error_state()` and `error_counters()` folding them into the vocabulary's types; `CanTxResult` the mailbox's four flags; the filter banks, the two FIFOs, the three modes ([the STM32F4 CAN page](../stm32f4/can.md)) |
+| stm32f4 | `Can<1|2|3>` (`st/bxcan.hpp` over the family's `stm32f4/can.hpp`), the bxCAN | `CanFrame` and `CanTiming` as the vocabulary has them; `can_timing_limits` from RM0090 32.7.7 (a ten-bit divider, four-, three- and two-bit segments, three to twenty-five quanta) bound into `can_timing_for` / `can_timing_valid`; the error state as `error_warning()` / `error_passive()` / `bus_off()` and the counters as `tec()` / `rec()`, with `error_state()` and `error_counters()` folding them into the vocabulary's types; `CanTxResult` the mailbox's four flags; the filter banks, the two FIFOs, the three modes ([the bxCAN's page](../st/bxcan.md)) |
 | ch32vx03 | none | the bxCAN of the CH32V203 and the CH32V303 (the STM32F4's design under WCH's names, one controller on each part) waits for the pass that brings every platform's CAN onto a bus with a second transceiver ([the CH32V203/CH32V303 page](../ch32vx03/README.md)) |

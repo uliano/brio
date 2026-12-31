@@ -76,14 +76,18 @@ def described(program):
 def header(path):
     """A device header's register structs and field macros."""
     text = open(path, encoding="utf-8", errors="replace").read()
-    structs = {}
+    structs, sizes = {}, {}
     for body, name in re.findall(r"typedef struct\s*\{(.*?)\}\s*(\w+TypeDef)\s*;", text, re.S):
         body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
         at, members = 0, {}
-        for width, member, dim in re.findall(r"uint(8|16|32)_t\s+(\w+)\s*(?:\[\s*(\w+)\s*\])?\s*;", body):
+        for width, inner, member, dim in re.findall(
+                r"(?:uint(8|16|32)_t|(\w+_TypeDef))\s+(\w+)\s*(?:\[\s*(\w+)\s*\])?\s*;", body):
+            n = int(dim.rstrip("Uu"), 0) if dim else 1
+            if inner:           # a struct of this header, words all through: its registers are compared as its own
+                at = (at + 3) // 4 * 4 + n * sizes.get(inner, 0)
+                continue
             size = int(width) // 8
             at = (at + size - 1) // size * size
-            n = int(dim.rstrip("Uu"), 0) if dim else 1
             if not member.upper().startswith("RESERVED"):
                 if dim:
                     for i in range(n):
@@ -91,7 +95,7 @@ def header(path):
                 else:
                     members[member] = at
             at += n * size
-        structs[name] = members
+        structs[name], sizes[name] = members, at
     pos = {m: int(v, 0) for m, v in re.findall(r"#define\s+(\w+)_Pos\s+\(?(\d+)U?L?\)?", text)}
     fields = {}
     for m, value in re.findall(r"#define\s+(\w+)_Msk\s+\(?\s*(0x[0-9A-Fa-f]+|\d+)U?L?\s*<<\s*\w+_Pos\s*\)?", text):
