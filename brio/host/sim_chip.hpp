@@ -85,6 +85,8 @@ struct SimPin {
     SimPin() = delete;
 
     static constexpr SimPadName name = sel.name();
+    static constexpr char port_letter = sel.port;
+    static constexpr uint8_t pin_number = sel.pin;
 
     static constexpr SimPinRef ref() { return {name}; }
 

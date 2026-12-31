@@ -93,7 +93,7 @@
  * enabled channel also draws about 170 uA from VREF+ buffered, 160
  * unbuffered (table 98's IDDV(DAC), typical): on a board that feeds VREF+ through a resistor, the
  * reference the ADC measures against moves when the DAC is enabled
- * (docs/stm32h5/adc.md, letter h).
+ * (docs/stm32h5/adc.md).
  *
  * Errata, ES0565 Rev 9: no DAC item in its own section; the system's
  * 2.2.31 - "the DAC output voltage might be incorrect when the DAC kernel

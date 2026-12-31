@@ -63,7 +63,7 @@ library (STM32CubeH5's `stm32h5xx_hal_dac.c`) is not on the desk: the
 examples that carry the ADC's do not carry it - a stated gap of the
 method, below. Driver: `stm32h5/dac.hpp`; the player
 `stm32h5/dma.hpp`'s `DmaLoopEngine`. Bench suite: `test_stm32h5_analog`
-(letters `a`, `c`, `h`, `i`, `j`, `k`), shared with the ADCs and
+(letters `a`, `c`, `i`, `j`, `k`, `u`), shared with the ADCs and
 VREFBUF. Family fixture `test/family_stm32h5/dac.cpp` and three
 negatives under `brio check stm32h5`.
 
@@ -127,8 +127,8 @@ its reading.
 **The draw on VREF+.** Each enabled channel takes about 170 uA from
 VREF+ buffered and 160 uA unbuffered (table 98's IDDV(DAC), typical). Where a board
 feeds VREF+ through a resistor, enabling the DAC moves the reference the
-ADC measures against ([adc.md](adc.md), letter `h`: 20 mV on the 100-pin
-bench board).
+ADC measures against ([adc.md](adc.md), "Bench findings": 20 mV on the
+100-pin bench board).
 
 **ES0565 2.2.31**: "the DAC output voltage might be incorrect when the DAC
 kernel clock is different from rcc_hclk or sys_ck". ADCDACSEL is the ADCs'
@@ -272,7 +272,7 @@ each; where the boards differ both are given, the RGT6's first.
   the ADC's noise; [adc.md](adc.md)). With no trigger DOR read the
   written code at once. The smallest use's `dac_setup()` once and
   `set_level()` twice set the codes `dac_code()` gives for 1000 and
-  2000 mV at the VDDA letter `b` measured (1239 to 1242 and 2477 to
+  2000 mV at the VDDA measured then (1239 to 1242 and 2477 to
   2484), and a second `configure()` on the enabled channel was refused.
 - **The stream** (letter `i`): the ramp played at 500 ksps by the loop
   engine was read back by the ADC sample by sample, every one of 16384 in
@@ -312,7 +312,7 @@ each; where the boards differ both are given, the RGT6's first.
   picofarads: 2500 read back as 1820..1822 and 1853..1864 - the pad cannot
   hold a level between refreshes without a capacitor (table 98's CSH is
   0.1 to 1 uF).
-- **The draw on VREF+** (letter `h`, [adc.md](adc.md)): the two channels
+- **The draw on VREF+** ([adc.md](adc.md), "Bench findings"): the two channels
   enabled lowered VREF+ by 20 mV on the 100-pin board, whose VREF+ comes
   from VDDA through 47 Ohm, and by nothing measurable on the LQFP64,
   which bonds VREF+ to VDDA.

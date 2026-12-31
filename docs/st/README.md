@@ -47,7 +47,7 @@ where the family has a driver for them (its `README.md` says).
 
 | Peripheral | STM32F4 | STM32G0 | STM32G4 | STM32H5 |
 |---|---|---|---|---|
-| ADC | v1 | v2 | v3 | v3 |
+| ADC | v1 | v2 | **[v3](adc_v3.md)** | **[v3](adc_v3.md)** |
 | CAN | bxCAN | **[FDCAN v1](fdcan_v1.md)** | **[FDCAN v1](fdcan_v1.md)** | **[FDCAN v1](fdcan_v1.md)** |
 | comparator | - | v1 | v2 | - |
 | CRC | v1 | v3 | v3 | v3 |

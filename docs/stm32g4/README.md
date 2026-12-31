@@ -200,7 +200,7 @@ there is.
 
 This stratum holds the platform, the clock, the pins and, for each
 peripheral with a document below, this chip's table; every other chapter
-of RM0440 is born with its first user - EXTI, the HRTIM, the ADCs, DACs,
+of RM0440 is born with its first user - EXTI, the HRTIM, the DACs,
 comparators and op-amps, I2C, USB, UCPD, the RTC, the CORDIC and
 FMAC, the RNG, the CRC, the flash's write and erase, the sleep modes, the
 tickless timebase. The order they come in is a decision for the project's
@@ -217,6 +217,8 @@ Implemented but not bench-verified:
 
 - **The SPI**: compiled on every header, run on no board
   ([spi.md](spi.md)).
+- **The ADC**: compiled on every header RM0440 covers, run on no board
+  ([adc.md](adc.md)).
 - **The DMA and its request multiplexer**: compiled on every header, run on
   no board ([dma.md](dma.md)).
 - **The FDCAN**: compiled on every header, run on no board
@@ -249,6 +251,7 @@ the driver.
 | [port.md](port.md) | GPIO: this family's facts for version 2 of ST's block ([../st/gpio_v2.md](../st/gpio_v2.md)): the port clocks on AHB2 off at reset; the package a build axis, the two 48-pin pinouts told apart, a pad the named package does not bond refused at compile time; the pads that are not plain out of reset (the debug port, PB4/PB6's dead-battery pull-downs armed by PA10/PA9 and released by every verb that configures either and written by none once released, `test_stm32g4_port`'s letter `t` staging and judging both twenty runs of twenty, PB8-BOOT0, PG10-NRST, the crystals' pads, PC13 against the LSE); PC6 driven by `blink` and read back halted |
 | [usart.md](usart.md) | USART, UART, LPUART: this family's facts for version 4 of ST's blocks, whose drivers and documents are [../st/usart_v4.md](../st/usart_v4.md) and [../st/lpuart_v4.md](../st/lpuart_v4.md) (USART1..3 full, UART4/5 basic, LPUART1, eight-deep FIFOs, four kernel clocks per instance in RCC_CCIPR, ES0430 2.16.x and 2.17.1); the console measured at 115200: 34 interrupts for 256 bytes, 23 cycles a byte in the interrupt, the wire never waiting; engines optional, no wake from Stop |
 | [spi.md](spi.md) | SPI and I2S: this family's facts for version 3 of ST's block, whose driver and document are [../st/spi_v3.md](../st/spi_v3.md): SPI1 to SPI4 and which part has which, their clock gates, vectors and DMAMUX requests, the I2S in SPI2 and SPI3 on one shared clock selector, the pads the UFQFPN48 gives each instance, the data sheet's 75 MHz that /2 passes at 170 MHz; the host polled or on two DMA engines; compiled on every header, NOT RUN ON SILICON |
+| [adc.md](adc.md) | The converters: this family's facts for version 3 of ST's block, whose driver and document are [../st/adc_v3.md](../st/adc_v3.md): ADC1 to ADC5 in two common blocks and which part has which, their clock gates, vectors (ADC1 and ADC2 share one) and DMAMUX requests, 0.14 to 60 MHz in range 1, one regular result waiting unread, DS12288's pad map with a channel per converter, the internal sources with the factory's words taken at 3.0 V; no amplifier output; compiled on every header RM0440 covers, NOT RUN ON SILICON |
 | [dma.md](dma.md) | DMA and DMAMUX: this family's facts for version 1 of ST's basic DMA and of its request multiplexer, whose drivers and documents are [../st/bdma_v1.md](../st/bdma_v1.md) and [../st/dmamux_v1.md](../st/dmamux_v1.md): six or eight channels a controller, a line a channel, the multiplexer's own clock gate; compiled on every header, NOT RUN ON SILICON |
 | [tim.md](tim.md) | The timers: this family's facts for version 2 of ST's block, whose driver and document are [../st/timer_v1.md](../st/timer_v1.md): which part has TIM5 and TIM20, the three vectors TIM1 shares with TIM15, TIM16 and TIM17, what is behind the internal triggers and the input codes, the DMAMUX requests; compiled on every header, NOT RUN ON SILICON |
 | [lptim.md](lptim.md) | The low-power timer: this family's facts for version 1b of ST's block, whose driver and document are [../st/lptim_v1b.md](../st/lptim_v1b.md): the one instance, its four kernel clocks, thirteen triggers, the inputs' sources in the option register, the wake line, the pads; compiled on every header, NOT RUN ON SILICON |

@@ -17,7 +17,7 @@ through 47 Ohm - so
 the buffer must never drive the pad, and the smallest use is the reset
 state: the reference is `Ref::external`, the board's analog supply,
 measured rather than assumed (a complete function; ADC1 initialized as
-[adc.md](adc.md)'s smallest use shows, VREFINT selected):
+[../st/adc_v3.md](../st/adc_v3.md)'s smallest use shows, VREFINT selected):
 
 ```cpp
 #include "stm32h5/adc.hpp"
@@ -46,7 +46,7 @@ at all. `select_scale()` takes no word: it changes the level and its
 trim with the buffer off and drives nothing. And on a board that feeds
 VREF+ through a resistor, what the converters draw from it moves it:
 the DAC's two channels lowered it by 20 mV on the 100-pin bench board
-([adc.md](adc.md), letter `h`), so VREF+ is measured in the state the
+([adc.md](adc.md), "Bench findings"), so VREF+ is measured in the state the
 conversions see.
 
 ## Documents of record

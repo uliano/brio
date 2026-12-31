@@ -691,6 +691,181 @@ constexpr uint8_t dmamux_register_of(uint8_t channel) {
                         : static_cast<uint8_t>(channel + (DMAMUX1_Channel6_BASE - DMAMUX1_BASE) / 4u - 6u);
 }
 
+// ---- the ADCs (RM0440 ch. 21; DS12288 tables 12 and 66) ---------------------------
+//
+// Two blocks. ADC1 and ADC2 are a pair on every part, behind ADC12EN; ADC3,
+// ADC4 and ADC5 share the second one, behind ADC345EN, where a part has
+// them: all three on the G473, G474, G483 and G484, ADC3 alone on the G471,
+// G491 and G4A1 (the headers).
+
+/// ADCn's register block, 0 where the header declares none.
+constexpr uint32_t adc_base(uint8_t n) {
+    switch (n) {
+#if defined(ADC1_BASE)
+        case 1: return ADC1_BASE;
+#endif
+#if defined(ADC2_BASE)
+        case 2: return ADC2_BASE;
+#endif
+#if defined(ADC3_BASE)
+        case 3: return ADC3_BASE;
+#endif
+#if defined(ADC4_BASE)
+        case 4: return ADC4_BASE;
+#endif
+#if defined(ADC5_BASE)
+        case 5: return ADC5_BASE;
+#endif
+        default: return 0u;
+    }
+}
+constexpr bool adc_present(uint8_t n) { return adc_base(n) != 0u; }
+
+/// The common block ADCn shares (21.8).
+constexpr uint32_t adc_common_base(uint8_t n) {
+    switch (n) {
+#if defined(ADC12_COMMON_BASE)
+        case 1:
+        case 2: return ADC12_COMMON_BASE;
+#endif
+#if defined(ADC345_COMMON_BASE)
+        case 3:
+        case 4:
+        case 5: return ADC345_COMMON_BASE;
+#endif
+        default: return 0u;
+    }
+}
+
+/// The gate and reset bit of ADCn's block in RCC_AHB2ENR and RCC_AHB2RSTR
+/// (7.4.15, 7.4.9), and the position of its two-bit kernel clock selector
+/// in RCC_CCIPR (7.4.26), 0xFF where there is no such block.
+constexpr uint32_t adc_clock_mask(uint8_t n) {
+#if defined(RCC_AHB2ENR_ADC345EN)
+    return n <= 2u ? RCC_AHB2ENR_ADC12EN : RCC_AHB2ENR_ADC345EN;
+#else
+    return n <= 2u ? RCC_AHB2ENR_ADC12EN : 0u;
+#endif
+}
+constexpr uint32_t adc_reset_mask(uint8_t n) {
+#if defined(RCC_AHB2RSTR_ADC345RST)
+    return n <= 2u ? RCC_AHB2RSTR_ADC12RST : RCC_AHB2RSTR_ADC345RST;
+#else
+    return n <= 2u ? RCC_AHB2RSTR_ADC12RST : 0u;
+#endif
+}
+constexpr uint8_t adc_clock_select_pos(uint8_t n) {
+#if defined(RCC_CCIPR_ADC345SEL_Pos)
+    return n <= 2u ? RCC_CCIPR_ADC12SEL_Pos : RCC_CCIPR_ADC345SEL_Pos;
+#else
+    return n <= 2u ? RCC_CCIPR_ADC12SEL_Pos : 0xFFu;
+#endif
+}
+
+/// ADCn's vector: one for ADC1 and ADC2 together, one each for the others.
+constexpr IRQn_Type adc_irq(uint8_t n) {
+    switch (n) {
+#if defined(ADC3_BASE)
+        case 3: return ADC3_IRQn;
+#endif
+#if defined(ADC4_BASE)
+        case 4: return ADC4_IRQn;
+#endif
+#if defined(ADC5_BASE)
+        case 5: return ADC5_IRQn;
+#endif
+        default: return ADC1_2_IRQn;
+    }
+}
+
+/// The DMAMUX request number (table 93).
+constexpr uint8_t adc_dma_request(uint8_t n) {
+    return n == 1u ? uint8_t{5} : static_cast<uint8_t>(34u + n);   // 36 to 39 for ADC2 to ADC5
+}
+
+/// Whether the pad map of the converters was read: DS12288 table 12, the
+/// STM32G474's.
+inline constexpr bool adc_pad_map_read = ds12288_part;
+
+/// One pad with an ADC function: the channel it is on each converter, 0
+/// where that one does not reach it (channel 0 is on no pad: figures 84 to
+/// 88 tie its input to VSSA).
+struct AdcPad {
+    char port;
+    uint8_t pin;
+    uint8_t channel[5];   ///< on ADC1 to ADC5
+};
+inline constexpr AdcPad adc_pads[] = {
+    {'A', 0, {1, 1, 0, 0, 0}},      {'A', 1, {2, 2, 0, 0, 0}},      {'A', 2, {3, 0, 0, 0, 0}},
+    {'A', 3, {4, 0, 0, 0, 0}},      {'A', 4, {0, 17, 0, 0, 0}},     {'A', 5, {0, 13, 0, 0, 0}},
+    {'A', 6, {0, 3, 0, 0, 0}},      {'A', 7, {0, 4, 0, 0, 0}},      {'A', 8, {0, 0, 0, 0, 1}},
+    {'A', 9, {0, 0, 0, 0, 2}},      {'B', 0, {15, 0, 12, 0, 0}},    {'B', 1, {12, 0, 1, 0, 0}},
+    {'B', 2, {0, 12, 0, 0, 0}},     {'B', 11, {14, 14, 0, 0, 0}},   {'B', 12, {11, 0, 0, 3, 0}},
+    {'B', 13, {0, 0, 5, 0, 0}},     {'B', 14, {5, 0, 0, 4, 0}},     {'B', 15, {0, 15, 0, 5, 0}},
+    {'C', 0, {6, 6, 0, 0, 0}},      {'C', 1, {7, 7, 0, 0, 0}},      {'C', 2, {8, 8, 0, 0, 0}},
+    {'C', 3, {9, 9, 0, 0, 0}},      {'C', 4, {0, 5, 0, 0, 0}},      {'C', 5, {0, 11, 0, 0, 0}},
+    {'D', 8, {0, 0, 0, 12, 12}},    {'D', 9, {0, 0, 0, 13, 13}},    {'D', 10, {0, 0, 7, 7, 7}},
+    {'D', 11, {0, 0, 8, 8, 8}},     {'D', 12, {0, 0, 9, 9, 9}},     {'D', 13, {0, 0, 10, 10, 10}},
+    {'D', 14, {0, 0, 11, 11, 11}},  {'E', 7, {0, 0, 4, 0, 0}},      {'E', 8, {0, 0, 6, 6, 6}},
+    {'E', 9, {0, 0, 2, 0, 0}},      {'E', 10, {0, 0, 14, 14, 14}},  {'E', 11, {0, 0, 15, 15, 15}},
+    {'E', 12, {0, 0, 16, 16, 16}},  {'E', 13, {0, 0, 3, 0, 0}},     {'E', 14, {0, 0, 0, 1, 0}},
+    {'E', 15, {0, 0, 0, 2, 0}},     {'F', 0, {10, 0, 0, 0, 0}},     {'F', 1, {0, 10, 0, 0, 0}},
+};
+
+/// The channel pad P<port><pin> is on converter n, 0xFF for none.
+constexpr uint8_t adc_pad_channel(uint8_t n, char port, uint8_t pin) {
+    if (!adc_pad_map_read || n < 1u || n > 5u) {
+        return 0xFFu;
+    }
+    for (const AdcPad& p : adc_pads) {
+        if (p.port == port && p.pin == pin && p.channel[n - 1u] != 0u) {
+            return p.channel[n - 1u];
+        }
+    }
+    return 0xFFu;
+}
+
+/// The channels that have a negative input, one bit a channel (figures 84
+/// to 88's ADCx_INNi): the negative input of channel i is the pad of
+/// channel i + 1.
+constexpr uint32_t adc_differential_channels(uint8_t n) {
+    switch (n) {
+        case 1: return 0x0'4FFEu;   // 1 to 11 and 14
+        case 2: return 0x0'7FFEu;   // 1 to 14
+        case 3: return 0x0'0FFEu;   // 1 to 11
+        case 4: return 0x0'FFFEu;   // 1 to 15
+        case 5: return 0x0'FFC2u;   // 1 and 6 to 15
+        default: return 0u;
+    }
+}
+
+/// The channel whose NEGATIVE input the pad is on converter n, 0xFF for
+/// none.
+constexpr uint8_t adc_pad_negative_of(uint8_t n, char port, uint8_t pin) {
+    const uint8_t ch = adc_pad_channel(n, port, pin);
+    if (ch == 0xFFu || (adc_differential_channels(n) & (1u << (ch - 1u))) == 0u) {
+        return 0xFFu;
+    }
+    return static_cast<uint8_t>(ch - 1u);
+}
+
+/// The channels converter `seer` must not convert while `owner`'s DIFSEL is
+/// `dif` (21.4.7's caution), one bit a channel. The table is walked only for
+/// a `dif` that is not 0.
+constexpr uint32_t adc_shadowed_channels(uint8_t owner, uint8_t seer, uint32_t dif) {
+    if (!adc_pad_map_read || dif == 0u || owner < 1u || owner > 5u || seer < 1u || seer > 5u) {
+        return 0u;
+    }
+    uint32_t m = 0;
+    for (const AdcPad& p : adc_pads) {
+        const uint8_t of = adc_pad_negative_of(owner, p.port, p.pin);
+        if (of != 0xFFu && (dif & (1u << of)) != 0u && p.channel[seer - 1u] != 0u) {
+            m |= 1u << p.channel[seer - 1u];
+        }
+    }
+    return m;
+}
+
 // ---- the UCPD's dead-battery pull-downs ---------------------------------------
 
 /// PWR_CR3's bit that removes the UCPD1 dead-battery pull-downs on PB4 and
