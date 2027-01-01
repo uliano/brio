@@ -294,7 +294,7 @@ another chip: the table of that chip is checked on a PC.
 | SPI v5 | STM32H562RG, SPI1 and SPI6 the host, SPI2 the client | the smaller class at both ends |
 | timers v2 | STM32H562RG | two timers on one interrupt line, which the part has not |
 | USART v4 | STM32H562RG, USART2 with USART6 | the low-power UART |
-| USB v4 | STM32H562RG, its 48 MHz from the HSI48, PLL1 and PLL3 | the host's suspend |
+| USB v4 | STM32H562RG, its 48 MHz from the HSI48, PLL1 and PLL3 | - |
 | VREFBUF v2a2 | STM32H562RG | the buffer on: the board ties VREF+ |
 | WWDG v2 | STM32H562RG | - |
 

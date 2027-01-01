@@ -71,8 +71,7 @@ under `brio check stm32h5`. Test suite: the version's, `test_st_usb_v4`, on
 the HSI48, and the same letters with the 48 MHz from a PLL,
 `test_st_usb_v4_pll1` (PLL1's Q beside a system clock of 240 MHz) and
 `test_st_usb_v4_pll3` (PLL3's Q, the system at 250 MHz). All three have
-passed on an STM32H562RGT6, but for the host's suspend
-([../st/usb_v4.md](../st/usb_v4.md), "The suite").
+passed on an STM32H562RGT6 ([../st/usb_v4.md](../st/usb_v4.md), "The suite").
 
 ## The instance
 

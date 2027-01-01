@@ -609,10 +609,10 @@ the manual's and the registers', and it asks nothing of the core that runs
 it: a device may answer "not now" for as long as it likes, so bytes, order
 and flags hold at any speed, and the times judged are the bus's own. What
 the core pays is printed and fails nothing. **It has passed on an
-STM32H562RGT6**, beside a computer running macOS, with the 48 MHz from the
-HSI48, from PLL1's Q and from PLL3's Q: every letter but `r`, the host's
-suspend, which has run on the block's model only. Bulk both ways at once ran
-at 500 kB/s each way there, transfers of 512 bytes, one after another. The
+STM32H562RGT6**, every letter, beside a computer running Linux, with the 48 MHz
+from the HSI48, from PLL1's Q and from PLL3's Q; and beside one running macOS,
+all but `r`. Bulk both ways at once ran at 500 to 550 kB/s each way there,
+transfers of 512 bytes, one after another. The
 figures on the families' pages were measured with the driver this one was
 made from.
 
@@ -689,8 +689,8 @@ identity may stay plugged in; with two boards running the suite it takes
 neither and says so. It exits 0 when every verdict passed, and 1 also when a
 letter found no host, when the console lost lines or when nothing was judged.
 
-It runs on macOS and on Linux, but for one letter: `r` runs on Linux only,
-and has never run beside a board. macOS gives a program no way to suspend a
+It runs on macOS and on Linux, but for one letter: `r` runs on Linux only.
+macOS gives a program no way to suspend a
 device's bus, so there it skips, which fails nothing. On Linux the suspend
 is the kernel's own, and takes the right to write the device's `power/`
 files under `/sys`. Letter `q` differs too: macOS answers a program that sets
