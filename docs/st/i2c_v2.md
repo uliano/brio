@@ -323,7 +323,8 @@ interrupt enables and the two DMA enables in one store), `pending()`,
 `timeouts()`; `release()`. The constants `index`, `event_irq`, `error_irq`,
 `one_line` (the two are one), `has_smbus`, `wakes_from_stop`,
 `has_auto_clear`. A verb of a feature the instance does not have answers false
-and writes nothing. These are register accesses for setup, or for the one task
+and writes nothing, and so does `configure()` asked for an SMBus bit or for the
+wake there. These are register accesses for setup, or for the one task
 that owns the instance; none masks interrupts, and only `disable()` and
 `cycle()` wait, for PE to read back, bounded.
 
@@ -566,7 +567,7 @@ command key of the console:
 
 | Letter | What it judges |
 |---|---|
-| `a` | every instance, no wire: the reset values, every writable bit at one and at zero, the clock gate and the reset |
+| `a` | every instance, no wire: the reset values, every writable bit at one and at zero, the clock gate and the reset; `configure()` refusing the SMBus half or the wake where the instance is without it |
 | `b` | what each verb of the resource writes, `configure()` read back, every refusal the chapter asks for; on version 3 the three bits more |
 | `c` | the clock on the wire: the period against each of TIMINGR's fields and the digital filter, each a difference of two periods on the same wires |
 | `d` | the host's five shapes under each mechanism, byte for byte at the far end, the repeated START and the STOP counted there; what it refuses |

@@ -105,7 +105,9 @@
  *    through its enable going down and through PE (measured on an STM32H562).
  *    Left by a channel that failed, it would put one beat too many at the
  *    head of the next block, so the host takes it away with the one thing
- *    that does, the RCC's reset (restart()).
+ *    that does, the RCC's reset (restart()). A receive request goes with its
+ *    byte too, where RXDR is read with RXDMAEN already down: the order of
+ *    settle_late_read(), which so leaves nothing for the next block.
  */
 
 #pragma once
@@ -684,7 +686,8 @@ constexpr bool st_i2c_transmit_stall_risk(uint32_t pclk_hz, uint32_t kernel_hz) 
 /// What the resource's configure() writes with PE clear: TIMINGR and the
 /// configuring bits of CR1 (every bit but PE and the nine enables). The last
 /// three are version 3's (RM0481 53.9.1): configure() refuses them on a
-/// version 2.
+/// version 2, and the SMBus four and the wake on an instance without them
+/// (has_smbus, wakes_from_stop).
 struct StI2cConfig {
     StI2cTiming timing{};
     StI2cFilters filters{};
@@ -1013,8 +1016,9 @@ struct I2cV2 {
 
     // ---- configuration (PE-gated) -------------------------------------------------
     /// TIMINGR and CR1's configuring bits in two stores, the enables and PE
-    /// kept at zero. False, nothing written, with PE set or a configuration
-    /// the chapter or this version refuses.
+    /// kept at zero. False, nothing written, with PE set, for a configuration
+    /// the chapter or this version refuses, and for the SMBus bits or WUPEN on
+    /// an instance without that half, which holds them at 0 (32.9.1).
     static bool configure(const StI2cConfig& c) {
         if (enabled() || !st_i2c_config_valid(c)) {
             return false;
@@ -1023,6 +1027,12 @@ struct I2cV2 {
             return false;
         }
         if (!StI2cOwnFmPlus<Regs> && c.fast_plus) {
+            return false;
+        }
+        if (!has_smbus && (c.smbus_host || c.smbus_device || c.smbus_alert || c.pec)) {
+            return false;
+        }
+        if (!wakes_from_stop && c.wake_from_stop) {
             return false;
         }
         regs().TIMINGR = st_i2c_timingr(c.timing);

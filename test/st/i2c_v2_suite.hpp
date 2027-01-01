@@ -556,11 +556,35 @@ private:
         S::reset();
         const bool pulsed = S::regs().TIMINGR == 0u && S::regs().OAR2 == 0u;
         const bool kernel = S::kernel_clock(Desk::setup.kernel) && S::kernel_clock() == Desk::setup.kernel;
+        const bool refused = refuses_what_is_missing<S>();
         S::bus_clock(false);
         bench.verdict(name[n - 1u], ": the clock gate opens and closes", gate && !S::bus_clock());
         bench.verdict(name[n - 1u], ": every register reads its reset value after the RCC's reset", resets && pulsed);
         bench.verdict(name[n - 1u], ": every writable bit holds a one and a zero, no other bit moves", holds);
         bench.verdict(name[n - 1u], ": the kernel clock's selector reads back", kernel);
+        if constexpr (!S::has_smbus || !S::wakes_from_stop) {
+            bench.verdict(name[n - 1u], ": configure() refuses each half the instance is without, nothing written", refused);
+        }
+    }
+    /// The bits an instance without the SMBus half, or without the wake from
+    /// Stop, keeps at zero (32.9.1), each asked of configure() alone.
+    template <typename S>
+    static bool refuses_what_is_missing() {
+        bool all = S::timing({1, 2, 3, 4, 5});
+        const uint32_t before = S::timing_reg();
+        const auto refused = [&](bool StI2cConfig::* half) {
+            StI2cConfig c{};
+            c.*half = true;
+            return !S::configure(c) && S::regs().CR1 == 0u && S::timing_reg() == before;
+        };
+        if constexpr (!S::has_smbus) {
+            all = refused(&StI2cConfig::smbus_host) && refused(&StI2cConfig::smbus_device) &&
+                  refused(&StI2cConfig::smbus_alert) && refused(&StI2cConfig::pec) && all;
+        }
+        if constexpr (!S::wakes_from_stop) {
+            all = refused(&StI2cConfig::wake_from_stop) && all;
+        }
+        return all && S::configure({});
     }
     static void registers() {
         quiet();

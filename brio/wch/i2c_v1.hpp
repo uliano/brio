@@ -989,10 +989,13 @@ public:
             S::timing(table_[static_cast<uint8_t>(r.speed)]);
             S::enable();
         }
-        t_.phase = (r.tx_len == 0u && r.rx_len != 0u) ? Phase::start_rx : Phase::start_tx;
-        S::control2(t_.freq, idle_enables | Enable::event);
+        // START before the phase: an error another controller's tenure raises around
+        // here finds no tenure in flight, or this one's START still standing, and ends
+        // nothing (error_isr()). The event vector last, so SB finds its phase.
         auto& reg = S::regs();
         reg.CTLR1 = (reg.CTLR1 & ~(Ctlr1::ack | Ctlr1::pos)) | Ctlr1::start;
+        t_.phase = (r.tx_len == 0u && r.rx_len != 0u) ? Phase::start_rx : Phase::start_tx;
+        S::control2(t_.freq, idle_enables | Enable::event);
         return false;
     }
 
@@ -1017,9 +1020,9 @@ public:
         return Hot<Placement>::run([] { return event_entry(); });
     }
 
-    /// The ERROR vector's body. Every error ends the tenure with its code, a NACK
-    /// that of the address or of a byte by the phase it lands in. True when the
-    /// tenure just ended. It waits for nothing and masks nothing.
+    /// The ERROR vector's body. Every error from the tenure's START on ends it with
+    /// its code, a NACK that of the address or of a byte by the phase it lands in. True
+    /// when the tenure just ended. It waits for nothing and masks nothing.
     [[gnu::always_inline]] static bool error_isr() {
         const uint32_t errs = S::status1() & S::errors;
         if (errs == 0u) {
@@ -1028,6 +1031,9 @@ public:
         S::clear_errors(errs);
         if (t_.phase == Phase::idle) {
             return false;
+        }
+        if ((t_.phase == Phase::start_tx || t_.phase == Phase::start_rx) && S::starting()) {
+            return false;   // another controller's: this tenure has not begun, and its START waits
         }
         const bool nacked = (errs & Flag::nacked) != 0u;
         const bool lost = !nacked && (errs & Flag::arb_lost) != 0u;
@@ -1051,9 +1057,11 @@ public:
         // of the SMBus asks for the STOP by itself (19.12.6). In a read ACK falls first: the
         // byte in flight is refused, and the STOP finds SDA let go. One whose acknowledge
         // has gone out leaves it to the target. A read of one has its STOP asked for.
-        if (!lost && !S::stopping() && (!C::has_smbus || (errs & WchI2cV1Regs::Star1::timeout) == 0u)) {
+        if (!S::stopping()) {
             S::ack(false);
-            S::stop();
+            if (!lost && (!C::has_smbus || (errs & WchI2cV1Regs::Star1::timeout) == 0u)) {
+                S::stop();
+            }
         }
         put_engines_away();
         return finish(st);
@@ -1086,8 +1094,12 @@ public:
             }
             if ((rx & RxEngine::flag_complete) != 0u && t_.phase == Phase::rx_dma) {
                 RxEngine::complete();
-                if (t_.rx_len != 1u) {
-                    S::stop();   // a read of one asked for its STOP at ADDR
+                if (t_.rx_len != 1u) {   // a read of one asked for its STOP at ADDR
+                    // ACK down in the same store: with it up between tenures the block
+                    // answers another controller's general call, OADDR1 at zero having
+                    // no enable, and holds SCL at its ADDR.
+                    auto& reg = S::regs();
+                    reg.CTLR1 = (reg.CTLR1 & ~Ctlr1::ack) | Ctlr1::stop;
                 }
                 return finish(i2c_ok);
             }

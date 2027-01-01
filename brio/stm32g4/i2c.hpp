@@ -4,8 +4,8 @@
  * The STM32G4's I2C (RM0440 ch. 39): ST's block, version 2. The driver is
  * brio/st/i2c_v2.hpp - the resource I2c<n>, the transfer task I2cHost, the
  * bus target I2cClient, the timing arithmetic: read its opening comment for
- * the smallest use and every rule of calling. This file is what the driver
- * needs to know of this chip, with the names a program uses.
+ * every rule of calling, and docs/st/i2c_v2.md for the smallest use. This file
+ * is what the driver needs to know of this chip, with the names a program uses.
  *
  * What is this chip's:
  *

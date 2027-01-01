@@ -80,9 +80,10 @@ What decides correctness even there:
   for that instance. Where the pads' own pull-ups are all there is
   (`internal_pull_up` in the configuration), `init()` turns them on and does
   not wait: some 40 kOhm on a wire of 100 pF is above the input's threshold
-  after some 5 us, and a request made before that finds a line low and is
-  answered `i2c_line_held`. Let 20 us pass between `init()` and the first
-  request.
+  after some 5 us. A request made before that is refused, with no other
+  controller on the wire: `i2c_bus_busy` where the lines rise while `start()`
+  watches them, `i2c_line_held` where one is still low at the end. Let 20 us
+  pass between `init()` and the first request.
 - **`init()` after the clock task's.** FREQ, CCR and TRISE are computed from
   the bus rate the clock type claims, never read back from the hardware. On a
   chip still at its reset rate the bus runs slower than asked, and nothing
@@ -239,10 +240,12 @@ free", above).
 
 **After the STOP the block keeps its settings.** OAR1 has no enable bit and
 zero is an address: a block that was never given one answers address 0, the
-general call, while ACK is up. A read leaves ACK up when it ended by a stream
-or was refused, so another controller's general call before the next `start()`
-is acknowledged and SCL held at its ADDR until then. `start()` clears what such
-a call left. A bus with one controller never meets it.
+general call, while ACK is up. Another controller's general call would then be
+acknowledged and SCL held at its ADDR until the next `start()`. So the host
+ends a tenure with ACK down: where a read ends by a stream, is refused or loses
+the arbitration, ACK falls in the store that asks for the STOP or right before
+the end. A program that raises ACK through the resource between tenures has the
+call answered, and `start()` clears what it left.
 
 **A target holds the clock** from its address match until ADDR is cleared, and
 at each byte served late. With NOSTRETCH a byte not in DR in time goes out as
@@ -295,7 +298,7 @@ ES0206's.
 PE and leaves it down, `filter()`, `addresses()`; `enable()`, `disable()`,
 `enabled()`, `pe_cycle()`, `software_reset()`; `start()`, `starting()`,
 `stop()`, `stopping()`, `ack()`, `acknowledging()`, `pos()`,
-`acknowledge_as()` (ACK, POS and START in one store), `general_call()`,
+`acknowledge_as()` (ACK, POS and a START or a STOP in one store), `general_call()`,
 `no_stretch()`; `smbus()`, `alert()`, `pec()`, `pec_transfer()`,
 `pec_pending()`, `pec_value()`; `dma()`, `data_address()`; `data()`,
 `status1()`, `status2()`, `flag()`, `busy()`, `host()`, `transmitting()`,
@@ -612,10 +615,6 @@ Driver gaps, each with its reason:
 - **A target served from an active object.** A handler that posts "the
   controller reads" and leaves SCL held until a dispatch gives the byte: no
   util service serves a target that way.
-- **A general call between tenures.** ACK stays up behind a read that ended by
-  a stream or was refused, and the block then answers address 0 ("What the
-  silicon does"). Another controller's general call is held until the next
-  `start()`.
 - **The host and sleep**: the host takes no part in the power manager's vote,
   so a program must not stop the bus clock with a tenure in flight. No version-1
   block wakes a chip.
@@ -629,6 +628,10 @@ Implemented, not bench-verified:
   refused its last byte is told the STOP, whether an address that matches with
   ACK down raises ADDR, and whether a START asked for outlives a lost
   arbitration. The letters print each answer and pass on either.
+- **Address 0 at a host's block.** With ENGC down the manual has "Address 00h is
+  NACKed" (27.6.1), and OAR1, which has no enable, holds 0 (27.6.3): which of the
+  two wins is not said. The model takes the match, and a host's tenure leaves ACK
+  down, so the host does not depend on the answer.
 - **A transfer error ended on the wire**: judged on the model alone. The
   suite's letter `q` stages it.
 - **Both roles' round under a real clock switch**: the verbs are judged with

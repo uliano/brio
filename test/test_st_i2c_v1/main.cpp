@@ -968,12 +968,52 @@ TEST_CASE("arbitration lost to a controller of the same write: no stream left ru
     }
 }
 
-TEST_CASE("another controller's general call to a host that has read: the next request is not in its way") {
-    // OAR1 has no enable, so a host's block answers address 0 while ACK is up,
-    // and it stays up behind a read whose last byte LAST refused.
+TEST_CASE("another controller's general call between tenures: a host that has read does not answer it") {
+    // OAR1 has no enable, so a block answers address 0 while ACK is up. ACK was
+    // up in each of these tenures: a run LAST refused the end of, an address
+    // nobody answered, an address lost to a smaller one.
+    enum class Before : uint8_t { a_run, a_refusal, a_loss };
+    for (const Before b : {Before::a_run, Before::a_refusal, Before::a_loss}) {
+        CAPTURE(static_cast<int>(b));
+        link<DmaHost>({.access = 4});
+        third_up();
+        if (b == Before::a_run) {
+            CHECK(crosses<DmaHost>(0, 3, I2cEngine::dma));
+        } else {
+            CHECK_FALSE(DmaHost::start(ask<DmaHost>(0x44, 0, 3, I2cEngine::dma)));
+            if (b == Before::a_loss) {
+                T::start();
+                REQUIRE(until([] { return T::flag(Flag::start_bit); }));
+                T::data(0x08 << 1);   // nobody's
+            }
+            CHECK(told());
+            CHECK(DmaHost::status() == (b == Before::a_loss ? i2c_arb_lost : i2c_nack_addr));
+            if (b == Before::a_loss) {
+                REQUIRE(until([] { return T::flag(Flag::ack_failure); }));
+                T::clear_errors(Flag::ack_failure);
+                T::stop();
+            }
+        }
+        REQUIRE(until([] { return !H::busy() && !T::busy() && !H::stopping() && !T::stopping(); }));
+        CHECK_FALSE(H::acknowledging());
+        T::start();
+        REQUIRE(until([] { return T::flag(Flag::start_bit); }));
+        T::data(0x00);
+        CHECK(until([] { return T::flag(Flag::ack_failure); }));
+        CHECK_FALSE(H::flag(Flag::address));
+        T::clear_errors(Flag::ack_failure);
+        T::stop();
+        REQUIRE(until([] { return !H::busy(); }));
+        CHECK(crosses<DmaHost>(2, 2, I2cEngine::interrupt));
+        third_down();
+        no_breach();
+    }
+}
+
+TEST_CASE("another controller's general call to a host whose program left ACK up: the next request is not in its way") {
     link<DmaHost>({.access = 4});
     CHECK(crosses<DmaHost>(0, 3, I2cEngine::dma));
-    CHECK(H::acknowledging());
+    H::ack(true);   // the resource's
     third_up();
     REQUIRE(third_calls());
     CHECK(DmaHost::start(ask<DmaHost>(at, 2, 2, I2cEngine::interrupt)));   // that tenure is on the wire

@@ -1086,7 +1086,7 @@ void rival_up(uint32_t slower = 1) {
     Chip::drive<far_pins.scl>();
     Chip::drive<far_pins.sda>();
     P::software_reset();
-    auto t = Host::timing_of(Speed::standard_100k);
+    auto t = P::solve(Chip::bus_hz_at<2>(V303::clock.hz), Speed::standard_100k).value();
     t.ckcfgr = static_cast<uint16_t>(slower * t.ckcfgr);
     P::timing(t);
     P::enable();
@@ -1105,12 +1105,54 @@ void rival_down() {
     P::bus_clock(false);
     REQUIRE(Client::init(V303::clock, {.own = at}));
 }
+/// Another controller's wires by hand, a bit for each move.
+constexpr SimPadName rival_scl{'A', 0}, rival_sda{'A', 1};
+void rival_line(const SimPadName& pad, bool high) {
+    high ? SimPads::let_go(pad) : SimPads::drive(pad, false);
+    SimBus::advance(bit);
+}
 
 } // namespace
 
-TEST_CASE("another controller's general call to a host that has read: the next request is not in its way") {
-    // OADDR1 has no enable, so a host's block answers address 0 while ACK is up, and it
-    // stays up behind a read whose last byte LAST refused.
+TEST_CASE("another controller's general call between tenures: a host that has read does not answer it") {
+    // OADDR1 has no enable, so a block answers address 0 while ACK is up. ACK was up in
+    // each of these tenures: a run LAST refused the end of, an address nobody answered,
+    // an address lost to a smaller one.
+    enum class Before : uint8_t { a_run, a_refusal, a_loss };
+    for (const Before b : {Before::a_run, Before::a_refusal, Before::a_loss}) {
+        CAPTURE(static_cast<int>(b));
+        link<DmaHost>({.access = 4});
+        if (b == Before::a_run) {
+            CHECK(crosses<DmaHost>(0, 3, I2cEngine::dma));
+            rival_up();
+        } else {
+            rival_up();
+            CHECK_FALSE(DmaHost::start(ask<DmaHost>(0x44, 0, 3, I2cEngine::dma)));
+            if (b == Before::a_loss) {   // a hand holds SDA low from the START on
+                SimPads::join(rival_sda, near_pins.sda.name());
+                REQUIRE(until([] { return !SimPads::level(near_pins.sda.name()); }));
+                rival_line(rival_sda, false);
+            }
+            CHECK(told());
+            CHECK(DmaHost::status() == (b == Before::a_loss ? i2c_arb_lost : i2c_nack_addr));
+            if (b == Before::a_loss) {
+                rival_line(rival_sda, true);   // its STOP
+            }
+        }
+        REQUIRE(until([] { return !H::busy() && !P::busy() && !H::stopping() && !P::stopping(); }));
+        CHECK((H::regs().CTLR1 & Ctlr1::ack) == 0u);
+        CHECK(rival_sends(0x00, Flag::nacked));
+        CHECK_FALSE(H::flag(Flag::addressed));
+        P::clear_errors(Flag::nacked);
+        P::stop();
+        REQUIRE(until([] { return !H::busy(); }));
+        rival_down();
+        CHECK(crosses<DmaHost>(2, 2, I2cEngine::interrupt));
+        no_breach();
+    }
+}
+
+TEST_CASE("another controller's general call to a host whose program left ACK up: the next request is not in its way") {
     link<DmaHost>({.access = 4});
     CHECK(crosses<DmaHost>(0, 3, I2cEngine::dma));
     rival_up();
@@ -1232,6 +1274,78 @@ TEST_CASE("start() inside another controller's tenure: i2c_bus_busy wherever in 
         P::stop();
         REQUIRE(until([] { return !H::busy(); }));
         no_breach();
+    }
+}
+
+/// Its START and three bits of an address; its STOP inside that byte is then SDA let go.
+void rival_begins() {
+    rival_line(rival_sda, false);
+    for (unsigned i = 0; i < 3u; ++i) {
+        rival_line(rival_scl, false);
+        rival_line(rival_scl, true);
+    }
+}
+
+TEST_CASE("another controller's bus error before this tenure's START is out: one answer, and the START served") {
+    // A handler longer than a byte comes in between two accesses of start(), and another
+    // controller begins an address under it. It breaks it off with a STOP inside the byte
+    // (19.5.1) under that handler, or once start() has returned and its START waits.
+    static constexpr uint8_t spare = 20;
+    static Moment moment;
+    static bool raised, whole, asked;
+    for (const bool within : {true, false}) {
+        CAPTURE(within);
+        unsigned seen = 0;
+        asked = false;
+        for (uint32_t when = 1;; ++when) {
+            CAPTURE(when);
+            link<Host>({.access = 4});
+            SimPads::join(rival_scl, near_pins.scl.name());
+            SimPads::join(rival_sda, near_pins.sda.name());
+            raised = false;
+            whole = within;
+            SimBus::wire(spare, [](const void*) { return raised; }, nullptr);
+            SimBus::enable(spare);
+            SimBus::handler(spare, [] {
+                raised = false;
+                asked = H::starting();
+                if (asked) {
+                    return;
+                }
+                rival_begins();
+                if (whole) {
+                    rival_line(rival_sda, true);
+                }
+            });
+            moment.what = [] { raised = true; };
+            moment.due = SimBus::never;
+            SimBus::attach(moment);
+            const auto request = ask<Host>(at, 2, 2, I2cEngine::interrupt);
+            moment.due = SimBus::now() + when;
+            const bool at_once = Host::start(request);
+            if (asked || SimBus::entries(spare) == 0u) {
+                break;   // the START was asked for before it
+            }
+            const bool waits = H::starting();
+            if (!within) {
+                rival_line(rival_sda, true);
+            }
+            CHECK(SimBus::entries(h_error) == 1u);
+            if (at_once) {
+                CHECK(ends == 0u);
+            } else {
+                CHECK(told());
+                CHECK(Host::status() == i2c_ok);
+                seen += within || waits;
+            }
+            CHECK_FALSE(Host::busy());
+            CHECK(Host::lines_high());
+            Client::release();   // it heard half an address
+            REQUIRE(Client::init(V303::clock, {.own = at}));
+            CHECK(crosses<Host>(2, 2, I2cEngine::interrupt));
+            no_breach();
+        }
+        CHECK(seen != 0u);
     }
 }
 

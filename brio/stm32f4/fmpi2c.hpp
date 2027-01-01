@@ -7,9 +7,9 @@
  * through a change of the core's clock. It is version 2 of ST's I2C, whose
  * driver is brio/st/i2c_v2.hpp - the resource FmpI2c<1>, the transfer task
  * FmpI2cHost, the bus target FmpI2cClient, the timing arithmetic: read its
- * opening comment for the smallest use and every rule of calling. This file
- * is what the driver needs to know of this chip, with the names a program
- * uses. They carry the Fmp prefix because I2cHost, I2cSpeed and the rest are
+ * opening comment for every rule of calling, and docs/st/i2c_v2.md for the
+ * smallest use. This file is what the driver needs to know of this chip, with
+ * the names a program uses. They carry the Fmp prefix because I2cHost, I2cSpeed and the rest are
  * the other block's here, and a program may use both at once; the Request's
  * fields are the arbiter's, the same for both.
  *

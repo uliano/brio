@@ -290,7 +290,8 @@ cleared there too: a level would enter the event vector before the START.
 On a bus with a second controller its START can still land between that look and
 this host's own. The START then waits in the block, and only the arbiter's timeout
 ends it: name such a host `OnSharedWire<Host>`, whose arbiter must have one
-([design/i2c-bus.md](../design/i2c-bus.md)).
+([design/i2c-bus.md](../design/i2c-bus.md)). While it waits the tenure has not begun:
+an error the other controller's bytes raise is cleared and ends nothing.
 
 ## How a tenure runs
 
@@ -327,6 +328,11 @@ the same way with `i2c_arb_lost`; that case has run on the model alone.
 | `i2c_bus_busy`, `i2c_line_held` | the wire was not free (above) | posts again; frees the wire |
 | `i2c_timeout` | no end came inside the arbiter's timeout, which has called `recover()`; or a STOP never left (above) | posts again, and if it fails the same way calls `unstick()` |
 | `i2c_dma_fault` | a DMA transfer error, or a target that held SCL while a late channel's write was being ended | posts again; behind a read on the CH32V203 and the CH32V303, `recover()` first (below) |
+
+**A tenure ends with ACK down.** OADDR1 has no enable and zero is an address: with ACK
+up between tenures the block would answer another controller's general call and hold
+SCL at its ADDR. So a read's end on its DMA channel takes ACK down in the store that
+asks for the STOP, and a refusal, an error or a lost arbitration takes it down too.
 
 **A read that ends early refuses a byte before its STOP.** Behind an acknowledged
 byte the target drives the first bit of the next one, and where that is a zero no

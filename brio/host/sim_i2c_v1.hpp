@@ -348,6 +348,9 @@ private:
     bool transmits() const { return state(Sr2::tra); }
     bool stretches() const { return master_ || !on(Cr1::nostretch); }
     bool involved() const { return master_ || target_; }
+    /// Where a START or a STOP of another's is a bus error: "during an address
+    /// or a data transfer" (27.3.4), and an address is every block's to hear.
+    bool inside_a_byte() const { return (involved() || phase_ == Phase::address) && bit_ > 1u; }
 
     /// PE as the state machines have it.
     bool enabled() const { return running_; }
@@ -904,7 +907,7 @@ private:
             set(Sr1::berr, true);   // the transfer goes on (27.3.4)
             return;
         }
-        if (target_ && bit_ > 1u) {
+        if (!mine && inside_a_byte()) {
             set(Sr1::berr, true);
         }
         if (!state(Sr2::busy)) {
@@ -943,7 +946,7 @@ private:
 
     void stop_seen() {
         const bool mine = master_ && step_ == Step::ending;
-        if (involved() && !mine && bit_ > 1u) {
+        if (!mine && inside_a_byte()) {
             set(Sr1::berr, true);
         }
         tell(Sr2::busy, false);

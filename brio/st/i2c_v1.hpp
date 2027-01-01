@@ -570,7 +570,8 @@ struct I2cV1 {
     /// POS: ACK speaks of the NEXT byte to arrive and not of the current one,
     /// the two-byte reception's arrangement and for it alone (27.6.1).
     [[gnu::always_inline]] static void pos(bool on) { cr1(Cr1::pos, on); }
-    /// ACK and POS as named and START with them, one read-modify-write.
+    /// ACK and POS as named, and a START or a STOP with them, one
+    /// read-modify-write.
     [[gnu::always_inline]] static void acknowledge_as(uint32_t bits) {
         auto& r = regs();
         r.CR1 = (r.CR1 & ~(Cr1::ack | Cr1::pos)) | bits;
@@ -852,9 +853,10 @@ public:
      * that has none.
      *
      * With the internal pull-ups the lines take some microseconds to rise and
-     * nothing waits for them: a request made before finds a line low and is
-     * answered i2c_line_held, or, BUSY standing over lines risen by then, pays
-     * bus_free_us and goes (judge_wire()).
+     * nothing waits for them. A request made before is judged over bus_free_us
+     * (judge_wire()): i2c_line_held with a line low throughout, i2c_bus_busy
+     * with one that rises within the watch, BUSY standing, though no other
+     * controller is there. Over lines already risen it pays the watch and goes.
      */
     template <typename Clock>
     static bool init(Clock clock, const Config& cfg = {}) {
@@ -1045,9 +1047,9 @@ public:
         // 27.3.3's START, which waits for it to fall, is never set into it.
         // BUSY clear, both pads must read high: a line fallen in the instant
         // BUSY has not yet followed. SR1 is read before SR2, so an ADDR the
-        // target half raised between tenures (it answers address 0 while ACK
-        // is up, OAR1 having no enable) is cleared by the pair; a STOPF of it
-        // goes first, because SR2 is not read under one (27.6.7).
+        // target half raised between tenures, where a program's own use of the
+        // resource left ACK up (last_stop()), is cleared by the pair; a STOPF
+        // of it goes first, because SR2 is not read under one (27.6.7).
         if ((S::status1() & I2cV1Flag::stop) != 0u) [[unlikely]] {
             S::clear_stopf();
         }
@@ -1237,6 +1239,9 @@ public:
                 return false;
             }
             engines_back();
+            if (!S::stopping()) {
+                S::ack(false);   // last_stop()'s reason
+            }
             return finish(i2c_arb_lost);   // no STOP is ours: the block is a target now
         }
         if ((errs & I2cV1Flag::ack_failure) != 0u) {
@@ -1252,7 +1257,7 @@ public:
             }
         }
         if ((errs & I2cV1Flag::timeout) == 0u) {
-            S::stop();   // a time-out's STOP the hardware has set already (27.6.1)
+            last_stop();   // a time-out's STOP the hardware has set already (27.6.1)
         }
         engines_back();
         if ((errs & I2cV1Flag::ack_failure) == 0u) {
@@ -1296,7 +1301,7 @@ public:
                 // (begin_receive()), and CR1 takes no second store while it
                 // stands (27.6.1).
                 if (t_.rx_len != 1u) {
-                    S::stop();
+                    last_stop();
                 }
                 t_.rx_dma = false;
                 return finish(i2c_ok);   // the DMA requests off with the enables
@@ -1438,6 +1443,12 @@ private:
         return true;
     }
 
+    /// The STOP of a tenure that may have ACK up, which goes down in the same
+    /// store: no CR1 is written behind it (the file header), and with ACK up
+    /// between tenures the block answers another controller's general call, OAR1
+    /// at zero having no enable, and holds SCL at its ADDR.
+    [[gnu::always_inline]] static void last_stop() { S::acknowledge_as(Cr1::stop); }
+
     // ---- the phases -----------------------------------------------------------------
 
     /**
@@ -1462,7 +1473,7 @@ private:
             return false;
         }
         if (t_.phase != Phase::closing) {   // there its STOP is requested already
-            S::stop();
+            last_stop();
         }
         S::data(0x00);   // after the STOP request, never before
         engines_back();
