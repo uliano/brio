@@ -47,6 +47,9 @@ Family fixture: `test/family_stm32h5/crs.cpp`, with the negatives
 program starts the HSI48 again, and the loop goes on from the trim it froze
 with.
 
+The version's suite is the application `test_st_crs_v1` of `stm32h5/`, no wire,
+the LSE the reference. It passes on the STM32H562RGT6.
+
 ## Not covered yet
 
 Driver gaps of this family's own; the driver's are on
@@ -56,6 +59,4 @@ Driver gaps of this family's own; the driver's are on
 
 Implemented, not bench-verified, each with what would measure it:
 
-- **The version's suite**: the application `test_st_crs_v1` of `stm32h5/`, no
-  wire, the LSE the reference.
 - **The STM32H563 and the STM32H523**: compiled from their headers.

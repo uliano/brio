@@ -89,6 +89,10 @@ the version's suite.
   the LQFP64). The 2.5 V trim came back on reselecting 2.5 V, and the
   block stayed in external mode throughout, on both.
 
+The version's suite is the application `test_st_vrefbuf_v1` of `stm32h5/`, no
+wire. On these boards it runs the letter that drives nothing, which passes on the
+STM32H562RGT6.
+
 ## Not covered yet
 
 Driver gaps: none of this family's own; the driver's are on
@@ -96,8 +100,6 @@ Driver gaps: none of this family's own; the driver's are on
 
 Implemented, not bench-verified, each with what would measure it:
 
-- **The version's suite**: the application `test_st_vrefbuf_v1` of `stm32h5/`, no
-  wire; on these boards it runs the letter that drives nothing.
 - **The buffer driving VREF+, its VRR and its levels; hold mode**: a board
   whose VREF+ is free (VREF+ is tied to VDDA on every bench board), then the
   levels read through VREFINT against table 108.
