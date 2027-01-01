@@ -21,8 +21,9 @@
 //
 // Letter y runs SPI6 as the host on the same four wires (PB3, PB4 and PB5 at
 // AF8, PA15 at AF7): the smaller class, 16 bits and 8 bytes a FIFO, whose
-// client is SPI2 still. PB0 is the host's D/C line and stays unconnected. SPI3
-// times the letter in which the client sleeps; no pad of it is used.
+// client is SPI2 still. PB0 is the host's D/C line and stays unconnected. SPI6
+// also times the letter in which the client sleeps, its SCK on PA5 (AF8), which
+// stays unconnected too: without a pad for it the block's run never ends.
 //
 // TWO RESISTORS MAY STAND ON THESE WIRES, each stronger than a pad's pull:
 //
@@ -101,7 +102,8 @@ struct Desk : StDesk<Parts> {
     static constexpr PinSel host_ready = ready_wired ? Nets::pad_or_none(Net::rdy, WireEnd::near, PinFunction::af5)
                                                      : Nets::bare_or_none('A', 8, PinFunction::af5);
     static constexpr PinSel client_ready = Nets::pad_or_none(Net::rdy, WireEnd::far, PinFunction::af7);
-    static constexpr uint8_t spare = 3;
+    static constexpr uint8_t spare = 6;
+    static constexpr PinSel spare_sck = Nets::bare('A', 5, PinFunction::af8);
     static constexpr SpiClock fastest = SpiClock::div8;
     static constexpr SpiKernel second_kernel = SpiKernel::pll2_p;
     static constexpr uint8_t no_kernel_code = 7;   // SPIxSEL: "reserved, the kernel clock is disabled"
@@ -198,7 +200,9 @@ void smaller_class() {
 
 extern "C" void SPI1_IRQHandler() { Suite::host_isr(); }
 extern "C" void SPI2_IRQHandler() { client_isr(); }
-extern "C" void SPI3_IRQHandler() { Suite::spare_isr(); }
+#if defined(SPI6_BASE)
+extern "C" void SPI6_IRQHandler() { Suite::spare_isr(); }
+#endif
 extern "C" void GPDMA1_Channel0_IRQHandler() { Suite::dma_isr(); }
 extern "C" void GPDMA1_Channel1_IRQHandler() { Suite::dma_isr(); }
 extern "C" void GPDMA1_Channel2_IRQHandler() { client_dma_isr(); }

@@ -40,7 +40,7 @@ struct H562Nets {
     static constexpr std::array<HarnessWire, 0> own{};
     static constexpr std::array<HarnessBare, 10> bare{{
         {{'A', 4}, "the DAC's first output and a converter's input; USART2's CK"},
-        {{'A', 5}, "the DAC's second output and a converter's input"},
+        {{'A', 5}, "the DAC's second output and a converter's input; the SCK of the SPI that times a letter"},
         {{'B', 0}, "the SPI's D/C line; the meter's third input"},
         {{'B', 1}, "GPIO"},
         {{'B', 8}, "the FDCAN's receive pad; GPIO"},

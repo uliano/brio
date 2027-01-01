@@ -646,12 +646,17 @@ struct SpiV5 {
 
     // ---- the enable ---------------------------------------------------------------
     static bool enabled() { return (regs().CR1 & Cr1::spe) != 0u; }
-    /// SPE set over CR1's configuring bits. Refused (false) while MODF stands
-    /// (58.11.6): the silicon would not take it.
+    /// SPE set over CR1's configuring bits, the last run's TXTF cleared first.
+    /// Refused (false) while MODF stands (58.11.6): the silicon would not take
+    /// it. SPE clears EOT, TXC and the errors of the run before, and not TXTF
+    /// (58.11.6), and TXTF shuts the transmit FIFO: every frame written while
+    /// it stands goes nowhere, at a host and at a client, so a host never starts
+    /// its clock (measured).
     static bool enable() {
         if ((regs().SR & Sr::modf) != 0u) {
             return false;
         }
+        regs().IFCR = SpiV5Flag::txtf;
         regs().CR1 = regs().CR1 | Cr1::spe;
         return true;
     }
@@ -741,7 +746,10 @@ struct SpiV5 {
     }
 
     // ---- the transfer -------------------------------------------------------------
-    /// CSTART: a master starts (58.11.1). A client ignores it.
+    /// CSTART: a master starts (58.11.1). A client ignores it. What a master
+    /// receives, and its EOT, go by the SCK that its own pad reads back: with
+    /// no pad handed to SCK the transmit FIFO drains and the run never ends
+    /// (measured).
     static void start() { regs().CR1 = regs().CR1 | Cr1::cstart; }
     static bool started() { return (regs().CR1 & Cr1::cstart) != 0u; }
     /// CSUSP: the master stops at the end of the frame on the wire and raises
@@ -2282,6 +2290,9 @@ public:
             S::write32(v);
         }
     }
+    /// Room in the transmit FIFO for an answer. It says nothing of the count:
+    /// with the window's last answer written it stays true while there is room,
+    /// and what is written past the count goes nowhere.
     static bool writable() { return (S::regs().SR & Sr::txp) != 0u; }
     /// One received frame, or nothing.
     static std::optional<uint32_t> poll() {

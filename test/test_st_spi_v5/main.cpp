@@ -131,6 +131,7 @@ struct SimDesk : Machine {
     static constexpr SimPinSel client_ready{'B', 11, af};
     static constexpr bool ready_wired = true;
     static constexpr uint8_t spare = 3;
+    static constexpr SimPinSel spare_sck{'C', 10, af};
     using HostTx = SimDmaTx<1, uint32_t>;
     using HostRx = RefusingRx<2>;
     using ClientTx = SimDmaTx<3, uint32_t>;
@@ -561,8 +562,11 @@ TEST_CASE("an SCK that never rests: the vector gives up after half a period, spi
     loop_back({.access = 4});
     SimBus::attach(hand);
     REQUIRE(DmaHost::init(SimDesk::clock));
-    CHECK_FALSE(DmaHost::start(request<DmaHost>(8, SpiEngine::dma)).ended);
-    hand.in_cycles(1000, [] { SimPads::configure(sck_pad, SimPadMode::input, SimPull::up, false, 0); });
+    // The pad is taken once EOT stands, for the run's end goes by the clock it
+    // reads. At kernel/256 half a period is 512 cycles and the one frame's last
+    // sample the 25th of them after CSTART; the last edge is the 26th.
+    CHECK_FALSE(DmaHost::start(request<DmaHost>(1, SpiEngine::dma, SpiV5Clock::div256)).ended);
+    hand.in_cycles(25u * 512u + 256u, [] { SimPads::configure(sck_pad, SimPadMode::input, SimPull::up, false, 0); });
     CHECK(told());
     CHECK(DmaHost::status() == spi_stalled);
     CHECK(lines_high());

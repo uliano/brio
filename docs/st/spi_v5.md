@@ -155,6 +155,23 @@ block ("The suite" below).
   run. EOT comes when the last bit is sampled, half an SCK period before the
   frame's last edge in the CPHA = 0 modes (ES0565 2.18.2). TSIZE 0 is an
   endless run that stops only by a suspension.
+- **TXTF outlives its run and shuts the transmit FIFO.** IFCR alone clears it
+  (58.11.6): neither the end of the run nor SPE does. While it stands every
+  frame written to TXDR goes nowhere, and clearing it afterwards does not bring
+  the frame back: a host never starts its clock, a client answers with its
+  under-run. A DMA channel waits instead, and its frames go once TXTF is
+  cleared (all measured). `Spi<n>::enable()` clears it, and so do the client's
+  `arm()` and every phase of the host; a program that sets SPE itself clears it
+  before it writes.
+- **TXP is room, not count.** It stays up after the run's last frame is written,
+  as long as a packet fits (measured), so a loop that writes while TXP stands
+  counts its frames or stops at TXTF; `SpiClient::writable()` is TXP. TXPIE and
+  DXPIE do fall with TXTF.
+- **A host hears its own clock through the SCK pad.** It sends by the kernel
+  clock, and receives by the SCK that the pad reads back: with no pad handed to
+  SCK the transmit FIFO drains, CTSIZE stops at 1, and EOT never rises
+  (measured). `SpiHost` refuses to compile without an SCK pad; a program on the
+  resource hands one over before CSTART.
 - **Configuration only with SPE clear.** CFG1, CFG2, CRCPOLY, UDRDR and
   IOLOCK are protected while SPE is set and the silicon ignores writes to
   them there. TSIZE is to be written with SPE clear (58.11.2), but the silicon
@@ -536,8 +553,8 @@ One suite judges the driver for every chip that carries the block:
 manual's and the registers', and it asks nothing of the core that runs it,
 which may be slower than the wire: a burst is loaded into the FIFOs before the
 clock starts, a time is taken as the difference of two runs, and a part this
-core is too slow for is skipped with its reason. **No board has run it: it has
-run on the block's model only.**
+core is too slow for is skipped with its reason. **It passes on the
+block's model and on an STM32H562.**
 
 Its link is two instances of one chip on four wires, the first the host and
 the second the client, and a fifth for RDY where the desk has it. The two are
@@ -561,7 +578,7 @@ one group of verdicts, and on a board one command key of the console:
 | `l` | the one-way links, the single line turned round, IOSWP |
 | `m` | `SpiHost` between requests: the ceiling, the bit order, a core clock that changes, a second `init()`, `release()` |
 | `n` | the interrupt line under each enable, source by source |
-| `o` | a counted run: TSIZE, writes past it, the FIFOs' depth, the packet's flags |
+| `o` | a counted run: TSIZE, writes past it, TXTF left standing under the next run and `enable()` after it, the FIFOs' depth, the packet's flags |
 | `p` | the under-run: the pattern, the frame repeated, the flag and the restart |
 | `q` | RDY, at both levels: a host whose client never says ready; and with the fifth wire a client that sleeps in the middle of a run, the host polled and on the engines, the wire standing until it wakes and every frame exact, beside the same sleep with a host that does not listen to RDY, which loses frames |
 | `r` | MASRX: a host that suspends itself on a full receive FIFO, and the way on |
@@ -604,7 +621,8 @@ project. It wants four jumpers between two instances of the chip - SCK to SCK,
 MISO to MISO, MOSI to MOSI, NSS to NSS -, a fifth between their RDY pads where
 both have one bonded, and one pad left free, which the host drives as its D/C
 line and the suite reads back; letter `a` needs no wire. With the fifth wire a
-third instance times letter `q`'s sleep, no pad of it used. A resistor on one of
+third instance times letter `q`'s sleep, its SCK on one more free pad, without
+which its run would never end. A resistor on one of
 the wires changes no verdict: letters `q` and `t` skip the level it does not let
 a pad's pull reach. The jumpers are the nets `sck`, `miso`, `mosi`, `nss` and
 `rdy` of the board's table of wires (`test/st/nets_stm32h5.hpp`), which has
@@ -631,7 +649,34 @@ page](../stm32h5/spi.md).
 - **The FIFO's depth**: TXP stays set for 16 one-byte frames on SPI1, 8 on
   SPI6; with a packet of four, three fewer. A run of 3 with 6 frames written
   receives 3; the re-enable clears EOT, TXC and the FIFO, TXTF stays until
-  TXTFC.
+  TXTFC. With 3 of 3 written SR reads 0x30012, TXTF and TXP both set; with 16
+  of 16, 0x100010. A client's FIFO takes 16 answers too, selected or not: the
+  first keeps its place until its frame begins.
+- **TXTF left standing** (STM32H562RG): a run of 3 finished, SPE cleared and
+  set, 3 frames written and CSTART: SR stays 0x30012 and CR1 0x1201, CTSIZE 3,
+  nothing on the wire; TXTF cleared then, still nothing. Cleared before the
+  writes, SPE up or down, the run is exact. A client enabled the same way
+  sends a frame of the run before, then the under-run's pattern, UDR set. A
+  transmit channel armed under it delivers all its 8 frames when TXTF is
+  cleared 250 cycles after SPE.
+- **A host with no SCK pad** (STM32H562RG): SPI1, SPI3 and SPI6, and SPI3 as a
+  transmit-only host too, stand with CSTART set and CTSIZE 1 for as long as they
+  were watched, SPI3 260 us for a run that lasts 32; SPI6 with its SCK on a bare pad raises EOT
+  after 4339 cycles, 69.4 periods of 62.5 for 64 bits and the start's five.
+- **The highest clean SCK** (STM32H562RG, SPI1 the host and SPI2 the client on
+  10 to 20 cm of flying wire, 2000 bursts of 16 frames a rate, modes 0 and 1,
+  both pads' classes the same): 20 MHz both ways with the client's MISO, PB14,
+  at `medium` or `very_high`, and 10 MHz at `low` or `high`; the next rates
+  tried, 40 and 16 MHz, read wrong in every burst. What fails is the way back:
+  the host reads each bit one place late, a MISO later than half a period, while
+  the client still hears 40 MHz exact from a host at `medium` or faster. PB14
+  has two speeds and not four ([the STM32H5's page](../stm32h5/spi.md)). Its
+  data sheet promises 6 MHz there, so these are what one pair of wires did and
+  no rate to design for; the suite asks for 4 MHz.
+- **The sampling delay**: on each of the six instances of an STM32H562RG CFG1's
+  bit 24, DRDS where a part has it, written 1 reads 0. `Config::sample_late`,
+  which would take a late MISO half a period later, is refused there, and a
+  lower rate or a faster class on the client's MISO is the way.
 - **A starved receive channel on the engines**: 1024 bytes at the bypass
   rate, the receive channel suspended for 100 us right behind `start()` (400
   frames of 8 bits against a FIFO of 16 or 8 bytes). With neither MASRX nor a
@@ -731,17 +776,10 @@ the registers itself:
 
 **Implemented but not bench-verified:**
 
-- **the driver in this form, and the suite, on any board** ("The suite"): the
-  figures above were taken with the same register sequences before the driver
-  was written over a chip's table.
-- **TI mode, IOLOCK, IOSWP, a client's run under the software select, the
-  single line turned round**: the suite's letters `b`, `g`, `l` and `t` judge
-  them, on the model alone so far.
 - **DRDS, `Config::sample_late`**: judged on the model, over a MISO line three
   quarters of a period long; no board here has the bit.
-- **RDY with frames of 16 bits or more**, 24-bit frames on wires, and frames
-  of 17..32 bits through the engines: the suite's letters `c`, `i` and `q`
-  judge the first on the model and the other two on both.
+- **RDY with frames of 16 bits or more**: the suite's letter `q` uses frames of
+  8.
 - **the select's setup refused after the select fell**, and a transmit channel
   that fails while `start()` is still at work, at each beat it could: cases of
   the PC's program stage them. On a board letter `x` fails the first beat alone.

@@ -234,8 +234,7 @@ table names a jumper for that suite alone.
 
 **Run `test_st_harness` first.** It walks every wire from each of its pads and
 names, by the board's pads, a jumper that is missing, two wires that touch and a
-pad that something holds. No other suite is worth running before it passes. It
-has run on the model of the pads alone.
+pad that something holds. No other suite is worth running before it passes.
 
 A chain of pads is one wire: n pads, n - 1 jumpers. A dash is a net the board has
 no use for.
@@ -290,6 +289,7 @@ another chip: the table of that chip is checked on a PC.
 | LPTIM v2a | STM32H562RG | - |
 | RNG v3 | STM32H562RG | a fault of the noise source |
 | RTC v3, TAMP of the STM32H5 | STM32H562RG | the tamper inputs |
+| SPI v5 | STM32H562RG, SPI1 and SPI6 the host, SPI2 the client | the smaller class at both ends |
 | VREFBUF v2a2 | STM32H562RG | the buffer on: the board ties VREF+ |
 | WWDG v2 | STM32H562RG | - |
 

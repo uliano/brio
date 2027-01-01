@@ -26,7 +26,9 @@
  *         static constexpr Chip::PinSel dc{...};                      // a free pad, the host's D/C line
  *         static constexpr Chip::PinSel host_ready{...}, client_ready{...};   // RDY pads, or left empty
  *         static constexpr bool ready_wired = false;                  // whether a fifth wire joins them, and then
- *         static constexpr uint8_t spare = 3;                         // a third instance, no pad of it used
+ *         static constexpr uint8_t spare = 3;                         // a third instance, its FIFO no less than half
+ *                                                                     // the client's, and
+ *         static constexpr Chip::PinSel spare_sck{...};               // a free pad for its SCK, asked with the fifth wire
  *         static constexpr SpiV5Clock fastest = SpiV5Clock::div8;     // what wires and pads can carry
  *         static constexpr Chip::SpiKernel second_kernel = ...;       // another source the clock runs,
  *                                                                     // or kernel_default for none
@@ -1783,10 +1785,16 @@ private:
         (void)Host::init(Desk::clock);
         r = request<Host>(shapes[0], SpiMode::mode0, Size::bits8, 1, *clock, SpiEngine::polled);
         const auto lasts = [&r] {
+            typename C::Guard guard;   // nothing but the request between the two readings
             const uint32_t t0 = Desk::cycles();
             (void)Host::start(r);
             return Desk::cycles() - t0;
         };
+        // A core whose program sits in a slow memory behind a cache takes longer
+        // over the first of these requests than over the next, and a wait on a
+        // counter does not show it: a bare one that paid for it would be taken
+        // for a setup cut short. So one is made that is not counted.
+        (void)lasts();
         const uint32_t bare = lasts();
         r.cs_setup_us = 200;
         const uint32_t held = lasts();
@@ -2457,25 +2465,39 @@ private:
         (void)H::enable();
         const bool counts = H::remaining() == 3u && P::remaining() == 3u && (H::status() & Sr::txtf) == 0u;
         load<H>(End::host, d, 5);
-        const bool filled = (H::status() & Sr::txtf) != 0u && (H::status() & Sr::txp) == 0u;
+        // Three frames in a FIFO of eight places or more: TXP is the room
+        // (58.11.6), and the count does not take it down.
+        const bool filled = (H::status() & (Sr::txtf | Sr::txp)) == (Sr::txtf | Sr::txp);
         Burst b;
         go(b, c, 3);
         b.answered = unload<H>(d, b.at_host);
         b.heard = unload<P>(d, b.at_client);
         bench.verdict("five frames written to a run of three: three cross, exact", ok && exact(b, d, 3));
-        bench.verdict("CTSIZE is the count, TXTF rises with the last frame written and TXP falls", counts && filled);
+        bench.verdict("CTSIZE is the count, TXTF rises with the last frame written and TXP goes on saying there is room", counts && filled);
         const uint32_t end = Sr::eot | Sr::txc;
         bench.verdict("after it EOT, TXC and TXTF stand, CSTART is down and CTSIZE is 0",
                       (b.host_flags & (end | Sr::txtf)) == (end | Sr::txtf) && !H::started() && H::remaining() == 0u);
         H::disable();
         const bool rested = (H::status() & Sr::txc) != 0u;
-        (void)H::enable();
+        // SPE by hand, and the last run's TXTF under it: the FIFO is shut.
+        H::regs().CR1 = H::regs().CR1 | Cr1::spe;
         const uint32_t again = H::status();
-        bench.verdict("enabled again: EOT and TXC gone, TXTF left to IFCR",
-                      rested && (again & end) == 0u && (again & Sr::txtf) != 0u && [] {
-                          H::clear(Flag::txtf);
-                          return (H::status() & Sr::txtf) == 0u;
-                      }());
+        load<H>(End::host, d, 3);
+        H::start();
+        // Three frames, the five periods ahead of them and one of CPHA = 0's
+        // last edge are four frames' time at most, and this is twice that.
+        const bool stuck = !until<H>(Sr::eot, 8u * frame_cycles(d, c.clock)) && H::started() && H::remaining() == 3u;
+        bench.verdict("SPE raised again: EOT and TXC gone, TXTF left, and under it three frames written never leave",
+                      rested && (again & end) == 0u && (again & Sr::txtf) != 0u && stuck);
+        done();
+        ok = H::enable() && (H::status() & Sr::txtf) == 0u && P::enable() && (P::status() & Sr::txtf) == 0u;
+        load<P>(End::client, d, 3);
+        load<H>(End::host, d, 3);
+        b = {};
+        go(b, c, 3);
+        b.answered = unload<H>(d, b.at_host);
+        b.heard = unload<P>(d, b.at_client);
+        bench.verdict("enable() clears TXTF at both ends: the next run is exact", ok && exact(b, d, 3));
         done();
 
         // The FIFOs' depth: at packets of one frame TXP stands until the last
@@ -2742,9 +2764,10 @@ private:
 
     // The host task, polled and on the engines, against a client that lives in
     // its interrupt and stops for a while in the middle of the run. The time of
-    // its sleep is the block's own: a third instance, no pad of it used, clocks
-    // three FIFOs' worth of bits at the link's rate, and each time its EOT
-    // interrupt notes how far the link has come. One such lap is the time in
+    // its sleep is the block's own: a third instance, its SCK on a pad that goes
+    // nowhere (a host with no SCK pad never sees EOT), clocks its FIFO's worth
+    // of bits three times at the link's rate, and each time its EOT
+    // interrupt notes how far the link has come. Two such laps are the time in
     // which a host that does not wait fills the sleeping client's receive FIFO,
     // so by the second the wire must stand, and at the third it must not have
     // moved. The run is longer by more than the FIFO than what the client reads
@@ -2820,8 +2843,12 @@ private:
     template <typename Task>
     static Crossing cross(SpiEngine engine, const typename Task::Config& cfg, bool low, Rate clock) {
         using W = SpiV5<C, Desk::spare>;
+        static_assert(2u * W::fifo_bytes >= P::fifo_bytes, "two laps fill the client's receive FIFO");
+        static_assert(C::template pad_carries<Desk::spare>(SpiV5Signal::sck, Desk::spare_sck));
+        using Sck = typename C::template Pad<Desk::spare_sck>;
         Crossing x;
         bring_up<W>();
+        Sck::function(Desk::spare_sck.function);
         // CPHA = 1: EOT comes with the last edge, and a lap may end there.
         x.set_up = W::configure(calling(clock, size_of(W::max_bits), SpiMode::mode1));
         W::interrupts(Irq::eot, true);
@@ -2860,6 +2887,7 @@ private:
         say("heard ", static_cast<uint16_t>(dozer_.heard), " of ", crossing, ", asleep from ", awake_for, ", to come ",
             static_cast<uint16_t>(dozer_.left[0]), " ", static_cast<uint16_t>(dozer_.left[1]), " ",
             static_cast<uint16_t>(dozer_.left[2]), ", client SR ", hex(x.flags), ", status ", Task::status());
+        Sck::release();
         W::reset();
         W::bus_clock(false);
         Task::release();

@@ -30,6 +30,11 @@
  * CPHA = 0 (measured). A run begins five SCK periods after CSTART, the
  * hardware select four periods after it (measured).
  *
+ * THE HOST'S OWN CLOCK COMES BACK THROUGH THE PAD. What a host sends leaves
+ * by the kernel clock; what it receives, and the end of its run, go by the
+ * SCK its pad reads. With no pad handed to SCK the transmit FIFO drains, no
+ * frame comes in, CTSIZE stops at 1 and EOT never rises (measured).
+ *
  * WHAT IT REPORTS as a breach, beside what the registers' description
  * forbids (brio/host/sim_registers.hpp): an access with the clock gate
  * closed; the data registers touched with SPE down, written past the FIFO's
@@ -131,7 +136,7 @@ public:
         uint32_t stale = 0;       ///< frames a client sent with nothing to send
         uint32_t broken = 0;      ///< frames a select or an NSS pulse cut
         uint32_t cut = 0;         ///< frames a disable cut on the wire
-        uint32_t past = 0;        ///< frames written past the run, discarded
+        uint32_t past = 0;        ///< frames written past the run or under TXTF, discarded
         uint32_t empty_reads = 0; ///< frames read from an empty receive FIFO
         uint32_t held = 0;        ///< times a host stopped its clock for RDY
     };
@@ -183,7 +188,11 @@ public:
         }
         return (enabled() ? up : up & Sr::modf) != 0u;
     }
-    bool dma_tx() const { return live() && regs_.has(Cfg1::reg, Cfg1::txdmaen) && packet_wanted(); }
+    /// No request while TXTF stands (measured: a channel armed under the last
+    /// run's TXTF waits until it is cleared, and loses no frame).
+    bool dma_tx() const {
+        return live() && regs_.has(Cfg1::reg, Cfg1::txdmaen) && !txtf_ && packet_wanted();
+    }
     /// At the run's end what is left is asked for though it is no packet
     /// (58.4.14); after an overrun the frames that were lost as well, which
     /// read as zero: a receive block completes all the same (measured).
@@ -309,7 +318,9 @@ private:
 
     // ---- the status register, computed -------------------------------------------
 
-    /// Room for one packet, or for what is left of the run.
+    /// Room for one packet, or for what is left of the run while something is.
+    /// With the run written whole it is room for a packet again: TXTF does not
+    /// bring TXP down (measured).
     bool packet_wanted() const {
         if (!enabled()) {
             return true;   // "TXP is set despite SPI TxFIFO becomes inaccessible" (58.11.6)
@@ -317,10 +328,14 @@ private:
         if (!sends()) {
             return false;
         }
-        const uint32_t room = depth() - tx_.count;
-        const uint32_t left = size() == 0u ? packet() : std::min<uint32_t>(packet(), size() - written_);
-        return left != 0u && room >= left;
+        const uint32_t room = depth() - taken();
+        const uint32_t left = size() > written_ ? std::min<uint32_t>(packet(), size() - written_) : packet();
+        return room >= left;
     }
+    /// The places taken in the transmit FIFO. A client's next answer stands at
+    /// its shifter already and keeps its place until the frame begins: sixteen
+    /// bytes fill the FIFO, selected or not (measured).
+    uint32_t taken() const { return tx_.count + (!master() && fresh_ && !frame_is_crc_ ? 1u : 0u); }
     bool packet_ready() const { return rx_.count >= packet(); }
     uint32_t status() const {
         uint32_t sr = 0;
@@ -384,11 +399,14 @@ private:
             return;
         }
         for (uint8_t i = 0; i < n; ++i) {
-            if (size() != 0u && written_ == size()) {
+            // Past the run, or with the TXTF of the run before still standing:
+            // the write goes nowhere, and clearing TXTF after it does not bring
+            // the frame back (both measured).
+            if (txtf_ || (size() != 0u && written_ == size())) {
                 ++counts_.past;
                 continue;
             }
-            if (tx_.count == depth()) {
+            if (taken() == depth()) {
                 regs_.breach("TXDR written with no room in the transmit FIFO");
                 return;
             }
@@ -752,6 +770,12 @@ private:
     bool full() const { return rx_.count == depth(); }
 
     void master_bit(int k) {
+        if (sck.pads.empty()) {   // no clock comes back: sent, and nothing received or ended
+            if (k == bits() - 1 && left_ > 1u) {
+                --left_;
+            }
+            return;
+        }
         sample(k);
         if (k == bits() - 1) {
             frame_in();

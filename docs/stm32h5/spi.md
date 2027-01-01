@@ -144,7 +144,10 @@ with an active-high one an undriven wire holds it back, as the driver means.
 The driver does not know VDD, so its ceiling for a host's SCK is 120 MHz, and
 3 MHz on PB13. The slave transmitter's is set by the far host's rate and is
 not checked. PB13 and PB14 are the UCPD's pads too: their dead-battery
-pull-downs are released by the pads' configuration.
+pull-downs are released by the pads' configuration. They have two output
+speeds and not four, told apart by OSPEEDR's low bit (DS14540 table 65: 2 MHz
+at 50 pF and 10 MHz at 30 pF from 2.7 V), so there `high` is as slow as `low`
+and `very_high` is `medium` (measured on PB14 of an STM32H562RG).
 
 The class `medium`, the default, carried every exchange between two boards on
 some 20 cm of flying wires, with no ground between the signals, up to 8 MHz. A
@@ -181,7 +184,8 @@ chip's:
 
 **The version's suite** runs on either board on five jumpers, SPI1 the host
 and SPI2 the client on the pads of the table above, RDY from PC0 to PA8; PB0,
-the D/C line, stays free, and SPI3 is used with no pad. Its fastest rate is 4
+the D/C line, stays free, and so does PA5, on which SPI6 puts the SCK that times
+one letter. Its fastest rate is 4
 MHz, below PB14's 6 MHz.
 
 ## On the STM32H523CE
@@ -249,7 +253,7 @@ The driver's own gaps are on the version's page
 
 **Implemented but not bench-verified:**
 
-- **the version's suite, on any STM32H5**, and the driver in its present form.
+- **the version's suite on the STM32H523**: it passes on the STM32H562RGT6.
 - **DRDS** on the H543 and the H553: no such board.
 - SPI5 (compiled on every header that has it, no SCK bonded on the bench
   packages); SPI2, SPI3 and SPI4 against another end.
