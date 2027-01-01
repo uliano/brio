@@ -32,7 +32,7 @@ can check.
 Code: `stm32h5/tim.hpp`, the family's table of facts and the names, over
 `stm32h5/device_tables.hpp`. Family fixture: `test/family_stm32h5/tim.cpp` and
 the units that must not compile, under `brio check stm32h5`. Test suite: the
-version's, `test_st_timer_v1`, which no STM32H5 has run.
+version's, `test_st_timer_v1`, which passes on the STM32H562RGT6.
 
 ## The instances
 
@@ -141,9 +141,9 @@ every verdict green.
 - **The index**: with the index on ETR (the TIM5_ETR pad, PA4, walked by
   its pull, read by TIM2 through ETRSEL code 11), the counter is reset at
   the transition INTO the AB state IPOS names (to 0 counting up), IDXF
-  set; at any other state the step is counted. The index acts only on
-  encoder transitions (43.3.25's figures): a level on ETR with the
-  encoder at rest resets nothing.
+  set; at any other state the step is counted. With the encoder at rest
+  an index acts in that one state alone
+  ([../st/timer_v1.md](../st/timer_v1.md), "Bench findings").
 - **Asymmetric dead time**, timestamped on both pads by EXTI handlers
   entered from a NOP: 500 cycles rising (DTG 125, tDTS = 4 cycles) and
   1504 falling (DTGF 0xCF, 376 ticks), exact in every run. A software

@@ -1232,12 +1232,28 @@ private:
             bench().verdict("set up", up({}));
             turn(true, 1);
             bench().verdict("no index, no reset", E::count() == 504u && !E::flag(E::index_flag));
-            // 43.3.25's figures show the reset on a step of the encoder; of
-            // an index that comes and goes between two steps they can be read
-            // both ways.
+            // An index that comes and goes while the encoder stands still:
+            // "counter set to 0 when encoder state is 11", "set to TIMx_ARR
+            // when exiting" it (43.3.25, of IPOS 11; here it is 00).
             wire(gate, true);
-            say("an index with the encoder at rest leaves the count at ", E::count(), " of 504 (reported, not judged)");
+            bench().verdict("an index at rest in its state, counted up to, resets at once",
+                            E::count() == 0u && E::flag(E::index_flag));
             wire(gate, false);
+            (void)up({});
+            wire(wave, true);
+            wire(gate, true);
+            wire(gate, false);
+            bench().verdict("  in another state it is nothing", E::count() == 501u && !E::flag(E::index_flag));
+            wire(wave, false);
+            (void)up({});
+            turn(false, 1);
+            wire(gate, true);
+            wire(gate, false);
+            const bool kept = E::count() == 496u && !E::flag(E::index_flag);
+            wire(wave2, true);
+            bench().verdict("  in its state, counted down to, it waits for the step out",
+                            kept && E::count() == 999u && E::flag(E::index_flag));
+            wire(wave2, false);
 
             (void)up({});
             const uint32_t reset_to = turn_into_index();
@@ -1597,23 +1613,27 @@ private:
 
     static void interrupts() {
         const AtRest at_rest;
-        // The tick: ten of them, timed by the source.
+        // The tick: four periods of it, timed by the source. Nothing is printed
+        // before the last of them, or the first entry would be a tick that had
+        // waited for the line, at no particular time of its period.
         B::init();
         S::init();
         (void)S::configure({.period = S::max_period});
         arm<Desk::basic>();
-        bench().verdict("the tick set up", TimPeriodicTick<B>::setup(3, period - 1u));
+        const bool set = TimPeriodicTick<B>::setup(3, period - 1u);
         Chip::Interrupts::enable(B::irq());
         (void)wait([] { return entries_[Desk::basic] >= 1u; }, long_wait);
         S::set_count(0);
         S::enable(true);
         S::clear_flags(S::update_flag);
         const bool came = wait([] { return entries_[Desk::basic] >= 5u; }, 20u * long_wait);
+        const uint32_t lasted = S::count();
         TimPeriodicTick<B>::stop();
+        bench().verdict("the tick set up", set);
         bench().verdict("ticks came", came);
         if constexpr (S::counter_bits == 32u) {
             // Four periods, the first look and the last each up to one late.
-            bench().within("four periods of it", S::count(), ticks<Desk::basic, Desk::source>(3u * 4u * period),
+            bench().within("four periods of it", lasted, ticks<Desk::basic, Desk::source>(3u * 4u * period),
                            ticks<Desk::basic, Desk::source>(5u * 4u * period), "ticks");
         }
         bench().equals("each an update", hits_[Desk::basic], B::update_flag);
@@ -1647,10 +1667,13 @@ private:
                         wait([] { return hits_[Desk::advanced] == R::update_flag; }, us(100)));
         R::set_count(600);
         R::enable(true);
-        bench().verdict("a compare on its own", wait([] {
-                            return hits_[Desk::advanced] == (R::update_flag | R::compare_flag(1));
-                        }, us(100)));
+        const bool compared = wait([] {
+            return hits_[Desk::advanced] == (R::update_flag | R::compare_flag(1));
+        }, us(100));
+        // Stopped before a print: the counter goes round in 65536 ticks, and a
+        // line of text lasts many of them, an update and a compare in each.
         R::enable(false);
+        bench().verdict("a compare on its own", compared);
         bench().equals("two entries for the two", static_cast<uint32_t>(entries_[Desk::advanced]), 2u);
         R::interrupts(~uint32_t{0} & R::interrupts(), false);
 
@@ -1878,8 +1901,8 @@ private:
         bench().verdict("the controls preloaded", low && P::preload_control(true));
         (void)P::output_mode(0, TimOutputMode::force_active);
         bench().verdict("a new mode waits", !level<Desk::meter_2>() && !P::flag(P::commutation_flag));
-        bench().verdict("  for the commutation event",
-                        P::commutation_event() && level<Desk::meter_2>() && P::flag(P::commutation_flag));
+        const bool told = P::commutation_event() && P::flag(P::commutation_flag);   // at once, no wait between
+        bench().verdict("  for the commutation event", told && level<Desk::meter_2>());
         (void)P::preload_control(false);
         (void)P::output_mode(0, TimOutputMode::force_inactive);
         bench().verdict("not preloaded, it acts at once", !level<Desk::meter_2>());

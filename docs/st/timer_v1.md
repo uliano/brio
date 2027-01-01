@@ -103,6 +103,19 @@ an update by software, which loads both, and clears the flag it raised. The
 update disable (`TimConfig::update_disable`, CR1.UDIS) is stored after that
 update, for with it set an update loads no shadow (43.6.1).
 
+**An event by software comes a few clocks after its store.** The manual gives
+no figure; on the STM32H562, whose core, bus and timers run at one clock, a
+store of SR straight behind EGR.UG comes before the update flag, which then
+stands, a store of CNT there is lost under the update's 0, and a load there
+finds the old capture and no flag ("Bench findings" has the clocks).
+`configure()`, `update()`, `capture_compare_event()` and `commutation_event()`
+therefore end their store of EGR with one load of SR, which lasts longer: when
+they return the event is done, and a program needs no wait of its own between
+`update()` and `set_count()`, or between `capture_compare_event()` and
+`compare()`. Code that writes EGR by itself puts a load of any register of the
+timer between the two. A trigger or a break by software
+(`trigger_event()`, `break_event()`) is there at the next access.
+
 **A compare value is preloaded, by choice.** The preload is off out of reset
 and a write to a compare register then acts at once and can cut a pulse
 short. Every output `output_channel()` configures has it on, so a duty is
@@ -146,11 +159,13 @@ high and goes back to 0 when it falls (43.6.3), so its count is there only
 while the gate is open: the mode is for a compare or an overflow that tells a
 pulse longer than it should be. To read how long a gate was open, use `gated`.
 
-**The encoder's index acts on a step.** Counting up, the counter goes to 0 on
+**The encoder's index acts in one state.** Counting up, the counter goes to 0 on
 the step into the state that `position` names; counting down, to the period on
 the step out of it (43.3.25), which is the same position of the shaft. An
-index that comes and goes while the encoder stands still reset nothing on the
-STM32H562 ([its page](../stm32h5/tim.md)).
+index that comes and goes while the encoder stands still counts only in that
+state (STM32H562): reached counting up, the counter goes to 0 at once; reached
+counting down, the index is kept and the counter goes to the period at the step
+out. In the three other states it does nothing, and nothing remembers it.
 
 **An internal trigger needs its slave ready.** A master's trigger output
 reaches a slave on ITRx; the slave's clock is on before the master sends
@@ -272,8 +287,8 @@ Excerpts: the vector's name is the family's, and it is enabled with
 ## The suite
 
 One suite judges the driver for the three versions,
-`test/st/timer_v1_suite.hpp`. **No board has run it: it has run on the
-block's model only.**
+`test/st/timer_v1_suite.hpp`. **It passes on the block's model and,
+for version 2, on an STM32H562.**
 
 Timers judge timers: one makes a wave or an event, another, running free,
 takes its count at each, and the verdict is a number of timer ticks with a
@@ -293,7 +308,7 @@ on a board one command key of the console:
 | `h` | the slave controller: counting, gated, reset, trigger, the combined modes |
 | `i` | ETR as a clock, and an output cleared by OCREF_CLR |
 | `j` | the encoder in each mode, both ways, inverted, filtered, at speed |
-| `k` | the encoder's index: at a step, in each direction, at the state asked, the first alone |
+| `k` | the encoder's index: at a step, at rest, in each direction, at the state asked, the first alone |
 | `l` | the complementary pair, seven dead times and one for each edge |
 | `m` | the break from a pad and by software, the idle level, AOE, OSSI and OSSR against a pull, what each LOCK level freezes and lets move, the second break |
 | `n` | the other output modes |
@@ -311,7 +326,8 @@ A letter a version or a desk has nothing for skips itself with its reason.
 model (`brio/host/sim_timer_v1.hpp`) is written from the manual. The suite
 runs on it for the three versions, and for version 1 with a CH32's habits, at
 six core speeds, from a register access a cycle to one every two hundred, once
-more with a pull-up on the first wire, and
+more with a pull-up on the first wire, and once with the letters in a row on a
+console as slow as a board's, and
 the model lists each rule of the manual the driver breaks on the way: one is a
 failure. What this proves is the driver
 against the description, not the silicon. Of 148 changes made to the driver on
@@ -444,11 +460,39 @@ What was measured belongs to the chip it was measured on and is on the
 family's page: PWM, dead time, breaks, encoder, meters and interrupts on
 [the STM32F4's](../stm32f4/tim.md), [the STM32G0's](../stm32g0/tim.md) and
 [the STM32H5's](../stm32h5/tim.md), and on the CH32's three. Those figures were taken with each
-family's own driver before this one replaced it: **this driver has run on no
-silicon.**
+family's own driver before this one replaced it; this driver has passed the suite
+on the STM32H562RG.
+
+Measured on the block itself, on the STM32H562RG at 250 MHz, every bus
+undivided:
+
+- **An event by software**, in no-operations of the core between the store of
+  EGR and what follows, two of them to a cycle, 0 being the one right behind
+  the other (TIM1, TIM2 and TIM3; the flag of UG on TIM6 and TIM15 too):
+
+  | What follows | comes too early behind | is in time from |
+  |---|---|---|
+  | UG, then a store of SR: the flag stands | 0 to 3 (TIM2: 0 to 2) | 4 (TIM2: 3) |
+  | UG, then a store of CNT: it is lost | 0 and 1 (TIM2: 0) | 2 (TIM2: 1) |
+  | CC1G, then a load of CCR1: the old capture | 0 to 3 | 4 |
+  | UG, CC1G or COMG, then loads of SR: no flag | the first load | the second |
+
+  The prescaler in force does not move them (TIM2 at 0 and at 999). A store of
+  SR straight behind CC1G, COMG, TG, BG or B2G clears their flag, and a load
+  straight behind TG, BG or B2G finds it. With one load of SR between, no flag
+  was left and no count lost in 2000 tries on each of the fourteen timers, and
+  no old capture read on the twelve that capture; the store, the load and the
+  store behind it are 11 cycles, the reading of the cycle counter included.
+- **UDIS or CEN stored straight behind UG** does not stop the prescaler from
+  being loaded.
+- **The index at rest**, its line raised and lowered while the encoder stands,
+  in each of the four states, for each `position`, reached either way: the
+  count moves in the state named and in no other, as "The encoder's index acts
+  in one state" tells.
 
 **What it costs.** `isr()` is a load of DIER, a load of SR and one store of
-SR, and a duty is one store after at most one load, on every family.
+SR, a duty is one store after at most one load, and an update, a capture or a
+commutation by software one store and one load, on every family.
 
 ## Not covered yet
 
@@ -464,10 +508,9 @@ Driver gaps:
 - **`TIMx_OR1`** where a chip has one and its family's page names no function
   for it.
 
-Implemented, not bench-verified: everything on this page in its new form, and
-on a CH32 which input the encoder's modes 1 and 2 count. Of
-the parts no family's earlier driver ran either, the combined and asymmetric
-PWM modes, the pulse on compare, the retriggerable pulse, channels 5 and 6,
+Implemented, not bench-verified: versions 1 and 3 in this form, and
+on a CH32 which input the encoder's modes 1 and 2 count. Of version 2,
+the pulse on compare, channels 5 and 6,
 the second break from its pad, the bidirectional breaks, the slave mode's
-preload and the trigger outputs' second half are judged on the model alone, or
-only compiled where "What it leaves out" names them.
+preload and the trigger outputs' second half are judged by their register bits
+alone, or only compiled where "What it leaves out" names them.

@@ -178,6 +178,24 @@ void run_suite(std::span<const Core> on = cores, bool pulled_up = false) {
     if (Desk::bench.letters().empty()) {
         Desk::Suite::letters();
     }
+    // As a board is given them, no power cycle between, on a console that takes
+    // a board's time: a letter that prints while a timer it counts runs on, and
+    // then reads it, fails here. A character lasts as many ticks as on the
+    // fastest board, 250 MHz: fewer, and the console's ring has room again
+    // after a wait, so that a print costs nothing.
+    SUBCASE("the letters in a row, a line costing what it costs on a board") {
+        Desk::power(cores[1].pace, cores[1].dma);
+        SimConsole::take_time(250'000'000);
+        for (const SimLetter& l : Desk::bench.letters()) {
+            const SimScore s = Desk::bench.run(l);
+            INFO(l.key << "\n" << s.text);
+            CHECK(s.fail == 0u);
+        }
+        SimConsole::take_no_time();
+        const auto broken = SimBus::take_breaches();
+        INFO("breaches:\n" << joined(broken));
+        CHECK(broken.empty());
+    }
     for (const SimLetter& l : Desk::bench.letters()) {
         for (const Core& core : on) {
             const std::string name = std::string("[") + l.key + "] " + l.title + ", on a core: " + core.name;

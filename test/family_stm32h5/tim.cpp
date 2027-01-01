@@ -40,6 +40,17 @@ static_assert(tim_internal_trigger(2, 7) == 13 && tim_internal_trigger_is_oc1(2,
 static_assert(Tim<16>::has_break && !Tim<16>::has_slave_mode && Tim<13>::channels == 1);
 #endif
 
+// DCR with its DBSS is there where there is a burst (43.6.29, 44.5.29, 47.7.21,
+// 47.8.20), and on the basic and the small timers not at all (45.4, 46.7, 46.8).
+static_assert([] {
+    for (uint8_t n = 1; n <= 17u; ++n) {
+        const TimerV1Features f = Stm32h5Timer::features(n);
+        const uint32_t dcr = timer_v1_bits<TimerV2Regs>(f, TimerV2Regs::Dcr::reg.offset);
+        if (f.present() && dcr != (tim_has_dma_burst(n) ? 0x000F'1F1Fu : 0u)) return false;
+    }
+    return true;
+}());
+
 using Clk = Clock<ClockSource::pll_hse, 250'000'000, 8'000'000>;
 constexpr PinSel wave{'A', 0, PinFunction::af1};
 

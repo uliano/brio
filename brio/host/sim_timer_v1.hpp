@@ -37,9 +37,19 @@
  * Where the manual gives no figure the model picks one: an input is seen two
  * clocks after its edge and an internal trigger one, and the slave controller
  * acts one clock later. A suite allows for the few clocks a chip may differ.
- * And where it leaves a behaviour open: an index acts on a transition of the
- * encoder alone, as the STM32H562 was measured to do (docs/stm32h5/tim.md),
- * and the gated and reset mode's reset is an update event like the others.
+ * An event by software is late too, as the STM32H562 was measured to make it
+ * (docs/st/timer_v1.md, "Bench findings"): after a store of EGR's UG, CCxG or
+ * COMG the next access still finds the timer as it was, and the one after it
+ * the event done. Two clocks here, which a core that takes one to an access
+ * sees and a slower one does not. So a store of SR or of CNT straight after UG
+ * comes first, and the update then raises UIF and restarts the count over it;
+ * a store of SR straight after CCxG or COMG clears their flags all the same.
+ * TG, BG and B2G are done at once. What was not measured: a store of PSC, ARR
+ * or CCRx straight after UG, which the update takes here.
+ * And where it leaves a behaviour open: an index that rises while the encoder
+ * stands in the state IPOS names resets at once counting up and is kept for
+ * the step out counting down, as the STM32H562 was measured to do
+ * (docs/st/timer_v1.md, "Bench findings"), and the gated and reset mode's reset is an update event like the others.
  *
  * THE CH32'S HABITS. WCH's build of version 1 has the same registers and was
  * measured to behave otherwise in four places its manuals do not tell
@@ -195,6 +205,7 @@ public:
         dtg_ = {};
         indexed_ = false;
         unindexed_ = false;
+        index_kept_ = false;
         etrf_ = false;
         trgo_ = false;
         pending_ = {};
@@ -330,12 +341,12 @@ private:
         uint8_t to;
         uint8_t code;
     };
-    enum class Kind : uint8_t { input, trigger, trgo_falls };
+    enum class Kind : uint8_t { input, trigger, trgo_falls, generated };
     struct Event {
         uint64_t at;
         Kind kind;
-        uint8_t which = 0;
-        bool level = false;
+        uint8_t which = 0;       ///< an input, or the bits of EGR
+        bool level = false;      ///< the input's or the trigger's; of EGR.UG, whether UDIS stood at its store
         uint32_t serial = 0;
     };
     /// One conditioned input: TI1 to TI4, ETR, BKIN, BKIN2.
@@ -386,6 +397,13 @@ private:
 
     void write_register(uint32_t offset, uint32_t value) {
         if (offset == Sr::reg.offset) {
+            // The flags of CCxG and COMG are there to be cleared, UG's is not.
+            for (Event& e : events_) {
+                if (e.kind == Kind::generated) {
+                    done(e.which & ~uint32_t{Egr::ug}, e.level);
+                    e.which &= static_cast<uint8_t>(Egr::ug);
+                }
+            }
             regs_.software_write(offset, value & Sr::reg.defined(), 4);
             // A break still active raises its flag again (43.6.5).
             if (break_active(0)) raise(Sr::bif);
@@ -516,21 +534,11 @@ private:
         check_breaks();
     }
 
+    /// A store of EGR: UG, CCxG and COMG two clocks later, the others now.
     void generate(uint32_t value) {
-        if ((value & Egr::ug) != 0u) {
-            reinitialize();
-        }
-        for (uint8_t c = 0; c < 4u; ++c) {
-            if ((value & (Egr::cc1g << c)) != 0u) {
-                if (is_input(c)) {
-                    capture(c);
-                } else if (!habits_.compare_by_match) {
-                    flag_channel(c);
-                }
-            }
-        }
-        if ((value & Egr::comg) != 0u) {
-            commutate();
+        if (const uint32_t late = value & 0x3Fu; late != 0u) {
+            events_.push_back({SimBus::now() + 2u, Kind::generated, static_cast<uint8_t>(late),
+                               regs_.has(Cr1::reg, Cr1::udis), 0});
         }
         if ((value & Egr::tg) != 0u) {
             raise(Sr::tif);
@@ -543,6 +551,23 @@ private:
             if ((value & Egr::b2g) != 0u) {
                 brake(Sr::b2if);
             }
+        }
+    }
+    void done(uint32_t value, bool update_disabled) {
+        if ((value & Egr::ug) != 0u) {
+            reinitialize(update_disabled);
+        }
+        for (uint8_t c = 0; c < 4u; ++c) {
+            if ((value & (Egr::cc1g << c)) != 0u) {
+                if (is_input(c)) {
+                    capture(c);
+                } else if (!habits_.compare_by_match) {
+                    flag_channel(c);
+                }
+            }
+        }
+        if ((value & Egr::comg) != 0u) {
+            commutate();
         }
     }
 
@@ -801,7 +826,7 @@ private:
             if (repeat_ != 0u) {
                 --repeat_;
             } else {
-                update_event(true);
+                update_event(true, regs_.has(Cr1::reg, Cr1::udis));
             }
         }
         for (uint8_t c = 0; c < row_.channels; ++c) {
@@ -814,9 +839,9 @@ private:
 
     /// The update event (43.3.4, 43.3.5): the shadows, and by a count the
     /// flag whatever URS says.
-    void update_event(bool counted) {
+    void update_event(bool counted, bool disabled) {
         repeat_ = regs_.get(Regs::Rcr::reg);
-        if (regs_.has(Cr1::reg, Cr1::udis)) {
+        if (disabled) {
             return;
         }
         prescale_ = regs_.get(Regs::Psc::reg);
@@ -858,13 +883,13 @@ private:
 
     /// UG, and the slave controller's reset: the counter and the prescaler
     /// from their start (43.6.6).
-    void reinitialize() {
+    void reinitialize(bool update_disabled) {
         phase_ = 0;
         base_ = std::max(base_, SimBus::now());
         if (alignment() != 0u) {
             down_ = false;
         }
-        update_event(false);
+        update_event(false, update_disabled);
         if (enabled() || !habits_.stopped_count_stays) {
             cnt_ = down_ && !encoding() ? reload() : 0u;
         }
@@ -1252,6 +1277,7 @@ private:
                 break;
             }
             case Kind::trigger: trigger(e.level); break;
+            case Kind::generated: done(e.which, e.level); break;
             case Kind::trgo_falls:
                 publish_level(false);
                 publish();
@@ -1317,6 +1343,17 @@ private:
             }
         }
         etrf_ = out;
+        if constexpr (v2) {
+            // At rest in the index's state.
+            if (out && enabled() && encoding() && tim_slave_mode_is_quadrature(static_cast<TimSlaveMode>(sms_)) &&
+                (conditioned(0) ? 2u : 0u) + (conditioned(1) ? 1u : 0u) == regs_.get(Regs::Ecr::reg, Regs::Ecr::ipos)) {
+                if (down_) {
+                    index_kept_ = true;
+                } else {
+                    take_index();
+                }
+            }
+        }
         if (out && regs_.has(Smcr::reg, Smcr::ece) && !encoding()) {
             clock_edge();
         }
@@ -1454,7 +1491,7 @@ private:
             gate_open_ = level;
             base_ = SimBus::now();
             if (!rose && sms_ == 9u) {
-                reinitialize();   // "stops and is reset as soon as the trigger becomes low"
+                reinitialize(regs_.has(Cr1::reg, Cr1::udis));   // "stops and is reset as soon as the trigger becomes low"
             }
             publish();
             return;
@@ -1463,7 +1500,7 @@ private:
             return;
         }
         if (sms_ == 4u || sms_ == 8u) {
-            reinitialize();
+            reinitialize(regs_.has(Cr1::reg, Cr1::udis));
         }
         if (sms_ == 6u || sms_ == 8u) {
             fired_ = sms_ == 8u;   // the retriggerable pulse asks for this mode (43.3.23)
@@ -1590,9 +1627,10 @@ private:
             }
             // "Counter set to 0 when encoder state is 11, when up-counting",
             // "set to TIMx_ARR when exiting the 11 state, when down-counting".
-            if (etrf_ && (up ? there && !was_there : was_there && !there)) {
+            if (up ? etrf_ && there && !was_there : (etrf_ || index_kept_) && was_there && !there) {
                 take_index();
             }
+            index_kept_ = index_kept_ && there;
         }
     }
     bool index_enabled() const {
@@ -1711,6 +1749,7 @@ private:
     bool gate_open_ = false;
     bool indexed_ = false;       ///< the first index has come, with FIDX set
     bool unindexed_ = false;     ///< from ARR to 0 with no index
+    bool index_kept_ = false;    ///< one came in its state, counting down: taken at the step out
 
     // what goes out
     bool trgo_ = false;

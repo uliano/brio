@@ -52,7 +52,7 @@ struct TimerV1Features {
     bool clock_division = false;          ///< CR1.CKD
     bool dma = false;                     ///< any DMA request at all (DIER.UDE)
     bool dma_burst = false;               ///< DCR and DMAR
-    bool burst_source = false;            ///< DCR.DBSS: the request that starts a burst
+    bool burst_source = false;            ///< DCR.DBSS, on an instance with a burst: the request that starts it
     bool index_blanking = false;          ///< ECR.IBLK
     bool ocref_clear = false;             ///< CCMRx.OCxCE: an output cleared by OCREF_CLR
     bool ocref_select = false;            ///< AF2.OCRSEL or OR1.OCREF_CLR: OCREF_CLR's source
@@ -197,7 +197,7 @@ constexpr uint32_t timer_v1_bits(const TimerV1Features& f, uint32_t offset) {
     } else if (offset == Regs::Dcr::reg.offset) {
         using R = typename Regs::Dcr;
         add(f.dma_burst, R::dba | R::dbl);
-        if constexpr (requires { R::dbss; }) add(f.burst_source, R::dbss);
+        if constexpr (requires { R::dbss; }) add(f.dma_burst && f.burst_source, R::dbss);
     } else if (offset == Regs::Dmar::reg.offset) {
         add(f.dma_burst, Regs::Dmar::dmab);
     } else {

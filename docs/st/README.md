@@ -290,6 +290,7 @@ another chip: the table of that chip is checked on a PC.
 | RNG v3 | STM32H562RG | a fault of the noise source |
 | RTC v3, TAMP of the STM32H5 | STM32H562RG | the tamper inputs |
 | SPI v5 | STM32H562RG, SPI1 and SPI6 the host, SPI2 the client | the smaller class at both ends |
+| timers v2 | STM32H562RG | two timers on one interrupt line, which the part has not |
 | VREFBUF v2a2 | STM32H562RG | the buffer on: the board ties VREF+ |
 | WWDG v2 | STM32H562RG | - |
 

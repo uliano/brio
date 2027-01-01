@@ -104,6 +104,15 @@
  *    force after an update, which is why configure() ends with EGR.UG and
  *    then clears the UIF that update raised.
  *
+ *    An event by software comes after its store, not with it: on an
+ *    STM32H562, whose core, bus and timers run at one clock, a store of SR
+ *    right behind UG's comes before UIF, which then stands, a store of CNT
+ *    there is lost under the update's 0, and a load right behind CCxG or
+ *    COMG finds neither the capture nor the flag (docs/st/timer_v1.md,
+ *    "Bench findings"). One load of a register of the timer lasts longer
+ *    than that, so the verbs that make these events end with one
+ *    (software_event() below): when they return the event is done.
+ *
  * 3. A compare register is preloaded by default here, a choice: CCyPE is
  *    clear out of reset (a write to CCRy acts at once and can cut a pulse
  *    short); every output channel this driver configures sets it, since a
@@ -634,7 +643,7 @@ public:
      * with CEN clear, 43.6.1), PSC, ARR and RCR written, CR1 assembled in
      * one store, CNT set where the count starts (the period, its whole
      * counts alone under dithering, for an edge-aligned down counter, 0 for
-     * the others), then EGR.UG loads the shadows and
+     * the others), then EGR.UG loads the shadows and, that done,
      * its UIF is cleared (fact 2). UDIS goes in after that: with it set an
      * update event loads no shadow (43.6.1), and the prescaler asked for
      * here would wait. The bits of CR1 the description has not got keep
@@ -673,7 +682,7 @@ public:
         const bool from_top = c.direction == TimDirection::down && c.alignment == TimAlignment::edge;
         // The period's whole counts: CNT has no sixteenths.
         t.CNT = from_top ? c.period >> (c.dithering ? 4u : 0u) : 0u;
-        t.EGR = Egr::ug;
+        software_event(Egr::ug);
         clear_flags(update_flag);
         if (c.update_disable) {
             t.CR1 = cr1 | Cr1::udis;
@@ -742,14 +751,15 @@ public:
         return true;
     }
 
-    /// EGR: an event by software (43.6.6).
-    static void update() { regs().EGR = Egr::ug; }
+    /// EGR: an event by software (43.6.6), done when the verb returns: what
+    /// it raises reads as raised, and a count set next stays (fact 2).
+    static void update() { software_event(Egr::ug); }
     static bool capture_compare_event(uint8_t ch) {
         static_assert(channels > 0u, "brio Tim: a basic timer has no capture/compare channel");
         if (ch >= capture_channels) {
             return false;
         }
-        regs().EGR = Egr::cc1g << ch;
+        software_event(Egr::cc1g << ch);
         return true;
     }
     static bool trigger_event() {
@@ -765,7 +775,7 @@ public:
         if constexpr (!has_break) {
             return false;
         } else {
-            regs().EGR = Egr::comg;
+            software_event(Egr::comg);
             return true;
         }
     }
@@ -1257,8 +1267,11 @@ public:
     /// event resets the counter in the direction, at the encoder state and
     /// under the blanking given: counting up to 0, on the step into that
     /// state; counting down to the period, on the step out of it, so that
-    /// both fall at one position of the shaft. The index flag (IDXF) and, for an index
-    /// that comes where it should not, IERRF follow (43.3.25). Version 2.
+    /// both fall at one position of the shaft. An index that comes while the
+    /// encoder stands still in that state counts too: at once if it was
+    /// reached counting up, at the step out if counting down. The index
+    /// flag (IDXF) and, for an index that comes where it should not, IERRF
+    /// follow (43.3.25). Version 2.
     static bool index(const TimIndexConfig& c) {
         if constexpr (!(version_has_encoder_register && has_encoder)) {
             (void)c;
@@ -1550,6 +1563,14 @@ public:
 
 private:
     using Ccmr = typename Regs::Ccmr1;   // channel 1's fields; the others' are the same, shifted
+
+    /// UG, CCxG or COMG, and the load that outlasts the clocks it takes to
+    /// act (fact 2). TG, BG and B2G need none: the next access finds them done.
+    [[gnu::always_inline]] static void software_event(uint32_t events) {
+        auto& t = regs();
+        t.EGR = events;
+        (void)static_cast<uint32_t>(t.SR);
+    }
 
     static constexpr uint8_t max_slave_mode = version_has_encoder_register ? 15u : version_has_bit4_modes ? 8u : 7u;
     static constexpr uint8_t max_trigger = version_has_bit4_modes ? 19u : 7u;
