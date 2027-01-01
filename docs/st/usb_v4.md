@@ -608,10 +608,13 @@ One suite judges the driver for every chip that carries the block:
 the manual's and the registers', and it asks nothing of the core that runs
 it: a device may answer "not now" for as long as it likes, so bytes, order
 and flags hold at any speed, and the times judged are the bus's own. What
-the core pays is printed and fails nothing. **No board has run it, and no
-version of this driver has run on silicon in its new form: the suite has run
-on the block's model only.** The figures on the families' pages were
-measured with the driver this one was made from.
+the core pays is printed and fails nothing. **It has passed on an
+STM32H562RGT6**, beside a computer running macOS, with the 48 MHz from the
+HSI48, from PLL1's Q and from PLL3's Q: every letter but `r`, the host's
+suspend, which has run on the block's model only. Bulk both ways at once ran
+at 500 kB/s each way there, transfers of 512 bytes, one after another. The
+figures on the families' pages were measured with the driver this one was
+made from.
 
 The device under test is the real one, `UsbControlPlane` in a `Tenuto`
 kernel, over a vendor's class with a pipe of every kind
@@ -690,7 +693,10 @@ It runs on macOS and on Linux, but for one letter: `r` runs on Linux only,
 and has never run beside a board. macOS gives a program no way to suspend a
 device's bus, so there it skips, which fails nothing. On Linux the suspend
 is the kernel's own, and takes the right to write the device's `power/`
-files under `/sys`.
+files under `/sys`. Letter `q` differs too: macOS answers a program that sets
+the configuration already set without sending the device anything, so there
+the computer's half sets none and then the configuration, two requests where
+Linux sends one.
 
 **What it leaves out**: the CDC port over the block, which
 `test/test_usb_device/` judges on simulated controllers and the application

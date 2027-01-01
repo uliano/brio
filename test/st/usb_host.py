@@ -255,13 +255,18 @@ class Libusb:
 
     def read(self, endpoint, length, interrupt=False):
         buffer = ctypes.create_string_buffer(max(1, length))
-        return buffer.raw[:self._run(endpoint | 0x80, buffer, length, interrupt)]
+        got = self._run(endpoint | 0x80, buffer, length, interrupt)   # first: .raw is a copy of the bytes as they are
+        return buffer.raw[:got]
 
     def clear(self, endpoint):
         self._check(self.lib.libusb_clear_halt(self.handle, endpoint), "clear_halt")
 
     def configure(self, value):
         self.lib.libusb_release_interface(self.handle, 0)
+        if sys.platform == "darwin":
+            # macOS answers for a configuration already set without a word to
+            # the device; by way of none (-1, the request with 0) both are sent.
+            self._check(self.lib.libusb_set_configuration(self.handle, -1), "set_configuration")
         self._check(self.lib.libusb_set_configuration(self.handle, value), "set_configuration")
         deadline = time.monotonic() + 2
         while (code := self.lib.libusb_claim_interface(self.handle, 0)) != 0:

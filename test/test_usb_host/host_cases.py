@@ -201,6 +201,34 @@ check("one that may not be opened", look((0x1209, 1, h.Libusb.ACCESS, OURS[3])),
 answer, taken, left, _ = look(OURS, MOUSE, OTG)
 check("two suites: neither is taken, and it says so", ("leave one: found: 2" in answer, taken, left), (True, [], []))
 
+# ---- a transfer and a configuration, as libusb is asked for them ---------------------
+
+bus = Bus(OURS)
+asked = []
+
+
+def fill(handle, endpoint, buffer, length, done, timeout):
+    ctypes.memmove(buffer, b"late", 4)   # the bytes come with the call, not before it
+    done._obj.value = 4
+    return 0
+
+
+bus.lib.libusb_bulk_transfer = bus.lib.libusb_interrupt_transfer = fill
+bus.lib.libusb_set_configuration = lambda handle, value: asked.append(value) or 0
+real, h.Libusb._load = h.Libusb._load, staticmethod(lambda: bus.lib)
+libusb = h.Libusb()
+h.Libusb._load = real
+libusb.try_open()
+check("a read gives the bytes that came, and no more", libusb.read(2, 16), b"late")
+check("the same on an interrupt endpoint", libusb.read(4, 16, True), b"late")
+platform = sys.platform
+for name, want in (("linux", [1]), ("darwin", [-1, 1])):
+    asked.clear()
+    sys.platform = name
+    libusb.configure(1)
+    check(f"a configuration set again on {name}", asked, want)
+sys.platform = platform
+
 # ---- the orders ---------------------------------------------------------------------
 
 said = []

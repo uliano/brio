@@ -70,8 +70,9 @@ fixture: `test/family_stm32h5/usb.cpp` and the units that must not compile,
 under `brio check stm32h5`. Test suite: the version's, `test_st_usb_v4`, on
 the HSI48, and the same letters with the 48 MHz from a PLL,
 `test_st_usb_v4_pll1` (PLL1's Q beside a system clock of 240 MHz) and
-`test_st_usb_v4_pll3` (PLL3's Q, the system at 250 MHz). No STM32H5 has run
-them ([../st/usb_v4.md](../st/usb_v4.md), "The suite").
+`test_st_usb_v4_pll3` (PLL3's Q, the system at 250 MHz). All three have
+passed on an STM32H562RGT6, but for the host's suspend
+([../st/usb_v4.md](../st/usb_v4.md), "The suite").
 
 ## The instance
 
