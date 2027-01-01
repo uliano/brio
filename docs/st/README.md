@@ -280,6 +280,7 @@ another chip: the table of that chip is checked on a PC.
 
 | Version | Passed on | Left out there |
 |---|---|---|
+| ADC v3 | STM32H562RG | - |
 | CRC v3 | STM32H562RG | the swaps, which the part has not |
 | CRS v1 | STM32H562RG | - |
 | DAC v6 | STM32H562RG | the sawtooth, which is version 7's |

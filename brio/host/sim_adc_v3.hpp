@@ -49,15 +49,32 @@
  * TWO CHIPS IN ONE. The STM32H5 and the STM32G4 carry the same registers
  * and differ in two behaviours (RM0481 28.4.26, RM0440 21.4.26), so the
  * model has both ways: three regular data wait to be read on the first and
- * one on the second, which also loses every further one while OVR is up; the
- * watchdogs compare a datum before its offset on the first and after it on the
- * second. SimAdc is the first, SimAdcSingle the
+ * one on the second; the watchdogs compare a datum before its offset on the
+ * first and after it on the second. SimAdc is the first, SimAdcSingle the
  * second.
  *
- * What the manual leaves open, and what is assumed, the harder case for the
- * driver each time: EOC falls at a read of ADC_DR even when the queue holds
- * more (28.4.26 says both, not how they meet), and neither a stop nor a
- * write of EOC empties the queue.
+ * MEASURED, where the manual is silent or says otherwise, on an STM32H562RG:
+ *  - what a datum tells, it tells when it reaches the register. EOS comes
+ *    with the sequence's last datum and not with its conversion, and so does
+ *    the fall of ADSTART where that datum ends what a software start began:
+ *    a sequence nobody reads keeps ADSTART up;
+ *  - the next datum takes up to twelve bus cycles to get there (`advance`),
+ *    whatever the converter's clock: EOC falls at a read that leaves one
+ *    behind and comes back with it, and a read in between returns that next
+ *    datum and leaves it there;
+ *  - an overrun (OVRMOD = 0) leaves the first of the three that waited and no
+ *    other, EOC falling at its first read; while OVR is up each later
+ *    conversion raises EOC over that same datum, and is lost;
+ *  - triggered oversampling started by software makes one conversion: ADSTART
+ *    stays up, for it falls with EOS, and a second write of it does nothing;
+ *  - watchdog 1's filter counts on across a new configuration: only a
+ *    conversion inside the window puts the count back to zero;
+ *  - interleaved, the master's datum and its flags wait for the slave's, and
+ *    the two come up together.
+ *
+ * What is still open, and what is assumed, the harder case for the driver
+ * each time: neither a stop nor a write of EOC empties the queue, and where
+ * one datum waits a conversion lost to a standing OVR raises no EOC.
  * What is not modelled is a breach when it is used: the queue of injected
  * contexts (JQDIS = 0), SWTRIG, the gain compensation.
  */
@@ -106,6 +123,7 @@ struct SimAdcFit {
     uint8_t offset_differential = 0;
     uint32_t regulator = 576;          ///< its start-up, core cycles
     uint8_t stages = 3;                ///< the regular data that wait
+    uint8_t advance = 12;              ///< a waiting datum's way to ADC_DR, core cycles
     bool watch_after_offset = false;
     std::array<SimAdcSource, 20> channels{};
 };
@@ -228,8 +246,9 @@ public:
         rank_ = injected_rank_ = 0;
         group_ = Sum{};
         injected_ = Sum{};
-        queue_.clear();
+        empty();
         last_ = 0;
+        held_ = Held{};
         frozen_ = false;
         outside_ = 0;
         held_uv_ = 0;
@@ -245,7 +264,7 @@ public:
         }
         return regs_.has(Cfgr::reg, Cfgr::dmaen) && waiting();
     }
-    bool waiting() const { return !queue_.empty() && !frozen_ && !regs_.has(Isr::reg, Isr::ovr); }
+    bool waiting() const { return !queue_.empty() && !advancing() && !frozen_ && !regs_.has(Isr::reg, Isr::ovr); }
     uint32_t isr() const { return regs_.get(Isr::reg); }
     bool enabled() const { return regs_.has(Cr::reg, Cr::aden); }
     /// Not even a command standing: the state the common block is written in.
@@ -320,17 +339,20 @@ public:
         judge(offset);
         if (offset == Isr::reg.offset) {
             resume();
-        } else if (offset == Cfgr::reg.offset) {
-            outside_ = 0;
         }
     }
     uint64_t next() const {
         const uint64_t h =
             std::min({calibrated_, enabled_, disabled_, stopped_, injected_stopped_, phase_end_, queued_});
-        // With no clock nothing ends.
-        return h == never || common_->period() == 0u ? SimBus::never : (h + 1u) / 2u;
+        // With no clock nothing ends; the queue moves by the bus's.
+        return std::min(advance_at_, h == never || common_->period() == 0u ? never : (h + 1u) / 2u);
     }
     void run() {
+        if (advance_at_ <= SimBus::now()) {
+            advance_at_ = never;
+            regs_.set(Isr::reg, Isr::eoc, 1);
+            tell(queue_.front());
+        }
         if (common_->period() == 0u) {
             return;
         }
@@ -376,6 +398,13 @@ public:
     // ---- what the common block asks -------------------------------------------
 
     uint16_t take_for_pair() { return take(); }
+    /// The interleaved slave's datum is there: the master's comes up with it.
+    void release_held() {
+        if (!held_.full) {
+            return;
+        }
+        store(std::exchange(held_, Held{}).datum);
+    }
     void breach(const std::string& what) const { regs_.breach(what); }
 
 private:
@@ -384,6 +413,19 @@ private:
     struct Sum {
         uint32_t sum = 0;
         uint16_t count = 0;
+    };
+    /// A regular datum and what travels with it: whether it is its sequence's
+    /// last (EOS), and whether what a software start began ends with it
+    /// (ADSTART).
+    struct Datum {
+        uint16_t value = 0;
+        bool last = false;
+        bool ends = false;
+    };
+    /// The interleaved master's, until the slave's is converted.
+    struct Held {
+        Datum datum{};
+        bool full = false;
     };
     static constexpr uint64_t never = SimBus::never;
 
@@ -652,6 +694,9 @@ private:
             if (common_->dual() == 7u) {
                 regs_.breach("an injected group beside the interleaved mode alone: not modelled");
             }
+            if (held_.full) {
+                regs_.breach("an injected trigger between the two conversions of an interleaved pair: not modelled");
+            }
             if (slave_) {   // the regular conversions begin again with the master's (28.4.30)
                 on_ = false;
                 queued_ = never;
@@ -671,7 +716,7 @@ private:
     /// Whether the regular group waits for its data to be read (28.4.27).
     bool delayed() const {
         return sequencing(Cfgr::autdly) &&
-               (regs_.has(Isr::reg, Isr::eoc) || (sequencing(Cfgr::jauto) && regs_.has(Isr::reg, Isr::jeos)));
+               (regs_.has(Isr::reg, Isr::eoc) || held_.full || (sequencing(Cfgr::jauto) && regs_.has(Isr::reg, Isr::jeos)));
     }
     /// The next conversion, when one is due at `t` and the converter rests.
     void proceed(uint64_t t) {
@@ -765,7 +810,7 @@ private:
         if (oversampling(false)) {
             if (!accumulate(group_, raw, value)) {
                 if (regs_.has(Cfgr2::reg, Cfgr2::trovs)) {
-                    end_of_trigger();
+                    on_ = false;   // and ADSTART up, even when software set it: it falls with EOS
                 }
                 return;
             }
@@ -773,32 +818,34 @@ private:
         } else {
             value = formed(raw, false);
         }
-        store(static_cast<uint16_t>(value));
+        Datum datum{.value = static_cast<uint16_t>(value), .last = rank_ == regs_.get(Regs::Sqr1::reg, Regs::Sqr1::l)};
         if (sequencing(Cfgr::discen)) {
             --left_;
         }
-        if (rank_ == regs_.get(Regs::Sqr1::reg, Regs::Sqr1::l)) {
+        const bool follower = slave_ && common_->interleaved();
+        bool over = false;   // what one trigger started
+        if (datum.last) {
             rank_ = 0;
-            regs_.set(Isr::reg, Isr::eos, 1);
             if (sequencing(Cfgr::jauto)) {
                 injected_on_ = true;
             }
-            if (!sequencing(Cfgr::cont) || (slave_ && common_->interleaved())) {
-                end_of_trigger();
-            }
+            over = !sequencing(Cfgr::cont) || follower;
         } else {
             ++rank_;
-            if (left_ == 0u || regs_.has(Cfgr2::reg, Cfgr2::trovs) || (slave_ && common_->interleaved())) {
-                end_of_trigger();
-            }
+            over = left_ == 0u || regs_.has(Cfgr2::reg, Cfgr2::trovs) || follower;
         }
-    }
-    /// What one trigger started is over.
-    void end_of_trigger() {
-        on_ = false;
-        if (software() && !(slave_ && common_->interleaved() && sequencing(Cfgr::cont))) {
-            regs_.set(Cr::reg, Cr::adstart, 0);
+        if (over) {
+            on_ = false;
+            datum.ends = software() && !(follower && sequencing(Cfgr::cont));
         }
+        if (!slave_ && common_->interleaved()) {
+            held_ = Held{.datum = datum, .full = true};
+            return;
+        }
+        if (follower) {
+            common_->master().release_held();
+        }
+        store(datum);
     }
     void injected_over(uint32_t raw) {
         uint32_t value = raw;
@@ -842,6 +889,10 @@ private:
         queued_ = never;
         rank_ = 0;
         group_ = Sum{};
+        held_ = Held{};
+        for (Datum& d : queue_) {
+            d.ends = false;   // a stop ended it
+        }
         if (phase_ != Phase::rest && !now_injected_) {
             phase_ = Phase::rest;
             phase_end_ = never;
@@ -985,33 +1036,73 @@ private:
     /// ADC_DR takes a datum: a queue, a place that is free once EOC is down
     /// and OVR with it (RM0440 21.4.26: "if OVR remains at 1, any further
     /// conversions occur but the result data is also discarded"), or one kept
-    /// over the last.
-    void store(uint16_t value) {
+    /// over the last. What a datum tells comes with it; what one that is lost
+    /// would have told comes at once.
+    void store(Datum d) {
+        const bool overran = regs_.has(Isr::reg, Isr::ovr);
         if (regs_.has(Cfgr::reg, Cfgr::ovrmod)) {
             if (!queue_.empty()) {
                 regs_.set(Isr::reg, Isr::ovr, 1);
-                queue_.clear();
+                empty();
             }
-        } else if (fit_.stages == 1u ? regs_.has(Isr::reg, Isr::eoc) || regs_.has(Isr::reg, Isr::ovr)
-                                       : queue_.size() == fit_.stages) {
-            regs_.set(Isr::reg, Isr::ovr, 1);
-            return;
         } else if (fit_.stages == 1u) {
-            queue_.clear();
+            if (regs_.has(Isr::reg, Isr::eoc) || overran) {
+                regs_.set(Isr::reg, Isr::ovr, 1);
+                tell(d);
+                return;
+            }
+            empty();
+        } else if (overran) {
+            regs_.set(Isr::reg, Isr::eoc, 1);   // over the datum that stands
+            tell(d);
+            return;
+        } else if (queue_.size() == fit_.stages) {
+            regs_.set(Isr::reg, Isr::ovr, 1);
+            tell(d);
+            while (queue_.size() > 1u) {   // the first stays, the others are gone
+                tell(queue_.back());
+                queue_.pop_back();
+            }
+            return;
         }
-        queue_.push_back(value);
-        regs_.set(Isr::reg, Isr::eoc, 1);
+        queue_.push_back(d);
+        if (!advancing()) {
+            regs_.set(Isr::reg, Isr::eoc, 1);
+        }
+        if (queue_.size() == 1u) {
+            tell(d);
+        }
+    }
+    void tell(const Datum& d) {
+        if (d.last) {
+            regs_.set(Isr::reg, Isr::eos, 1);
+        }
+        if (d.ends) {
+            regs_.set(Cr::reg, Cr::adstart, 0);
+        }
+    }
+    /// A datum is on its way to the register, and EOC down until it is there.
+    bool advancing() const { return advance_at_ != never; }
+    void empty() {
+        queue_.clear();
+        advance_at_ = never;
     }
     uint16_t take() {
+        if (advancing()) {
+            return last_ = queue_.front().value;   // seen and not taken
+        }
         if (!queue_.empty()) {
-            last_ = queue_.front();
+            last_ = queue_.front().value;
             queue_.pop_front();
         }
         regs_.set(Isr::reg, Isr::eoc, 0);
+        if (!queue_.empty()) {
+            advance_at_ = SimBus::now() + fit_.advance;
+        }
         const bool circular = common_->mdma() != 0u ? common_->circular() : regs_.has(Cfgr::reg, Cfgr::dmacfg);
         if (SimBus::last_beat() && !circular) {   // the one-shot block is over (28.4.26)
             abandon();
-            queue_.clear();
+            empty();
             frozen_ = true;
         } else {
             resume();
@@ -1056,8 +1147,10 @@ private:
     Sum group_{};
     Sum injected_{};
 
-    std::deque<uint16_t> queue_{};
+    std::deque<Datum> queue_{};
+    uint64_t advance_at_ = never;   ///< core cycles: its front is in ADC_DR then
     uint16_t last_ = 0;
+    Held held_{};
     bool frozen_ = false;     ///< a one-shot DMA block is over
     uint32_t outside_ = 0;    ///< conversions in a row outside watchdog 1's window
     uint32_t conversions_ = 0;
@@ -1351,6 +1444,12 @@ struct SimAdc : SimChip {
     static bool asks(const void* self) { return static_cast<const SimAdcV3*>(self)->dma(); }
 
 protected:
+    /// The twelve cycles of a datum's way to ADC_DR were measured on a core
+    /// whose reads of the block cost five each: a core that reads faster has
+    /// a bus as much faster, so that it sees EOC back at the third read too.
+    static constexpr uint8_t advance(const SimPace& pace) {
+        return static_cast<uint8_t>(std::min<uint32_t>(12u, (12u * pace.access + 4u) / 5u));
+    }
     static void power_on(const SimPace& pace, const SimDmaPace& dma, uint8_t stages, bool watch_after_offset) {
         SimChip::reset(pace, dma);
         SimAnalog::reset();
@@ -1362,6 +1461,7 @@ protected:
             SimAdcFit fit{.offset_single = static_cast<uint8_t>(0x2Bu + 7u * n),
                           .offset_differential = static_cast<uint8_t>(0x35u + 5u * n),
                           .stages = stages,
+                          .advance = advance(pace),
                           .watch_after_offset = watch_after_offset};
             for (uint8_t ch = 0; ch < channels; ++ch) {
                 fit.channels[ch] = source(n, ch);

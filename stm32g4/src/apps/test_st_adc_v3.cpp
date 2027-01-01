@@ -99,8 +99,10 @@ struct Desk : Stm32g4Desk {
     static constexpr uint32_t source_error = 46;
     static constexpr uint32_t differential_error = 41;
     /// Five sigma of the difference of two readings of one input, 5.4 counts at
-    /// the typical 10.6 effective bits.
-    static constexpr uint32_t repeat = 6;
+    /// the typical 10.6 effective bits, and 1 % of VREFINT's 1504 more: an internal
+    /// level is volts, and VREF+ is the board's supply, which follows the load
+    /// (0.35 % measured on an STM32H562RG after 50 us of rest).
+    static constexpr uint32_t repeat = 6 + 16;
 
     // ---- the pace: TIM2, the same wave on two of its channels ----------------------------
 

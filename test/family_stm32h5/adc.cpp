@@ -70,8 +70,11 @@ static_assert(!adc_config_valid(AdcConfig{.left_aligned = true, .oversample = tr
 static_assert(!adc_config_valid(AdcConfig{.oversample = true, .ratio = AdcOversampling::x256}));   // 20 bits
 static_assert(adc_config_valid(AdcConfig{.oversample = true, .ratio = AdcOversampling::x256, .shift = 4}));
 static_assert(!adc_config_valid(AdcConfig{.oversample = true, .triggered_oversampling = true}));
-static_assert(adc_config_valid(AdcConfig{.oversample = true, .triggered_oversampling = true,
-                                         .resumed_oversampling = true}));
+static_assert(adc_config_valid(AdcConfig{.trigger = AdcTrigger::tim2_trgo, .edge = AdcEdge::rising, .oversample = true,
+                                         .triggered_oversampling = true, .resumed_oversampling = true}));
+// With the software trigger the sum would never end.
+static_assert(!adc_config_valid(AdcConfig{.oversample = true, .triggered_oversampling = true,
+                                          .resumed_oversampling = true}));
 static_assert(!adc_config_valid(AdcConfig{.oversample = true, .oversample_injected = true}));
 static_assert(!adc_config_valid(AdcConfig{.continuous = true, .sampling = AdcSampling::bulb}));
 static_assert(!adc_config_valid(AdcConfig{.edge = AdcEdge::falling, .sampling = AdcSampling::trigger_controlled}));

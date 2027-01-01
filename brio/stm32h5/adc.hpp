@@ -204,7 +204,8 @@ struct Stm32h5Adc : Stm32h5Chip {
         return n == 3u ? uint8_t{3} : (adc_present(2) ? uint8_t{2} : uint8_t{1});
     }
     /// RM0481 28.4.26: ADC_DR has "three stages", and "the analog watchdog
-    /// comparison is performed before the offset compensation".
+    /// comparison is performed before the offset compensation". An overrun
+    /// leaves one of the three, the first (measured on an STM32H562RG).
     static constexpr uint8_t data_stages = 3;
     static constexpr bool watchdog_after_offset = false;
     static constexpr uint8_t pair_master(uint8_t n) { return adc_in_pair(n) ? uint8_t{1} : uint8_t{0}; }

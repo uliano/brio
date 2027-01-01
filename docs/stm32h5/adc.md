@@ -220,8 +220,6 @@ on the version's page.
 - **The pad map of the H533, H543/H553 and H573**: their data sheets were not
   read; `AnalogIn` takes the channel from the caller there, and 28.4.7's
   caution is not judged.
-- **The driver in its present form has not run on this family's silicon.**
-  `test_st_adc_v3` needs no wire on any of the three bench boards.
 - **ADC3 (the H543/H553)**: compiled on both headers; a board with one.
 - **Channel 0 and ADC1_OR.OP0**: PA0 is free on both STM32H562 boards; a
   level on it (a wire from a driven pad, or a jumper from PA4).

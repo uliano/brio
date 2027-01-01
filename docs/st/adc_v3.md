@@ -144,8 +144,9 @@ offsets are each subtracted from, or added to, one channel's result, signed
 or saturated. The oversampler sums 2 to 256 conversions and shifts the sum
 right by 0 to 8; a sum past 16 bits is truncated, without saturation.
 Watchdog 1 has 12-bit thresholds over one channel or all and a filter of up
-to eight detections in a row; watchdogs 2 and 3 have 8-bit thresholds over
-a mask of channels.
+to eight detections in a row, whose count only a conversion inside the window
+puts back to zero, never a new configuration (measured on an STM32H562RG);
+watchdogs 2 and 3 have 8-bit thresholds over a mask of channels.
 
 **A pad can be two things.** A differential channel i converts the voltage
 between its positive input INPi and its negative input INNi:
@@ -154,11 +155,40 @@ INNi is some other channel's pad, and that channel must then not be
 converted at all, by this converter or by another one that reaches the pad
 (28.4.7's caution).
 
+**Results left unread.** On the STM32H5 three regular results may wait for
+their reader with OVRMOD = 0 (28.4.26), on the STM32G4 one. What the manual
+leaves out was measured on an STM32H562RG, and no STM32G4 was asked:
+
+- **A sequence ends when its last result reaches ADC_DR**, not when that
+  result is converted. EOS comes up then, and after a software start ADSTART
+  falls then. Three ranks left unread show EOC alone, with `converting()` still
+  true; two reads later EOS is up and `converting()` false. So a wait for
+  either, in a sequence of two or three ranks that nobody reads, never ends,
+  EOS's interrupt does not come, and the verbs that want the group at rest,
+  `configure()` among them, refuse. A program that gives such results up calls
+  `discard()` or `stop()`; `select()` and `sequence()` throw them away
+  themselves.
+- **The next result takes up to twelve HCLK cycles to reach ADC_DR**, whatever
+  the ADC's clock. EOC falls at every read and comes back with the next
+  result: at 250 MHz the third look in a row found it. A read before that
+  returns the next result and does not take it, so six reads in a row of
+  three results gave the first once, the second three times and the third
+  twice. A program therefore sees `ready()` true before each `result()`, and
+  counts the results by the sequence's ranks: a loop that reads while
+  `ready()` is true stops after the first.
+- **An overrun leaves the first result and no other.** The manual keeps all
+  three (28.4.26); the chip gives the first at every read, and EOC falls at
+  the first of them. While OVR stays up each later result is lost, and EOC
+  comes up over the old one: what RM0440 21.4.26 says of the STM32G4's data. A
+  program that reads a running group by hand therefore clears OVR, by
+  `clear_flags(AdcFlag::overrun)` or by a new `start()`, or reads one old
+  result for ever.
+
 ### Where the two chips differ
 
 | | STM32H5 | STM32G4 | what the driver does |
 |---|---|---|---|
-| Regular results that may wait unread (OVRMOD = 0) | three (RM0481 28.4.26) | one (RM0440 21.4.26) | `data_stages`; `start()` empties that many |
+| Regular results that may wait unread (OVRMOD = 0) | three (RM0481 28.4.26) | one (RM0440 21.4.26) | `data_stages`; `start()` empties them all, and clears OVR on both |
 | The watchdogs compare | the datum before its offset (28.4.28) | the datum after it (21.4.26) | `watchdog_after_offset` says which |
 | Gain compensation | reserved | ADC_GCOMP | described, no verb |
 | A switch for channel 0's pad | ADC_OR.OP0 (28.6.23) | none | closed when channel 0, or 1 differential, is named |
@@ -233,8 +263,8 @@ field with its default:
   `trigger` and `edge` (`none`: the software trigger), `dma` (`off`),
   `sample` (24.5 cycles on every channel), `sample_plus` (false),
   `sampling` (`normal`), `oversample` and `oversample_injected` (false),
-  `ratio` (x2), `shift` (0), `triggered_oversampling` and
-  `resumed_oversampling` (false), `injected_auto` and
+  `ratio` (x2), `shift` (0), `triggered_oversampling` (false; on a hardware
+  trigger alone) and `resumed_oversampling` (false), `injected_auto` and
   `injected_discontinuous` (false), `differential` (0: a bit per channel in
   differential mode).
 
@@ -296,18 +326,37 @@ Some of them carry a rule of their own:
 
 - **`start()` throws away what nobody read.** "ADSTART bit should not be set
   if the EOC flag is still high" (28.4.15), and a datum left behind would be
-  handed out as the new sequence's. So `start()` reads ADC_DR once for each
-  datum that can wait, then sets ADSTART. `read()`, and `select()` and
+  handed out as the new sequence's. So `start()` empties ADC_DR, then sets
+  ADSTART. Where three results can wait that is a read and a wait for EOC,
+  until EOC stays down for six looks: ADSTART has fallen too by then, and a
+  write of it while it is up starts nothing. `read()`, and `select()` and
   `sequence()` on a running group, start through it: the first result after
   them is always the new one. A program that wants an old result reads it
-  before it starts. On a chip where one datum waits, the STM32G4, `start()`
-  clears OVR as well, for there an overrun left standing loses every later
-  result (RM0440 21.4.26): a program that counts overruns asks `overrun()`
-  before it starts again.
+  before it starts. `start()` clears OVR as well, on every chip, for an overrun
+  left standing loses every later result ("Results left unread" above): a
+  program that counts overruns asks `overrun()` before it starts again.
+  `discard()` is the same without the start.
+- **`sequence_done()` is the last result's, not the last conversion's**, where
+  more than one waits. Read the results as they come, and it is up with the
+  last. Leave them unread, and it comes up when they are thrown away, by
+  `start()` too: a program that clears EOS and then starts over unread results
+  may find the old sequence's end told as the new one's. There the order is
+  `discard()`, `clear_flags(AdcFlag::sequence_done)`, `start()`. With
+  `overrun_overwrite` nothing waits and EOS comes with the conversion.
+- **Triggered oversampling wants a hardware trigger**: a configuration that
+  asks for it with the software one is refused. ADSTART falls with the end of
+  the sequence, which here is the sum's last conversion, so after the first it
+  stays up, and a second write of it starts nothing: the sum would never end
+  (measured on an STM32H562RG).
+- **Watchdog 1's filter keeps its count.** After conversions outside a window
+  the next `watchdog1()` may raise its flag at the first conversion outside the
+  new one, whatever `filter` says (measured on an STM32H562RG). A program to
+  which that matters makes one conversion inside the window first.
 - **With the DMA on, `start()` throws nothing away**: the reader is the DMA,
   and a datum taken from under it would shift the ring for good. A program
   that starts each sequence by software then waits, before the next, until
-  the DMA has taken the last datum, `ready()` false. A pair's one request
+  the DMA has taken the last datum: `converting()` false, then `ready()`
+  false. A pair's one request
   (`AdcDualDma`) `start()` does not see: the same wait there keeps the
   master's datum.
 - **`configure()` does not calibrate.** Single-ended and differential
@@ -333,10 +382,12 @@ Some of them carry a rule of their own:
   cut short. A group that waits for an edge raises no end, so the wait is no
   longer than one sequence can last: `stop()` counts the ranks, their sampling
   times and the oversampler's repetitions, and allows a look for every two
-  HCLK cycles of them. A look costs more than two cycles, so the wait for an
-  edge that does not come lasts some sequences: four ranks at 640.5 cycles
-  on a 7.8 MHz ADC clock are 335 us, and the wait a few times that. `spins`
-  bounds it further. `stop()` clears JEOS before it waits.
+  HCLK cycles of them, the least two loads from the bus can take. What a look
+  does take is the core's and the compiler's: 21 cycles on an STM32H562RG at
+  `-Os`, so there the wait for an edge that does not come lasts ten sequences
+  and a half. Four ranks at 640.5 cycles on a 15.6 MHz ADC clock are 168 us,
+  and `stop()` of them took 1.8 ms. `spins` bounds it further. `stop()` clears
+  JEOS before it waits.
 - **`enable()` waits for the ready flag**, so it is called with the ready
   interrupt off: the handler would take the flag. On a converter already
   enabled it answers true at once.
@@ -363,9 +414,12 @@ if (brio::Adc<1>::sequence(order, 3)) {
 }
 ```
 
-The loop must keep up: a result that finds no room is lost and raises OVR.
-A program that may be late sets `.auto_delay = true` in the configuration,
-and the converter waits for each read before it converts the next rank.
+The loop must keep up: a result that finds no room is lost, and so is every
+later one while OVR stands ("Results left unread" above). On an STM32H5 three
+ranks always find room and a fourth may not; on an STM32G4 the second may not,
+and the loop above would then wait for ever. `overrun()` tells. A program that
+may be late sets `.auto_delay = true` in the configuration, and the
+converter waits for each read before it converts the next rank.
 
 ### The die's temperature
 
@@ -500,8 +554,8 @@ overrun's interrupt off, so that it is entered once. `overrun()` stays true for
 the main loop, and `restart_stream()` turns the interrupt on again. In a pair's
 regular modes it is both converters that stop, whichever was told, and a pair
 whose data one request carries has no `restart_stream()`: the program stops the
-master and its engine, throws away what each converter holds (`discard()`),
-clears OVR on both, turns the interrupt on, and starts the engine and the
+master and its engine, throws away what each converter holds and its overrun
+(`discard()` on both), turns the interrupt on, and starts the engine and the
 master.
 
 ### Two converters together
@@ -529,6 +583,12 @@ bool together(uint8_t on_master, uint8_t on_slave, uint16_t& a, uint16_t& b) {
 }
 ```
 
+In the interleaved modes the slave samples when the master has, `delay` + 1
+cycles after, and the master's result waits for the slave's: both EOC come up
+together, at the end of the slave's conversion (measured on an STM32H562RG, two
+channels at 640.5 cycles). The master's EOC tells nothing earlier there; its
+`AdcFlag::sampled` does.
+
 The master's `start()` empties the master's data register alone. A slave
 whose datum nobody took keeps it: read both through `data()`, or the slave's
 own `result()`, before the next start.
@@ -541,16 +601,23 @@ STM32H562, a Cortex-M33, each compiled alone:
 | Verb | Instructions | Bus accesses |
 |---|---|---|
 | `result()` | 4 | one load |
-| `start()` | 10 | a load of ADC_DR for each datum that can wait (three on this chip), one store; on an STM32G4, 11 with one load and two stores |
+| `start()` | 9, and `discard()`'s | nothing waiting: two stores, a load of ADC_DR and six of ADC_ISR; a load of ADC_DR and up to six of ADC_ISR more for each result thrown away after the first. On an STM32G4, 11, with two stores and one load |
+| `discard()` | 17, six of them in a loop | the start's, without its last store |
 | `start_injected()` | 4 | one store |
 | `isr()` and the read of a result | 15 | three loads, one store |
-| `read()`, its poll outside | 22 | the start's, a poll of ADC_ISR for as long as the conversion lasts, one load |
+| `read()`, its poll outside | 21, and `discard()`'s | the start's, a poll of ADC_ISR for as long as the conversion lasts, one load |
 
 **A polled conversion is the conversion.** One of 653 ADC cycles, timed on
 an STM32H562 at 250 MHz with the converters at 62.5 MHz, took 2633 to 2647
 core cycles; 2612 are the conversion, the rest the trigger's latency and the
-poll. That `start()` did not empty the data register: this one adds its
-three loads, and the look at the configuration before them.
+poll. That `start()` did not empty the data register. This one adds a store
+and seven loads to each start, where more than one result can wait, even when
+none does: 35 cycles at the 5 a load takes there, and the loop around the
+loads about as many again, by count and not measured. Six of the loads are the
+looks that tell an empty register from one whose next result is on its way. An
+STM32G4, where one result waits, pays a store and a load. A program that
+starts often and cannot spend that lets the hardware pace the group, or runs
+it continuously, and starts it once.
 
 **A stream costs the CPU nothing a sample**: the ring's channel interrupts
 at the half and at the end of a lap, and its vector is the DMA driver's. The
@@ -568,7 +635,7 @@ the manual's and the registers', and it asks nothing of the core that runs
 it: a sequence that must be read datum by datum runs with the automatic
 delay, so the converter waits for the core, and a time is the difference of
 two runs that differ in the conversions alone, judged in ADC clock cycles.
-**No board has run it: it has run on the block's model only.**
+**It passes on the block's model and on an STM32H562.**
 
 It converts the internal reference and the temperature sensor, which every
 chip has, and two pads where the board has a source of known voltages on
@@ -583,28 +650,30 @@ the console:
 | `d` | the internal sources against their limits; the two pads against the source; an input the converter does not see |
 | `e` | alignment at each resolution; the four offsets, signed and saturated |
 | `f` | sixteen ranks in order; continuous and discontinuous; a new sequence on a running group; what a running group refuses |
-| `g` | results left unread: the overrun, what is kept, overwriting; a new channel asked for, whose first result is the new one; what `start()` clears and what it leaves |
+| `g` | results left unread: the overrun, the one result it leaves; EOS and the fall of ADSTART with the last; each result once, in order, EOC waited for; `start()`, `discard()`, `stop()` and a new channel over what nobody read, and the next result the new one; overwriting; what `start()` clears and what it leaves |
 | `h` | the injected group: over a running regular group, by itself after it, a rank at a time, by a trigger; `stop()` of a sequence under way, of one that follows another, and of a group whose edge does not come |
-| `i` | the three watchdogs: below, inside and above; the filter; the group they guard; the side of the offset they compare on |
-| `j` | the oversampler: ratios and shifts, a conversion a trigger, the injected group alone |
+| `i` | the three watchdogs: below, inside and above; the filter and what its count outlives; the group they guard; the side of the offset they compare on |
+| `j` | the oversampler: ratios and shifts, a conversion an edge, the injected group alone |
 | `k` | a hardware pace: an edge, the other, both; edges that come too early; bulb and trigger-controlled sampling |
 | `l` | each interrupt alone, one entry, and what `isr()` hands back |
 | `m` | a differential pair; the negative input's pad refused, on both converters, both groups and in both orders |
-| `n` | the dual modes: what is refused, the pair's data, the interleaved delay, the injected and the alternate modes |
+| `n` | the dual modes: what is refused, the pair's data, the interleaved delay between the two samplings and the results told together, the injected and the alternate modes |
 | `o` | a stream into a ring, lap after lap; the ring starved, and `restart_stream()` with the timer stopped and with it running |
 | `p` | a one-shot DMA block, and nothing past it |
 
 A letter whose needs the board does not meet says so and skips: `m` and
-parts of `d` and `n` want the source of voltages, `k` and parts of `h` and
-`n` a timer, `o` and `p` a timer and two DMA channels.
+parts of `d` and `n` want the source of voltages, `k` and parts of `h`, `j`
+and `n` a timer, `o` and `p` a timer and two DMA channels.
 
 **On a PC** the model of the block (`brio/host/sim_adc_v3.hpp`) samples,
 converts and raises its flags in half cycles of its own clock, with the
 pads' voltages, the timer's edges, the DMA and the interrupts beside it. It
-is written from the manual. The suite runs on two machines, a pair of
-converters that behave as an STM32H5's and one alone that behaves as an
-STM32G4's, and on a third with nothing but the internal sources, at six core
-speeds from a register access a cycle to one every two hundred. The model
+is written from the manual, and where the manual is silent or the silicon does
+otherwise, from what was measured on an STM32H562RG: its header lists those
+points. The suite runs on two machines, a pair of converters that behave as an
+STM32H5's and one alone that behaves as an STM32G4's, and on a third with
+nothing but the internal sources, at six core speeds from a register access a
+cycle to one every two hundred. The model
 lists each rule of the manual the driver breaks on the way, and one is a
 failure. Beside the letters the program stages what no board can: a clock
 that stands, a stop and a change of channel at every instant of a
@@ -619,7 +688,9 @@ and those cases tell 186. The last two make no difference: `stop()` would set
 JADSTP in automatic injection too, were JADSTART up, and there the manual keeps
 JADSTART clear (28.4.15); and the HCLK cycles of an ADC cycle, rounded down
 instead of up, shorten `stop()`'s wait by less than a look's real cost
-lengthens it, while on the model every such ratio is whole.
+lengthens it, while on the model every such ratio is whole. Nor can the model
+tell the order of `discard()`'s two steps: with the group at rest both leave
+the register empty.
 
 ```bash
 (cd test && cmake --preset host && cmake --build --preset host --target test_st_adc_v3)
@@ -645,7 +716,8 @@ silicon's; the errata; a transfer error of the DMA; the sampler of
 
 Measured on two STM32H562 boards at 250 MHz with the converters at 62.5
 MHz, a DAC channel on each pad as the source. No figure here comes from the
-suite above, and none is an STM32G4's.
+suite above, but for the interleaved pair's and the filter's last, and none is
+an STM32G4's.
 
 - **The calibration takes some 130 ADC cycles.** A calibration, of either
   mode, took 125 to 128 ADC cycles at 62.5 MHz, and a single-ended one 119
@@ -667,10 +739,15 @@ suite above, and none is an STM32G4's.
   or 2 counts; sixteen summed read 0 to 4 counts under sixteen times the
   plain mean, spread 9 to 18 counts of 65536; x16 shifted by 4 and x256 by 8
   gave the plain mean within 1, spread 0 or 1.
+- **The interleaved pair**, two channels at 640.5 cycles of sampling and a
+  delay of 8, on the STM32H562RG: the master sampled 2618 core cycles after
+  the start and the slave at 5193, 2575 later, where 649 ADC cycles are 2596
+  and the loop that looked took some 25 a turn; both EOC at 5252.
 - **The offsets and the watchdogs**: a negative offset of 2048 reads 1000 as
   -1048 to -1050 and 3000 as 949 to 951; saturated reads 0, positive and
   saturated 4095; watchdog 1's filter of 4 raised its flag on the fourth
-  conversion out of the window, counted from one inside, on every run.
+  conversion out of the window, counted from one inside, on every run; counted
+  from conversions already outside another window, on the first.
 - **The overrun's recovery**: with a 500 ksps stream, its ring's channel
   suspended for 100 us raised OVR every time. After `restart_stream()` and
   `View::clear()` OVR was clear, the ring held nothing before the first
@@ -711,16 +788,9 @@ Driver gaps, each with its reason:
 
 Proven on the model, not on silicon:
 
-- **Everything, in the driver's present form**, on both chips. What the
-  measurements above cover of it: the power procedure, single conversions,
-  sequences, the injected group by software, one differential pair, the
-  oversampler, the offsets, the watchdogs, the circular and the one-shot
-  DMA, the regular simultaneous mode. **What no measurement covers**: bulb
-  and trigger-controlled sampling, the automatic delay, the discontinuous
-  modes, automatic injection, the injected group on a hardware trigger,
-  triggered and resumed oversampling, the other dual modes, one DMA request
-  for a pair. The suite's letters `f`, `h`, `j`, `k` and `n` judge those on
-  a board, the last apart.
+- **Everything, on an STM32G4**: the suite has passed on an STM32H562 alone. An
+  STM32G474 has one place for a result where that chip has three, so the rules
+  of "Results left unread" that come from the three are not its own.
 - **The sampler over this converter** (`util/analog_sampler.hpp`, one
   interrupt a result), with `select()`'s stop and restart under a hardware
   pace.

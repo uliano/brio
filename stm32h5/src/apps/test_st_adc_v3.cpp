@@ -96,9 +96,15 @@ struct Desk : Stm32h5Desk {
         (void)delay_us(clock, 20);
     }
     static void source_off() { Dac::release(); }
+    /// What the internal levels move by, which are volts and not parts of
+    /// VREF+: the supply of the board follows the load. After 50 us of rest
+    /// both read 0.35 % under what readings in a row give (STM32H562RG), and a
+    /// pad driven by the DAC does not. Three times that is 1 %, 16 counts of
+    /// VREFINT's 1510; the two nearest levels are 700 apart.
+    static constexpr uint32_t supply_moves = 16;
     static constexpr uint32_t source_error = 46;
     static constexpr uint32_t differential_error = 40;
-    static constexpr uint32_t repeat = 5;
+    static constexpr uint32_t repeat = 5 + supply_moves;
 
     // ---- the pace: TIM2, the same wave on two of its channels ----------------------------
 

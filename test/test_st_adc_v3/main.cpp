@@ -680,10 +680,8 @@ TEST_CASE("a pair's overrun by interrupt, told by the master or by the slave: bo
             if (one_request) {   // the way back, the program's
                 CHECK(One::stop());
                 Words::stop();
-                One::discard();
+                One::discard();   // the overruns with the data
                 Two::discard();
-                One::clear_flags(AdcFlag::overrun);
-                Two::clear_flags(AdcFlag::overrun);
                 if (by_slave) {
                     Two::interrupts(AdcFlag::overrun, true);
                 } else {
@@ -739,21 +737,51 @@ TEST_CASE("a DMA late for the last datum of a sequence: the next start does not 
     }
 }
 
-TEST_CASE("an overrun left standing, one datum deep: the next start clears it") {
-    using Three = AdcV3<SimAdcSingle, 3>;
-    constexpr uint8_t ch = SimAdcSingle::pad_channel(3, LoneDesk::pad_a.port, LoneDesk::pad_a.pin);
-    const uint8_t order[3] = {ch, ch, ch};
+TEST_CASE_TEMPLATE("an overrun left standing: the next start clears it, one datum deep or three", Table, SimAdc, SimAdcSingle) {
+    using Three = AdcV3<Table, 3>;
+    constexpr uint8_t here = Table::pad_channel(3, LoneDesk::pad_a.port, LoneDesk::pad_a.pin);
+    constexpr uint8_t other = Table::pad_channel(3, LoneDesk::pad_b.port, LoneDesk::pad_b.pin);
+    const uint8_t order[5] = {here, here, here, here, here};
     machine<LoneDesk>({.access = 8});
+    Table::reset({.access = 8});
+    SimPin<LoneDesk::pad_a>::analog();
+    SimPin<LoneDesk::pad_b>::analog();
     LoneDesk::source_set(0, 2300);
-    REQUIRE(Three::init(LoneDesk::clock, {.sample = longest}, LoneDesk::usual));
-    REQUIRE(Three::sequence(order, 3));
+    LoneDesk::source_set(1, 3300);
+    REQUIRE(Three::init(LoneDesk::clock, {.sample = longest}, AdcV3ClockConfig<Table>{.mode = AdcClockMode::hclk_div4}));
+    REQUIRE(Three::sequence(order, 5));
     Three::start();
-    while (!Three::sequence_done()) {
+    while (Three::converting()) {
     }
+    CHECK(Three::overrun());
+    CHECK(near(Three::result(), 2300));
+    CHECK_FALSE(Three::ready());
+    REQUIRE(Three::select_channel(other));
     CHECK(Three::overrun());
     uint16_t v = 0;
     CHECK(Three::read(v));
-    CHECK(near(v, 2300));
+    CHECK(near(v, 3300));
+    CHECK_FALSE(Three::overrun());
+    clean();
+}
+
+TEST_CASE("EOC cleared by hand over three results: the next start throws them away all the same") {
+    const uint8_t order[3] = {pad_a, pad_b, pad_b};
+    REQUIRE(up({.access = 8}, {.sample = AdcSampleTime::c12_5}));
+    REQUIRE(One::sequence(order, 3));
+    One::start();
+    SimBus::advance(4000);
+    CHECK(One::ready());
+    CHECK(One::converting());
+    One::clear_flags(AdcFlag::all);
+    One::start();
+    for (const uint8_t pad : order) {
+        for (uint32_t i = 0; i < 1000u && !One::ready(); ++i) {
+        }
+        CHECK(One::ready());
+        CHECK(near(One::result(), pad == pad_a ? 2300 : 3300));
+    }
+    CHECK_FALSE(One::converting());
     clean();
 }
 

@@ -329,6 +329,20 @@ private:
     static bool wait_flag(uint32_t mask) {
         return wait([mask] { return A::flag(mask); }, budget);
     }
+    /// A sequence of `ranks` of the longest conversions, started by software
+    /// just before and read by nobody, is over. No flag says so where more
+    /// than one result waits: the time of one conversion more than it has,
+    /// which holds the start's latency (three ADC cycles of the 653) and the
+    /// two clocks' difference (up to a fifth, at the five ranks asked for here).
+    static bool over_unread(uint8_t ranks) {
+        pause(in_core((ranks + 1u) * adc_conversion_half_cycles(longest, false, AdcRes::bits12)));
+        return A::ready();
+    }
+    /// The group at rest: where its last datum has just reached ADC_DR,
+    /// ADSTART falls within a few bus cycles.
+    static bool at_rest() {
+        return wait([] { return !A::converting(); }, budget);
+    }
     static bool taken(uint16_t& into) {
         if (!wait_flag(AdcFlag::converted)) {
             return false;
@@ -571,12 +585,14 @@ private:
     static_assert(!legal({.trigger = Desk::trigger, .edge = AdcEdge::falling, .sampling = AdcSampling::trigger_controlled}) &&
                   legal({.trigger = Desk::trigger, .edge = AdcEdge::rising, .sampling = AdcSampling::trigger_controlled}));
     static_assert(!legal({.left_aligned = true, .oversample = true}) && legal({.oversample = true}));
-    static_assert(!legal({.oversample = true, .triggered_oversampling = true}) &&
-                  legal({.oversample = true, .triggered_oversampling = true, .resumed_oversampling = true}));
+    static_assert(!legal({.trigger = Desk::trigger, .edge = AdcEdge::rising, .oversample = true, .triggered_oversampling = true}) &&
+                  legal({.trigger = Desk::trigger, .edge = AdcEdge::rising, .oversample = true, .triggered_oversampling = true,
+                         .resumed_oversampling = true}) &&
+                  !legal({.oversample = true, .triggered_oversampling = true, .resumed_oversampling = true}));
     static_assert(!legal({.oversample = true, .oversample_injected = true}) &&
                   legal({.oversample = true, .oversample_injected = true, .resumed_oversampling = true}) &&
-                  !legal({.oversample = true, .oversample_injected = true, .triggered_oversampling = true,
-                          .resumed_oversampling = true}));
+                  !legal({.trigger = Desk::trigger, .edge = AdcEdge::rising, .oversample = true, .oversample_injected = true,
+                          .triggered_oversampling = true, .resumed_oversampling = true}));
     static_assert(legal({.oversample = true, .ratio = AdcOversampling::x16}) &&
                   !legal({.oversample = true, .ratio = AdcOversampling::x32}) &&
                   legal({.oversample = true, .ratio = AdcOversampling::x32, .shift = 1}) &&
@@ -1012,36 +1028,114 @@ private:
         b.verdict("start() leaves the end of the sequence before to whoever clears it",
                   told_still && next && not_told && wait_flag(AdcFlag::sequence_done));
 
-        // More than wait: the oldest are kept in order, the others lost.
+        // More than wait: an overrun leaves the first of them and no other,
+        // whether one may wait or three (measured on an STM32H562RG), and
+        // loses what comes after it. A datum lost tells at once what it would
+        // have told, so the group is at rest.
         constexpr uint8_t kept = A::data_stages;
         constexpr uint8_t ranks = kept + 2u;
         const bool set = set_walk(ranks);
         A::clear_flags(AdcFlag::overrun | AdcFlag::sequence_done);
         A::start();
-        const bool ended = wait_flag(AdcFlag::sequence_done);
+        const bool ended = over_unread(ranks) && !A::converting() && A::sequence_done();
         const bool over = A::overrun();
-        bool oldest = true;
-        for (uint8_t i = 0; i < kept; ++i) {
-            const uint16_t d = A::result();
-            oldest = oldest && near(d, rank_level(i));
-            say("read ", i, ": ", d, " for ", rank_level(i).code);
-        }
-        b.verdict("a sequence two longer than what waits: an overrun, and the oldest kept in order",
-                  set && ended && over && oldest);
-        // Where one result waits, an overrun left standing would lose every
-        // later one (RM0440 21.4.26), so start() clears it; elsewhere it stays.
-        A::start();
-        const bool still_told = A::overrun();
-        b.verdict("the next start(): the overrun cleared where one result waits, and there alone",
-                  still_told == (kept > 1u) && A::stop());
+        const uint16_t kept_one = A::result();
+        const bool emptied = !wait([] { return A::ready(); }, 64);
+        const uint16_t same = A::result();
+        b.verdict("a sequence two longer than what waits: an overrun, the first datum left and no other",
+                  set && ended && over && near(kept_one, rank_level(0)) && emptied && same == kept_one);
+        // While OVR stands every later result is lost, so start() clears it: a
+        // start that did not would hand out the first rank's datum again.
+        const bool other = A::select_channel(level_[1].channel) && A::overrun();
+        const bool fresh_one = A::read(v);
+        b.verdict("the overrun left standing, then one channel asked for: start() clears it, and the result is its own",
+                  other && fresh_one && !A::overrun() && near(v, level_[1]));
+
+        // What a datum tells comes with it: EOS and the fall of ADSTART with
+        // the last, so both wait for the reads of those before.
         const bool again = set_walk(kept);
-        A::clear_flags(AdcFlag::overrun | AdcFlag::sequence_done);
+        A::clear_flags(AdcFlag::sequence_done);
         A::start();
-        const bool fits = wait_flag(AdcFlag::sequence_done) && !A::overrun();
-        b.verdict("a sequence of exactly what waits is no overrun", again && fits);
-        (void)A::select_channel(level_[0].channel);
-        const bool after = A::read(v);
-        b.verdict("all of it left unread, then one channel asked for: its result, not theirs", after && near(v, level_[0]));
+        bool fits = again && over_unread(kept) && !A::overrun();
+        for (uint8_t i = 0; i < kept; ++i) {
+            const bool up = wait_flag(AdcFlag::converted);
+            const bool final = i + 1u == kept;
+            const bool runs = final ? !at_rest() : A::converting();
+            const bool last = A::sequence_done();
+            const uint16_t d = A::result();
+            if (!up || last != final || runs == final || !near(d, rank_level(i))) {
+                say("datum ", i, ": ", d, " for ", rank_level(i).code, ", EOC ", up, ", EOS ", last, ", ADSTART ", runs);
+                fits = false;
+            }
+        }
+        b.verdict("a sequence of exactly what waits is no overrun: each in order, EOS up and ADSTART down with the last alone",
+                  fits && !A::ready());
+
+        // EOC falls at a read and takes some cycles to come back, so how many
+        // results this loop takes is the core's affair; none is lost by it.
+        A::start();
+        bool resumed = over_unread(kept);
+        uint8_t taken_so = 0;
+        while (taken_so < kept && A::ready()) {
+            resumed = near(A::result(), rank_level(taken_so)) && resumed;
+            ++taken_so;
+        }
+        say("results read for as long as EOC was up: ", taken_so, " of ", kept);
+        for (uint8_t i = taken_so; i < kept; ++i) {
+            resumed = taken(v) && near(v, rank_level(i)) && resumed;
+        }
+        b.verdict("read for as long as EOC is up, then with EOC waited for: every result once, in order",
+                  resumed && !A::ready());
+
+        A::start();
+        const bool unread_all = over_unread(kept);
+        A::clear_flags(AdcFlag::sequence_done);
+        A::discard();
+        b.verdict("all of it left unread and thrown away: the group at rest, and EOS up where more than one waits",
+                  unread_all && !A::ready() && !A::converting() && A::sequence_done() == (kept > 1u));
+
+        // One level first and another behind it: a datum left over from the
+        // sequence before shifts the order, or stands where the first is due.
+        std::array<uint8_t, kept> order{};
+        order.fill(level_[1].channel);
+        order[0] = level_[0].channel;
+        bool anew = A::sequence(order.data(), kept);
+        for (const bool one_read : {false, true}) {
+            A::start();
+            anew = over_unread(kept) && anew;
+            if (one_read) {
+                (void)A::result();   // and start() right behind it, EOC not back
+            }
+            A::start();
+            for (uint8_t i = 0; i < kept; ++i) {
+                const Level& due = level_[i == 0u ? 0u : 1u];
+                if (!taken(v) || !near(v, due)) {
+                    say(one_read ? "one read, " : "none read, ", "datum ", i, ": ", v, " for ", due.code);
+                    anew = false;
+                }
+            }
+            anew = anew && at_rest() && !A::ready() && !A::overrun();
+        }
+        b.verdict("start() over results left unread, all or all but one: the new sequence's own, whole and in order", anew);
+
+        // Every datum left is the second level's, the one asked for the first's.
+        order.fill(level_[1].channel);
+        bool moved = A::sequence(order.data(), kept);
+        A::start();
+        moved = over_unread(kept) && moved;
+        moved = A::select_channel(level_[0].channel) && moved;
+        moved = moved && !A::converting();
+        A::discard();   // so that a result there now is of a conversion just made
+        moved = moved && !over_unread(1) && A::read(v);
+        b.verdict("all of it left unread, then one channel asked for: nothing started by that, and its result its own",
+                  moved && near(v, level_[0]));
+        bool halted = A::sequence(order.data(), kept);
+        A::start();
+        halted = over_unread(kept) && halted;
+        halted = A::stop() && !A::converting() && halted;
+        halted = A::select_channel(level_[0].channel) && A::read(v) && halted;
+        b.verdict("all of it left unread, then stop(): the group at rest, and the next result its own",
+                  halted && near(v, level_[0]));
 
         const bool newest = A::configure(Config{.overrun_overwrite = true, .sample = longest}) && set_walk(ranks);
         A::clear_flags(AdcFlag::overrun | AdcFlag::sequence_done);
@@ -1203,26 +1297,45 @@ private:
         A::start_injected();
         return first && other && A::stop() && !A::converting_injected() && A::injected_done() && injected_right(4, 1);
     }
-    /// stop() looks no more often than one sequence has pairs of HCLK cycles.
-    /// A look of its own is two loads and a loop, two turns of the suite's at
-    /// most, each of them a load and more: as many turns as the sequence has
-    /// cycles, and a few before and after.
+    /// stop() allows a look for every two HCLK cycles of a sequence, and what
+    /// a look costs is the core's and the compiler's (on an STM32H562RG 21
+    /// cycles), so the cost is measured here with the driver's own looks:
+    /// stop(spins) of the same group, bounded at a quarter of them. Four times
+    /// that is the whole wait, each quarter with a start and a stop of its own,
+    /// within what the looks differ among themselves. A look costs between
+    /// nothing and twice the mean, so its deviation is a mean at most, and the
+    /// mean of q looks and that of 4q differ by five sigma at most, 5 x
+    /// sqrt(1/q + 1/4q) = 5.6 / sqrt(q) of it: under an eighth from 2007 looks
+    /// on, and with HCLK above ten ADC cycles four of the longest conversions
+    /// make a quarter of 3275 or more. At the other end the wait is no shorter
+    /// than the sequence it might be cutting.
     static bool stopped_with_no_edge() {
         (void)A::release();
         if (!A::init(Desk::clock, Config{.sample = longest}, Desk::others[slow_road()]) || !inject(4, AdcEdge::rising)) {
             return false;
         }
-        const uint32_t look = turn();
-        const uint32_t sequence = in_core(4u * adc_conversion_half_cycles(longest, false, AdcRes::bits12) + 16u);
-        const uint32_t most = (sequence + 32u) * look;
-        A::clear_flags(AdcFlag::injected_done);
-        A::start_injected();
-        const bool armed = A::converting_injected();
-        const uint32_t t0 = Desk::cycles();
-        const bool stopped = A::stop();
-        const uint32_t t = Desk::cycles() - t0;
-        say("a sequence is ", sequence, " core cycles; stopped in ", t, ", ", most, " at most");
-        return armed && stopped && !A::converting_injected() && t <= most;
+        bool good = true;
+        const auto timed = [&](uint32_t spins) {
+            A::clear_flags(AdcFlag::injected_done);
+            A::start_injected();
+            good = good && A::converting_injected();
+            typename C::Guard guard;
+            const uint32_t t0 = Desk::cycles();
+            good = A::stop(spins) && good;
+            const uint32_t t = Desk::cycles() - t0;
+            good = good && !A::converting_injected();
+            return t;
+        };
+        constexpr uint32_t half_cycles = 4u * adc_conversion_half_cycles(longest, false, AdcRes::bits12) + 16u;
+        const uint32_t sequence = in_core(half_cycles);
+        const uint32_t ratio = (C::template hclk_hz<typename Desk::Clock> + Common::adc_hz() - 1u) / Common::adc_hz();
+        const uint32_t looks = half_cycles * ratio / 4u;
+        (void)timed(looks / 4u);   // once for the caches
+        const uint32_t quarter = timed(looks / 4u);
+        const uint32_t t = timed(0x100000u);
+        const uint32_t most = 4u * quarter + quarter / 2u;
+        say("a sequence is ", sequence, " core cycles; stopped in ", t, ", ", looks, " looks; ", most, " at most");
+        return good && t >= sequence && t <= most;
     }
     static void injected_by_edge() {
         auto& b = Desk::bench;
@@ -1288,10 +1401,18 @@ private:
         const bool others = A::watchdog1(0, low, true, false, true, level_[1].channel) && tripped_at(F::watchdog1, 2) == 0u;
         const bool mine = A::watchdog1(0, low, true, false, true, l.channel) && tripped_at(F::watchdog1, 1) == 1u;
         b.verdict("on one channel: another's conversion does not count, its own does", others && mine);
-        const bool filtered = A::watchdog1(low, high, true, false, true, l.channel, 4) && A::watchdog_thresholds(1, 0, low);
+        // The filter counts detections in a row, and the ones above left it
+        // counting: a conversion inside the window puts it back.
+        const bool filtered = A::watchdog1(low, high, true, false, true, l.channel, 4) && tripped_at(F::watchdog1, 1) == 0u &&
+                              A::watchdog_thresholds(1, 0, low);
         const uint8_t fourth = tripped_at(F::watchdog1, 6);
         b.verdict("its filter: told at the fourth conversion in a row, the thresholds moved live keeping it",
                   filtered && fourth == 4u);
+        // A new configuration does not (measured on an STM32H562RG).
+        const bool anew = A::watchdog1(0, low, true, false, true, l.channel, 4) && tripped_at(F::watchdog1, 6) == 1u &&
+                          A::watchdog1(low, high, true, false, true, l.channel, 4) && tripped_at(F::watchdog1, 1) == 0u &&
+                          A::watchdog1(0, low, true, false, true, l.channel, 4) && tripped_at(F::watchdog1, 6) == 4u;
+        b.verdict("its count outlives a new configuration, and a conversion inside the window ends it", anew);
         const uint32_t cfgr = A::regs().CFGR;
         const bool kept = A::configure(Config{.sample = longest}) && uint32_t{A::regs().CFGR} == cfgr;
         const bool off = A::watchdog1_off() && tripped_at(F::watchdog1, 5) == 0u;
@@ -1393,17 +1514,27 @@ private:
                                              .ratio = AdcOversampling::x4, .shift = 2});
         b.verdict("x4: a result every four conversions", set && twelve("x4", 4u * 50u, turn()));
 
-        // One trigger a conversion: four starts for a result.
-        const bool each = A::configure(Config{.sample = longest, .oversample = true, .ratio = AdcOversampling::x4, .shift = 2,
-                                              .triggered_oversampling = true, .resumed_oversampling = true}) &&
-                          A::select_channel(l.channel);
-        A::clear_flags(AdcFlag::converted | AdcFlag::sampled);
-        bool stepped = each;
-        for (uint8_t i = 1; i <= 4u; ++i) {
+        // One trigger a conversion: four edges for a result. Software cannot
+        // give them, and that is refused.
+        Config stepped{.trigger = Desk::trigger, .edge = AdcEdge::none, .sample = longest, .oversample = true,
+                       .ratio = AdcOversampling::x4, .shift = 2, .triggered_oversampling = true, .resumed_oversampling = true};
+        b.verdict("triggered by software: refused", !A::configure(stepped));
+        (void)A::select_channel(l.channel);
+        if constexpr (Desk::paced) {
+            stepped.edge = AdcEdge::rising;
+            const uint32_t period = slow_period(1);
+            const bool each = A::configure(stepped);
             A::start();
-            stepped = stepped && wait([] { return !A::converting(); }, budget) && A::ready() == (i == 4u);
+            Desk::pace(period, period / 2u);
+            // Three results after the first, twelve edges: the slack is letter k's.
+            const uint32_t t = beats(3, l, 1);
+            Desk::pace_off();
+            say("triggered: three results in ", t, " core cycles, an edge every ", period);
+            b.verdict("triggered: a conversion an edge, a result every fourth",
+                      each && away(t, 12u * period) <= in_core(4) + 3u * turn() && A::stop());
+        } else {
+            b.skip("the triggered oversampler: this desk has no timer");
         }
-        b.verdict("triggered: a conversion a start, the result with the fourth", stepped && near(A::result(), l, 1));
 
         const uint8_t one[1] = {l.channel};
         const bool inj = A::configure(Config{.sample = longest, .oversample_injected = true, .ratio = AdcOversampling::x8}) &&
@@ -1431,14 +1562,14 @@ private:
 
     /// Core cycles from the first of `n` + 1 results to the last, each read as
     /// it comes; every value right. 0 when one does not come.
-    static uint32_t beats(uint8_t n, const Level& l) {
+    static uint32_t beats(uint8_t n, const Level& l, uint32_t more = 0) {
         uint16_t v = 0;
         if (!taken(v)) {
             return 0;
         }
         const uint32_t t0 = Desk::cycles();
         for (uint8_t i = 0; i < n; ++i) {
-            if (!taken(v) || !near(v, l)) {
+            if (!taken(v) || !near(v, l, more)) {
                 say("beat ", i, ": ", v, " for ", l.code);
                 return 0;
             }
@@ -1769,24 +1900,7 @@ private:
         }
         b.verdict("regular simultaneous: the master's start converts both, the data together, the flags side by side", ok);
 
-        // Interleaved: the slave samples when the master has: a conversion of
-        // the pair is longer than one alone by the sampling, less than two.
-        const bool inter = paired(AdcDual::interleaved, plain, 7);
-        const uint32_t loop = turn();
-        A::clear_flags(AdcFlag::sequence_done);
-        B::clear_flags(AdcFlag::sequence_done);
-        const uint32_t t0 = Desk::cycles();
-        A::start();
-        const bool first = wait([] { return A::sequence_done(); }, budget);
-        const uint32_t t1 = Desk::cycles();
-        const bool later = wait([] { return B::sequence_done(); }, budget);
-        const uint32_t t2 = Desk::cycles();
-        // From the master's end of conversion to the slave's: the sampling, the
-        // half cycle and the delay of 8 (table 293) together, 649 cycles.
-        const uint32_t due = in_core(2u * (640u + 8u) + 2u);
-        say("interleaved: the master in ", t1 - t0, " core cycles, the slave ", t2 - t1, " after it, ", due, " expected");
-        b.verdict("interleaved: the slave's sampling begins when the master's is over",
-                  inter && first && later && away(t2 - t1, due) <= in_core(8) + 2u * loop && data_right(Common::data()));
+        interleaved(plain);
 
         const uint8_t here[1] = {channel_of(Desk::first, pads()[0])};
         const uint8_t there[1] = {channel_of(Desk::second, pads()[1])};
@@ -1803,6 +1917,60 @@ private:
         } else {
             b.skip("the alternate trigger: this desk has no timer");
         }
+    }
+    /// Interleaved: the slave samples when the master has. The two results come
+    /// up together, at the end of the slave's conversion (measured on an
+    /// STM32H562RG), so what tells the two apart is the end of each sampling.
+    ///
+    /// The slave's is the master's and the delay of 8 (table 293), counted
+    /// from half a cycle after (28.4.30), and its own 640.5 cycles: 649 later.
+    /// A flag is seen at the first look after it, so each instant is late by
+    /// less than the turn that caught it, and the distance is short by less
+    /// than the master's turn or long by less than the slave's: both are
+    /// measured. An ADC cycle beside them is where the flag meets the bus.
+    static void interleaved(const Config& plain) {
+        const bool inter = paired(AdcDual::interleaved, plain, 7);
+        constexpr uint32_t flags[4] = {AdcFlag::sampled, AdcFlag::sampled << 16, AdcFlag::converted, AdcFlag::converted << 16};
+        struct Seen {
+            uint32_t at = 0;
+            uint32_t turn = 0;
+        };
+        std::array<Seen, 4> seen{};
+        uint32_t known = 0;
+        constexpr uint32_t all = flags[0] | flags[1] | flags[2] | flags[3];
+        A::clear_flags(AdcFlag::sampled);
+        B::clear_flags(AdcFlag::sampled);
+        const bool none = (Common::status() & all) == 0u;
+        {
+            typename C::Guard guard;
+            const uint32_t t0 = Desk::cycles();
+            A::start();
+            uint32_t last = 0;
+            while (known != all && last <= budget) {
+                const uint32_t up = Common::status() & all & ~known;
+                const uint32_t now = Desk::cycles() - t0;
+                for (uint8_t i = 0; i < 4u; ++i) {
+                    if ((up & flags[i]) != 0u) {
+                        seen[i] = {now, now - last};
+                    }
+                }
+                known |= up;
+                last = now;
+                Desk::idle();
+            }
+        }
+        const auto& [m_sampled, s_sampled, m_converted, s_converted] = seen;
+        const uint32_t due = in_core(2u * (640u + 8u) + 2u);
+        const uint32_t apart = s_sampled.at - m_sampled.at;
+        const uint32_t cycle = in_core(2);
+        say("interleaved: sampled at ", m_sampled.at, " and ", s_sampled.at, ", ", apart, " apart for ", due, " in turns of ",
+            m_sampled.turn, " and ", s_sampled.turn, "; converted at ", m_converted.at, " and ", s_converted.at);
+        const bool whole = inter && none && known == all;
+        auto& b = Desk::bench;
+        b.verdict("interleaved: the slave's sampling begins when the master's is over",
+                  whole && apart + m_sampled.turn + cycle >= due && apart <= due + s_sampled.turn + cycle);
+        b.verdict("interleaved: both results told together, and right",
+                  whole && away(m_converted.at, s_converted.at) <= s_converted.turn + cycle && data_right(Common::data()));
     }
     static uint32_t injected_data() {
         return static_cast<uint32_t>(static_cast<uint16_t>(A::injected_result(0))) |
@@ -1901,7 +2069,7 @@ private:
             const bool back = A::template restart_stream<Ring>();
             View::clear();
             View::clear_overruns();
-            const bool clean = !A::overrun() && A::converting();
+            const bool clean = !A::overrun() && A::converting() && !A::sequence_done();
             pause(period);
             const uint32_t stale = View::count();
             Desk::pace(period, period / 2u);

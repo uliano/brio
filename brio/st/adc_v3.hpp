@@ -51,8 +51,8 @@
  * enable and disable handshakes, the stop of a conversion. select()
  * stops a running group first, bounded. Nothing in this file masks
  * interrupts. What is one access and legal from an interrupt handler:
- * start() (with the loads that empty the data register),
- * start_injected(), result() (which also clears EOC),
+ * start() (after discard(), which is one load more or, where three results
+ * wait, a loop of at least seven), start_injected(), result() (which also clears EOC),
  * injected_result(), flags(), clear_flags(), selected(), the thresholds
  * of watchdogs 2 and 3, and isr(), the body of the converter's vector,
  * which waits only where it ends a stream that overran;
@@ -94,7 +94,11 @@
  *    stays at its reset value 1. How many regular results may wait unread
  *    is the chip's (data_stages: three on the STM32H5, RM0481 28.4.26; one
  *    on the STM32G4, RM0440 21.4.26), and start() throws away what an
- *    earlier sequence left there.
+ *    earlier sequence left there, a standing overrun with it: while OVR is
+ *    up every later result is lost. Where three wait, a datum's flags wait
+ *    with it: EOS comes up, and ADSTART falls, when the sequence's last
+ *    datum reaches ADC_DR (sequence_done(), converting()), and each datum
+ *    takes some twelve bus cycles to get there (ready()).
  *
  * 4. The clock is two roads (28.4.3). CKMODE = 01, 10, 11 divide HCLK by
  *    1, 2 or 4, synchronous, "no jitter in the delay from a timer trigger
@@ -421,7 +425,7 @@ struct AdcV3Config {
     bool oversample_injected = false;             ///< JOVSE
     AdcOversampling ratio = AdcOversampling::x2;  ///< OVSR
     uint8_t shift = 0;                            ///< OVSS, 0..8
-    bool triggered_oversampling = false;          ///< TROVS
+    bool triggered_oversampling = false;          ///< TROVS: a conversion a trigger; on a hardware edge alone
     bool resumed_oversampling = false;            ///< ROVSM
     bool injected_auto = false;                   ///< JAUTO
     bool injected_discontinuous = false;          ///< JDISCEN
@@ -477,6 +481,12 @@ constexpr bool adc_config_valid(const AdcV3Config<C>& c) {
         // SMPTRIG: "EXTEN bit should be set to 01"; with EXTEN = 00 the
         // sampling is SWTRIG's to start and end (28.6.5), and no verb here
         // drives SWTRIG - ADSTART alone would never convert.
+        return false;
+    }
+    if (c.triggered_oversampling && c.edge == AdcEdge::none) {
+        // ADSTART falls with EOS, which comes with the sum's last conversion:
+        // it stays up after the first, no second write of it is a trigger, and
+        // the sum never ends (measured on an STM32H562RG).
         return false;
     }
     const bool ovs = c.oversample || c.oversample_injected;
@@ -739,7 +749,9 @@ public:
      * was not read, and the block is the same). In the interleaved modes two
      * injected conversions back to back may start a regular one nobody
      * triggered (ES0565 2.7.3): keep the injected triggers further apart
-     * than an injected conversion.
+     * than an injected conversion. There the master's result waits for the
+     * slave's: both EOC come up together, at the end of the slave's
+     * conversion (measured on an STM32H562RG).
      */
     static bool dual(AdcDual mode, AdcDualDma dma = AdcDualDma::off, bool circular = false, uint8_t delay = 0) {
         constexpr uint8_t master = C::pair_master(n);
@@ -1218,7 +1230,9 @@ public:
     /**
      * The regular sequence: `count` channels (1..16) converted in the
      * order given, SQR1..SQR4 and L (28.6.11..14). A running regular group
-     * is stopped first and restarted after (as select()). False, nothing
+     * is stopped first and restarted after (as select()). A sequence started
+     * by software that is over and was not read is no running one: its results
+     * are thrown away, and nothing is started. False, nothing
      * written, for a count outside 1..16, a channel the converter does
      * not number, a channel whose pad is the negative input of a channel
      * differential on this converter or on a neighbour (28.4.7's caution,
@@ -1240,7 +1254,14 @@ public:
         }
         const bool zero = (named & 1u) != 0u;
         Regs& r = regs();
-        const bool running = converting();
+        bool running = converting();
+        if constexpr (data_stages > 1u) {
+            // Unread results alone may hold ADSTART up (converting()).
+            if (running && cfg_.dma == AdcDma::off && cfg_.edge == AdcEdge::none && !cfg_.continuous) {
+                discard();
+                running = converting();
+            }
+        }
         if (running && !stop_regular(spins)) {
             return false;
         }
@@ -1278,6 +1299,11 @@ public:
 
     // ---- conversions ------------------------------------------------------------------
 
+    /// ADSTART. A sequence started by software holds it up until its last
+    /// datum is in ADC_DR: where more than one waits (data_stages), two or
+    /// three results nobody read keep this true, and the verbs that want the
+    /// group at rest refuse, until they are read, discard() or stop() (measured
+    /// on an STM32H562RG).
     static bool converting() { return (regs().CR & Cr::adstart) != 0u; }
     static bool converting_injected() { return (regs().CR & Cr::jadstart) != 0u; }
 
@@ -1293,9 +1319,10 @@ public:
     /// thrown away: the reader is the DMA, and a datum taken from under it
     /// would shift the ring for good. A program that starts each sequence by
     /// software then waits, before the next, until the DMA has taken the last
-    /// datum: ready() false. An overrun is left standing too, for
-    /// restart_stream(). The one request of a pair (AdcDualDma) is not seen
-    /// from here: there the same wait keeps the master's datum.
+    /// datum: converting() false, then ready() false. An overrun is left
+    /// standing too, for restart_stream(). The one request of a pair
+    /// (AdcDualDma) is not seen from here: there the same wait keeps the
+    /// master's datum.
     [[gnu::always_inline]] static void start() {
         if (cfg_.dma == AdcDma::off) {
             discard();
@@ -1303,21 +1330,26 @@ public:
         regs().CR = Cr::advregen | Cr::adstart;
     }
 
-    /// How many results may wait to be read with OVRMOD = 0: one more is an
-    /// overrun, and is lost.
+    /// How many results may wait to be read with OVRMOD = 0. One more is an
+    /// overrun, and then only the first of them is left: the others, the new
+    /// one and every later one until OVR is cleared are lost (measured on an
+    /// STM32H562RG, where RM0481 28.4.26 keeps all three).
     static constexpr uint8_t data_stages = C::data_stages;
-    /// Throw away the regular group's unread data, and EOC with them: a read
-    /// of ADC_DR for each place one can wait in. Where that is one place, OVR
-    /// is cleared too: there "if OVR remains at 1, any further conversions
-    /// occur but the result data is also discarded" (RM0440 21.4.26), empty
-    /// register or not. With three, only a full FIFO loses the next one
-    /// (RM0481 28.4.26), and OVR stays up for the program.
+    /// Throw away the regular group's unread data, EOC with them, and the
+    /// overrun. OVR goes because "if OVR remains at 1, any further conversions
+    /// occur but the result data is also discarded" (RM0440 21.4.26); an
+    /// STM32H562RG does the same, empty register or not, and hands out the old
+    /// datum under a new EOC. It goes first because while it stands every read
+    /// returns that one datum. A program that counts overruns asks overrun()
+    /// before. Where more than one waits, the reads may bring EOS up, when
+    /// the last datum of a sequence nobody read comes by (sequence_done()),
+    /// and ADSTART down with it.
     [[gnu::always_inline]] static void discard() {
-        for (uint8_t i = 0; i < data_stages; ++i) {
-            touch(regs().DR);
-        }
         if constexpr (data_stages == 1u) {
             regs().ISR = Isr::ovr;
+            touch(regs().DR);
+        } else {
+            drain();
         }
     }
 
@@ -1355,13 +1387,27 @@ public:
         return stop_regular(spins);
     }
 
+    /// EOC: a result is in ADC_DR. Where more than one waits (data_stages) it
+    /// falls at every read and comes back for the next result some twelve bus
+    /// cycles later, so a loop that reads while ready() stops short: wait for
+    /// as many results as the sequence has ranks.
     static bool ready() { return (regs().ISR & Isr::eoc) != 0u; }
+    /// EOS. Where more than one datum waits (data_stages) with OVRMOD = 0 it
+    /// comes up when the sequence's last datum reaches ADC_DR, so after the
+    /// reads of those before it: a wait for it in a sequence of two or three
+    /// ranks that nobody reads never ends, and its interrupt does not come
+    /// (measured on an STM32H562RG). Nothing tells the end of the conversions
+    /// themselves then, for converting() falls at the same moment. And a
+    /// sequence left unread tells its end when its data are thrown away: where
+    /// that matters, discard(), clear_flags(AdcFlag::sequence_done), start().
     static bool sequence_done() { return (regs().ISR & Isr::eos) != 0u; }
     static bool overrun() { return (regs().ISR & Isr::ovr) != 0u; }
 
     /// ADC_DR: the regular group's oldest datum (data_stages of them may wait
-    /// with OVRMOD = 0). Reading it clears EOC. Signed - two's
-    /// complement in 16 bits - when an offset is enabled for the channel.
+    /// with OVRMOD = 0). Reading it clears EOC. Each read wants its own
+    /// ready() before it: one made before EOC is back returns the next datum
+    /// and leaves it there, to be read again. Signed - two's complement in 16
+    /// bits - when an offset is enabled for the channel.
     static uint16_t result() { return static_cast<uint16_t>(regs().DR); }
 
     /// One conversion of the selected sequence's first rank: start(), then
@@ -1505,7 +1551,10 @@ public:
      * Watchdog 1: a window of 12-bit thresholds over every channel or one
      * (`channel` with `single`), on the regular group, the injected one or
      * both, with a filter of 1..8 consecutive detections (AWDFILT, valid
-     * only with one channel converted, 28.4.28). Both groups idle. Its
+     * only with one channel converted, 28.4.28). Nothing here puts the
+     * filter's count back: only a conversion inside the window does, so after
+     * conversions outside it, guarded by the configuration before, the flag may
+     * rise at the first (measured on an STM32H562RG). Both groups idle. Its
      * thresholds compare the 12-bit datum before alignment, and before the
      * channel's offset or after it as the chip has it
      * (watchdog_after_offset; after it, the offset must saturate for the
@@ -1694,7 +1743,7 @@ public:
             return false;
         }
         discard();
-        regs().ISR = Isr::ovr | Isr::eos;
+        regs().ISR = Isr::eos;   // after the reads, which may have brought it up
         if (!Engine::start()) {
             return false;
         }
@@ -1784,10 +1833,12 @@ private:
     /// How many turns of stop()'s wait one injected sequence can last: the
     /// conversions of JSQR's ranks, the oversampler's repetitions, eight ADC
     /// cycles for the start's latency, in HCLK cycles, over two - a turn is
-    /// two loads from the bus and never takes less. A turn takes more, so the
-    /// wait for an edge that does not come is some sequences long. At the
-    /// largest ratio, four ranks of 1306 half cycles and 1215 HCLK cycles to
-    /// an ADC one (170 MHz over 0.14) the product is 1.6e9, inside 32 bits.
+    /// two loads from the bus and never takes less, on any core. What it does
+    /// take is the core's: on an STM32H562RG 21 cycles, two loads of five and
+    /// the loop around them, so there the wait for an edge that does not come
+    /// is ten sequences long and a half. At the largest ratio, four ranks of
+    /// 1306 half cycles and 1215 HCLK cycles to an ADC one (170 MHz over
+    /// 0.14) the product is 1.6e9, inside 32 bits.
     static uint32_t injected_looks() {
         const uint32_t jsqr = regs().JSQR;
         uint32_t half_cycles = 0;
@@ -1834,6 +1885,34 @@ private:
         }
         overrun_armed_ = true;
         regs().IER = regs().IER & ~AdcV3Regs::Ier::ovrie;
+    }
+
+    /// How many looks at EOC tell an empty register from one whose next datum
+    /// is on its way. On an STM32H562RG at 250 MHz EOC was back at the third
+    /// look in a row, 8 to 12 cycles after the read, at every prescaler alike:
+    /// twice as many, 30 cycles at the least, for a load alone is 5 there.
+    static constexpr uint8_t advance_looks = 6;
+
+    /// discard() where more than one datum waits. A read made while the next
+    /// datum is on its way takes nothing, so after each one EOC is waited for,
+    /// and the register is empty when it stays down. The read comes before the
+    /// look, for the program may have cleared EOC over a datum. As many
+    /// reads as places are enough though the first may take nothing: that one
+    /// comes right after a read of the program's, which took a datum. The
+    /// looks are also the time ADSTART needs to fall behind the last datum:
+    /// written before, it would start nothing.
+    [[gnu::noinline]] static void drain() {
+        Regs& r = regs();
+        r.ISR = Isr::ovr;
+        for (uint8_t i = 0; i < data_stages; ++i) {
+            touch(r.DR);
+            uint8_t looks = advance_looks;
+            while ((r.ISR & Isr::eoc) == 0u) {
+                if (--looks == 0u) {
+                    return;
+                }
+            }
+        }
     }
 
     static bool stop_regular(uint32_t spins) {
