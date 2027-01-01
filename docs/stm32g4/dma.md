@@ -87,8 +87,8 @@ another peripheral a program gives `arm()` the number of table 93; one above
 
 The trigger and the synchronization inputs are the same list (tables 94 and
 95): 0 to 15 the EXTI's lines, 16 to 19 the multiplexer's own events, 20 the
-LPTIM1's output. This stratum has no EXTI and no LPTIM driver, so today a
-generator's edges are the multiplexer's events.
+LPTIM1's output. This stratum has no EXTI driver, and its LPTIM's starts no
+request, so today a generator's edges are the multiplexer's events.
 
 ## Not covered yet
 

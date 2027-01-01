@@ -259,6 +259,6 @@ model, the storage classes, the clock model.
 
 brio is released under the MIT license ([LICENSE](LICENSE)). The
 vendored components under [third_party/](third_party/) keep their own
-licenses: doctest (MIT), CMSIS-Core, cmsis-device-g0, cmsis-device-f4
-and the SAM C21 DFP (Apache-2.0), and the pico-sdk subset
-(BSD-3-Clause).
+licenses: doctest (MIT), CMSIS-Core, cmsis-device-g0, -f4, -h5 and -g4
+and the SAM C21 DFP (Apache-2.0), and the pico-sdk subset and the digest
+of ST's pin data (BSD-3-Clause).

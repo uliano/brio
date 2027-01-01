@@ -142,6 +142,13 @@ if(BRIO_PYTHON3)
     target_compile_options(st_registers_dump PRIVATE -std=gnu++23 -Wall -Wextra -Werror)
     add_test(NAME st_registers
         COMMAND ${BRIO_PYTHON3} -B ${CMAKE_CURRENT_SOURCE_DIR}/st_registers/compare.py $<TARGET_FILE:st_registers_dump>)
+    # The pads, function numbers and DMA requests the STM32 families' tables
+    # state (brio/stm32*/), held against ST's published data
+    # (third_party/st-pin-data/). The tables are read out of objects the ARM
+    # compiler makes, so without that compiler the comparison is skipped.
+    add_test(NAME st_tables
+        COMMAND ${BRIO_PYTHON3} -B ${CMAKE_CURRENT_SOURCE_DIR}/st_tables/compare.py)
+    set_tests_properties(st_tables PROPERTIES SKIP_RETURN_CODE 77)
     # The descriptions a CH32 is driven by, WCH's own (brio/wch/regs/) and
     # ST's, held against WCH's device headers, which are not in the tree: the
     # comparison reads them from $BRIO_WCH_HEADERS and is skipped without it.

@@ -180,6 +180,24 @@ got. The addresses, the gates and the interrupt lines come from the
 device header by name; the pads, their function numbers and the DMA
 requests are copied from the data sheet, and are the lines to read twice.
 
+**The table's pads and requests against ST's data.** `ctest -R st_tables`
+holds those copied lines against a digest of what ST publishes, kept in
+`third_party/st-pin-data/`: the pads and function numbers of STM32CubeMX and
+the request numbers of ST's HAL headers. The STM32F4's requests are in
+neither, so `test/st_tables/stm32f4_requests.txt` copies them from the
+reference manuals. The tables are compiled for every device header and every
+package and read out of the object file, so the test needs the ARM compiler
+and is skipped without it. A cell brio has and ST has not fails, and so does
+one brio leaves out, unless `test/st_tables/known.py` lists it with its
+reason. It does not prove:
+
+- a data sheet newer than the data;
+- a table brio has not read for a part: the test counts those and does not
+  judge them;
+- which input code of a comparator, or which internal connection, goes with
+  a pad, and the pad's electrical kind;
+- a function number that a program writes itself.
+
 A verdict is on bytes, bits, order, flags, and on times counted in the
 block's own clock. What an operation costs the core is measured and
 printed, and it fails nothing.
@@ -189,7 +207,7 @@ printed, and it fails nothing.
 | What changed | What is run again |
 |---|---|
 | the driver, the description, the model or the suite of a version | that version: on the PC, and once on one chip that carries it |
-| a chip's table | that table: `brio check` of its family. The suite runs on that chip the next time its board is connected; no board is fetched for it |
+| a chip's table | that table: `brio check` of its family, and `ctest -R st_tables`. The suite runs on that chip the next time its board is connected; no board is fetched for it |
 | anything else: another driver, a program, the place the linker gave the code | nothing |
 
 An image whose bytes moved is not a reason to run anything. Relocating
