@@ -87,8 +87,8 @@
  * and wait_data() spin on that flag for at most `spins` turns of their
  * loop (a count, not a time). recover() is an ENABLE cycle and returns
  * at once; unstick() busy-waits through its bit-banged pulses, at least
- * 10 us a pulse and 20 us for the closing STOP, with both halves down,
- * so it belongs between tenures in the main context. Nothing in this
+ * 10 us a pulse and 15 us for its first look at SCL and the closing STOP,
+ * with both halves down, so it belongs between tenures in the main context. Nothing in this
  * header masks interrupts: the read-modify-write verbs on CTRLA, MCTRLA
  * and SCTRLA carry no guard, and the interrupt bodies write none of
  * those three registers, so only two callers of those verbs in two
@@ -983,23 +983,22 @@ public:
             }
             ++pulses;
         }
-        const bool freed = (sda_port.IN & sda_bm) != 0;
 
-        // The closing STOP: SDA taken low while SCL is LOW (a data bit,
-        // not a START), then SCL released, then SDA released - the SDA
-        // rise against a high SCL that every device reads as Stop. SCL is
-        // read before that rise: held low, no Stop was made.
+        // The closing STOP, with SCL high throughout: SDA pulled low, then
+        // released - the rise against a high SCL that every device reads as
+        // Stop. No clock is given for it. The pulses end at the first high
+        // SDA, which may be a one inside the byte the client was left in, and
+        // one more fall of SCL would have it drive its next bit: a zero there
+        // holds SDA low where the Stop should rise. SCL is read before that
+        // rise: held low, no Stop was made.
         if (!held) {
-            scl_port.DIRSET = scl_bm;
-            delay_us_runtime(cpu, unstick_half_us);
             sda_port.DIRSET = sda_bm;
-            delay_us_runtime(cpu, unstick_half_us);
-            scl_port.DIRCLR = scl_bm;
             delay_us_runtime(cpu, unstick_half_us);
             held = (scl_port.IN & scl_bm) == 0;
             sda_port.DIRCLR = sda_bm;
             delay_us_runtime(cpu, unstick_half_us);
         }
+        const bool freed = (sda_port.IN & sda_bm) != 0;
 
         regs().SCTRLA = s;
         regs().MCTRLA = m;
