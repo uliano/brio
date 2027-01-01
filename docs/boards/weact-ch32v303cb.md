@@ -107,7 +107,11 @@ eight wires and the jumper below, and no short.
 SPI1's loopback node, PA8 to PA6 and PA8 to PA7, kept because the
 letters no peer can judge ride it (SPI1 above any peer's client
 ceiling, a timer's output into another timer's capture and into an
-amplifier's input). The WeAct CH32V203C8T6 board's other two jumpers,
+amplifier's input). It is also the one wire of `test_wch_spi_v1`, which
+leaves PA8 alone; that suite drives PA0, so KEY, which ties the pad to
+3.3 V, is not pressed while it runs.
+
+The WeAct CH32V203C8T6 board's other two jumpers,
 USART2 crossed with that part's fourth port, have no counterpart here:
 the CH32V303CB has three serial ports, and PA2 and PB0 are free.
 

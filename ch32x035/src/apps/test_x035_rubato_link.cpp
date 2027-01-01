@@ -6,7 +6,6 @@
 // unchanged instruments (ch32v00x/src/apps/spi_peer.cpp, usart_peer.cpp)
 // while an object of the highest priority preempts them at moments the
 // traffic does not choose. Every verdict is the traffic judged byte-exact,
-// as test_x035_spi's two-board letters judge it;
 // nothing here changes a driver or a service.
 //
 // A test_<target>_<subject> suite in the bench grammar (util/testbench.hpp)
@@ -155,8 +154,8 @@
 //      way each rung took counted at the DMA vector) and the DMA ENGINES (32
 //      byte frames),
 //      against the peer's DMA serve, in mode 3. Judged to /2 = 24 MHz,
-//      table 3-19's ceiling for both roles, where test_x035_spi's ladder
-//      judges both host paths in byte frames. In the control and under
+//      table 3-19's ceiling for both roles, where both host paths are
+//      exact in byte frames (docs/ch32x035/spi.md). In the control and under
 //      pressure alike every rung is byte-exact on every path.
 //   w  the arbiter under pressure: the Client above it (20 requests of 6
 //      frames, two outstanding, on the engines), Minor below it (10 POLLED
@@ -321,8 +320,7 @@ using TxEngine = DmaTxEngine<SpiS::dma_tx_channel, uint16_t>;
 using RxEngine = DmaRxEngine<SpiS::dma_rx_channel, uint16_t>;
 using Host = SpiHost<1, spi1_default_pins, TxEngine, RxEngine>;
 using CsPin = Pin<'A', 4>;
-/// The command channel's SCK: /256 of HCLK = 187.5 kHz, 43 us a character
-/// (test_x035_spi's link_clock).
+/// The command channel's SCK: /256 of HCLK = 187.5 kHz, 43 us a character.
 constexpr SpiClock link_clock = SpiClock::div256;
 constexpr const char* bus_clock_name = "HCLK";
 

@@ -189,7 +189,7 @@ neither.
   (0x2000 2000, 0x2000 0800). **The store past the SRAM still lands**, wrapped
   onto the SRAM's first bytes: one byte on the CH32V006K8U6, four on the
   CH32V003F4P6. A receive buffer that runs off the end costs what is there as
-  well as the error ([spi.md](spi.md), letter h).
+  well as the error ([spi.md](spi.md)).
 - **The address's low bits are ignored for a wide access** (8.3.5, 8.3.6), so a
   half-word block at an odd address would move the wrong bytes and complete. The
   engines and `DmaChannel::prepare()` refuse one.
@@ -241,11 +241,10 @@ transports themselves:
   before a frame comes, and the next burst of eight arrives whole. The same
   without the reset, channel 7 armed by hand, moves one item with nothing on the
   wire, every time.
-- **SPI1's receive** (`test_ch32_spi` letter l, both parts): a frame received
-  with RXDMAEN set and channel 2 stopped, then `release()`. The host initialized
-  again reads eight on the engines to `spi_ok` with one interrupt and nothing
-  left over. The same without the reset moves one item with nothing clocked,
-  every time.
+- **SPI1's receive** (both parts): a frame received with RXDMAEN set and
+  channel 2 stopped, then `release()`. The host initialized again reads eight on
+  the engines to `spi_ok` with one interrupt and nothing left over. The same
+  without the reset moves one item with nothing clocked, every time.
 
 ## Not covered yet
 

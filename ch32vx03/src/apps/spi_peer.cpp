@@ -71,7 +71,7 @@
 //    on both parts, docs/ch32vx03/spi.md). A host measures which arrived,
 //    as spi_link.hpp tells it to.
 //  - THE ANSWER LINE AT THE MEDIUM SLEW CLASS, the pair's pad class
-//    (test_vx03_spi's pair_pad_class, its reason beside it): the slowest
+//    (docs/ch32vx03/spi.md, the pair's findings): the slowest
 //    class whose datasheet edge fits the half period of the host's /4. The
 //    class is the peer's boot choice, f/m/s on the console a diagnostic.
 //  - THE PROTOCOL CARRIES OPTIONS THIS SILICON HAS NOT GOT: flag_wrcol and

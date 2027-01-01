@@ -103,7 +103,9 @@ Each is kept because a letter no peer can judge rides it: USART2 crossed
 with UART4 on their default pads (PA2 to PB1, PB0 to PA3: the fourth port
 and DMA1's eighth channel), and SPI1's loopback node, PA8 to PA6 and PA8
 to PA7 (SPI1 above any peer's client ceiling, TIM1 into TIM3's capture,
-TIM1 into OPA2's input). A wiring check finds exactly these and the eight
+TIM1 into OPA2's input). The node is also the one wire of
+`test_wch_spi_v1`, which leaves PA8 and PB1 alone and drives PA0: KEY is
+not pressed while it runs. A wiring check finds exactly these and the eight
 wires above, with no stray.
 
 ## Flashing

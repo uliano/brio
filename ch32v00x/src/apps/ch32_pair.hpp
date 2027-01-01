@@ -1,7 +1,7 @@
 // ch32_pair.hpp - the desk pair's three links as the board chooses them:
 // ONE statement each for the I2C bus, the SPI link and the serial link,
 // read by the peers (twi_peer, spi_peer, usart_peer) and by the suites that
-// drive them (test_ch32_i2c, test_ch32_spi, the bench apps), so the two ends
+// drive them (test_ch32_i2c, test_ch32_wait, the bench apps), so the two ends
 // of a link are chosen in one place. App-level bench tooling; nothing in brio
 // knows it exists. Constants only: no function here forms code.
 //

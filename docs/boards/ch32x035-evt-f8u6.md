@@ -111,7 +111,9 @@ suite, and LED1 to PA0 lets a hand at the bench see the console app's
 PA4..PA7, PB0, PB1, PB3, PC16 and PC17 carry the bench's links to a
 CH32V006K8U6 (SPI1, USART4, I2C1 and its pull-up rail), and the USART
 suite's two-board letters run across PB0/PB1 against that board's peer,
-the program on the far end that answers the suite.
+the program on the far end that answers the suite. `test_wch_spi_v1` is
+the exception: it wants PA7 to PA6 (P2 pin 9 to pin 12), with the links
+on PA4..PA7 off.
 
 ## Flashing
 

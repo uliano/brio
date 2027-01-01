@@ -1056,7 +1056,7 @@ using SpiPoll = SpiHost<1>;   // no engines: the polled loops alone
 /// 16 KB part's letter-e image would overflow its flash.
 using SpiRam = SpiHost<1, spi1_default_pins, NoDmaEngine, NoDmaEngine, InRam>;
 constexpr bool ram_twin_carried = device::flash_bytes > 16u * 1024u;
-using CsPin = Pin<'C', 3>;    // the select, as test_ch32_spi scripts it
+using CsPin = Pin<'C', 3>;    // the select, a pad no jumper uses
 /// The D/C line: a pad no jumper and no other letter uses - PD0 where PC4
 /// carries the board's LED (the header).
 using DcPin = std::conditional_t<board::pc4_free, Pin<'C', 4>, Pin<'D', 0>>;

@@ -102,7 +102,8 @@ decline too, this end being the faster writer
 PB11 to PB12, the pin suite's wire: PB11 sees PB12's LED through it,
 and the letter judges eight edges across it. The suite detects the
 wire before it judges and says "no wire" without it. No jumper sits on
-a pad wired to the other board.
+a pad wired to the other board, but for PA7 to PA6, which
+`test_wch_spi_v1` wants with the pair's four SPI wires, PA4 to PA7, off.
 
 ## Flashing
 

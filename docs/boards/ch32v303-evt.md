@@ -138,7 +138,9 @@ one, SPI1 against SPI2), TIM3's channel 1 into TIM2's channel 2 (PA6 to
 PA1, the same wire an EXTI edge), TIM8's channel 1 into TIM4's channel 3
 (PC6 to PB8), and P1's two (LED1 to PB2, the KEY to PA0). SPI3's two
 columns are one AFIO field: a program moves it only with the other
-column's pads released. A wiring check finds exactly these and the eight
+column's pads released. `test_wch_spi_v1` wants one wire that does not
+stand here, PA7 to PA6, and two taken off for it: PA6 to PA1, and the
+pair's PA4. A wiring check finds exactly these and the eight
 wires above, and no stray.
 
 ## Flashing

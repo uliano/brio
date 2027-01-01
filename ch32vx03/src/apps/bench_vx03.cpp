@@ -178,9 +178,7 @@
 //                    (9 MHz), MISO not judged - the WeAct boards' loopback
 //                    node carries MOSI back - so the time is the wire's and
 //                    the received data is not
-//                    judged here (test_vx03_spi's letters c and d judge it
-//                    on the strap and against the peer; the transmitted is,
-//                    below). Each point warmed by a ONE-frame
+//                    judged here (the transmitted is, below). Each point warmed by a ONE-frame
 //                    request first. The note line: the launch (start()
 //                    called to start() returned) and the fixed cost, wall
 //                    less the frames' own wire time.

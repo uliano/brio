@@ -9,9 +9,12 @@ suite, the page - and how one is tested. Here is only what differs.
 Where a CH32 carries a block that a version of `brio/st/` describes, that driver
 drives it and nothing is written here. `brio/wch/` holds the versions that WCH's
 parts alone carry, and what those parts add to a version of `brio/st/`.
+What decides is the behaviour: a block whose flags, sequences or timing are its
+own has its driver here, even where ST's registers have the same names.
 
 | Peripheral | CH32V003, CH32V00x | CH32V203, CH32V303 | CH32X035 |
 |---|---|---|---|
+| SPI, and the I2S | [v1](spi_v1.md), no I2S | [v1](spi_v1.md), the I2S on the CH32V303RC and VC | [v1](spi_v1.md), no I2S |
 | USART | [v1](usart_v1.md) | [v1](usart_v1.md) | [v1](usart_v1.md) |
 
 - **The version numbers are brio's own**: no outside catalogue sorts WCH's

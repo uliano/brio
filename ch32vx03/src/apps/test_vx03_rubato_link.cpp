@@ -6,9 +6,8 @@
 // partner and its unchanged instruments (ch32vx03/src/apps/spi_peer.cpp,
 // usart_peer.cpp) while an object of the highest priority preempts them at
 // moments the traffic does not choose. ONE SOURCE, ONE IMAGE PER END of
-// the desk pair, each board the other's peer, as test_vx03_spi's pair
-// letters are. Every verdict is the traffic judged byte-exact, as those
-// Tenuto suites judge it; nothing here changes a driver or a service.
+// the desk pair, each board the other's peer. Every verdict is the traffic
+// judged byte-exact; nothing here changes a driver or a service.
 //
 // A test_<target>_<subject> suite in the bench grammar (util/testbench.hpp)
 // that runs inside the kernel it tests, as test_vx03_rubato does: the
@@ -31,8 +30,8 @@
 //   high, half-word beats for 16-bit frames. The select is a GPIO the
 //   Request carries (the host's boot configuration is SpiNss::software);
 //   the peer's is its hardware NSS input. SCK and MOSI at the medium slew
-//   class, the pair's pad class (test_vx03_spi's pair_pad_class, its
-//   reason beside it). NO FIFO (20.2.2): one buffer each way, so the
+//   class, the pair's pad class (docs/ch32vx03/spi.md, the pair's
+//   findings). NO FIFO (20.2.2): one buffer each way, so the
 //   polled receive loop keeps one frame in flight at every rate, the clock
 //   waiting for the read. A request names the engine that runs it
 //   (docs/design/spi-bus.md): POLLED, the loops inside start(), at any
@@ -124,7 +123,7 @@
 //      Judged to /8 = 9 MHz: from /4 the host's read-back is outside the
 //      two datasheets' timing (the client's MISO valid 25 ns after its edge
 //      and the host's 5 ns of setup, 30 ns against /4's 27.8 ns half period
-//      - test_vx03_spi's pair section), so /4 and /2 are printed with their
+//      - docs/ch32vx03/spi.md, the pair), so /4 and /2 are printed with their
 //      counts; the way each one-frame window took is judged at every rung. In
 //      every pass, the control and each pressure alike, every judged rung is
 //      byte-exact on every path.
@@ -302,7 +301,7 @@ using CsPin = Pin<link_pins.nss.port, link_pins.nss.pin>;
 /// character.
 constexpr SpiClock link_clock = SpiClock::div256;
 constexpr const char* bus_clock_name = "PCLK1";
-/// The pair's pad class (test_vx03_spi's pair_pad_class).
+/// The pair's pad class (docs/ch32vx03/spi.md, the pair's findings).
 constexpr PinSpeed pair_pad_class = PinSpeed::medium;
 
 // ---- the UART link -----------------------------------------------------------------

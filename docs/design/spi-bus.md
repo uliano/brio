@@ -420,8 +420,7 @@ nothing can outlive `start()` there.
   where it was run; that page names the rows still owed a re-measure on
   the hosts as they are.
   The SPI page of each family with engines gives a polled request's fixed
-  part, F (below), measured on its host as it is; the CH32X035, which has
-  no benchmark suite, measures it in `test_x035_spi`.
+  part, F (below), measured on its host.
 - **Asynchronous** (`SpiEngine::dma`), and **asynchronous is DMA**. The
   data rides the host's DMA engines at any length, one frame included:
   `start()` arms them and returns false, and the engines' completion
@@ -558,11 +557,11 @@ no rate the request applied, so there is nothing to derive them from:
   C21, 65535 turns), and the SAM C21 vector's wait for a receive channel's last
   beat (64 turns);
 - `Spi::disable()` and the drain before it (200 000 polls on the STM32G0,
-  400 000 on the STM32F4 and the CH32V203 and CH32V303, 2304 for a host on the
-  CH32V00x and the CH32X035), which a resource verb can call with no request
-  in hand, so each count covers the longest frame at the slowest rate;
-- a client's wait, on the far host's clock, which the chip does not know
-  (2^18 polls on the WCH families).
+  400 000 on the STM32F4, 13 108 on the three WCH families), which a resource
+  verb can call with no request in hand, so each count covers the longest frame
+  at the slowest rate;
+- a client's wait, on the far host's clock, which the chip does not know: on the
+  WCH families the same 13 108 polls, and false when they run out.
 
 Each count is past the longest wait a working block can take, so it ends early
 only on a block already broken, and it is then a hold-up and no more.
@@ -606,13 +605,12 @@ or a stall met in the DMA interrupt, only marks the reset, because a DMA
 interrupt decides and does not work: it does not reprogram the block. Who pays
 the mark, and when:
 
-- the STM32G0, the STM32F4, the STM32H5, the CH32V203 and CH32V303: the next
-  `start()`, right after the busy check, whatever the request - a refused or an
-  empty one included;
+- the STM32G0, the STM32F4 and the STM32H5: the next `start()`, right after the
+  busy check, whatever the request - a refused or an empty one included;
 - the PL022: the next `start()` the engines do not refuse, an empty one
   included;
-- the CH32V00x, the CH32X035 and the SAM C21: the next request that moves
-  something, a refused or an empty one leaving it owed;
+- the three WCH families and the SAM C21: the next request that moves something,
+  a refused or an empty one leaving it owed;
 - and on every host with engines `prime()`, because a caller that frames the
   select itself must have the block clean before the select goes low.
 
@@ -775,8 +773,8 @@ host's `start()` serves both:
   the select moves: a setup the timer cannot time - its counter stopped, a
   dynamic clock's rate not settled, or a setup as long as one period of the
   tick - is answered `spi_rejected` with neither the select nor the D/C
-  moved and nothing on the wire (on the STM32 hosts and the CH32V203's and
-  CH32V303's a reset the last request left owed may have been paid).
+  moved and nothing on the wire (on the STM32 hosts a reset the last request left
+  owed may have been paid).
 
   How a byte of microseconds reaches a tick's millisecond: the wait counts
   whole cycles a microsecond, rounded up, so below 1 MHz it counts one for
@@ -851,10 +849,10 @@ arms over it. On a
 host that can, a wedged transaction comes back `spi_timeout` on the
 arbiter's clock. The arbiter itself has called `SpiHost::recover()` by then,
 so the requester has nothing to call: it has silenced the stale completion,
-put a demoted peripheral back to a host (CH32V203) or pulsed the block's RCC
-reset (STM32G0, without the reference manual's disable procedure, which
-would let a last frame out behind the released select and cannot empty a
-block that does not clock), and closed the select window so the device sees the transaction
+pulsed the block's RCC reset (on the STM32G0 and the WCH families without the
+reference manual's disable procedure, which would let a last frame out behind
+the released select and cannot empty a block that does not clock), which also
+puts a demoted peripheral back to a host (CH32V203), and closed the select window so the device sees the transaction
 end. Staged and measured on silicon: on the STM32G0 a lost completion (the
 DMA vector's body runs and ends the DMA block but the `TransferDone` is
 never posted) is answered `spi_timeout` in its place, and the very next four

@@ -141,13 +141,13 @@ def bdma_v1_extend(h):
                            h.value(f"DMA{controller}_BASE") + 0x90, flags)
 
 
-def block(h, struct, *registers):
+def block(h, struct, *registers, whole=True):
     """The places of a block that is one struct in a header, for a header that
     has it: (our register, its member, its fields' macros by our names)."""
     members = h.structs.get(struct)
     if members is not None:
         for ours, member, fields in registers:
-            yield Place(ours, members[member], {name: h.value(macro) for name, macro in fields.items()})
+            yield Place(ours, members[member], {name: h.value(macro) for name, macro in fields.items()}, whole)
 
 
 def named(h, prefix):
@@ -174,6 +174,19 @@ def crc_v1(h):
 def rng_v1(h):
     return block(h, "RNG_TypeDef", ("CR", "CR", named(h, "RNG_CR_")), ("SR", "SR", named(h, "RNG_SR_")),
                  ("DR", "DR", {}))
+
+
+def spi_v1(h):
+    """The registers every chip has whole; those with fields of some parts
+    alone; and the I2S's, where the header has the members."""
+    def like(registers):
+        return [(r, r, named(h, f"SPI_{r}_")) for r in registers]
+    yield from block(h, "SPI_TypeDef", *like(["CTLR1", "DATAR", "CRCR", "RCRCR", "TCRCR"]))
+    yield from block(h, "SPI_TypeDef", *like(["CTLR2", "STATR", "HSCR"]), whole=False)
+    if "I2SCFGR" in h.structs.get("SPI_TypeDef", {}):
+        yield from block(h, "SPI_TypeDef", *like(["I2SCFGR", "I2SPR"]))
+    if "SPI_HSCR_HSRXEN2" in h.macros:
+        yield Place("HSCR", None, {"HSRXEN2": h.value("SPI_HSCR_HSRXEN2")}, whole=False)
 
 
 TIMER = {
@@ -236,7 +249,8 @@ def usart_v1(h):
 
 
 VERSIONS = {"bdma_v1": bdma_v1, "bdma_v1_extend": bdma_v1_extend, "iwdg_v1": iwdg_v1, "wwdg_v1": wwdg_v1,
-            "crc_v1": crc_v1, "rng_v1": rng_v1, "timer_v1": timer_v1, "usart_v1": usart_v1}
+            "crc_v1": crc_v1, "rng_v1": rng_v1, "spi_v1": spi_v1,
+            "timer_v1": timer_v1, "usart_v1": usart_v1}
 
 
 MISSING = "described, and no macro in the header"

@@ -116,7 +116,7 @@ static_assert(!spi_config_valid(SpiConfig{.role = SpiRole::client, .nss = SpiNss
 
 static_assert(spi_ctlr1_of(SpiConfig{.mode = SpiMode::mode1, .clock = SpiClock::div64,
                                      .bits = SpiDataSize::bits16, .lsb_first = true}) ==
-              (spi_cpha | spi_mstr | (5u << spi_br_shift) | spi_lsbfirst | spi_ssm | spi_ssi |
+              (WchSpiV1Regs::Ctlr1::cpha | spi_mstr | (5u << spi_br_shift) | spi_lsbfirst | spi_ssm | spi_ssi |
                spi_dff));
 static_assert(spi_ctlr1_of(SpiConfig{.nss = SpiNss::hardware_input}) ==
               (spi_mstr | (3u << spi_br_shift)));

@@ -194,7 +194,7 @@ version's has not run on it.
   the word was unchanged and STATR showed no WRPRTERR.
 - **TEIF comes from the address just past a memory's end**, the flash's (0x0000
   F800) or the SRAM's. The store past the SRAM moved nothing in the SRAM's first
-  64 bytes ([spi.md](spi.md), letter f).
+  64 bytes ([spi.md](spi.md)).
 - **A circular block of four bytes** from the flash into USART3's DATAR at 1
   Mbaud ran twelve laps with a half and a full mark each and no CPU in the path.
 - **The console's transmit engine**: 272 bytes at 115200 in 1001 thousandths of
@@ -225,8 +225,8 @@ paces enabled on the channel and its count read 300 us later:
 | the gate closed with DMAT set | 1 |
 | the reset line, then the gate | 0 |
 
-The other requesters, by the same block (`test_x035_i2c` letter p,
-`test_x035_spi` letter f):
+The other requesters, by the same block (I2C1's is
+`test_x035_i2c` letter p):
 
 | requester (the channel) | left live | the gate closed | the enable cleared, then the gate | the clean way out |
 |---|---|---|---|---|

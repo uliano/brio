@@ -1,7 +1,7 @@
 // vx03_pair.hpp - the desk pair's two links as the part's facts choose
 // them: ONE rule each for the serial link and the SPI link, read by the
 // peers (vx03_peer.hpp includes this file) and by the suites that drive
-// them (vx03_link_dut.hpp, test_vx03_spi, bench_vx03), so the two ends of a
+// them (vx03_link_dut.hpp, bench_vx03, the rubato links), so the two ends of a
 // link are chosen by one statement. App-level bench tooling; nothing in
 // brio knows it exists. Constants only: no function here forms code.
 

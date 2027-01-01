@@ -169,7 +169,7 @@ The headers are
 `test_x035_platform`; the preemptive kernel's are `test_x035_rubato`
 (the scheduler path in SRAM) and `test_x035_rubato_flash` (the same
 letters with the path in the flash); the table of "A handler in SRAM"
-reads `test_x035_spi`, `test_x035_i2c` and the DMA's
+reads `test_x035_i2c` and the DMA's
 ([dma.md](dma.md)), whose documents name the peers they run against. A
 suite's letter is one command key of its console and the group of
 verdicts it runs, `z` the key that runs every letter of the suite.
@@ -785,15 +785,12 @@ suite measured:
   never touched reads 8796 bytes with it and 8764 without: 32 bytes, the
   deepest handler frame's software saves, which the hardware stack takes
   instead.
-- **The InRam bodies without the hardware prologue** (`test_x035_spi`
-  letter `b`, three runs of an image built with `CH32X035_HPE=OFF` whose
-  vectors were not aligned to four; no image of the current alignment
-  has been built so and run). Its handler bodies took 148 cycles (the
-  console) and 69 (the tick). The SRAM
-  transmit-only loop read 17.0 cycles a frame at /2 against the wire's 16.
-  The SPI host's cost constants are those of the default image, so the
-  letter's two cost verdicts fail in an image built without the
-  prologue, which is expected.
+- **The InRam bodies without the hardware prologue** (three runs of an
+  image built with `CH32X035_HPE=OFF` whose vectors were not aligned to
+  four; no image of the current alignment has been built so and run). Its
+  handler bodies took 148 cycles (the console) and 69 (the tick). The SRAM
+  transmit-only loop of the SPI read 17.0 cycles a frame at /2 against the
+  wire's 16.
 - **The tick inherits the HSI's error.** The STK counts HCLK, the HSI
   divided, so the tick is as accurate as the HSI, which a crystal
   measured at -0.25 per cent ([clock.md](clock.md), "The HSI against a
@@ -1473,7 +1470,7 @@ suite with the path in the flash and in SRAM, nothing else moved:
 | the USART transmit engine's completion, the DMA vector's body | the driver | 285 to 289 (324 at most) with the vector on a word; the line idle at a block boundary above 1.5 Mbaud | 129 to 132 (154 at most), gapless to 3 Mbaud | 356 |
 | a USART's interrupt transport, a gapless run of 256 in | the driver, or the program's vector | whole to 2 Mbaud | to 2.4 Mbaud behind a vector in the flash; to 3 Mbaud with the vector placed | 518 an engined port's `isr()`; the suite's vector 2060 |
 | the I2C event pump's entry, a 255-byte write and a 16-byte read | the driver | 201, 243 or 244 (321 at most) | 132, 147 or 148 behind a vector in the flash (189 at most) | 968 for one plain host |
-| the console's handler body (115200, `test_x035_spi`) | the program | 148 | 66 | 404 |
+| the console's handler body (115200) | the program | 148 | 66 | 404 |
 | the tick's handler body | the program | 65 | 29 | 100 |
 
 The SRAM column of the last two rows was measured in an image that
@@ -1643,8 +1640,7 @@ Implemented but not bench-verified, each with what would measure it:
   measurement.
 - **The InRam bodies without the hardware prologue at the current
   alignment**: measured only in an image whose vectors were not aligned
-  to four; `test_x035_spi` letter `b` in an image built with
-  `CH32X035_HPE=OFF` would measure it.
+  to four; an image built with `CH32X035_HPE=OFF` would measure it.
 - **The idle hook's power**: `idle()` proven to sleep once per wake is
   not `idle()` proven to sleep cheaply - the current in Sleep is a
   measurement with an ammeter and the probe detached.

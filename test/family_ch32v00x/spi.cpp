@@ -97,7 +97,9 @@ void host_verbs(uint8_t* buf) {
     (void)H::dma_isr();
     (void)H::status();
     (void)H::recover();
-    H::claim_nss_pad(true);
+    if constexpr (H::pin_pads.nss.valid()) {
+        H::claim_nss_pad(true);
+    }
     H::release();
 }
 

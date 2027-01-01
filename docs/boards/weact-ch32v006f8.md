@@ -115,6 +115,10 @@ else on this board uses (no crystal, no pair wire, not the LED, not the
 USB pads). The pin suite looks for the wire first, and without it each
 of those letters declines with the reason, no verdict claimed.
 
+PC6 to PC7, for `test_wch_spi_v1` alone: that suite drives PC1 and PC3
+to PC7, so the pair's wires on PC1 (with its pull-up), PC5, PC6 and PC7
+come off before it runs.
+
 ## What the suites measured on it
 
 - **The LSI runs at 105.2 to 106.8 kHz**, 17 % under its nominal 128
