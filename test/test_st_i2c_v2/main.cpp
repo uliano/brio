@@ -243,24 +243,26 @@ std::array<uint8_t, 64> out, in;
 constexpr uint8_t there(uint8_t i) { return static_cast<uint8_t>(0x91u + 37u * i); }
 
 /// A client that hears everything and answers there(0), there(1), ...
-void serve() {
-    switch (Client::service()) {
+template <typename Ear>
+void serve_as() {
+    switch (Ear::service()) {
         case StI2cClientEvent::addressed:
-            sending = Client::host_reads_last();
+            sending = Ear::host_reads_last();
             given = 0;
             break;
-        case StI2cClientEvent::byte_received: heard.push_back(Client::take()); break;
+        case StI2cClientEvent::byte_received: heard.push_back(Ear::take()); break;
         case StI2cClientEvent::byte_wanted:
-            Client::give(there(given++));
+            Ear::give(there(given++));
             if (!sending) {
-                Client::flush();
+                Ear::flush();
             }
             break;
-        case StI2cClientEvent::nacked: Client::flush(); sending = false; break;
-        case StI2cClientEvent::stop: ++stops; Client::flush(); sending = false; break;
+        case StI2cClientEvent::nacked: Ear::flush(); sending = false; break;
+        case StI2cClientEvent::stop: ++stops; Ear::flush(); sending = false; break;
         default: break;
     }
 }
+void serve() { serve_as<Client>(); }
 
 /// The machine at time zero, every task of the one before let go first: the
 /// count of a line's users is the driver's and not the machine's.
@@ -696,8 +698,11 @@ Freed abandoned(uint8_t v, uint8_t clocked) {
     Hand::take();
     SimBus::disable(P::event_irq);
     Hand::start();
-    (void)Hand::address(at, true);
-    P::clear(StI2cClear::addr);
+    for (uint8_t i = 0; i < 8u; ++i) {
+        (void)Hand::bit((((at << 1) | 1u) & (0x80u >> i)) != 0u);
+    }
+    P::clear(StI2cClear::addr);   // the acknowledge comes once the match is answered
+    REQUIRE_FALSE(Hand::bit(true));
     P::data(v);
     for (uint8_t i = 1; i < clocked; ++i) {
         (void)Hand::bit(true);
@@ -756,6 +761,7 @@ TEST_CASE("fail_over() against a tenure that ends under it: one answer, the vect
     // at every turn, from before its STOP to after its vector.
     link<Host>({.access = 4});
     const auto probe = [] { return !Host::start(ask<Host>(0x44, 0, 0, I2cEngine::interrupt)); };
+    SimBus::advance(2'000);   // a START waits tBUF from PE: here and below it is over
     CHECK(probe());
     unsigned whole = 0;
     for (; ends == 0u && whole < 20'000u; ++whole) {
@@ -800,6 +806,59 @@ TEST_CASE("recover() with the engines running stops both and tells nobody") {
         CHECK_FALSE(SimDma::running(channel));
         no_breach();
     }
+}
+
+/// A channel other channels hold off: the tenure stands on its request, the
+/// arbiter's time-out drops it with recover(), and the block still remembers
+/// the request.
+template <typename Desk>
+void dropped_over_a_request() {
+    using Table = typename Desk::Chip;
+    using Task = I2cV2Host<Table, 1, first_pins, typename Desk::HostTx, typename Desk::HostRx>;
+    using Ear = I2cV2Client<Table, 2, second_pins>;
+    using Own = I2cV2<Table, 1>;
+    using Far = I2cV2<Table, 2>;
+    for (const bool write : {true, false}) {
+        for (const bool same : {true, false}) {   // the next request's way
+            CAPTURE(write);
+            CAPTURE(same);
+            Task::release();
+            Ear::release();
+            Table::reset({.access = 4}, {.beat = 2});
+            SimPads::join({'B', 6}, {'B', 10});
+            SimPads::join({'B', 7}, {'B', 12});
+            SimBus::handler(Own::event_irq, [] { ends += Task::isr(); });
+            SimBus::handler(Far::event_irq, &serve_as<Ear>);
+            REQUIRE(Task::init(Desk::clock, Desk::setup));
+            REQUIRE(Ear::init(Desk::clock, {.own = at}, StI2cSpeed::standard_100k, Desk::setup));
+            Ear::interrupt(StI2cInterrupt::all, true);
+            CHECK(crosses<Task>(5, 5, I2cEngine::dma));
+            const uint8_t channel = write ? Desk::HostTx::channel : Desk::HostRx::channel;
+            SimDma::hold(channel, true);
+            CHECK_FALSE(Task::start(ask<Task>(at, write ? 5 : 0, write ? 0 : 5, I2cEngine::dma)));
+            REQUIRE(until([&] { return Own::flag(write ? StI2cFlag::txis : StI2cFlag::rxne); }));
+            CHECK(Task::recover());
+            SimDma::hold(channel, false);
+            if (same) {
+                Task::commit(Desk::Clock::hz);   // a clock's round before the next request
+            }
+            SimBus::advance(50'000);
+            CHECK(ends == 0u);
+            (void)Far::cycle();   // the client saw half a tenure and no STOP
+            Far::flush_tx();
+            CHECK(crosses<Task>(write == same ? 5 : 0, write == same ? 0 : 5, I2cEngine::dma));
+            CHECK(crosses<Task>(5, 5, I2cEngine::dma));
+            no_breach();
+            Task::release();
+            Ear::release();
+        }
+    }
+}
+TEST_CASE("recover() over a request no channel answered: the next block starts at its first byte, version 2") {
+    dropped_over_a_request<V2>();
+}
+TEST_CASE("recover() over a request no channel answered: the next block starts at its first byte, version 3") {
+    dropped_over_a_request<V3>();
 }
 
 TEST_CASE("the interrupt lines are enabled by an init() and let go by the last release()") {

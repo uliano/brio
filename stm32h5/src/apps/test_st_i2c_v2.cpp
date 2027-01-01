@@ -24,9 +24,12 @@
 // end of the net `nss`: PA15 is released here, and its capacitance is the
 // wire's.
 //
-// THE COPIES of letter r run on the fourteen channels the host leaves, at the
-// level that is served before every other (RM0481 16.4.11); the host's two are
-// of the class below.
+// THE COPIES of letter r run on three channels of the host's own controller, at
+// the level that is served before every other (RM0481 16.4.11); the host's two
+// are of the class below, and wait while three such copies run. Each time one
+// of the three ends its block two are left, beside which the host's channel
+// was never late, so a wait lasts a block of 2 Kbytes at most. A fourth would
+// close that gap: while four run the host's channel may wait as long as they do.
 //
 // build: boards = h562rg,h562vg,h523ce
 // build: monitor_speed = 115200
@@ -50,8 +53,7 @@ struct Ruler {
 };
 template <uint8_t n, uint8_t ch>
 using Load = h5load::Load<Ruler, n, ch>;
-using Copies = h5load::LoadSet<Load<1, 2>, Load<1, 3>, Load<1, 4>, Load<1, 5>, Load<1, 6>, Load<1, 7>, Load<2, 0>,
-                               Load<2, 1>, Load<2, 2>, Load<2, 3>, Load<2, 4>, Load<2, 5>, Load<2, 6>, Load<2, 7>>;
+using Copies = h5load::LoadSet<Load<1, 2>, Load<1, 3>, Load<1, 4>>;
 
 struct Desk : Stm32h5Desk {
     using Chip = Stm32h5I2c;

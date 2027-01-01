@@ -286,6 +286,7 @@ another chip: the table of that chip is checked on a PC.
 | FDCAN v1 | STM32H562RG, in loop-back | a second node |
 | GPIO v2 | STM32H562RG | - |
 | GPDMA v1 | STM32H562RG | - |
+| I2C v3 | STM32H562RG, I2C1 with I2C2 at 100 kHz | the faster speeds, the SMBus alert line, a second chip |
 | IWDG v3 | STM32H562RG | - |
 | LPTIM v2a | STM32H562RG | - |
 | RNG v3 | STM32H562RG | a fault of the noise source |

@@ -43,6 +43,7 @@ void i2c_v2_resource_verbs(typename S::KernelClock k) {
     S::enable();
     (void)S::disable();
     (void)S::cycle();
+    S::restart();
     (void)S::configure(StI2cConfig{.timing = StI2cTiming{1, 39, 15, 7, 13}, .pec = true});
     (void)S::timing(StI2cTiming{});
     (void)S::timing();
@@ -56,7 +57,7 @@ void i2c_v2_resource_verbs(typename S::KernelClock k) {
     S::general_call(true);
     (void)S::general_call();
     if constexpr (StI2cOwnFmPlus<typename S::Regs>) {
-        S::fast_plus(true);
+        (void)S::fast_plus(true);
         (void)S::fast_plus();
     }
     if constexpr (S::has_auto_clear) {

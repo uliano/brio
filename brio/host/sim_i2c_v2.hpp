@@ -33,6 +33,24 @@
  * kernel clock after SCL is seen low, and SCL is let go SCLDEL + 1 later at
  * the earliest (32.4.5).
  *
+ * WHAT AN STM32H562 WAS MEASURED TO DO where the manual says nothing or can be
+ * read two ways, and this does too:
+ *  - a block just enabled counts tBUF, SCLL + 1 prescaled clocks, before its
+ *    first START; BUSY rises as the START is launched, SDA falls SDADEL later,
+ *    and the START's hold is counted from that fall as the block sees it;
+ *  - an own address is told at its last bit: ADDR up and SCL held before the
+ *    ninth, the acknowledge given once ADDR is cleared, or by a TIMEOUT that
+ *    lets SCL go;
+ *  - PECR does not take in the checksum's own byte, sent or received;
+ *  - a DMA request stands from its flag until a channel's beat answers it: its
+ *    enable going down does not take it back, nor does PE, nor the core's store
+ *    in TXDR. The RCC's reset does, and for a receive request RXDR read with
+ *    RXDMAEN already down; on an STM32G0B1 PE does too, for a receive request;
+ *  - version 3's FMP keeps its value while PE is set;
+ *  - a START that meets SCL held low makes version 3 take the bus: BUSY, and
+ *    both lines low until PE is cleared. Version 2 here leaves the bus free and
+ *    START standing, 32.4.9's caution read by itself: no chip was asked.
+ *
  * WHAT IT REPORTS as a breach, beside what the registers' description
  * forbids (brio/host/sim_registers.hpp): an access with the clock gate
  * closed; TXDR written with TXE clear (32.9.11); PE set again less than
@@ -43,9 +61,7 @@
  * without it.
  *
  * WHAT IT CHOOSES where the manual is silent, each time against the driver:
- * TXIS is a latch that only a store in TXDR and PE clear; an own address is
- * told after its ACK bit, SCL held there; a START into a line that is low
- * hangs the block until PE is cleared (32.4.9's caution); a STOP asked of a
+ * TXIS is a latch that only a store in TXDR and PE clear; a STOP asked of a
  * controller receiver whose byte counter has not run out leaves both lines
  * low (measured on an STM32H5); a NBYTES changed in the middle of a transfer
  * counts from the byte under way, or from the next once the acknowledge of
@@ -124,6 +140,13 @@ public:
     bool stray_bus_error = false;
     /// ADDRCF does not take a START that waits, as measured on an STM32G0B1.
     bool start_stands = false;
+    /// A START that meets SCL held low takes the bus and both lines with it,
+    /// as measured on an STM32H562. Not measured under version 2, which leaves
+    /// the bus free here.
+    static constexpr bool seizes = StI2cAutoClears<R>;
+    /// PE leaves a receive request standing, as measured on an STM32H562; on an
+    /// STM32G0B1 it goes, where RXDMAEN went down first.
+    static constexpr bool keeps_receive_request = StI2cAutoClears<R>;
 
     // ---- what a test may ask -------------------------------------------------
 
@@ -156,6 +179,7 @@ public:
         regs_.reset();
         was_disabled_ = false;
         stop_machines();
+        tx_asks_ = rx_asks_ = false;
         smba_out();
     }
 
@@ -175,8 +199,9 @@ public:
         return (cr1() & Cr1::errie) != 0u &&
                (isr() & (Isr::berr | Isr::arlo | Isr::ovr | Isr::pecerr | Isr::timeout | Isr::alert)) != 0u;
     }
-    bool dma_tx() const { return gate_ && (cr1() & Cr1::txdmaen) != 0u && flag(Isr::txis); }
-    bool dma_rx() const { return gate_ && (cr1() & Cr1::rxdmaen) != 0u && flag(Isr::rxne); }
+    /// The two DMA requests, each standing from its flag until it is answered.
+    bool dma_tx() const { return gate_ && tx_asks_; }
+    bool dma_rx() const { return gate_ && rx_asks_; }
 
     // ---- the bus's side -----------------------------------------------------------
 
@@ -191,9 +216,13 @@ public:
                 ++counts_.empty_reads;
             }
             set(Isr::rxne, false);
+            if (by_dma() || !on(Cr1::rxdmaen)) {
+                rx_asks_ = false;
+            }
             if (wait_ == Wait::rxdr) {
                 wait_ = Wait::none;
                 byte_in();
+                ask_dma();
             }
         }
         return value;
@@ -225,6 +254,7 @@ public:
         } else {
             regs_.software_write(offset, value, bytes);
         }
+        ask_dma();
     }
 
     uint64_t next() const {
@@ -254,6 +284,7 @@ public:
         } else if (timeout_a_at() <= now || timeout_b_at() <= now) {
             timed_out();
         }
+        ask_dma();
     }
 
 private:
@@ -264,7 +295,7 @@ private:
     /// What the controller does once SCL is up again.
     enum class Plan : uint8_t { bit, stop, restart };
     /// The controller's clock.
-    enum class Step : uint8_t { none, wait_free, start_hold, falling, low, rising, high, last_high, ending };
+    enum class Step : uint8_t { none, wait_free, start_setup, start_hold, falling, low, rising, high, last_high, ending };
 
     // ---- the registers' words ---------------------------------------------------
 
@@ -288,6 +319,17 @@ private:
     uint32_t filter() const {
         return (on(Cr1::anfoff) ? 0u : analog_) + regs_.get(Cr1::reg, Cr1::dnf) * tick_;
     }
+
+    // ---- the DMA's requests (32.7) ------------------------------------------------
+
+    /// A flag up with its enable raises its request, which then no longer
+    /// follows either.
+    void ask_dma() {
+        tx_asks_ = tx_asks_ || (on(Cr1::txdmaen) && flag(Isr::txis));
+        rx_asks_ = rx_asks_ || (on(Cr1::rxdmaen) && flag(Isr::rxne));
+    }
+    /// The access under way is a channel's beat, which answers a request.
+    static bool by_dma() { return SimDma::serving() != SimDma::nobody; }
 
     // ---- software's writes ------------------------------------------------------
 
@@ -314,6 +356,12 @@ private:
             regs_.breach("PE set again before three bus clocks");
         }
         regs_.software_write(Cr1::reg.offset, value, bytes);
+        if constexpr (StI2cOwnFmPlus<R>) {
+            if (was) {   // the block takes no such write
+                regs_.set(Cr1::reg, Cr1::fmp, Cr1::fmp.in(before));
+            }
+        }
+        ask_dma();
         if (was && !is) {
             was_disabled_ = true;
             disabled_at_ = SimBus::now();
@@ -322,6 +370,7 @@ private:
             in_scl_.settle(scl.seen);
             in_sda_.settle(sda.seen);
             low_since_ = quiet_since_ = SimBus::now();
+            free_at_ = SimBus::now() + low_time();
             outputs();
         }
         smba_out();
@@ -330,6 +379,9 @@ private:
     /// 32.4.6: the lines released, the state machines and the flags at their
     /// reset, the configuration kept.
     void stop_machines() {
+        if (!keeps_receive_request && !on(Cr1::rxdmaen)) {
+            rx_asks_ = false;
+        }
         regs_.put(Isr::reg, Isr::reg.reset);
         regs_.put(Pecr::reg, 0u);
         for (const Field* f : {&Cr2::start, &Cr2::stop, &Cr2::nack, &Cr2::pecbyte}) {
@@ -450,7 +502,7 @@ private:
             }
             if (wait_ == Wait::addr) {
                 wait_ = Wait::none;
-                target_begins();
+                put(false);   // and now the acknowledge
             }
         }
     }
@@ -460,6 +512,9 @@ private:
             regs_.breach("TXDR written with TXE clear");
         }
         regs_.software_write(Txdr::reg.offset, value, bytes);
+        if (by_dma()) {
+            tx_asks_ = false;
+        }
         if (!enabled()) {
             return;
         }
@@ -536,6 +591,11 @@ private:
             case Step::wait_free:
                 if (!in_scl_.level || !in_sda_.level) {
                     step_ = Step::none;   // 32.4.9: a START that meets a low is never made
+                    if (seizes && !in_scl_.level) {
+                        set(Isr::busy, true);
+                        scl_low_ = sda_low_ = true;
+                        outputs();
+                    }
                     return;
                 }
                 master_ = true;
@@ -543,6 +603,7 @@ private:
                 header_read_ = header_alone();
                 start_condition();
                 break;
+            case Step::start_setup: start_falls(); break;
             case Step::start_hold:
                 scl_low_ = true;
                 step_ = Step::falling;
@@ -575,10 +636,29 @@ private:
     void start_condition() {
         ++counts_.starts;
         plan_ = Plan::bit;
+        if (!flag(Isr::busy)) {
+            new_tenure();
+            set(Isr::busy, true);
+        }
+        step_ = Step::start_setup;
+        timer_ = SimBus::now() + get(Timingr::sdadel) * prescaled();
+        if (timer_ == SimBus::now()) {
+            timer_ = SimBus::never;
+            start_falls();
+        }
+    }
+    /// SDA's fall, whose hold is counted from the fall as this end sees it.
+    void start_falls() {
         sda_low_ = true;
         step_ = Step::start_hold;
-        timer_ = SimBus::now() + high_time();
+        timer_ = SimBus::never;
         outputs();
+    }
+    /// What a START on a free bus begins anew.
+    void new_tenure() {
+        checksum_ = 0;
+        regs_.put(Pecr::reg, 0u);
+        ten_matched_ = false;
     }
 
     /// SCL released, when nothing holds it any more.
@@ -694,7 +774,7 @@ private:
     bool involved() const { return master_ || target_; }
 
     void start_seen() {
-        const bool mine = master_ && step_ == Step::start_hold;
+        const bool mine = master_ && (step_ == Step::start_setup || step_ == Step::start_hold);
         if (master_ && !mine) {
             set(Isr::berr, true);
             return;
@@ -702,10 +782,12 @@ private:
         if (target_ && bit_ > 1u) {
             set(Isr::berr, true);
         }
+        if (mine) {
+            start_falls();   // another's fall counts as well as its own
+            timer_ = SimBus::now() + high_time();
+        }
         if (!flag(Isr::busy)) {
-            checksum_ = 0;
-            regs_.put(Pecr::reg, 0u);
-            ten_matched_ = false;
+            new_tenure();
         }
         if (step_ == Step::wait_free) {
             step_ = Step::none;   // another controller was first: START waits for the bus
@@ -804,8 +886,10 @@ private:
         }
         if (phase_ != Phase::data) {
             gives_ack_ = phase_ == Phase::address ? first_byte_mine() : second_byte_mine();
-            if (gives_ack_) {
+            if (gives_ack_ && phase_ == Phase::address && half_) {
                 put(false);
+            } else if (gives_ack_) {
+                matched(phase_ == Phase::address && (in_ & 1u) != 0u);
             }
             return;
         }
@@ -832,8 +916,9 @@ private:
         ++counts_.received;
         const bool is_checksum = checksum_due();
         const bool matches = in_ == checksum_;
-        add_checksum(in_);
-        if (is_checksum) {
+        if (!is_checksum) {
+            add_checksum(in_);
+        } else {
             done(Cr2::pecbyte);
             if (!matches) {
                 set(Isr::pecerr, true);
@@ -975,6 +1060,7 @@ private:
                 set(Isr::ovr, true);
             }
             out_ = late ? uint8_t{0xFF} : static_cast<uint8_t>(regs_.get(Txdr::reg));
+            add_checksum(out_);
             set(Isr::txe, true);
             const uint32_t own = asked(Cr2::pecbyte) && !asked(Cr2::reload) && on(Cr1::pecen) ? 1u : 0u;
             if (!counts_bytes() || count_ > 1u + own) {
@@ -982,7 +1068,6 @@ private:
             }
         }
         first_ = false;
-        add_checksum(out_);
         bit_ = 0;
         put_bit();
     }
@@ -1078,7 +1163,7 @@ private:
             release_sda();
             return;
         }
-        matched((in_ & 1u) != 0u);
+        target_begins();
     }
     void second_heard() {
         if (!gives_ack_) {
@@ -1087,29 +1172,31 @@ private:
         }
         add_checksum(in_);
         ten_matched_ = true;
-        matched(false);
+        target_begins();
     }
+    /// An own address known by its last bit: ADDR rises before the
+    /// acknowledge, which SCL is held for.
     void matched(bool reads) {
-        phase_ = Phase::data;
         target_ = addressed_ = true;
         first_ = true;
-        sends_ = reads;
         set(Isr::dir, reads);
         regs_.set(Isr::reg, Isr::addcode, code_);
         done(Cr2::nack);
         done(Cr2::pecbyte);
         if (auto_clear_address()) {
-            target_begins();
+            put(false);
             return;
         }
         set(Isr::addr, true);
         if (stretches()) {
             hold(Wait::addr);
         } else {
-            target_begins();
+            put(false);
         }
     }
     void target_begins() {
+        phase_ = Phase::data;
+        sends_ = flag(Isr::dir);
         count_ = regs_.get(Cr2::reg, Cr2::nbytes);
         if (sends_) {
             next_byte();
@@ -1170,6 +1257,9 @@ private:
                 scl_low_ = false;
                 outputs();
             }
+        } else if (target_ && wait_ == Wait::addr) {
+            wait_ = Wait::none;
+            put(false);   // measured on an STM32H562: the acknowledge goes out with SCL
         } else if (target_) {
             wait_ = Wait::none;
             put_at_ = setup_ = SimBus::never;
@@ -1206,6 +1296,8 @@ private:
     uint32_t count_ = 0;      ///< bytes of NBYTES still to go
     bool answered_ = false;   ///< the byte this controller receives has its acknowledge decided
     uint8_t checksum_ = 0;
+    bool tx_asks_ = false;    ///< a DMA request raised and not yet answered
+    bool rx_asks_ = false;
     bool put_level_ = true;
     uint64_t put_at_ = SimBus::never;
     uint64_t setup_ = SimBus::never;

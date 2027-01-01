@@ -53,7 +53,7 @@ extern "C" void GPDMA1_Channel1_IRQHandler() {
 Code: `stm32h5/i2c.hpp`, the family's table of facts and the names, over
 `stm32h5/device_tables.hpp`. Family fixture: `test/family_stm32h5/i2c.cpp` and
 the units that must not compile, under `brio check stm32h5`. Test suite: the
-version's, `test_st_i2c_v2`, which no STM32H5 has run.
+version's, `test_st_i2c_v2`, which has passed on an STM32H562RGT6.
 
 ## The instances
 
@@ -144,7 +144,9 @@ is 50 to 160 ns (DS14258 table 111).
 
 **The 20 mA drive is the instance's** (I2C_CR1.FMP). SBS_PMCR's
 PB6_FMP..PB9_FMP are for a pad "not used by I2C peripheral ... to drive a LED"
-(14.5.9) and are not written. Every SCL and SDA cell of DS14258's tables sits on
+(14.5.9) and are not written. FMP keeps its value while PE is set, so
+`fast_plus_drive()` writes it inside a PE cycle, between tenures
+([../st/i2c_v2.md](../st/i2c_v2.md), "The two versions"). Every SCL and SDA cell of DS14258's tables sits on
 an FT_f pad, which has the drive. DS14540's do not: on the STM32H523, PB3
 (I2C2's SDA), PB4 (I2C3's SDA) and PB12 (I2C2's SDA) are FT_h and PD6 and PD7
 FT_sh, so a host's `fast_plus_drive(true)` leaves FMP clear when its SCL or SDA
@@ -157,8 +159,8 @@ there at the same period with and without it.
 ## Bench findings
 
 Measured with this family's own host over the same registers and the same
-interrupts, not with the shared driver, which no board has run
-([../st/i2c_v2.md](../st/i2c_v2.md), "The suite"): between two STM32H562
+interrupts, not with the shared driver, whose own findings are on the version's
+page ([../st/i2c_v2.md](../st/i2c_v2.md), "Bench findings"): between two STM32H562
 boards, each in turn the host with the other running `twi_peer`, ten runs with
 each and more; the last section is an STM32H523CE against an STM32G0B1CB.
 
@@ -283,7 +285,9 @@ between two tenures can make and no table bounds.
   bus is released within a byte and the STOP (SCL and SDA high, BUSY
   clear), the peer sees one address match and one STOP in each
   direction, and the next tenure on the same engines runs exact with no
-  `recover()`.
+  `recover()`. Between the two the instance had gone through another host's
+  `init()`, whose reset takes away the DMA request a failed write leaves
+  ([../st/i2c_v2.md](../st/i2c_v2.md), "The two mechanisms").
 - **Held lines**: a write into a target stretching SCL 60 ms at the address has
   no completion within 20 ms (no time-out armed), and `recover()` under the held
   SCL reads PE back clear and leaves the host idle; an SDA the peer pulls low
@@ -338,13 +342,12 @@ The driver's own gaps are on the version's page
 
 Implemented, not bench-verified:
 
-- **the version's suite, on any STM32H5.** It has run on the block's model
-  alone. Two jumpers, PB6 to PB10 and PB7 to PB12, would run it.
+- The version's suite above 100 kHz: it has run over the pads' own pull-ups,
+  which allow no more.
 - I2C3 on the wire: its only SCL on these packages, PA8, is held low by the
   STM32H562 boards' 10 kOhm to the microSD card-detect contacts (above); a
   pull-up of about 2.2 kOhm on PA8, or a board with PA8 free, would measure it.
-- The SMBus time-outs, the PEC and the alert on the wire, and ES0565 2.14.3's
-  sequence.
+- The SMBus alert on the wire, and ES0565 2.14.3's sequence.
 - The wake from Stop on the CSI kernel, with ADDRACLR, or with a Stop entered
   while a tenure to this target is in flight.
 - The client under a dynamic clock. The host's TIMINGR on the bus clock is read

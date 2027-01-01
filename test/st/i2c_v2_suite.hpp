@@ -269,6 +269,50 @@ private:
     using HostHand = Hand<far_pins>;
     using ClientHand = Hand<near_pins>;
 
+    // ---- a client whose program only looks ------------------------------------------------------
+    // The match stands BEFORE the ninth bit: ADDR rises at the address's last
+    // one, SCL is held there and SDA is still free, and the acknowledge goes out
+    // once ADDR is cleared. A hand that clocks an address through therefore
+    // needs somebody to clear it: the client's vector, or meet().
+
+    struct Met {
+        bool match = false;    ///< ADDR up after the eighth bit
+        bool held = false;     ///< SCL low with the hand's let go, SDA not yet pulled
+        bool reads = false;
+        uint8_t code = 0;
+    };
+    static void eight(uint8_t v) {
+        for (uint8_t i = 0; i < 8u; ++i) {
+            (void)ClientHand::bit((v & (0x80u >> i)) != 0u);
+        }
+    }
+    /// SCL let go by the hand and still low 200 us after, a hundred times what
+    /// the pull-ups take.
+    static bool low_for_long() {
+        ClientHand::sda(true);
+        ClientHand::scl(true);
+        pause(us(200));
+        return !ClientHand::clock_high();
+    }
+    /// An address byte from the hand; `then` runs while its match stands. Whether
+    /// it was acknowledged, and in met_ what stood before.
+    template <typename Then>
+    static bool meet(uint8_t v, Then then) {
+        eight(v);
+        met_ = {.match = P::flag(StI2cFlag::addr)};
+        if (met_.match) {
+            met_.held = low_for_long() && ClientHand::data_high();
+            met_.reads = P::host_reads();
+            met_.code = P::matched_address();
+            then();
+            P::clear(StI2cClear::addr);
+        }
+        return !ClientHand::bit(true);
+    }
+    static bool meet(uint8_t v) { return meet(v, [] {}); }
+    static constexpr uint8_t to_write(uint8_t seven) { return static_cast<uint8_t>(seven << 1); }
+    static constexpr uint8_t to_read(uint8_t seven) { return static_cast<uint8_t>(seven << 1 | 1u); }
+
     // ---- a client that answers from its vector ------------------------------------------------
 
     static constexpr uint16_t most = 260;
@@ -618,6 +662,16 @@ private:
                             !H::no_stretch(false) && r.TIMINGR == 0x3042'0F13u;
         bench.verdict("with PE set: configure(), timing(), filters(), no_stretch() answer false, nothing written",
                       locked && r.CR1 == (Cr1::pe | Cr1::anfoff | Cr1::dnf.of(5) | Cr1::nostretch | Cr1::gcen));
+        if constexpr (StI2cOwnFmPlus<Regs>) {
+            const bool up_late = H::fast_plus(true) || H::fast_plus();
+            const bool raised = H::disable() && H::fast_plus(true);
+            H::enable();
+            const bool down_late = H::fast_plus(false) || !H::fast_plus();
+            const bool lowered = H::disable() && H::fast_plus(false) && !H::fast_plus();
+            H::enable();
+            bench.verdict("fast_plus() is refused with PE set, up and down, and moves FMP with it clear",
+                          !up_late && raised && !down_late && lowered);
+        }
         bench.verdict("cycle() ends with PE set, disable() with it clear, the configuration kept",
                       H::cycle() && H::enabled() && H::disable() && !H::enabled() && r.TIMINGR == 0x3042'0F13u);
         const bool filtered = H::filters({true, 9}) && r.CR1 == (Cr1::dnf.of(9) | Cr1::nostretch | Cr1::gcen) &&
@@ -665,6 +719,27 @@ private:
         bench.verdict("addresses(): seven bits, ten bits, the second with its mask, and what does not fit refused",
                       none && seven && ten && refused);
         bench.verdict("holds_target() sees either address and the general call", second && general && !H::holds_target());
+
+        // The RCC's reset under a running block: every setting comes back.
+        const uint32_t control = r.CR1;
+        bool kept = H::addresses({.own = 0x35, .second = 0x71, .second_mask = StI2cOa2Mask::low_3, .second_enable = true});
+        if constexpr (H::has_smbus) {
+            kept = kept && H::timeouts(0x123, true, true, 0x456, true);
+        }
+        H::interrupt(StI2cInterrupt::error, true);
+        H::enable();
+        const std::array<uint32_t, 5> was{r.CR1, r.OAR1, r.OAR2, r.TIMINGR, r.TIMEOUTR};
+        H::restart();
+        kept = kept && was == std::array<uint32_t, 5>{r.CR1, r.OAR1, r.OAR2, r.TIMINGR, r.TIMEOUTR} && H::enabled();
+        kept = kept && H::disable();
+        H::restart();
+        bench.verdict("restart(): the block reset, its settings and its enables as they were, PE too",
+                      kept && !H::enabled() && r.OAR2 == was[2]);
+        if constexpr (H::has_smbus) {
+            (void)H::timeouts(0, false, false, 0, false);
+        }
+        (void)H::addresses({.enable = false});
+        r.CR1 = control;
 
         // CR2's words, with no START: PE is clear.
         const bool w7 = H::transfer(0x35, true, 200, false, true) &&
@@ -738,18 +813,28 @@ private:
     // START, nine bits and the STOP it sends by itself (32.4.9). On the wire
     // that is ten periods of SCL low and nine high, a START's hold and a
     // STOP's setup, and the last two last SCLH's time (32.9.5): 10 lows and 11
-    // highs. Every low is counted from the block's own sight of the falling
-    // edge and every high in a bit, or before the STOP, from the rising one.
+    // highs. Every one of them is counted from an edge as the block sees it
+    // through its filters: a low from SCL's fall, a high from its rise, the
+    // START's hold from SDA's fall. With the STOP, which STOPF waits for, they
+    // are 22. SDA falls SDADEL after the START is launched as it does after
+    // each of the ten falls of SCL: eleven times. And a block just enabled
+    // leaves the bus free for SCLL's time before its first START, tBUF: the
+    // START is asked for after it.
 
     static constexpr uint32_t lows = 10;
     static constexpr uint32_t highs = 11;
-    static constexpr uint32_t edges_seen = 20;
+    static constexpr uint32_t moves = 11;
+    static constexpr uint32_t edges_seen = 22;
+
+    /// tBUF, twice: SCLL + 1 prescaled clocks (32.9.5), from PE.
+    static void bus_free_time(const StI2cTiming& t) { pause(2u * in_cycles((t.scll + 1u) * (t.presc + 1u))); }
 
     /// A probe's cycles from its START's store to STOPF, on `timing`.
     static uint32_t probe_cycles(const StI2cConfig& c) {
         if (!raise_host(c)) {
             return 0;
         }
+        bus_free_time(c.timing);
         typename C::Guard guard;
         const uint32_t t0 = Desk::cycles();
         (void)H::transfer_now(nobody, false, 0, true);
@@ -811,18 +896,15 @@ private:
             (void)bench.within(name, got, want > room ? want - room : 0u, want + room, "cycles more");
         };
         longer("SCLDEL 8 higher holds each low 128 kernel clocks longer", {15, 0, 100, 0, 15}, lows * 8u * 16u);
-        longer("SDADEL 15 higher, 240", {15, 0, 100, 15, 7}, lows * 15u * 16u);
+        longer("SDADEL 15 higher, 240, and the START's fall too", {15, 0, 100, 15, 7}, moves * 15u * 16u);
         // The digital filter delays every edge the block waits for (32.4.5).
         c = base;
         c.filters.digital = 15;
         const uint32_t filtered = probe_cycles(c) - t0;
-        // The STOP is seen through it too: 21 edges at most, and the 19 between
-        // the first SCL edge and the last at least.
-        (void)bench.within("DNF 15 delays every edge seen by 15 kernel clocks", filtered,
-                           in_cycles(19u * 15u) > 2u * look + in_cycles(edges_seen)
-                               ? in_cycles(19u * 15u) - 2u * look - in_cycles(edges_seen)
-                               : 0u,
-                           in_cycles(21u * 15u + edges_seen) + 2u * look, "cycles more");
+        const uint32_t deeper = in_cycles(edges_seen * 15u);
+        const uint32_t blur = 2u * look + in_cycles(edges_seen) + (C::kernel_moves(Desk::setup.kernel) ? 0u : deeper / 50u);
+        (void)bench.within("DNF 15 delays each of the 22 edges by 15 kernel clocks", filtered,
+                           deeper > blur ? deeper - blur : 0u, deeper + blur, "cycles more");
         // What is left of a period beside the two counts is tSYNC1 + tSYNC2
         // (32.4.9): the filters, two to three kernel clocks and the wire's
         // rise. Up to six tenths of the supply that is 0.92 RC: on the pull-ups
@@ -1224,20 +1306,16 @@ private:
             P::clear(StI2cClear::all);
             const auto seven = static_cast<uint8_t>(a);
             ClientHand::start();
-            const bool told_yes = ClientHand::address(seven, false);
-            const bool match = P::flag(StI2cFlag::addr);
-            const uint8_t code = P::matched_address();
-            P::clear(StI2cClear::addr);
+            const bool told_yes = meet(to_write(seven));
             ClientHand::stop();
-            if (told_yes != due(seven) || match != told_yes || (match && code != seven)) {
-                say("address ", hex(seven), " acknowledged ", told_yes, ", ADDR ", match, ", ADDCODE ", hex(code));
+            if (told_yes != due(seven) || met_.match != told_yes || (met_.match && (met_.code != seven || !met_.held))) {
+                say("address ", hex(seven), " acknowledged ", told_yes, ", ADDR ", met_.match, ", SCL held ", met_.held,
+                    ", ADDCODE ", hex(met_.code));
                 ok = false;
             }
         }
         return ok;
     }
-    /// A hand's address stands acknowledged while the client holds SCL: the
-    /// ninth clock ends and the answer lets go of it.
     static void addresses() {
         auto& bench = Desk::bench;
         quiet();
@@ -1277,16 +1355,15 @@ private:
             return static_cast<uint8_t>(0xF0u | ((a >> 7) & 6u) | (read ? 1u : 0u));
         };
         ClientHand::start();
-        const bool h1 = ClientHand::send(header(0x2A5, false));
-        const bool h2 = ClientHand::send(0xA5);
-        const bool matched = P::flag(StI2cFlag::addr) && !P::host_reads();
-        P::clear(StI2cClear::addr);
+        // The header is half an address: acknowledged, with no ADDR and no stretch.
+        const bool h1 = ClientHand::send(header(0x2A5, false)) && !P::flag(StI2cFlag::addr);
+        const bool h2 = meet(0xA5);
+        const bool matched = met_.match && met_.held && !met_.reads;
         (void)ClientHand::send(0xC3);
         const bool in = P::flag(StI2cFlag::rxne) && P::data() == 0xC3u;
         ClientHand::start();
-        const bool h3 = ClientHand::send(header(0x2A5, true));
-        const bool reads = P::flag(StI2cFlag::addr) && P::host_reads();
-        P::clear(StI2cClear::addr);
+        const bool h3 = meet(header(0x2A5, true));
+        const bool reads = met_.match && met_.held && met_.reads;
         P::data(0x9E);
         const uint8_t out = ClientHand::receive(false);
         ClientHand::stop();
@@ -1358,20 +1435,14 @@ private:
         auto& bench = Desk::bench;
         quiet();
         // The client's three stretches (32.4.8), seen by a hand that has let
-        // SCL go: ADDR standing, TXDR empty, RXDR full with a byte behind it.
+        // SCL go: ADDR standing, its acknowledge not yet given, TXDR empty, RXDR
+        // full with a byte behind it.
         ClientHand::take();
         (void)raise_client(standard(), {.own = here});
-        const auto low_for_long = [] {
-            ClientHand::scl(true);
-            pause(us(200));
-            const bool low = !ClientHand::clock_high();
-            return low;
-        };
         const auto rises = [] { return wait([] { return ClientHand::clock_high(); }, us(200)); };
         ClientHand::start();
-        const bool there = ClientHand::address(here, true);
-        const bool at_match = low_for_long();
-        P::clear(StI2cClear::addr);
+        const bool there = meet(to_read(here));
+        const bool at_match = met_.held;
         const bool wants = wait([] { return P::flag(StI2cFlag::txis); }, us(200));
         const bool at_empty = low_for_long();
         P::data(0x6B);
@@ -1385,18 +1456,14 @@ private:
         }
         (void)ClientHand::bit(true);
         ClientHand::stop();
-        bench.verdict("a client holds SCL from the match until ADDRCF, and then until TXDR is written",
+        bench.verdict("a client holds SCL from the match until ADDRCF, acknowledges, and holds it again until TXDR is written",
                       there && at_match && wants && at_empty && goes && v == 0x6Bu);
         P::clear(StI2cClear::all);
         P::flush_tx();
         ClientHand::start();
-        (void)ClientHand::address(here, false);
-        P::clear(StI2cClear::addr);
+        (void)meet(to_write(here));
         const bool first = ClientHand::send(0x31);
-        for (uint8_t i = 0; i < 8u; ++i) {
-            (void)ClientHand::bit((0x72u & (0x80u >> i)) != 0u);
-        }
-        ClientHand::sda(true);
+        eight(0x72);
         const bool at_full = low_for_long() && P::flag(StI2cFlag::rxne);
         const uint8_t one = P::data();
         const bool again = rises();
@@ -1416,15 +1483,10 @@ private:
         (void)P::byte_control(true);
         P::enable();
         ClientHand::start();
-        (void)ClientHand::address(here, false);
-        (void)P::reload(1, true, false);
-        P::clear(StI2cClear::addr);
+        (void)meet(to_write(here), [] { (void)P::reload(1, true, false); });
         bool controlled = true;
         for (const bool yes : {true, true, false}) {
-            for (uint8_t i = 0; i < 8u; ++i) {
-                (void)ClientHand::bit((0xB4u & (0x80u >> i)) != 0u);
-            }
-            ClientHand::sda(true);
+            eight(0xB4);
             controlled = controlled && low_for_long() && P::flag(StI2cFlag::transfer_reload) && P::data() == 0xB4u;
             (void)Client::answer_byte(yes);
             controlled = controlled && rises();
@@ -1638,13 +1700,13 @@ private:
             typename C::Guard guard;
             ClientHand::start();
             Client::interrupt(ear_enables, false);
-            (void)ClientHand::address(here, false);
-            Client::answer_address();
+            (void)meet(to_write(here));
             ClientHand::stop();
             ClientHand::start();
-            (void)ClientHand::address(here, false);
+            eight(to_write(here));
             Client::interrupt(ear_enables, true);
         }
+        (void)ClientHand::bit(true);   // the vector has answered: the acknowledge
         ClientHand::stop();
         bench.verdict("a STOP and a match found together: the STOP is told first",
                       told(std::array{E::stop, E::addressed, E::stop}));
@@ -1741,22 +1803,27 @@ private:
                       clock_held && goes());
 
         // A START asked for while SCL is low may never be made (32.4.9): it
-        // stands, over a bus that reads free. The ADDRCF written ahead of a
+        // stands. Over a bus that reads free, the ADDRCF written ahead of a
         // request takes it (32.9.8), or, on a chip where it does not, nothing
-        // is written over it; recover() takes it on both. Made after all, it is
-        // a probe of ten bits, 100 us.
+        // is written over it. Or the block has seized the bus: BUSY, and both
+        // lines held low by nobody else, which a request finds busy. recover()
+        // takes it in every case. Made after all, it is a probe of ten bits,
+        // 100 us.
         HostHand::scl(false);
         settle();
         (void)H::transfer_now(nobody, false, 0, true);
         HostHand::scl(true);
         pause(us(300));
         const bool stood = H::starting();
+        const bool seized = stood && H::busy() && !HostHand::clock_high() && !HostHand::data_high();
         const Outcome over = ask();
         say("a START asked for under a low clock: ", stood ? "stands, " : "went out, ",
-            over.at_once ? "and is not written over" : "and the request goes");
+            seized ? "both lines held low, " : "", over.at_once ? "and is not written over" : "and the request goes");
         const bool freed = Host::recover() && !H::starting();
-        bench.verdict("a START that stands: the request takes its place or is i2c_bus_error, and after recover() the next goes",
-                      (over.later(i2c_nack_addr) || (stood && over.refused(i2c_bus_error))) && Host::idle() && freed && goes());
+        settle();   // the lines rise
+        bench.verdict("a START that stands: the request takes its place or is refused, and after recover() the next goes",
+                      (over.later(i2c_nack_addr) || (seized ? over.refused(i2c_bus_busy) : stood && over.refused(i2c_bus_error))) &&
+                          Host::idle() && freed && Host::lines_high() && goes());
 
         // SDA pulled low is a START to the block: BUSY, and the wire does not
         // rest high, so another's tenure.
@@ -1833,8 +1900,7 @@ private:
                 ClientHand::take();
                 (void)raise_client(standard(), {.own = here});
                 ClientHand::start();
-                (void)ClientHand::address(here, true);
-                P::clear(StI2cClear::addr);
+                (void)meet(to_read(here));
                 P::data(v);
                 for (uint8_t i = 1; i < clocked; ++i) {
                     (void)ClientHand::bit(true);
@@ -1898,9 +1964,12 @@ private:
             // another's START through its digital filter, so two stores closer
             // than fifteen kernel clocks both reach the wire, and the address
             // decides; further apart, the second waits for the first one's STOP.
+            // Each counts tBUF from its own PE first: both are let come to its
+            // end, or the two STARTs leave as far apart as the two enables were.
             StI2cConfig c = standard();
             c.filters.digital = 15;
             bool ok = raise_host(c) && raise_client(c, {.enable = false});
+            bus_free_time(c.timing);
             uint8_t met = 0;
             for (uint8_t i = 0; i < 8u && ok; ++i) {
                 const bool host_wins = (i & 1u) != 0u;
@@ -1987,10 +2056,13 @@ private:
             (void)P::timeouts(0, false, false, 9, true);
             (void)P::cycle();
             ClientHand::start();
-            const bool there = ClientHand::address(here, false);
+            eight(to_write(here));
+            const bool there = P::flag(StI2cFlag::addr);
+            ClientHand::sda(true);
             ClientHand::scl(true);
             came = wait([] { return P::flag(StI2cFlag::timeout); }, for_ever);
             const bool freed = wait([] { return ClientHand::clock_high(); }, us(200));
+            say("let go by the time-out with the match unanswered, it ", ClientHand::data_high() ? "does not acknowledge" : "acknowledges");
             bench.verdict("a client's own stretch past TIMEOUTB: TIMEOUT, and it lets SCL go", there && came && freed);
             (void)P::timeouts(0, false, false, 0, false);
             ClientHand::scl(false);
@@ -2001,8 +2073,7 @@ private:
             P::nack_next(true);
             const bool cycled = Client::smbus_timeout_release() && (P::cr2() & Cr2::nack) == 0u && P::enabled();
             ClientHand::start();
-            const bool again = ClientHand::address(here, false);
-            P::clear(StI2cClear::addr);
+            const bool again = meet(to_write(here));
             ClientHand::stop();
             bench.verdict("smbus_timeout_release(): a PE cycle where no STOP came, nothing where one did",
                           cycled && again && !Client::smbus_timeout_release() && Client::stop_seen());
@@ -2187,8 +2258,9 @@ private:
                 }
                 bench.verdict(way, ": the address and three bytes under x8 + x2 + x + 1, the checksum the fourth byte",
                               up && r.over && data && ((r.host_flags | r.client_flags) & StI2cFlag::errors) == 0u);
-                // Over a frame with its own checksum the remainder is zero.
-                bench.verdict(way, ": PECR runs on over the checksum, zero at both ends", r.host_pec == 0u && r.client_pec == 0u);
+                // Run on over the checksum's own byte it would be zero.
+                bench.verdict(way, ": PECR keeps the checksum at both ends, its own byte not taken in",
+                              r.host_pec == sum(read) && r.client_pec == sum(read));
                 r = checked(read, true);
                 const uint32_t judge = read ? r.host_flags : r.client_flags;
                 const uint32_t teller = read ? r.client_flags : r.host_flags;
@@ -2241,6 +2313,10 @@ private:
         (void)Host::start(request<Host>(nobody, 1, 0));
         HostHand::scl(false);
         const bool busy = Host::prepare(hz) == ClockReady::busy;
+        if constexpr (StI2cOwnFmPlus<Regs>) {
+            Host::fast_plus_drive(true);
+            bench.verdict("fast_plus_drive() leaves a tenure in flight alone", !Host::fast_plus_drive() && !Host::idle());
+        }
         const bool cut = Host::fail_over(Desk::Clock::hz) && Host::idle() && Host::clock_lost() && !Host::clock_lost() &&
                          !ended_ && !H::busy() && H::interrupts() == Cr1::errie;
         HostHand::scl(true);
@@ -2301,11 +2377,10 @@ private:
                             P::interrupts() == 0u && !P::no_stretch() && !Client::wake_from_stop();
         bench.verdict("a client's init(): its row solved, nothing armed", client && Client::prepare(half) == ClockReady::ready);
         ClientHand::start();
-        (void)ClientHand::address(here, false);
-        const ClockReady held = Client::prepare(half);
+        ClockReady held = ClockReady::cannot;
+        (void)meet(to_write(here), [&held] { held = Client::prepare(half); });
         bench.verdict("prepare() is busy while an event stands",
                       held == (C::kernel_moves(Desk::setup.kernel) ? ClockReady::busy : ClockReady::ready));
-        P::clear(StI2cClear::addr);
         ClientHand::stop();
         P::clear(StI2cClear::all);
         P::nack_next(true);
@@ -2320,7 +2395,10 @@ private:
                       Client::fail_over(Desk::Clock::hz) &&
                           Client::fail_over(1'000'000u) != C::kernel_moves(Desk::setup.kernel) &&
                           Client::fail_over(Desk::Clock::hz));
-        bench.verdict("it answers its address after them", ClientHand::probe(here));
+        ClientHand::start();
+        const bool answers = meet(to_write(here));
+        ClientHand::stop();
+        bench.verdict("it answers its address after them", answers);
         Client::release();
         settle();   // the client's pull-ups went with it
         bench.verdict("release(): the gate closed, the wires free, nobody at the address",
@@ -2371,11 +2449,9 @@ private:
             Client::clear(StI2cClear::all);
             Client::auto_clear(false, true);
             ClientHand::start();
-            (void)ClientHand::address(here, false);
-            const bool match = Client::addressed();
-            Client::answer_address();
+            const bool acked = meet(to_write(here));
             ClientHand::stop();
-            bench.verdict("STOPFACLR: ADDR is told and STOPF is not", match && !Client::stop_seen());
+            bench.verdict("STOPFACLR: ADDR is told and STOPF is not", met_.match && acked && !Client::stop_seen());
             // What it is for: the first byte of a NOSTRETCH client with the
             // tenure before unread.
             Client::release();
@@ -2676,6 +2752,7 @@ private:
     static inline std::array<StI2cClientEvent, 24> story_{};
     static inline volatile uint8_t logged_ = 0;
     static inline volatile uint8_t given_ = 0;
+    static inline Met met_{};
     static inline uint8_t taken_count_ = 0;
     static inline uint8_t* const taken_ = &taken_count_;
 };

@@ -18,8 +18,9 @@ the 20 mA drive - and what was measured on it is on the family's page: [the
 STM32G0's](../stm32g0/i2c.md), [the STM32G4's](../stm32g4/i2c.md), [the
 STM32H5's](../stm32h5/i2c.md) and [the STM32F4's](../stm32f4/fmpi2c.md).
 
-**No board has run this driver in this form: it has run on the block's model
-alone** ("The suite" below). A figure on a family's page was measured on the
+**Version 3 has passed on an STM32H562RGT6; no chip of version 2 has run this
+driver in this form**, which has run on that version's model alone ("The
+suite" below). A figure on a family's page was measured on the
 chip it names, with that family's own host over the same registers.
 
 A program includes its family's `i2c.hpp` (`fmpi2c.hpp` on the STM32F4) and
@@ -119,7 +120,9 @@ What decides correctness even there:
   reaches, and a missing byte a program's own read of RXDR inside a tenure.
 - **The 20 mA drive.** Fast-mode Plus on a bus whose pull-ups draw more than a
   normal pad sinks wants `fast_plus_drive(true)`, which nothing turns on by
-  itself.
+  itself: after `init()`, which starts with the drive down, and with no tenure
+  in flight, since on version 3 it takes a PE cycle and does nothing inside
+  one. `fast_plus_drive()` reads back whether it is up.
 
 **A wire that is not free is answered at once.** `start()` reads BUSY and both
 pads before it writes the START. BUSY (32.9.7: it rises on a START and falls
@@ -191,10 +194,12 @@ lines, resets the state machines, clears CR2's START, STOP, NACK and PECBYTE
 and every flag, and keeps the configuration (32.4.6). The chapter asks for
 write 0, read 0, write 1; `disable()` is the first two and there is no raw
 clear of PE in the driver. It is also the chapter's own escape from a deadlock
-(32.4.9), which `recover()` is built on.
+(32.4.9), which `recover()` is built on. One thing it does not reset, a DMA
+request no channel has answered, is in "The two mechanisms".
 
 **The write gates are four and not one**: PE = 0 for TIMINGR, NOSTRETCH,
-ANFOFF, DNF and PECEN; START = 0 for CR2's address, direction and byte count;
+ANFOFF, DNF, PECEN and version 3's FMP (the manual does not list it: measured
+on the STM32H562); START = 0 for CR2's address, direction and byte count;
 OA1EN = 0 and OA2EN = 0 for the two own addresses; TIMOUTEN = 0 and TEXTEN = 0
 for the halves of TIMEOUTR. The verbs refuse on the first two (false, nothing
 written) and lower the enables themselves for the others.
@@ -231,12 +236,19 @@ START then goes out into the held line and loses its address: `i2c_arb_lost`.
 PE takes it away. So does a write of ADDRCF by 32.9.8, which held on one
 STM32F446 and not on one STM32G0B1: there `start()`, which opens with that
 write, answers `i2c_bus_error` and leaves CR2 as it is, and `recover()` frees
-the block. Only a program that starts transfers by the resource's own verbs
-beside a host meets it.
+the block. **A START asked for while SCL is held low** went further on one
+STM32H562: the block takes the bus, BUSY up, and holds both lines low itself
+after the other party has let go. `start()` answers `i2c_bus_busy` and
+`recover()` frees the lines. Only a program that starts transfers by the
+resource's own verbs beside a host meets either: `start()` refuses a held line
+first.
 
 **Stretching.** A receiver holds SCL low when a byte completes while RXNE
 still stands, a transmitter when TXDR is empty after the acknowledge (32.4.7),
-a target from its address match until ADDR is cleared (32.4.8). So a late
+a target from its address match until ADDR is cleared (32.4.8). The match is
+told before the acknowledge: ADDR rises and SCL is held at the address's last
+bit, and the ninth bit is given once ADDR is cleared. (CR2.NACK set there
+refuses the first data byte, not the address.) So a late
 handler or a starved DMA channel slows the bus and loses nothing, but for a
 read's last byte, which has no next one to hold ("The receive channel at the
 STOP"). With NOSTRETCH a late target raises OVR and 0xFF goes out in the
@@ -259,7 +271,7 @@ field of the eleven registers has the same place and meaning.
 
 | bit | what it does | in the driver |
 |---|---|---|
-| FMP (24) | the 20 mA drive, the instance's own | `fast_plus_drive()`; on version 2 the drive is a system register's, with the same verb |
+| FMP (24) | the 20 mA drive, the instance's own; it keeps its value while PE is set | `fast_plus_drive()`, a PE cycle around the write; on version 2 the drive is a system register's, with the same verb |
 | ADDRACLR (30) | the address match clears itself and holds nothing, so a target with one address can move its data on the DMA with no CPU action; the direction and the matched address can no longer be read | `I2cClient::auto_clear()`, which version 2 does not have; the host declines it |
 | STOPFACLR (31) | the STOP clears itself: a NOSTRETCH target gets no OVR on the next tenure's first byte, and no handler sees the end of a tenure | the same verb |
 
@@ -297,9 +309,11 @@ field of the eleven registers has the same place and meaning.
 ## Types and verbs
 
 **The resource**, `I2c<n>`: `bus_clock()`, `reset()`, `kernel_clock()`;
-`enable()`, `disable()`, `cycle()`, `enabled()`; behind PE, `configure()`,
-`timing()`, `filters()`, `no_stretch()`; `byte_control()`, `general_call()`,
-`wake_from_stop()`, and on version 3 `fast_plus()` and `auto_clear()`;
+`enable()`, `disable()`, `cycle()`, `enabled()`, `restart()` (the RCC's reset
+with every setting written back); behind PE, `configure()`, `timing()`,
+`filters()`, `no_stretch()` and, on version 3, `fast_plus()`;
+`byte_control()`, `general_call()`, `wake_from_stop()`, and on version 3
+`auto_clear()`;
 `addresses()`; the controller's `transfer()`, `transfer_now()` (CR2 with START
 in one store), `start()`, `stop()`, `reload()`, `nack_next()`, `pec_byte()`,
 `pec()`; `data()`, `flush_tx()`; `flags()`, `clear()`, `busy()`,
@@ -392,16 +406,40 @@ read. A channel still running is late: the entry takes RXDMAEN down, puts the
 byte standing in RXDR at its place by hand or gives a beat under way a bounded
 time to land, stops the channel, and answers `i2c_dma_fault` if a byte is
 still missing, never `i2c_ok` over a short buffer. The enable goes down first
-because a request a stopped channel never served is remembered otherwise, and
-the next block starts with a stray beat (measured on the STM32G0B1 and the
-STM32F446).
+because RXDR read with RXDMAEN up leaves the block's request standing, and the
+next paragraph is what follows (measured on the STM32G0B1, the STM32F446 and
+the STM32H562).
+
+**The block remembers a DMA request until a channel answers it.** TXIS with
+TXDMAEN up raises one, RXNE with RXDMAEN up the other. On the STM32H562 a
+request left standing outlives its enable, the channel's stop and the PE
+cycle, and the next block then starts with one beat too many: a write's goes
+over the byte waiting in TXDR, so the target hears one byte less and the host
+waits for ever; a read's brings in the last tenure's byte, and the read ends
+`i2c_ok` with every byte one place late. A store by the core into TXDR does
+not take it away either; a beat of the channel does, and so does the RCC's
+reset. So a tenure that ends with a flag up and its channel stopped - a
+channel's transfer error in a write, a `recover()` while other channels hold
+the host's off - marks the block, and the next `start()` that finds the wire
+free restarts it (`restart()`: the reset and its settings written back, CR1
+with every bit a program set through the resource, both own addresses,
+TIMINGR and TIMEOUTR). The program does nothing. A program that runs its own
+channel on the resource's requests owes the same: `restart()` after a block
+cut short with TXIS or RXNE up.
 
 **A channel's transfer error ends the tenure on the wire.** `dma_isr()` stops
 the channels, lets the buffers go and asks for the end: a write with STOP, a
 read by moving its count to the next byte with STOP, since STOP alone does not
 end a read whose counter still counts (measured on the STM32H562). The tenure
 completes `i2c_dma_fault` at its STOP, and a PE cycle clears what the late
-STOP request may have left.
+STOP request may have left. A write's failed beat is a request nobody
+answered, above.
+
+**A channel held off for good holds the tenure.** SCL waits for a write's byte
+and for a read's next one, so nothing is lost and nothing ends: the arbiter's
+timeout is the way out. Whether it can happen is the DMA's arbitration
+([gpdma_v1.md](gpdma_v1.md) for the STM32H5, whose highest class is served
+before every other for as long as it asks; "Bench findings" has the figure).
 
 ## Under a dynamic clock
 
@@ -518,7 +556,9 @@ One suite judges the driver for every chip that carries the block,
 manual's and the registers', and it asks nothing of the core that runs it: a
 time is judged in the block's own kernel clock, with its bound worked out
 beside it, and what an operation costs the core is printed and fails nothing.
-**No board has run it: it has run on the block's model only.**
+**Version 3 has passed it on an STM32H562RGT6**, I2C1 with I2C2 at 100 kHz over
+the pads' own pull-ups: two faster speeds, the alert line and a second chip on
+the wires were left out. Version 2 has run on the block's model only.
 
 Its bus is two instances of one chip on two wires, the first the host and the
 second the client. A letter is one group of verdicts, and on a board one
@@ -533,10 +573,10 @@ command key of the console:
 | `e` | every status: the address and each data byte refused, the arbitration lost, a bus error, and the request behind each |
 | `f` | the resource past the byte counter: 255 and 256 bytes under RELOAD, both ways |
 | `g` | 10-bit addresses and their repeated START, the second address under each mask, the general call |
-| `h` | who holds SCL and for how long: the match, a full RXDR, an empty TXDR, TC |
+| `h` | who holds SCL and for how long: the match ahead of its acknowledge, a full RXDR, an empty TXDR, TC |
 | `i` | NOSTRETCH: the overrun, the underrun and its 0xFF, a byte loaded in time |
 | `j` | `service()`'s events in their order, and a START or a STOP out of place inside a tenure |
-| `k` | a wire somebody holds: what `start()` answers, a START that stands, `recover()`, `unstick()` and its codes |
+| `k` | a wire somebody holds: what `start()` answers, a START that stands, over a free bus or holding both lines, `recover()`, `unstick()` and its codes |
 | `l` | two controllers: the arbitration lost on an address and on a data byte, the winner's tenure whole |
 | `m` | SMBus: the three time-outs, the host, default and alert addresses, where both instances have them |
 | `n` | SMBus: the checksum of a frame against a software reference, checked at both ends |
@@ -552,30 +592,31 @@ so.
 **On a PC** the wires, the DMA and the interrupts are simulated too, and the
 model of the block (`brio/host/sim_i2c_v2.hpp`) drives and reads both lines
 bit by bit. It is written from the manual, and its opening comment says what
-it chose where the manual is silent. The suite runs on it as version 2 on a
+it does as a chip was measured to and what it chose where the manual is
+silent. The suite runs on it as version 2 on a
 kernel clock that is the core's, as version 3 on a kernel clock of its own,
 and with one instance, with engines and without, at up to four core speeds;
 the model lists each rule of the manual the driver breaks on the way, and one
 is a failure. The two versions run it once more on slow wires: 60 pF on SCL
 and 130 pF on SDA, charged by the pads' own pull-ups, so that each line rises
 in its own time. Beside the letters the program stages what no board can: a
-DMA channel that fails at a beat of the test's choice or is held off at a
-read's last byte for as long as the test likes, a vector as late as the wire
+DMA channel that fails at a beat of the test's choice, is held off at a
+read's last byte for as long as the test likes or until `recover()` drops the
+tenure, a vector as late as the wire
 allows, a bus error out of nothing, a kernel clock that does not run, a
 request in the middle of another controller's tenure. What this proves is the
 driver against the description, not the silicon.
 
 The suite's own strength was measured by breaking the driver on purpose: of
-137 changes, each in a place a person gets wrong, six are refused by the
+149 changes, each in a place a person gets wrong, seven are refused by the
 checks the driver's header makes of itself, the suite and those cases tell
-123, and the other eight make no difference there. Seven change nothing a
-program meets: a STOP asked for beside AUTOEND's own; an interrupt enabled for
-a byte, or for an end, the block never reports; a STOP served one entry later;
-either of the two ways RXDR is emptied after a channel's error, where the
-other is enough; and a claim that closes a window between two instructions,
-where the PC has no time to pass. The eighth is a DMA request left up while a
-late byte is taken by hand, whose harm was measured on two chips and which the
-model does not show.
+134, and the other eight change nothing a program meets: a STOP asked for
+beside AUTOEND's own; an interrupt enabled for a byte, or for an end, the
+block never reports; a STOP served one entry later; either of the two ways
+RXDR is emptied after a channel's error, where the other is enough; a claim
+that closes a window between two instructions, where the PC has no time to
+pass; and the mark of an unanswered request kept through an `init()`, which
+costs one restart more.
 
 ```bash
 (cd test && cmake --preset host && cmake --build --preset host --target test_st_i2c_v2)
@@ -600,6 +641,53 @@ Letter `r` does not promise a late read: whether another channel's copy delays
 a read's last byte is the bus matrix's affair, and the PC stages the worst
 case, a channel held off there for good. Letter `q` leaves out the write on
 the STM32F4, where no address is known that the core reads and DMA1 does not.
+
+## Bench findings
+
+On an STM32H562RG, I2C1 the host and I2C2 the client (or the suite's own hand
+on the wires), 100 kHz on the pads' pull-ups, the kernel clock the 32 MHz HSI,
+the core at 250 MHz; cycles are the core's, 7.8 to a kernel clock. Each is a
+point the manual leaves open or can be read two ways.
+
+- **The match and its acknowledge.** ADDR rises and SCL is held 50 to 80
+  cycles after the fall that ends the address's eighth bit, SDA still high.
+  ADDRCF brings the acknowledge within some 40 cycles and SCL's release SCLDEL
+  later. With NOSTRETCH ADDR rises at the same place and the acknowledge goes
+  out by itself. The first byte of a 10-bit address is acknowledged with no
+  ADDR and no stretch. A time-out on that stretch (TIMEOUTB) lets SCL go and
+  the acknowledge goes out.
+- **The first START after PE.** It waits SCLL + 1 prescaled clocks from PE, as
+  after a STOP: 12609 cycles where 101 x 16 kernel clocks are 12625. After
+  that, a START goes within 42 cycles of its store. So the first request after
+  `init()`, a change of speed or `recover()` leaves up to half a bit later.
+- **What a probe lasts.** Ten lows of SCLL and eleven highs of SCLH. BUSY rises
+  as the START is launched and SDA falls SDADEL later, as it does after each
+  fall of SCL, so SDADEL counts eleven times where it outlasts SCLL. The
+  digital filter delays each of the 22 edges the block counts from: 2454 to
+  2629 cycles for the 2578 of 22 x 15 kernel clocks.
+- **The checksum.** PECR at TC holds the checksum itself, at the sender and at
+  the receiver: its own byte is not taken in.
+- **Two controllers.** Two STARTs stored 20 to 28 cycles apart, each block past
+  the wait after its PE, met on the wire 8 times of 8: the lower address went
+  to its end, the other block ended with ARLO alone. Asked for sooner, each
+  START leaves at the end of its own block's wait, as far apart as the two
+  enables were.
+- **A START into a held SCL.** BUSY, and both lines held low by the block until
+  PE is cleared; START stands through it.
+- **A 10-bit header nobody acknowledges** leaves START clear (ES0298 2.12.1 is
+  the STM32F446's).
+- **`unstick()` seen from the client.** Fourteen clients abandoned in a zero of
+  a byte: all were told a STOP, eight a refusal as well, and six a bus error.
+- **The SMBus time-outs.** TIMEOUTA at 9 came after 159688 cycles for 160000,
+  TIDLE at 0xFFF after 127760 for 128000.
+- **The engines beside copies** of the highest class on the same controller, 30
+  reads of 1, 2 and 8 bytes each: beside one copy and beside two, all exact and
+  none late; beside three, all exact, 17 to 26 with the last byte taken by hand;
+  beside four, 5 still waited after 3 ms, and beside six every read of 2 and 8
+  bytes did, all of them exact once the copies ended. Six copies one class
+  below changed nothing, nor did eight of the highest on the other controller.
+  A program that gives a memory copy the class above the host's takes the bus
+  away from it for as long as the copies last.
 
 ## Not covered yet
 
@@ -629,11 +717,13 @@ Driver gaps, each with its reason:
 
 Implemented, not bench-verified:
 
-- **This driver, on any board.** The suite on two jumpers would run it. What
-  the model had to choose where the manual is silent, and a board would settle
-  first: how long a START waits behind a STOP, how a probe's nine periods
-  split, how much a filter adds to an edge, what a START or a STOP inside an
-  address phase raises, and how two controllers that start together meet.
+- **This driver, on any board.** The suite on two jumpers would run it. Of
+  what the model had to choose where the manual is silent, how long a START
+  waits behind a STOP is not measured.
+- **Version 2 in the points of "Bench findings"**: where the manuals say the
+  same of both versions the model gives version 2 what version 3 was measured
+  to do, the match ahead of its acknowledge, the wait after PE, the checksum
+  and the DMA request among them.
 - **The wake from Stop.** The bits, the conditions and the refusals are judged
   on the model; the wake itself needs a chip in Stop and a second one that
   addresses it, and no program of this repository stages it with this driver.

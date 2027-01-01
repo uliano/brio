@@ -14,7 +14,8 @@
  * The locks are the manual's notes: "only when the I2C peripheral is
  * disabled" (`disabled`), "changing these bits when the START bit is set
  * is not allowed" (`starting`), and an address or a time-out written only
- * while its own enable is clear.
+ * while its own enable is clear. FMP's is not among them: on an STM32H562
+ * the bit keeps its value while PE is set, and 53.9.1 does not say so.
  */
 
 #pragma once
@@ -55,7 +56,7 @@ struct I2cV3Regs {
         static constexpr Field smbden{"SMBDEN", 21};
         static constexpr Field alerten{"ALERTEN", 22};
         static constexpr Field pecen{"PECEN", 23};
-        static constexpr Field fmp{"FMP", 24};                    ///< the pads' 20 mA drive
+        static constexpr Field fmp{"FMP", 24, 1, disabled};       ///< the pads' 20 mA drive; the lock is measured
         static constexpr Field addraclr{"ADDRACLR", 30};          ///< ADDR clears itself: no stretch at the address
         static constexpr Field stopfaclr{"STOPFACLR", 31};        ///< STOPF clears itself
         static constexpr Field fields[]{pe,      txie,    rxie, addrie,    nackie, stopie, tcie,   errie,  dnf,     anfoff,

@@ -82,22 +82,30 @@
  *    host never sets RELOAD: a Request's lengths are eight bits wide, and
  *    NBYTES carries them.
  *
- *  - Clearing PE is the one way out of every wrong state: it releases both
- *    lines, resets the state machines, CR2's START, STOP, NACK and PECBYTE
- *    and every flag, and keeps the configuration (32.4.6). PE must stay low
- *    three APB cycles, "written 0, read 0, written 1", so disable() is the
- *    first two of the three and there is no raw clear of PE in the file.
+ *  - Clearing PE is the one way out of a wrong state: it releases both lines,
+ *    resets the state machines, CR2's START, STOP, NACK and PECBYTE and every
+ *    flag, and keeps the configuration (32.4.6). A DMA request nobody answered
+ *    it does not take away (the last item). PE must stay low three APB cycles,
+ *    "written 0, read 0, written 1", so disable() is the first two of the
+ *    three and there is no raw clear of PE in the file.
  *
  *  - Every field the register description gates is a verb that refuses or
  *    sequences. With PE set, a write of TIMINGR, NOSTRETCH, ANFOFF or DNF is
- *    refused (false, nothing written), and so is a write of CR2's address,
- *    direction or byte count while START stands. OAR1, OAR2 and TIMEOUTR are
- *    written with their own enables down first.
+ *    refused (false, nothing written), and so is version 3's FMP, whose lock
+ *    the manual leaves out (measured on an STM32H562), and a write of CR2's
+ *    address, direction or byte count while START stands. OAR1, OAR2 and
+ *    TIMEOUTR are written with their own enables down first.
  *
  *  - Version 3 can clear ADDR and STOPF by itself (RM0481 53.9.1, ADDRACLR
  *    and STOPFACLR). The host declines both: STOPF is the edge that ends
  *    every one of its tenures. The client offers both (auto_clear()), and
  *    says what each costs.
+ *
+ *  - A DMA request the block has raised stands until a channel answers it,
+ *    through its enable going down and through PE (measured on an STM32H562).
+ *    Left by a channel that failed, it would put one beat too many at the
+ *    head of the next block, so the host takes it away with the one thing
+ *    that does, the RCC's reset (restart()).
  */
 
 #pragma once
@@ -979,6 +987,30 @@ struct I2cV2 {
         return ok;
     }
 
+    /// The RCC's reset with the configuration written back: what cycle() does,
+    /// and the DMA requests the block still holds taken away with it, which PE
+    /// does not do. PE ends as it was.
+    static void restart() {
+        const uint32_t control = regs().CR1;
+        const uint32_t times = regs().TIMINGR;
+        const uint32_t own = regs().OAR1;
+        const uint32_t second = regs().OAR2;
+        const uint32_t limits = has_smbus ? uint32_t{regs().TIMEOUTR} : 0u;
+        reset();
+        regs().TIMINGR = times;
+        // The fields first, each enable after the fields it locks.
+        regs().OAR1 = own & ~Oar1::oa1en;
+        regs().OAR1 = own;
+        regs().OAR2 = second & ~Oar2::oa2en;
+        regs().OAR2 = second;
+        if constexpr (has_smbus) {
+            regs().TIMEOUTR = limits & ~(Timeoutr::timouten | Timeoutr::texten);
+            regs().TIMEOUTR = limits;
+        }
+        regs().CR1 = control & ~Cr1::pe;
+        regs().CR1 = control;
+    }
+
     // ---- configuration (PE-gated) -------------------------------------------------
     /// TIMINGR and CR1's configuring bits in two stores, the enables and PE
     /// kept at zero. False, nothing written, with PE set or a configuration
@@ -1030,6 +1062,23 @@ struct I2cV2 {
         return true;
     }
     static bool no_stretch() { return (regs().CR1 & Cr1::nostretch) != 0u; }
+    /// FMP (RM0481 53.9.1): the 20 mA drive on the pads this instance uses.
+    /// False, nothing written, with PE set: the silicon keeps the bit as it is
+    /// then, up or down (measured on an STM32H562; 53.9.1 does not say it).
+    static bool fast_plus(bool on)
+        requires StI2cOwnFmPlus<Regs>
+    {
+        if (enabled()) {
+            return false;
+        }
+        bit(Cr1::fmp, on);
+        return true;
+    }
+    static bool fast_plus()
+        requires StI2cOwnFmPlus<Regs>
+    {
+        return (regs().CR1 & Cr1::fmp) != 0u;
+    }
 
     // ---- configuration (not PE-gated) ----------------------------------------------
     /// SBC: 32.4.8 allows it with PE clear, the target not addressed, or at
@@ -1044,17 +1093,6 @@ struct I2cV2 {
     static bool byte_control() { return (regs().CR1 & Cr1::sbc) != 0u; }
     static void general_call(bool on) { bit(Cr1::gcen, on); }
     static bool general_call() { return (regs().CR1 & Cr1::gcen) != 0u; }
-    /// FMP (RM0481 53.9.1): the 20 mA drive on the pads this instance uses.
-    static void fast_plus(bool on)
-        requires StI2cOwnFmPlus<Regs>
-    {
-        bit(Cr1::fmp, on);
-    }
-    static bool fast_plus()
-        requires StI2cOwnFmPlus<Regs>
-    {
-        return (regs().CR1 & Cr1::fmp) != 0u;
-    }
     /// ADDRACLR and STOPFACLR (RM0481 53.9.1): ADDR, STOPF kept clear by
     /// hardware.
     static void auto_clear(bool addr, bool stop)
@@ -1598,6 +1636,7 @@ public:
             return false;
         }
         st_.applied = StI2cSpeed::standard_100k;
+        st_.unanswered = false;
         StI2cConfig c{};
         c.timing = timing_of(StI2cSpeed::standard_100k);
         c.filters = setup.filters;
@@ -1696,7 +1735,7 @@ public:
             return;
         }
         solve(C::kernel_hz_at(st_.setup.kernel, hz));
-        if (speed_ok(st_.applied)) {
+        if (st_.applied != none_applied && speed_ok(st_.applied)) {
             change_speed(st_.applied);
         } else {
             st_.applied = none_applied;
@@ -1721,11 +1760,23 @@ public:
 
     /// The Fm+ drive: the pads' 20 mA sink, which a bus of strong pull-ups
     /// needs to reach a low level (docs/st/i2c_v2.md says when). The program's
-    /// to raise. On a pad pair without the drive the call changes nothing, and
-    /// fast_plus_drive() reads false after it.
+    /// to raise, from the main context after init() (which starts with it down)
+    /// and between tenures: on version 3 the bit is the block's own and takes a
+    /// PE cycle, so a call with a tenure in flight changes nothing. On a pad
+    /// pair without the drive the call changes nothing either.
+    /// fast_plus_drive() reads what it left.
     static void fast_plus_drive(bool on) {
         if constexpr (StI2cOwnFmPlus<typename S::Regs>) {
-            S::fast_plus(on && fast_plus_drive_offered);
+            const bool up = on && fast_plus_drive_offered;
+            if (!idle() || up == S::fast_plus()) {
+                return;
+            }
+            const bool enabled = S::enabled();
+            (void)S::disable();
+            (void)S::fast_plus(up);
+            if (enabled) {
+                S::enable();
+            }
         } else if constexpr (fast_plus_drive_offered) {
             C::template fast_plus<n, pins.scl, pins.sda>(on);
         } else {
@@ -1978,8 +2029,9 @@ public:
     /// tenure that never answered. Main context; the tenure is dropped without
     /// a TransferDone and its channels stopped. It is 32.4.6's PE cycle and
     /// nothing more, the chapter's own way out (32.4.9): the lines released,
-    /// the flags cleared, the configuration kept. False when PE would not read
-    /// back clear.
+    /// the flags cleared, the configuration kept. A DMA request the tenure
+    /// leaves unanswered is the next start()'s (engines_back()). False when PE
+    /// would not read back clear.
     static bool recover() {
         st_.phase = Phase::idle;
         S::enables(0u);
@@ -2364,9 +2416,17 @@ private:
 
     /// The tenure's channels put away: a block cut short, or one a transfer
     /// error disabled, is stopped with its binding kept, and nothing is
-    /// counted - a NACK's untransmitted tail is the wire's answer.
+    /// counted - a NACK's untransmitted tail is the wire's answer. TXIS or
+    /// RXNE still up is a request no channel answered, which the block will not
+    /// forget (the file header): the next start() finds no speed applied, and
+    /// change_speed() restarts the block once the wire is judged free.
     static void engines_back() {
         if constexpr (has_dma) {
+            const uint32_t f = S::flags();
+            if ((st_.tx_dma && (f & StI2cFlag::txis) != 0u) || (st_.rx_dma && (f & StI2cFlag::rxne) != 0u)) {
+                st_.unanswered = true;
+                st_.applied = none_applied;
+            }
             if (st_.tx_dma) {
                 TxEngine::stop();
             }
@@ -2404,7 +2464,8 @@ private:
     }
 
     /// TIMINGR is PE-gated, so a change of speed is a PE cycle - cached, so a
-    /// run of requests at one speed costs a compare, inline in start().
+    /// run of requests at one speed costs a compare, inline in start(). The
+    /// same compare finds the block to restart after a channel's failure.
     [[gnu::always_inline]] static void apply(StI2cSpeed s) {
         if (s != st_.applied) {
             change_speed(s);
@@ -2412,6 +2473,12 @@ private:
     }
     [[gnu::noinline]] static void change_speed(StI2cSpeed s) {
         st_.applied = s;
+        if constexpr (has_dma) {
+            if (st_.unanswered) {
+                st_.unanswered = false;
+                S::restart();
+            }
+        }
         (void)S::disable();
         (void)S::timing(timing_of(s));
         S::enable();
@@ -2433,6 +2500,7 @@ private:
         uint8_t pos;
         bool tx_dma;
         bool rx_dma;
+        bool unanswered;   ///< a DMA request stands in the block, no channel behind it
         // Written by the vectors, read by the thread (status(), idle()):
         // volatile, or a caller that polls may be handed a cached value.
         volatile Phase phase;
@@ -2481,8 +2549,9 @@ enum class StI2cClientEvent : uint8_t {
  *
  *  - AN ADDRESS MATCH HOLDS THE BUS. With NOSTRETCH clear (the default,
  *    and the one mode a wake from Stop accepts) SCL is low from the match
- *    until ADDR is cleared (32.4.8), so answer_address() releases the
- *    wire.
+ *    until ADDR is cleared (32.4.8), and the address is not yet
+ *    acknowledged (measured on an STM32H562: SCL is held after the eighth
+ *    bit), so answer_address() gives the acknowledge and releases the wire.
  *  - WITH NOSTRETCH SET NOTHING WAITS (32.4.8): a transmitted byte must be
  *    in TXDR before the first SCL pulse of its own transfer, or OVR and
  *    0xFF on the wire (32.4.17: TXDR's content goes out when TXE is clear,
@@ -2672,9 +2741,11 @@ public:
     /// controller reads, so this target transmits.
     static bool host_reads() { return S::host_reads(); }
     static uint8_t matched_address() { return S::matched_address(); }
-    /// Answer the match, which releases the clock. A target cannot NACK its
-    /// own address here: it is acknowledged before ADDR rises, so refusing
-    /// a tenure is a data-phase act.
+    /// Answer the match: the acknowledge goes out and the clock is released.
+    /// ADDR rises at the address's last bit, before its acknowledge, which the
+    /// block gives once ADDR is cleared; but nothing here turns it into a NACK
+    /// (CR2.NACK refuses the first data byte), so refusing a tenure is a
+    /// data-phase act.
     static void answer_address() { S::clear(StI2cClear::addr); }
 
     static bool data_ready() { return S::flag(StI2cFlag::rxne); }
