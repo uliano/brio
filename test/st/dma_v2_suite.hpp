@@ -697,13 +697,32 @@ private:
         One::stop();
         b.verdict("stop() lowers EN and the flags", ok && !One::enabled() && One::flags() == 0u && One::armed() == 0u);
 
-        // Both write registers, so both open the controller's clock gate.
+        // A block that no request reaches does not end: what its handler would
+        // hear of is the stop.
+        vector_ = &on_stream<One>;
+        C::Interrupts::enable(One::irq());
+        ok = One::prepare(unasked(8));
+        One::arm(DmaFlag::complete | DmaFlag::transfer_error, true);
+        ok &= One::trigger();
+        rest();
+        ok &= One::load(unasked(5));
+        rest();
+        ok &= entries_ == 0u && strays_ == 0u && One::enabled() && One::armed() == (DmaFlag::complete | DmaFlag::transfer_error);
+        One::stop();
+        C::Interrupts::disable(One::irq());
+        b.verdict("load() over a block with its end armed: no end is reported, and the enables stand", ok);
+
+        // All three write registers, so all open the controller's clock gate.
         using D = DmaV2<C, copier>;
         D::bus_clock(false);
         ok = One::configure({.channel = 3}) && D::bus_clock() && One::channel() == 3u;
         D::bus_clock(false);
         ok &= One::prepare(unasked(6)) && D::bus_clock() && One::count() == 6u;
-        b.verdict("configure() and prepare() open the clock gate", ok);
+        D::bus_clock(false);
+        One::arm(DmaFlag::half, true);
+        ok &= D::bus_clock() && One::armed() == DmaFlag::half;
+        One::arm(DmaFlag::half, false);
+        b.verdict("configure(), prepare() and arm() open the clock gate", ok);
 
         // A stream at rest takes them one by one, and prepare() all together.
         ok = One::set_count(0x1234) && One::set_peripheral(from_.data() + 4) && One::set_memory(to_.data() + 8) &&
@@ -1307,6 +1326,26 @@ private:
         return ok;
     }
 
+    /// Two half-words stored into a block before its start and two others once it has
+    /// ended, with inline code alone in between, which a compiler looks
+    /// through: nothing here tells it that somebody read the first ones, for
+    /// that is the start's to do. True when they are what landed.
+    [[gnu::noinline]] static bool stored_then_started() {
+        filled_ = false;
+        bool ok = Rx::start(std::span<uint8_t>(to_.data(), 2));
+        static uint16_t run[2];
+        run[0] = 0x5A;
+        run[1] = 0xC3;
+        ok &= Tx::start(std::span<const uint16_t>(run, 2));
+        for (uint32_t turns = patience; (!filled_ || Tx::busy()) && turns != 0u; --turns) {
+            Desk::idle();
+        }
+        run[0] = 0;
+        run[1] = 0;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        return ok && to_[0] == 0x5Au && to_[1] == 0xC3u;
+    }
+
     static void one_shot() {
         auto& b = Desk::bench;
         quiet();
@@ -1326,6 +1365,8 @@ private:
         b.verdict("start_fixed() and start_discard(): one cell each way, the three beats",
                   cells<uint8_t>(8) && cells<uint16_t>(3) && cells<uint32_t>(3));
         b.verdict("EN reads 0 in the handler of an end", low_at_end_);
+        b.verdict("what the program stored before a start is what goes out, whatever it stores there after the end",
+                  stored_then_started());
 
         claims();
         counting();

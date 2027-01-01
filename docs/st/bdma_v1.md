@@ -59,7 +59,10 @@ cannot hold between blocks. The channel's vector is the program's to
 bind, and the handler calls the engine's `service()` and then
 `complete()` or `abandon()`: a transfer error disables the channel in
 hardware and nothing re-enables it until the error flag is cleared,
-which `abandon()` does. The element type of the buffers is the beat
+which `abandon()` does. What the program stored into a source is in memory
+when the channel reads it, for every start places a compiler fence before the
+enable; what the channel wrote the program reads through `volatile`, or after
+a fence of its own. The element type of the buffers is the beat
 (the width of each access), so a span wider than the engine's element
 does not compile and a misaligned run is refused at run time. And the
 priority an engine arms at follows a rule ([design/dma.md](../design/dma.md)):
@@ -489,7 +492,8 @@ later with CNDTR moving, and the captured block was self-checking to the
 tick. The sentence in the design doc that says a player "publishes
 nothing per lap and `laps()` moving is the one fact that says the stream
 is alive" is exactly right here - and cheaper than on a controller that
-has to re-arm.
+has to re-arm. An interrupt held off for more than a lap leaves the count
+short, the stream untouched: the flag is one bit, whatever wrapped under it.
 
 **`BlockSource` does NOT fit circular mode, and the reason is the
 doctrine rather than the API.** Circular plus the half-transfer flag

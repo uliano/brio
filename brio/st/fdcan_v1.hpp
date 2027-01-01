@@ -29,6 +29,8 @@
  *   constexpr brio::FdcanConfig cfg{
  *       .nominal = *brio::fdcan_bit_timing_for(64'000'000, 500'000, 875),
  *       .mode = brio::FdcanMode::internal_loop_back,
+ *       .non_matching_standard = brio::FdcanNonMatching::reject,
+ *       .non_matching_extended = brio::FdcanNonMatching::reject,
  *       .standard_filters = 1,
  *   };
  *   Can::bus_clock(true);
@@ -341,16 +343,31 @@ constexpr uint32_t fdcan_group_of(uint32_t flag) {
     return 0;
 }
 
-/// Every IR flag that belongs to the groups in `groups`. The inverse of
-/// fdcan_group_of(), and what an ISR body needs to split the register.
-constexpr uint32_t fdcan_flags_of(uint32_t groups) {
+/// The flags of one group, found by the compiler: a constant.
+template <uint32_t group>
+constexpr uint32_t fdcan_group_flags = [] {
     uint32_t mask = 0;
     for (uint8_t bit = 0; bit < 24; ++bit) {
-        const uint32_t flag = 1u << bit;
-        if ((fdcan_group_of(flag) & groups) != 0u) {
-            mask |= flag;
-        }
+        mask |= fdcan_group_of(1u << bit) == group ? 1u << bit : 0u;
     }
+    return mask;
+}();
+
+/// Every IR flag that belongs to the groups in `groups`. The inverse of
+/// fdcan_group_of(), and what an ISR body needs to split the register:
+/// seven tests over seven constants.
+constexpr uint32_t fdcan_flags_of(uint32_t groups) {
+    uint32_t mask = 0;
+    const auto add = [&]<uint32_t group> {
+        mask |= (groups & group) != 0u ? fdcan_group_flags<group> : 0u;
+    };
+    add.template operator()<FdcanGroup::rx_fifo0>();
+    add.template operator()<FdcanGroup::rx_fifo1>();
+    add.template operator()<FdcanGroup::status_message>();
+    add.template operator()<FdcanGroup::tx_fifo_error>();
+    add.template operator()<FdcanGroup::misc>();
+    add.template operator()<FdcanGroup::bit_line_error>();
+    add.template operator()<FdcanGroup::protocol_error>();
     return mask;
 }
 
@@ -573,7 +590,7 @@ constexpr std::optional<FdcanBitTiming> fdcan_data_timing_for(
  */
 struct FdcanFrame {
     uint32_t id = 0;                 ///< natural identifier, right aligned
-    uint8_t length = 0;              ///< 0..64 DATA BYTES (not the DLC)
+    uint8_t length = 0;              ///< 0..64 DATA BYTES (not the DLC); of a remote frame, what it asks for
     bool extended = false;           ///< XTD: a 29-bit identifier
     bool remote = false;             ///< RTR: a remote frame carries no data
     bool fd = false;                 ///< FDF: the FD frame format
@@ -716,8 +733,9 @@ constexpr FdcanFrame fdcan_decode_rx(const FdcanElementWords& e) {
     f.fd = (r1 & Ram::Format::fdf) != 0u;
     f.filter_index = static_cast<uint8_t>(Ram::Received::fidx.in(r1));
     f.non_matching = (r1 & Ram::Received::anmf) != 0u;
-    f.length = f.remote ? 0u : fdcan_dlc_to_length(dlc, f.fd);
-    const uint8_t data_words = static_cast<uint8_t>((f.length + 3u) / 4u);
+    f.length = fdcan_dlc_to_length(dlc, f.fd);
+    // A remote frame has a length, the one it asks for, and no data.
+    const uint8_t data_words = f.remote ? uint8_t{0} : static_cast<uint8_t>((f.length + 3u) / 4u);
     for (uint8_t i = 0; i < data_words; ++i) {
         const uint32_t word = (2u + i) < Ram::element_words ? e.w[2 + i] : 0u;
         for (uint8_t b = 0; b < 4u; ++b) {
@@ -1388,14 +1406,21 @@ struct FdcanV1 {
         return index < standard_filter_count ? ram()[standard_filter_start + index] : 0u;
     }
 
+    /// One extended filter element, which is two words. It is switched off
+    /// while the second is written, so a frame that arrives between two of
+    /// the stores meets the old element, none, or the new one. What is left
+    /// is a store falling inside the module's own reading of the two words,
+    /// which 44.3.12 does not describe: a program that cannot accept one
+    /// frame judged by half of each stop()s the module first.
     static bool extended_filter(uint8_t index, const FdcanExtendedFilter& f) {
         if (index >= extended_filter_count || !fdcan_extended_filter_valid(f)) {
             return false;
         }
         Word* m = ram() + extended_filter_start +
                                static_cast<uint16_t>(2u * index);
-        m[0] = fdcan_extended_filter_word0(f);
+        m[0] = 0;   // EFEC 000: the element is disabled
         m[1] = fdcan_extended_filter_word1(f);
+        m[0] = fdcan_extended_filter_word0(f);
         return true;
     }
 
@@ -1531,9 +1556,8 @@ struct FdcanV1 {
         e.w[1] = m[1];
         const bool fd = (e.w[1] & Ram::Format::fdf) != 0u;
         const bool remote = (e.w[0] & Ram::Head::rtr) != 0u;
-        const uint8_t len =
-            remote ? 0u : fdcan_dlc_to_length(static_cast<uint8_t>(Ram::Format::dlc.in(e.w[1])), fd);
-        const uint8_t words = static_cast<uint8_t>((len + 3u) / 4u);
+        const uint8_t len = fdcan_dlc_to_length(static_cast<uint8_t>(Ram::Format::dlc.in(e.w[1])), fd);
+        const uint8_t words = remote ? uint8_t{0} : static_cast<uint8_t>((len + 3u) / 4u);
         for (uint8_t i = 0; i < words; ++i) {
             e.w[2 + i] = m[2 + i];
         }
@@ -1576,13 +1600,22 @@ struct FdcanV1 {
     /// the get index races the put index onto the same element - so the
     /// chapter says to start "at least at get index + 1". This verb is
     /// that rule as code; it is only different from rx_read() while the
-    /// FIFO is full, and it acknowledges the element it actually read.
+    /// FIFO is full, and it acknowledges the element it actually read. So a
+    /// FIFO FOUND FULL COSTS ITS OLDEST FRAME, which is skipped and given
+    /// back unread, and nothing tells of it. The level, the index and the
+    /// full flag come from one read of the status; ONE frame may then
+    /// arrive while the element is copied, a second overwrites it under the
+    /// copy.
     static bool rx_read_overwrite(uint8_t fifo, FdcanFrame& out) {
-        if (fifo > 1u || rx_available(fifo) == 0u) {
+        if (fifo > 1u) {
             return false;
         }
-        uint8_t slot = rx_get_index(fifo);
-        if (rx_full(fifo)) {
+        const uint32_t status = rx_status(fifo);
+        if (Rxf0s::f0fl.in(status) == 0u) {
+            return false;
+        }
+        uint8_t slot = static_cast<uint8_t>(Rxf0s::f0gi.in(status));
+        if ((status & Rxf0s::f0f) != 0u) {
             slot = static_cast<uint8_t>((slot + 1u) % fifo_depth);
         }
         if (!rx_peek(fifo, slot, out)) {
@@ -1613,6 +1646,9 @@ struct FdcanV1 {
         return static_cast<uint8_t>(Txfqs::tffl.in(regs().TXFQS));
     }
     static bool tx_full() { return (regs().TXFQS & Txfqs::tfqf) != 0u; }
+    /// Where the next frame goes. After a tx_request() it moves only once
+    /// the request is taken, which a running Tx scan delays (44.4.27):
+    /// until TXBAR reads zero it still names the buffer just requested.
     static uint8_t tx_put_index() {
         return static_cast<uint8_t>(Txfqs::tfqpi.in(regs().TXFQS));
     }
@@ -1654,15 +1690,24 @@ struct FdcanV1 {
 
     /// The ordinary transmit: write at the put index and request it.
     /// Empty when the FIFO/queue is full, when the length is not one a
-    /// DLC codes, or when CCE still stands. The frame is copied into the
-    /// message RAM, so the caller's storage is free when this returns;
-    /// the buffer number comes back so a Tx event or a cancellation can
-    /// name it. Does not wait.
+    /// DLC codes, or when CCE still stands; and while the request before
+    /// this one waits in TXBAR for a Tx scan to end, because the put index
+    /// still names that frame's buffer (44.4.27, 44.4.29). A frame is
+    /// pending then, as it is when the FIFO is full: ask again, or when a
+    /// transmission completes. The frame is copied into the message RAM,
+    /// so the caller's storage is free when this returns; the buffer
+    /// number comes back so a Tx event, or in queue mode a cancellation,
+    /// can name it. Does not wait.
     static std::optional<uint8_t> tx_put(const FdcanFrame& f) {
-        if (tx_full() || configuration()) {
+        if (regs().TXBAR != 0u) {
             return std::nullopt;
         }
-        const uint8_t index = tx_put_index();
+        // After TXBAR: with no request left there, this is up to date.
+        const uint32_t status = regs().TXFQS;
+        if ((status & Txfqs::tfqf) != 0u || configuration()) {
+            return std::nullopt;
+        }
+        const uint8_t index = static_cast<uint8_t>(Txfqs::tfqpi.in(status));
         if (!tx_put_buffer(index, f)) {
             return std::nullopt;
         }
@@ -1674,7 +1719,9 @@ struct FdcanV1 {
 
     /// FDCAN_TXBCR, the same CCE rule as TXBAR. A cancellation of a
     /// transmission already on the wire is finished at the END of it,
-    /// successful or not (44.4.28).
+    /// successful or not (44.4.28). FOR THE QUEUE: 44.3.6 does not intend
+    /// it for the FIFO, whose get index moves on only when the buffer
+    /// cancelled is the one it names. Nothing here refuses it there.
     static bool tx_cancel(uint8_t mask) {
         if (configuration() || mask >= (1u << tx_buffers)) {
             return false;
@@ -1925,6 +1972,9 @@ struct FdcanV1 {
             return false;
         }
         bus_clock(true);
+        // A clock stop asked for in an earlier life (power_down()): while it
+        // stands INIT cannot be cleared (44.3.4), and start() would fail.
+        power_down(false);
         if (!init_mode(true) || !configuration(true)) {
             return false;
         }
@@ -2010,13 +2060,18 @@ struct FdcanV1 {
     /// are UNCHANGED and no configuration register moves (44.3.4).
     static bool stop() { return init_mode(true); }
 
-    /// Give the module's pads back and take the subsystem's clock away.
-    /// Does NOT pulse the reset, for the reason `enter()` does not.
+    /// Off the bus, every interrupt masked and every group back on line 0;
+    /// the rest of the configuration stands. The clock gate STAYS OPEN: it
+    /// is every instance's, and closing it would stop another one in the
+    /// middle of a frame. A program that has released all of them closes it
+    /// with `bus_clock(false)`. Does NOT pulse the reset, for the reason
+    /// `enter()` does not. The pads are the program's, and given back with
+    /// `FdcanPad<sel>::release()`.
     static void release() {
         stop();
         regs().IE = 0;
         regs().ILE = 0;
-        bus_clock(false);
+        regs().ILS = 0;
     }
 
 private:

@@ -151,8 +151,10 @@ static_assert(fdcan_decode_rx(fd_words).id == (0x1ABCDEF0u & 0x1FFFFFFFu));
 // A remote frame carries no data whatever its DLC says.
 constexpr FdcanFrame remote_frame{.id = 0x7FF, .length = 8, .remote = true};
 static_assert((*fdcan_encode_tx(remote_frame)).w[0] == ((0x7FFu << 18) | (1u << 29)));
-static_assert(fdcan_decode_rx(*fdcan_encode_tx(remote_frame)).length == 0,
-              "the decode gives a remote frame no bytes at all");
+static_assert(fdcan_decode_rx(*fdcan_encode_tx(remote_frame)).length == 8,
+              "the decode gives a remote frame the length it asks for");
+static_assert(fdcan_decode_rx({{1u << 29, 8u << 16, 0xFFFF'FFFFu}, 3}).data[0] == 0,
+              "and no data, whatever the words after its two are");
 static_assert(fdcan_decode_rx(*fdcan_encode_tx(remote_frame)).remote);
 
 // A length no DLC codes is refused before a word is built.

@@ -277,8 +277,8 @@ setup packet's report and at a bus reset, disables IN endpoint zero when it
 stands enabled - by the chapter's "Transfer Stop Programming for IN endpoints"
 (EPDIS with SNAK, EPDISD waited for, bounded), the sequence 22.17.6 gives for
 "an interrupt from the host, typically a reset", which needs no IN token,
-where the other form's first wait (INEPNE) would run out at a reset with no
-token to come - flushes FIFO 0, drops a packet held for FIFO room, puts OUT
+where the other form first waits for a NAK (INEPNE) that no chip has been seen
+to confirm without one - flushes FIFO 0, drops a packet held for FIFO room, puts OUT
 endpoint zero under NAK, and counts the withdrawal in `stale_answers()`. The
 bytes of a reception already made stay in the driver's buffer, where the
 device takes them as the new request's data.
@@ -356,8 +356,9 @@ SNAK and the EPDISD flag, then CGONAK. Each wait is bounded by `flag_spins`
 polls and drains the receive FIFO meanwhile; one that runs out is counted in
 `disable_runouts()` and recorded in order in `release_runouts()`. An IN
 endpoint is disabled by the transfer-stop form because the chapter's other
-form waits for a NAK the core makes effective only on an IN token, which a
-host not reading sends none of. A disconnect releases the endpoints on the
+form first waits for its NAK to take effect, which the chapter does not tie to
+an IN token and no chip has been seen to do without one, and a host not reading
+sends none. A disconnect releases the endpoints on the
 live bus and only then sets SDIS, because the global OUT NAK takes effect when
 the core writes its pattern at the end of the packet under way, and with the
 pull-up down mid-packet it never did; without the global OUT NAK the OUT
@@ -367,7 +368,10 @@ step, and what it held goes uncounted; on a live bus - a configuration
 replaced, a detach - the released endpoints' packets are popped and counted in
 `released_packets()`. The release ungates the core's clocks first when
 `gate_clocks(true)` left them stopped (only the register interface runs then,
-22.8, and every wait would run out) - read from the chapter, not measured.
+22.8, and every wait would run out) - read from the chapter, not measured. At
+the host's resume the core starts them by itself (22.8), and the vector takes
+the two bits of PCGCCTL back, which the register leaves to the application
+(22.16.5): left standing they would stop the clocks again at the next suspend.
 
 An endpoint whose disable did run out still stands enabled, which no
 store clears: `configure_endpoint()` refuses to claim it, the port's
@@ -382,7 +386,9 @@ flushed; the contract wants the packet to outlast the halt, so `stall()`
 leaves the transfer programmed: a running IN endpoint is put in NAK (SNAK,
 then the INEPNE flag waited for, bounded), under which the core stops
 transmitting even with data in the FIFO, and STALL, which takes priority
-over NAK, answers the tokens; the release clears STALL, puts the toggle at
+over NAK, answers the tokens. A wait that runs out is counted in
+`disable_runouts()`, and `last_runout()` names it `in_nak`; the halt holds all
+the same. The release clears STALL, puts the toggle at
 DATA0 and lifts the NAK. An OUT endpoint needs STALL alone: what came lies
 in the receive FIFO, and the credits are the driver's. A packet submitted
 while the halt stands is programmed as ever and answered `held`.
@@ -698,7 +704,7 @@ Judged on the model alone, each with what would judge it on a chip:
 - **The NAK of an IN endpoint confirmed with no IN token** (INEPNE after
   SNAK), which a halt waits for: the model has both readings, and in the one
   that wants a token the wait of a halt runs to its bound with no host
-  reading. Letter `e` on a board, by the time its halts take.
+  reading, in the vector, and is counted in `disable_runouts()`. Letter `e` on a board, by the time its halts take.
 - **WKUPINT after the device's own wake-up signalling**: the manual gives the
   flag to a resume from the host and does not say whether one follows;
   letter `r` with a computer that runs Linux.

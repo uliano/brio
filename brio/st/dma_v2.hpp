@@ -69,8 +69,10 @@
  * (DmaTxEngine's claim() and start_claimed() say how). service() and
  * service_ring() are the stream's interrupt body, called from the vector the
  * program binds and nowhere else; complete() and abandon() are called on the
- * flags they report. The readings - take(), remaining(), laps(), progress(),
- * busy(), flags() - are one register or one word read from any context.
+ * flags they report. The readings - remaining(), laps(), progress(), busy(),
+ * flags() - are one register or one word read from any context; take() is
+ * none of them, it stores what it has counted, and belongs to the one
+ * context that starts the runs.
  *
  * What waits: abort(), stop(), an engine's arm(), abandon() and stop() wait
  * for EN to read 0, dma_disable_spins reads at most; prepare() and load()
@@ -79,14 +81,17 @@
  * interrupts, each for a few instructions: DmaStream::arm() and stop(),
  * around a register's read and store; an engine's abandon() and stop(),
  * where they take a block's end and where they give the engine back;
- * DmaCopyEngine::busy(), where a block's end is taken.
+ * DmaCopyEngine::busy(), where a block's end is taken, and its start, around
+ * the store that marks it busy and the one that sets EN.
  *
  * The memory an engine is handed stays the caller's and must stay put: a run
  * or a cell until the block ends (complete(), busy() answering false, a
  * receive engine's take() for what has arrived), a ring until stop();
- * nothing is copied and nothing checks it. A buffer the stream writes is
- * read back by the program through a volatile access, for the compiler knows
- * nothing of the stream's writes.
+ * nothing is copied and nothing checks it. What the program stored there
+ * before a start is in memory when the stream runs: every start has a compiler
+ * fence (std::atomic_signal_fence, no instruction) before the store of EN. A
+ * buffer the stream writes is read back by the program through a volatile
+ * access, for the compiler knows nothing of the stream's writes.
  *
  * THE LEVEL AN ENGINE ARMS AT IS ITS PERIPHERAL'S (docs/design/dma.md). Each
  * controller arbitrates its streams by level and then by number, the lower
@@ -134,6 +139,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <atomic>
 #include <concepts>
 #include <span>
 #include <type_traits>
@@ -646,6 +652,7 @@ public:
      * or the flags later, as a handler or a poll would anyway.
      */
     static bool enable() {
+        std::atomic_signal_fence(std::memory_order_seq_cst);   // dma_v2_detail::run() says why
         regs().CR = regs().CR | Cr::en;
         return true;
     }
@@ -712,7 +719,9 @@ public:
     static DmaFifoStatus fifo_status() { return static_cast<DmaFifoStatus>(Fcr::fs.in(regs().FCR)); }
 
     /// The count and the three addresses, each written only with the stream
-    /// disabled: false, and nothing written, otherwise.
+    /// disabled: false, and nothing written, otherwise. They are for a stream
+    /// that has been prepared, and do not open the controller's gate: a store
+    /// behind a closed one is lost, and the answer is true all the same.
     static bool set_count(uint16_t count) { return set(regs().NDTR, count); }
     static bool set_peripheral(volatile void* address) { return set(regs().PAR, C::dma_address(address)); }
     static bool set_memory(volatile void* address) { return set(regs().M0AR, C::dma_address(address)); }
@@ -761,7 +770,11 @@ public:
      * the enable: stop the stream, wait for EN to come down, clear every
      * flag the last block left, then the addresses, the count, SxFCR and
      * SxCR. False, and nothing touched, for a transfer the rules refuse;
-     * false too when the stream did not stop.
+     * false too when the stream did not stop, its interrupt enables down.
+     *
+     * The enables armed are taken down with EN and put back at the end: the
+     * stop raises TCIF (10.3.14), and under a standing TCIE the handler would
+     * hear of an end that the block it stops never had.
      *
      * Separate from load() because a peripheral may have to be set up once
      * the stream is ready and before it is enabled.
@@ -771,18 +784,24 @@ public:
             return false;
         }
         Block::bus_clock(true);
+        auto& r = regs();
+        const uint32_t armed_cr = r.CR & cr_enables;
+        r.CR = r.CR & ~cr_enables & ~Cr::en;
         if (!abort()) {
             return false;
         }
         clear(DmaFlag::all);
-        auto& r = regs();
         r.PAR = C::dma_address(t.peripheral);
         r.M0AR = C::dma_address(t.memory);
         if (t.memory1 != nullptr) {
             r.M1AR = C::dma_address(t.memory1);
         }
         r.NDTR = t.count;
-        return configure(t.config);
+        if (!configure(t.config)) {
+            return false;
+        }
+        r.CR = r.CR | armed_cr;
+        return true;
     }
 
     /// prepare() and then the enable: the sequence that leaves the stream
@@ -827,7 +846,8 @@ public:
      * between this verb's read of SxCR and its store would have EN written
      * back as one. stop() disarms a running stream. The caller clears a flag
      * before arming its enable, as prepare() does, or the enable raises an
-     * interrupt at once (10.4).
+     * interrupt at once (10.4). It opens the controller's gate: an enable
+     * armed before the first load() stands.
      */
     static void arm(uint32_t mask, bool on) {
         uint32_t bits = 0;
@@ -843,6 +863,7 @@ public:
         if ((mask & DmaFlag::direct_mode_error) != 0u) {
             bits |= Cr::dmeie;
         }
+        Block::bus_clock(true);
         typename C::Guard guard;
         if (bits != 0u) {
             regs().CR = on ? (regs().CR | bits) : (regs().CR & ~bits);
@@ -1035,12 +1056,18 @@ template <typename Stream>
 }
 /// The second half: the block, and EN. Nothing reads SxCR after it. What the
 /// engine remembers of the block it has stored by now, for a block of one
-/// item may be over before the next instruction.
+/// item may be over before the next instruction. And so has the program what
+/// it put into the block: SxM0AR takes an address as a number and the stores
+/// here are volatile, which orders them among themselves and not after the
+/// program's plain ones, so a compiler fence stands before EN - with a start
+/// inlined, GCC drops what the program stored into the block when it stores
+/// there again after the block's end.
 template <typename Stream>
 [[gnu::always_inline]] inline void run(uint32_t want, uint32_t address, size_t count) {
     auto& r = Stream::regs();
     r.M0AR = address;
     r.NDTR = static_cast<uint32_t>(count);
+    std::atomic_signal_fence(std::memory_order_seq_cst);
     r.CR = want | DmaV2Regs::Cr::en;
 }
 
@@ -1062,7 +1089,10 @@ template <typename Stream>
  * a test and a set, and calls start_claimed() with the mask off: a claimed
  * stream has no block in flight, so no completion can run under the start.
  * mark_busy() is the set without the test, for an owner whose own state
- * already says no block of its is in flight.
+ * already says no block of its is in flight. Nor is there a block for
+ * abandon() between the two: it is for what a start has started, and a
+ * handler that calls it on its peripheral's word alone is kept out from the
+ * claim to start_claimed()'s return.
  */
 template <typename C, uint8_t n, uint8_t s, uint8_t ch, typename Elem = uint8_t>
 class DmaV2TxEngine {
@@ -1529,7 +1559,9 @@ public:
 
     /// How many elements have arrived since the last take(). One load of
     /// SxNDTR; nothing is suspended and nothing can be refused, so the return
-    /// is a plain number.
+    /// is a plain number. Asked in one context, the one that starts the runs,
+    /// or with the handler that does either masked: what was counted is read
+    /// and then stored, and an end served in between would be counted twice.
     static uint16_t take() {
         const uint16_t capacity = st_.capacity;
         if (capacity == 0u) {
@@ -1826,13 +1858,18 @@ private:
         if ((to & 15u) == 0u) {
             cr |= Cr::mburst.of(burst);
         }
-        st_.busy = true;
+        // The last block's flags go before the engine is busy again, and busy
+        // and EN are one step: a busy() or an abandon() in a handler finds no
+        // block, or the one that runs.
         auto& r = Stream::regs();
         Stream::clear(DmaFlag::all);
         r.PAR = from;
         r.M0AR = to;
         r.NDTR = count;
         r.CR = cr;
+        std::atomic_signal_fence(std::memory_order_seq_cst);   // dma_v2_detail::run() says why
+        typename C::Guard guard;
+        st_.busy = true;
         r.CR = cr | Cr::en;
         return true;
     }

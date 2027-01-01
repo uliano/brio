@@ -434,6 +434,85 @@ TEST_CASE("the copy's abandon() against the end, and its verbs in a handler: one
     CHECK(given_up_inside > 0u);
 }
 
+TEST_CASE("the copy's start, its verbs in a handler at every instant of it: the block runs as the engine's, or not at all") {
+    static bool gives_up;
+    static unsigned taken;
+    unsigned inside = 0;
+    for (const bool giving_up : {false, true}) {
+        for (uint32_t at = 0; at < 120u; ++at) {
+            prepare([] {
+                if ((One::isr() & DmaFlag::complete) != 0u) {
+                    taken += gives_up ? Copy::abandon() : !Copy::busy();
+                    ++ends;
+                }
+            });
+            // A first block over and its end taken: its flags stand.
+            REQUIRE(Copy::copy(other.data(), static_cast<const uint8_t*>(out.data()), 4));
+            while (Copy::busy()) {
+                SimBus::idle();
+            }
+            const uint32_t faults = Copy::faults();
+            REQUIRE(One::prepare({.peripheral = out.data(), .memory = other.data(), .count = 4,
+                                  .config = {.direction = DmaDirection::memory_to_memory,
+                                             .priority = SimDmaPriority::very_high,
+                                             .use_fifo = true}}));
+            One::arm(DmaFlag::complete, true);
+            SimBus::enable(One::irq());
+            gives_up = giving_up;
+            taken = 0;
+            REQUIRE(One::trigger());
+            SimBus::advance(at);
+            const unsigned before = ends;
+            REQUIRE(Copy::copy(in.data() + 1, static_cast<const uint8_t*>(out.data() + 1), 40));
+            inside += before == 0u && ends != 0u;
+            // Forty bytes take longer than the verb: nothing has ended the
+            // block but the handler, and it says so.
+            if (giving_up) {
+                CHECK_MESSAGE(Copy::faults() - faults == taken, "at ", at);
+            }
+            {
+                SimDmaV2Chip::Guard guard;
+                CHECK_MESSAGE(Copy::busy() == CopySt::enabled(), "at ", at);
+            }
+            SimBus::advance(600);
+            CHECK(!Copy::busy());
+            CHECK(joined(SimBus::take_breaches()) == "");
+        }
+    }
+    CHECK(inside > 0u);
+}
+
+TEST_CASE("load() over a block that interrupts, at every instant: the end of the one it stops is not reported") {
+    unsigned stopped = 0;
+    for (uint32_t at = 0; at < 200u; ++at) {
+        prepare([] {
+            const uint32_t f = One::isr();
+            ends += (f & DmaFlag::complete) != 0u;
+        });
+        const auto block = [](uint16_t count, uint8_t* to) {
+            return DmaV2Transfer<SimDmaPriority>{.peripheral = out.data(), .memory = to, .count = count,
+                                                 .config = {.direction = DmaDirection::memory_to_memory,
+                                                            .peripheral_increment = true,
+                                                            .use_fifo = true}};
+        };
+        REQUIRE(One::prepare(block(32, in.data())));
+        One::arm(DmaFlag::complete, true);
+        SimBus::enable(One::irq());
+        REQUIRE(One::trigger());
+        SimBus::advance(at);
+        REQUIRE(One::load(block(8, other.data())));
+        const bool whole = std::equal(in.begin(), in.begin() + 32, out.begin());
+        stopped += !whole;
+        SimBus::advance(600);
+        // A first block that ended by itself may be reported or not; one that
+        // was stopped is not.
+        CHECK_MESSAGE((ends == 1u || (whole && ends == 2u)), "at ", at);
+        CHECK(One::armed() == DmaFlag::complete);
+        CHECK(joined(SimBus::take_breaches()) == "");
+    }
+    CHECK(stopped > 0u);
+}
+
 TEST_CASE("a copy ended by an error, asked for by the program and by a handler at every instant: one fault") {
     for (const uint16_t other_block : {uint16_t{8}, uint16_t{16}, uint16_t{24}}) {
         for (uint32_t lead = 0; lead < 90u; ++lead) {

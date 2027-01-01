@@ -177,7 +177,7 @@ is a brio task, which the kernel serves one event at a time):
 | `release()` | both channels off, the gate closed |
 | `claim_pad(ch)`, `claim_pad<Pin>()`, `release_pad` | the channel's pad in analog mode; the form with a type refuses another pad when it compiles |
 | `configure(ch, c)`, `config(ch)` | the setting, written with the channel stopped and left DISABLED; false, nothing written, for one the rules refuse |
-| `enable(ch, on)` | on or off; on versions 6 and 7 it waits for the ready flag, a bounded number of reads |
+| `enable(ch, on)` | on or off; on versions 6 and 7 it waits for the ready flag, a bounded number of reads, and on a channel just stopped for the fall of the old one first |
 | `wave(ch, w)` | the wave alone, on a running channel; taking it away and giving it back starts it again |
 | `sawtooth(ch, s)` | version 7: `DacSawtooth`, the ramp and its two triggers |
 | `sample_hold(ch, sample, hold, refresh)`, `busy(ch)` | the three times, in periods of the slow clock, on a disabled channel whose mode is set; false while `busy()` |
@@ -346,7 +346,7 @@ STM32H562.**
 | `l` | versions 6 and 7: signed samples on the scale |
 | `m` | versions 4, 6 and 7: the trimming, whole and by hand, each code given its time, the trim found inside the range and at neither end; what it refuses |
 | `n` | versions 4, 6 and 7: BWST down within four periods of the slow clock from the write of the mode; the times of sample-and-hold, their crossing in four periods more, what is refused |
-| `o` | a value converted with the channel off; on and off, one channel alone; the ready flag up |
+| `o` | a value converted with the channel off; on and off, one channel alone; the ready flag up, and up to stay when a stopped channel is started at once |
 | `p` | version 7: the sawtooth, its slope, its two ends, its restart, its triggers |
 | `v` | the voltage on the pads read by an ADC: the whole scale buffered and unbuffered, each channel on its own pad |
 
@@ -460,8 +460,8 @@ sequences.
   first edge and not before. The manuals do not say.
 - **The ready flag falls late** (STM32H562RG, 250 MHz): `configure()` on a
   running channel took 118 cycles, and the flag was seen down 19 to 26 cycles
-  after it returned. An `enable()` in that time sees the old flag and returns
-  at once; the output is ready 66 cycles after an enable.
+  after it returned. So `enable()` lets the old flag fall before it turns a
+  stopped channel on; the output is ready 66 cycles after an enable.
 
 ## Not covered yet
 
@@ -481,9 +481,10 @@ Implemented, not bench-verified:
 - **Versions 4 and 7: whether clearing DMAEN withdraws a request already
   raised.** The manuals do not say. Letter `i` prints which of the two a chip
   does; the way back is judged right in both.
-- **`enable()` straight after a `configure()` on a running channel**, version
-  7: the manuals give the fall of the ready flag no time. Letter `o` prints how
-  long it takes to fall; version 6's is among the findings.
+- **`enable()` straight after a stop**, versions 6 and 7: it waits for the old
+  ready flag to fall, which the manuals give no time. Letter `o` prints how long
+  it takes and judges that the flag `enable()` returned at stays up; version 6's
+  fall is among the findings.
 - **The interface's rate** (HFSEL): a trigger every 7 cycles at 250 MHz, read
   at the output register, would show it.
 - **Sample-and-hold holding a level**: a capacitor of 100 nF on the pad and

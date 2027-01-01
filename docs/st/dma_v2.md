@@ -50,7 +50,9 @@ What decides correctness even there:
 - **A buffer the stream writes needs the compiler told.** The compiler sees an
   address handed to a register and may keep the buffer's old bytes in a
   register of its own. A `volatile` read answers it, or a compiler fence
-  between the completion and the read.
+  between the completion and the read. The other way needs nothing of the
+  program: every start places a compiler fence before the enable, so what was
+  stored into a source is there when the stream reads it.
 - **A false answer means nothing was started**: a block still runs, the block
   is empty or longer than 65535 elements, an address is null or not aligned on
   its element.
@@ -203,7 +205,11 @@ copy `low`. A transport names its own.
 from its completion's handler; an owner that starts blocks from both puts its
 own guard around `claim()` and then calls `start_claimed()`. `service()`,
 `service_ring()` and `isr()` run in the stream's vector, which the program
-binds. The readings are safe from any context.
+binds. The readings are safe from any context, but for `take()`, which stores
+what it has counted and belongs to the context that starts the runs. So are
+the copy engine's `busy()` and `abandon()`, a handler that comes in under the
+copy's own start included. A transmit engine's `abandon()` is for a block that
+has started: between `claim()` and `start_claimed()` there is none.
 
 **What waits.** `abort()`, `stop()`, `abandon()`, `load()`, `prepare()` and an
 engine's `arm()` wait for EN to read 0: the access in progress and at most

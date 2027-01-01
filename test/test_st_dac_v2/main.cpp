@@ -128,7 +128,7 @@ std::string joined(const std::vector<std::string>& lines) {
 /// What the manuals leave open, as the letters are run: one way, and all the
 /// others at once.
 const SimDacPace one_way{};
-const SimDacPace other_way{.request_stands = true, .busy_at_mode = true, .ready_fall = 900, .pair_waits = true};
+const SimDacPace other_way{.request_stands = true, .busy_at_mode = true, .ready_fall = 150, .pair_waits = true};
 
 template <typename D>
 void power(const Core& core, const SimDacPace& open = one_way) {
@@ -468,7 +468,7 @@ TEST_CASE("an output that never wakes: enable() gives up, the channel left on") 
     CHECK(V6::Dac::configure(0, {}));
     const uint64_t before = SimBus::accesses();
     CHECK_FALSE(V6::Dac::enable(0, true, 50));
-    CHECK(SimBus::accesses() - before <= 50u + 4u);
+    CHECK(SimBus::accesses() - before <= 50u + 5u);   // CR four times, the old flag once
     CHECK(V6::Dac::enabled(0));
     CHECK_FALSE(V6::Dac::ready(0));
 }

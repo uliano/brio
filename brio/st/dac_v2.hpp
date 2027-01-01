@@ -119,7 +119,8 @@ enum class DacV7Wave : uint8_t { none = 0, noise = 1, triangle = 2, sawtooth = 3
 /// The largest value of a wave: 2^(code + 1) - 1. For the noise it is the
 /// mask of the shift register, for the triangle its peak. Codes 11 to 15
 /// all mean 4095.
-/// Keep the level plus this at or under 4095: past it the sum wraps
+/// Keep the level plus this at or under 4095: past it the sum was measured
+/// to wrap, though the manuals say that it is made "without overflow"
 /// (docs/st/dac_v2.md).
 constexpr uint16_t dac_wave_amplitude(uint8_t code) {
     return static_cast<uint16_t>((1u << ((code > 11u ? 11u : code) + 1u)) - 1u);
@@ -656,9 +657,13 @@ public:
      * this waits for the flag, `spins` reads of it at most, because a write
      * or a trigger before it is not allowed; false when it never comes, the
      * channel left on. Versions 2 and 4 have none: the time is the caller's
-     * to spend, and this returns at once. The flag's fall after a channel is
-     * stopped has no time in the manuals, so an enable() straight after a
-     * configure() on a RUNNING channel may see the old one and return early.
+     * to spend, and this returns at once.
+     *
+     * The flag of a channel just stopped falls late, and the manuals give the
+     * fall no time. So a channel that is off while its flag still stands is
+     * turned on only after the flag has fallen, `spins` reads more at most: a
+     * channel stopped and started again is not taken for ready on the word of
+     * the life before. One read where the channel has been off for a while.
      */
     static bool enable(uint8_t ch, bool on, uint32_t spins = 0x40000u) {
         if (!channel_valid(ch) || calibrating(ch)) {
@@ -666,6 +671,12 @@ public:
         }
         Block& r = regs();
         const uint32_t en = Cr::en1 << shift(ch);
+        if constexpr (has_rate) {
+            if (on && (r.CR & en) == 0u) {
+                for (uint32_t left = spins; left != 0u && (r.SR & Flag::ready(ch)) != 0u; --left) {
+                }
+            }
+        }
         r.CR = on ? (r.CR | en) : (r.CR & ~en);
         if constexpr (has_rate) {
             if (on) {

@@ -83,7 +83,12 @@
  * are called by the program's handler for the channel's own vector - one
  * line a channel - and nowhere else. A run handed to a
  * start, and the cell of a fill or a fixed start, is the caller's and is
- * lent to the channel until the block ends, which nothing checks.
+ * lent to the channel until the block ends, which nothing checks. What the
+ * program stored there before a start is in memory when the channel runs:
+ * every engine's start has a compiler fence (std::atomic_signal_fence, no
+ * instruction) before the store of EN, for the channel's registers are
+ * volatile, which orders them among themselves and not after the program's
+ * plain stores.
  *
  * The controller's shape, and what each part of it costs (the inventory is
  * docs/st/gpdma_v1.md's, "The silicon's offer, and what this driver
@@ -528,7 +533,9 @@ public:
  * the block; a transport whose thread and completion handler both start
  * blocks masks claim() alone and calls launch() unmasked - a claimed
  * channel has no block in flight, so no completion can run under the
- * programming.
+ * programming. Nor is there a block for abandon() between the two: it is
+ * for what a launch() has started, and a handler that calls it on its
+ * peripheral's word alone is kept out from the claim to the launch's return.
  */
 template <GpdmaV1Chip C, uint8_t n, uint8_t ch, typename Elem = uint8_t>
 class GpdmaV1TxEngine {
@@ -761,6 +768,7 @@ private:
         r.CSAR = C::address(first);
         r.CBR1 = static_cast<uint32_t>(count * sizeof(T));
         st_.in_flight = static_cast<uint16_t>(count);
+        std::atomic_signal_fence(std::memory_order_seq_cst);   // the program's stores into the run before EN
         r.CCR = st_.cr | Ccr::en;
         return true;
     }
@@ -1009,6 +1017,7 @@ public:
         // be written when EN = 0"), then EN in a store of its own.
         const uint32_t cr = st_.cr | Ccr::htie | Ccr::lap;
         r.CCR = cr;
+        std::atomic_signal_fence(std::memory_order_seq_cst);   // the item above, and the program's own stores
         r.CCR = cr | Ccr::en;
         return true;
     }
@@ -1028,7 +1037,10 @@ public:
     }
 
     /// How many elements of the one-shot run have landed since the last
-    /// take(): one load of CxDAR and a subtraction.
+    /// take(): one load of CxDAR and a subtraction. Asked in one context, the
+    /// one that starts the runs, or with the handler that does either masked:
+    /// what was counted is read and then stored, and an end served in between
+    /// would be counted twice.
     static uint16_t take() {
         if (st_.capacity == 0u) {
             return 0;
@@ -1136,6 +1148,7 @@ private:
         r.CFCR = DmaFlag::all;
         r.CDAR = st_.run_first;
         r.CBR1 = static_cast<uint32_t>(count * sizeof(T));
+        std::atomic_signal_fence(std::memory_order_seq_cst);   // none of the program's stores falls into the run later
         r.CCR = st_.cr | Ccr::en;
         return true;
     }
@@ -1307,6 +1320,7 @@ public:
         r.CFCR = DmaFlag::all;
         const uint32_t cr = st_.cr | Ccr::lap;
         r.CCR = cr;
+        std::atomic_signal_fence(std::memory_order_seq_cst);   // the table and the item are written by now
         r.CCR = cr | Ccr::en;
         return true;
     }

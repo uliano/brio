@@ -361,7 +361,7 @@ constexpr uint8_t otg_turnaround_for(uint32_t ahb_hz, bool high_speed_core = fal
 /// The waits of the disabling sequences (22.17.6), for a run-out's record.
 enum class OtgWait : uint8_t {
     none = 0,
-    in_nak,        ///< INEPNE after SNAK on an IN endpoint
+    in_nak,        ///< INEPNE after SNAK on an IN endpoint: a halt's
     in_disable,    ///< EPDISD after EPDIS on an IN endpoint
     out_nak,       ///< GONAKEFF after SGONAK
     out_disable,   ///< EPDISD after EPDIS on an OUT endpoint
@@ -884,9 +884,7 @@ struct OtgV1 {
         // stopped (gate_clocks(), legal while the bus is suspended) only the
         // register interface runs (RM0383 22.8), so no NAK, no NAK pattern and
         // no disable would ever be confirmed and every wait would run out.
-        if ((regs().PCGCCTL & clocks_held) != 0u) {
-            regs().PCGCCTL &= ~clocks_held;
-        }
+        start_clocks();
         // A release with something to disable starts a fresh run-out list
         // (release_runouts()); one that finds every endpoint idle keeps the
         // last.
@@ -937,8 +935,16 @@ struct OtgV1 {
      * the tokens. The OUT endpoint needs no NAK of its own: what came lies in
      * the receive FIFO and the credits are kept here. EPENA and EPDIS are
      * written zero, which leaves them (set-only bits), so a transfer that
-     * ends meanwhile is not enabled again over an empty count. The NAK's wait
-     * is bounded by flag_spins polls.
+     * ends meanwhile is not enabled again over an empty count.
+     *
+     * THE NAK'S WAIT, in the vector with every other handler held off:
+     * 22.17.6 has INEPNE answer the SNAK, and 22.16.4 says that it means the
+     * core has sampled the bit, not that a NAK was sent. Whether it rises
+     * with no IN token on the wire no chip has been asked. Should one want
+     * the token, a halt or a release over a packet no host is reading lasts
+     * flag_spins polls, over 1 ms; it is then counted in disable_runouts()
+     * and last_runout() names it (OtgWait::in_nak), and the halt holds all
+     * the same.
      */
     static void stall(uint8_t address, bool on) {
         const uint8_t n = usb_ep_number(address);
@@ -946,7 +952,9 @@ struct OtgV1 {
             return;   // endpoint zero's halt: taken and not acted on (util/usb/usb_device.hpp)
         }
         if (usb_ep_is_in(address)) {
-            (void)quiet_in(n);   // a NAK not confirmed: STALL takes priority over it all the same
+            if (!quiet_in(n)) {   // STALL takes priority over the NAK all the same
+                runout(OtgWait::in_nak, n, regs().IN[n].CTL, regs().IN[n].INT);
+            }
             const uint32_t was = regs().IN[n].CTL;
             const uint32_t plain = was & ~(Diepctl::epena.mask | Diepctl::epdis.mask);
             if (on) {
@@ -1144,10 +1152,13 @@ struct OtgV1 {
 
     // ---- the bench verbs --------------------------------------------------------------
     /// The PHY clock stopped and HCLK gated inside the core (22.8): legal
-    /// only while the bus is suspended or no session is valid, and undone
-    /// by the resume the core detects on its own. A bench suite's verb,
-    /// main context: PCGCCTL is the core's, so it is written inside the
-    /// LineGuard this takes.
+    /// only while the bus is suspended or no session is valid. At the host's
+    /// resume the core starts both clocks by itself (22.8), and the vector
+    /// takes the two bits back, which the register leaves to the application
+    /// (22.16.5); the device's own wake-up is signalled with the clocks
+    /// running, so the caller takes them back before remote_wakeup(). A
+    /// bench suite's verb, main context: PCGCCTL is the core's, so it is
+    /// written inside the LineGuard this takes.
     static void gate_clocks(bool on) {
         LineGuard line;
         regs().PCGCCTL = (regs().PCGCCTL & ~clocks_held) | (on ? clocks_held : 0u);
@@ -1434,6 +1445,7 @@ private:
         }
         if ((sts & Gintsts::wkupint.mask) != 0u) {
             regs().GINTSTS = Gintsts::wkupint.mask;
+            start_clocks();   // a stop left standing would act again at the next suspend
             ev.raise(UsbEvent::resume);
         }
         if ((sts & Gintsts::srqint.mask) != 0u) {
@@ -1449,6 +1461,14 @@ private:
             mode_mismatches_ = mode_mismatches_ + 1u;
         }
         return ev.events;
+    }
+
+    /// The core's clocks running again after gate_clocks(true), if it was
+    /// called: a load and a test when it was not.
+    static void start_clocks() {
+        if ((regs().PCGCCTL & clocks_held) != 0u) {
+            regs().PCGCCTL &= ~clocks_held;
+        }
     }
 
     /// The reset the host drives, answered as 22.17.5's "endpoint
@@ -1514,13 +1534,14 @@ private:
     /// The transfer an idle OUT endpoint is given: as many packets as stand
     /// armed. Nothing to do while one is running - the core is already
     /// taking packets, and the transfer-size register may not be touched
-    /// while EPENA stands.
+    /// while EPENA stands. The size counts each packet up to the word's
+    /// boundary (22.17.6, the OUT transfers' application requirements).
     static void rearm_out(uint8_t n) {
         if (n == 0u || out_credits_[n] == 0u || (regs().OUT[n].CTL & Doepctl::epena.mask) != 0u) {
             return;
         }
         const uint32_t packets = out_credits_[n];
-        regs().OUT[n].TSIZ = Doeptsiz::pktcnt.of(packets) | (packets * out_mps_[n]);
+        regs().OUT[n].TSIZ = Doeptsiz::pktcnt.of(packets) | (packets * ((out_mps_[n] + 3u) & ~3u));
         regs().OUT[n].CTL |= Doepctl::epena.mask | Doepctl::cnak.mask;
         out_armed_[n] = static_cast<uint8_t>(packets);
     }
@@ -1589,14 +1610,15 @@ private:
     /// the core's state at that moment kept for last_runout() - which wait,
     /// which endpoint, GINTSTS, the endpoint's control and flag words, DSTS,
     /// and the receive FIFO's top status word read without popping it
-    /// (GRXSTSR, 22.16.2), 0 with the FIFO empty.
+    /// (GRXSTSR, 22.16.2), 0 with the FIFO empty. A halt's, in_nak, belongs
+    /// to no release and stays out of release_runouts().
     static void runout(OtgWait wait, uint8_t n, uint32_t ctl, uint32_t flags) {
         disable_runouts_ = disable_runouts_ + 1u;
         const uint32_t sts = regs().GINTSTS;
         last_runout_ = OtgRunOut{.wait = wait, .endpoint = n, .gintsts = sts, .ctl = ctl, .flags = flags,
                                  .dsts = regs().DSTS,
                                  .rx_top = (sts & Gintsts::rxflvl.mask) != 0u ? regs().GRXSTSR : 0u};
-        if (release_runout_count_ < max_release_runouts) {
+        if (wait != OtgWait::in_nak && release_runout_count_ < max_release_runouts) {
             release_runouts_[release_runout_count_] = last_runout_;
             release_runout_count_ = static_cast<uint8_t>(release_runout_count_ + 1u);
         }
@@ -1606,10 +1628,11 @@ private:
     /// Programming for IN endpoints": EPDIS (with SNAK) and EPDISD waited for
     /// - the core clears EPENA with it - the FIFO flushed by the caller. The
     /// chapter's other sequence, "IN endpoint disable", waits first for the
-    /// NAK to be effective (INEPNE), which the core answers on an IN token,
-    /// and a host not reading the endpoint, or no host at all, sends none; a
-    /// release keeps nothing of the endpoint's packet, so the transfer-stop
-    /// form serves every release. A wait that runs out is counted and
+    /// NAK to be effective (INEPNE), which no chip has been seen to answer
+    /// without an IN token, and a host not reading the endpoint, or no host
+    /// at all, sends none; a release keeps nothing of the endpoint's packet,
+    /// so the transfer-stop form, which has no such wait, serves every
+    /// release. A wait that runs out is counted and
     /// recorded; the control word is cleared either way.
     static void disable_in(uint8_t n) {
         Word& ctl = regs().IN[n].CTL;
@@ -1684,8 +1707,9 @@ private:
     /// chapter gives for "an interrupt from the host, typically a reset",
     /// which waits for no IN token - its FIFO flushed, a held packet dropped
     /// (withdraw_control()). Not the "IN endpoint disable" form, whose first
-    /// wait (INEPNE) the core answers only on an IN token: at a bus reset no
-    /// token can come, and the wait would run out in the vector. No drain:
+    /// wait (INEPNE) no chip has been seen to answer without an IN token: at
+    /// a bus reset no token can come, and should it want one the wait would
+    /// run out in the vector. No drain:
     /// the vector is between the report and the device's answer, and the
     /// next entry is the next report's.
     static void withdraw_answer() {

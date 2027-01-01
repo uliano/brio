@@ -40,6 +40,9 @@
  *    clears the STALL;
  *  - what confirms the NAK of an IN endpoint (INEPNE): the store of SNAK by
  *    itself, or `nak_needs_token`, the next IN token;
+ *  - who takes STPPCLK and GATEHCLK back at a resume: the core, which starts
+ *    both clocks by itself (22.8), or `gates_stand`, the program, as the
+ *    register's text has it (22.16.5), over clocks that run already;
  *  - the host's resume raises WKUPINT whoever asked for it first, as 22.5.2
  *    says of a resume from the host; no bench has seen one that follows the
  *    device's own signalling;
@@ -135,6 +138,8 @@ public:
     bool nak_at_token = false;
     /// INEPNE at the next IN token instead of by itself.
     bool nak_needs_token = false;
+    /// The two bits of PCGCCTL left standing by the clocks' own start.
+    bool gates_stand = false;
     /// A flag of GRSTCTL that never answers: AHBIDL never rises, CSRST,
     /// TXFFLSH or RXFFLSH never falls.
     enum class Stuck : uint8_t { no, idle, core, tx, rx } stuck = Stuck::no;
@@ -160,7 +165,7 @@ public:
         gate_ = false;
         padded_ = false;
         was_up_ = false;
-        nak_at_token = nak_needs_token = false;
+        nak_at_token = nak_needs_token = gates_stand = woken_ = false;
         stuck = Stuck::no;
         room_late = 0;
         deaf_ = false;
@@ -358,6 +363,10 @@ public:
                 quiet_at_ = SimBus::never;
                 regs_.set(Regs::Gintsts::reg, Regs::Gintsts::usbsusp, 1);
                 regs_.set(Regs::Dsts::reg, Regs::Dsts::suspsts, 1);
+                woken_ = false;   // a stop that still stands stops them again
+                if (regs_.has(Regs::Pcgcctl::reg, Regs::Pcgcctl::stppclk)) {
+                    phy_at_ = now + ns(500);
+                }
             }
         }
         // The flags popped entries raise, in their order.
@@ -989,8 +998,8 @@ private:
             }
             in_[n].left = in_[n].unwritten = size;
             check_map(fifo_of(n));
-        } else if (n != 0u && size != packets * most) {
-            breach(name(n, in) + ": a size that is not its packets' (22.17.6)");
+        } else if (n != 0u && size != packets * ((most + 3u) & ~3u)) {
+            breach(name(n, in) + ": a size that is not its packets', each up to the word's boundary (22.17.6)");
         }
     }
     void disable_asked(uint8_t n, bool in, uint32_t was, uint32_t value) {
@@ -1293,7 +1302,8 @@ private:
     /// The PHY's clock stopped or HCLK gated: the register interface alone
     /// runs (22.8).
     bool held() const {
-        return (regs_.get(Regs::Pcgcctl::reg) & (Regs::Pcgcctl::stppclk.mask | Regs::Pcgcctl::gatehclk.mask)) != 0u;
+        return !woken_ &&
+               (regs_.get(Regs::Pcgcctl::reg) & (Regs::Pcgcctl::stppclk.mask | Regs::Pcgcctl::gatehclk.mask)) != 0u;
     }
     bool alive() const {
         return gate_ && forced_ && phy_chosen_ && pulled_up() && !held() && !regs_.has(Regs::Grstctl::reg, Regs::Grstctl::csrst);
@@ -1317,6 +1327,9 @@ private:
         if ((rose & P::stppclk.mask) != 0u) {
             phy_at_ = SimBus::now() + ns(500);
         }
+        if ((regs_.get(P::reg) & (P::stppclk.mask | P::gatehclk.mask)) == 0u) {
+            woken_ = false;
+        }
         if ((fell & P::stppclk.mask) != 0u) {
             phy_at_ = SimBus::never;
             regs_.set(P::reg, P::physusp, 0);
@@ -1326,7 +1339,9 @@ private:
     void clocks_wake() {
         using P = Regs::Pcgcctl;
         phy_at_ = SimBus::never;
-        regs_.put(P::reg, regs_.get(P::reg) & ~(P::stppclk.mask | P::gatehclk.mask | P::physusp.mask));
+        woken_ = gates_stand;
+        regs_.put(P::reg, regs_.get(P::reg) &
+                              ~(gates_stand ? P::physusp.mask : P::stppclk.mask | P::gatehclk.mask | P::physusp.mask));
     }
     void session_moved() {
         const bool now = kind_.newer
@@ -1441,6 +1456,7 @@ private:
     uint64_t gonak_at_ = SimBus::never;
     uint64_t quiet_at_ = SimBus::never;
     uint64_t phy_at_ = SimBus::never;
+    bool woken_ = false;   ///< the clocks run over bits that still ask them to stop
     uint64_t enum_at_ = SimBus::never;
     uint64_t wakes_from_ = SimBus::never;
 };

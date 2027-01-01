@@ -249,9 +249,9 @@ private:
     static bool same(const FdcanFrame& sent, const FdcanFrame& got) {
         bool ok = got.id == sent.id && got.extended == sent.extended && got.remote == sent.remote &&
                   got.fd == sent.fd && got.bit_rate_switch == sent.bit_rate_switch &&
-                  got.length == (sent.remote ? 0u : sent.length);
+                  got.length == sent.length;
         for (uint8_t i = 0; i < got.length; ++i) {
-            ok = ok && got.data[i] == sent.data[i];
+            ok = ok && got.data[i] == (sent.remote ? 0u : sent.data[i]);
         }
         return ok;
     }
@@ -923,6 +923,15 @@ private:
         remote.extended = true;
         ok = loop(remote) && ok;
         bench.verdict("a remote frame of each kind, with no data", ok);
+        // 44.3.8: the element keeps the DLC of a remote frame, which is the
+        // length it asks for, and no data follow it.
+        ok = true;
+        for (uint8_t length = 0; length <= 8u; ++length) {
+            FdcanFrame asks = make(0x321, length, length);
+            asks.remote = true;
+            ok = loop(asks) && ok;
+        }
+        bench.verdict("a remote frame tells the length it asks for, and brings no data", ok);
 
         // The words the block writes, against 44.3.8 and 44.3.10. Under a
         // standard identifier the eighteen low bits of R0 mean nothing, and
@@ -1943,14 +1952,21 @@ private:
         Can::power_down(false);
 
         // The program's own way to put the block away.
-        ok = up(base()) && Can::interrupts(FdcanFlag::all, true);
+        ok = up(base()) && Can::interrupts(FdcanFlag::all, true) && Can::interrupt_line(FdcanGroup::rx_fifo0, 1);
         Can::interrupt_lines(true, true);
         Can::release();
-        ok = ok && !Can::bus_clock();
-        Can::bus_clock(true);
         ok = ok && Can::bus_clock() && Can::in_init() && Can::interrupts() == 0u && !Can::interrupt_line_enabled(0) &&
-             !Can::interrupt_line_enabled(1) && Can::regs().TEST != 0u;
-        bench.verdict("release() stops it, masks it and closes its clock, its configuration kept", ok);
+             !Can::interrupt_line_enabled(1) && Can::interrupt_line() == 0u && Can::regs().TEST != 0u;
+        bench.verdict("release() stops it and masks it, every group back on line 0, its configuration kept", ok);
+
+        // A module put away asleep: no reset between, for the reset is every
+        // instance's.
+        ok = up(base());
+        Can::power_down(true);
+        ok = ok && wait(stopped, bits(200));
+        Can::release();
+        ok = ok && Can::enter(base()) && !Can::power_down() && Can::start() && loop(make(0x78, 8));
+        bench.verdict("released with its clock stop granted, it is entered and started again without a reset", ok);
         quiet();
     }
 
@@ -1989,6 +2005,14 @@ private:
             ok = ok && Can::rx_available(0) == 1u && Other::rx_available(0) == 1u && Can::rx_read(0, got) && same(mine, got) &&
                  Other::rx_read(0, got) && same(its, got);
             bench.verdict("two instances in loop-back at once hear each itself", ok);
+            Other::release();
+            ok = Can::bus_clock() && loop(mine);
+            bench.verdict("one released, the other goes on", ok);
+            ok = Other::enter(base()) && Other::start();
+            settle();
+            ok = ok && Other::tx_put(its).has_value() && wait([] { return Other::rx_available(0) == 1u; }, bits(frame_time)) &&
+                 Other::rx_read(0, got) && same(its, got);
+            bench.verdict("and the released one comes back beside it", ok);
             ok = Other::stop() && Other::configuration(true) && Other::nominal_timing(slow);
             Can::reset();
             ok = ok && Other::regs().NBTP == Regs::Nbtp::reg.reset;

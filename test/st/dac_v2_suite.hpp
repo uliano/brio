@@ -1114,8 +1114,7 @@ private:
             bench().equals("  the value is still there", Dac::output(ch), 321u);
             bench().verdict("  and off again", number(ch), Dac::enable(ch, false) && !Dac::enabled(ch));
             if constexpr (has_rate) {
-                // The manuals give its fall no time. An enable() straight after
-                // a configure() that stopped the channel may find it still up.
+                // The manuals give its fall no time.
                 (void)wait([&] { return !Dac::ready(ch); }, us(100));
                 (void)Dac::enable(ch, true);
                 (void)wait([&] { return Dac::ready(ch); }, us(100));
@@ -1131,6 +1130,22 @@ private:
                 } else {
                     say("a running channel set again: the ready flag is still up after 100 us");
                 }
+                // Stopped and started in one breath, the flag of the life before
+                // may still be up, and falls later: what enable() returns at is
+                // the new one, which stays. The time it is looked at is past
+                // both: on an STM32H562RG the fall comes within 30 cycles and
+                // the rise 66 after the enable.
+                (void)Dac::enable(ch, true);
+                (void)wait([&] { return Dac::ready(ch); }, us(100));
+                pause(us(10));
+                (void)Dac::configure(ch, Config{});
+                bool stands = Dac::enable(ch, true);
+                const uint32_t t4 = Desk::cycles();
+                do {
+                    stands = Dac::ready(ch) && stands;
+                } while (Desk::cycles() - t4 < us(2) + 1000u);
+                bench().verdict("  enabled straight after a stop, it returns at a flag that stays", number(ch), stands);
+                (void)Dac::configure(ch, Config{});
             }
             (void)Dac::enable(ch, true, 0);
             bench().verdict("enable() with no patience leaves the channel on", number(ch), Dac::enabled(ch));

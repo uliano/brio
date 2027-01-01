@@ -102,8 +102,10 @@ them, and a single selector of the kernel clock, the one the bit times are
 counted in. The divider of that clock, `FDCAN_CKDIV`, is a register of FDCAN1
 alone and divides for everybody; "the clock divider must be modified before
 configuring the other FDCAN instances" (44.4.37). `enter()` therefore does not
-pulse the reset, and `clock_divider()` writes only while FDCAN1 is in its
-configuration state, whichever module asks.
+pulse the reset, `release()` leaves the clock gate open - closing it would
+stop another module in the middle of a frame, so the program closes it with
+`bus_clock(false)` when it has released them all - and `clock_divider()` writes
+only while FDCAN1 is in its configuration state, whichever module asks.
 
 **INIT and CCE are the whole configuration gate** (44.3.4). A protected
 register is writable only with `CCCR.INIT` and `CCCR.CCE` both set, so every
@@ -211,7 +213,8 @@ The arithmetic, which depends on no chip:
   aligned, 0 to 0x7FF standard and 0 to 0x1FFF_FFFF extended; the RAM keeps a
   standard one in bits 28 to 18 (table 412) and the driver shifts it, because
   the filters are written with the natural number. Its `length` is bytes and
-  not the DLC.
+  not the DLC; of a remote frame it is the length asked for, and no data come
+  with it.
 - `fdcan_encode_tx()`, `fdcan_decode_rx()`, `fdcan_decode_event()` and the two
   makers of filter words are `constexpr`.
 - `FdcanConfig` is everything `enter()` writes, and `fdcan_config_valid()`
@@ -239,7 +242,8 @@ The module, `Fdcan<n>`:
 - **receiving**: `rx_available()`, `rx_read()`, `rx_peek()`,
   `rx_acknowledge()`, `rx_read_overwrite()`;
 - **transmitting**: `tx_put()`, `tx_put_buffer()`, `tx_request()`,
-  `tx_cancel()`, `tx_pending()`, `tx_occurred()`, `tx_cancelled()`, the
+  `tx_cancel()` (for the queue: 44.3.6 does not intend a cancellation for the
+  FIFO), `tx_pending()`, `tx_occurred()`, `tx_cancelled()`, the
   interrupt enables of each buffer, and the event FIFO's
   `events_available()` and `event_read()`;
 - **the counters**: `timestamp()`, `timeout()` and their values;
@@ -256,6 +260,22 @@ picture, and no verb reads one field of either.
 **What waits.** `init_mode()`, and so `enter()`, `start()`, `stop()` and
 `release()`, wait for INIT to cross, at most `sync_spins` reads of the
 register, and answer false when it does not. Every other verb returns at once.
+
+**`tx_put()` answers empty for two passing reasons**: the three buffers are
+taken, or the request before it has not been taken yet. A request written while
+the block scans its buffers for the next frame stays in TXBAR until the scan
+ends, and until then the put index names the buffer of that request (44.4.27,
+44.4.29): a second frame written there would replace the first. Either way a
+frame is pending, so the program asks again, at once or when a transmission
+completes.
+
+**An extended filter is two words**, and a module on the bus may be given a new
+one: `extended_filter()` switches the element off while it writes the second.
+The list of standard filters is one word an element and needs no such care.
+
+**`enter()` withdraws a clock stop** that `power_down()` asked for and nobody
+took back, which would keep INIT set, and **`release()` puts every interrupt group
+back on line 0**.
 
 **What a handler may touch.** CCCR, IE and ILS are read, modified and written
 back, so configure from the main loop, before the interrupts run. The flags,
@@ -346,8 +366,8 @@ console:
 | `l` | fifteen flags on the two lines, group by group, each cleared alone |
 | `m` | errors on a line that answers nothing: stuck dominant, bus off and the way back, one attempt and the flags it raises, the error log |
 | `n` | the test register's two modes, the pads' levels, external loop-back on the pad, the modes that send nothing |
-| `o` | power-down, idle and with three frames pending; `release()` |
-| `p` | what the modules share: the divider, the reset, two in loop-back at once |
+| `o` | power-down, idle and with three frames pending; `release()`, and `enter()` after it |
+| `p` | what the modules share: the divider, the reset, two in loop-back at once, one released beside the other |
 | `q` | two nodes on one wire: frames both ways, arbitration to the last bit |
 | `r` | two nodes that disagree: a frame with no answer, a passive sender, a listener, an FD frame at a classic node, the two FD formats |
 
@@ -602,11 +622,9 @@ nothing.
 - **Where the secondary sample point falls**: `tdc_offset` and `tdc_filter` are
   checked against their fields alone, since the right place depends on the
   transceiver's delay.
-- **A request made while a Tx scan runs**: by 44.4.27 its effect on the put
-  index can be delayed and by 44.4.29 its bit stays in TXBAR until the scan
-  ends, so a `tx_put()` right after another could take the same buffer again
-  and lose the first frame; the manual gives no length for a scan, three
-  `tx_put()` in a row passed on the STM32G0B1, and it has not been met.
+- **A request made while a Tx scan runs**, and so `tx_put()` refused for it:
+  only the model stages it. The manual gives no length for a scan, and three
+  `tx_put()` in a row passed on the STM32G0B1.
 - **Whether the timeout counter starts again in the continuous mode**: 44.3.4
   says that it does and 44.4.11 that it stops. No second period was measured.
 - **Timestamps in CAN FD**: 44.4.8 warns that the internal counter is no

@@ -58,6 +58,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <atomic>
 #include <span>
 #include <utility>
 
@@ -1022,6 +1023,23 @@ private:
     // h - the receive engine: a run
     // =============================================================================
 
+    /// Two bytes stored into a block before its start and two others once it has
+    /// ended, with inline code alone in between, which a compiler looks
+    /// through: nothing here tells it that somebody read the first ones, for
+    /// that is the start's to do. True when they are what landed.
+    [[gnu::noinline]] static bool stored_then_started() {
+        bool ok = Rx::start(std::span<uint8_t>(to_, 2));
+        from_[0] = 0x3C;
+        from_[1] = 0xC3;
+        ok &= Tx::start(std::span<const uint8_t>(from_, 2));
+        for (uint32_t left = 12u * Loop::frame + long_enough(2); (!Rx::idle() || Tx::busy()) && left != 0u; --left) {
+        }
+        from_[0] = 0;
+        from_[1] = 0;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        return ok && to_[0] == 0x3Cu && to_[1] == 0xC3u;
+    }
+
     static void th_receive() {
         fresh();
         Loop::begin(true, true);
@@ -1062,6 +1080,8 @@ private:
              wait([] { return Rx::idle() && !Tx::busy(); }, 40u * Loop::frame + long_enough(30));
         bench().verdict("start_discard(): thirty bytes into one cell, none for take()",
                         ok && copied(29, 64, 1) && Rx::capacity() == 0u && Rx::take() == 0u && !Rx::full());
+        bench().verdict("what the program stored before a start is what goes out, whatever it stores there after the end",
+                        stored_then_started());
         bench().verdict("and two runs after it, each counted from its own first element",
                         carry(25, 42) && Rx::take() == 25u && carry(40, 46) && Rx::take() == 40u && Rx::full());
         Rx::arm(Loop::in(), Loop::in_request);

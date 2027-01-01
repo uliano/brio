@@ -71,8 +71,9 @@ A buffer the channel writes needs the compiler told before the program reads
 it back, because the compiler sees only an address handed to a register and
 may keep old values in its own registers: `busy()` tells it - every answer
 once the channel's enable reads clear is a compiler fence
-(`std::atomic_signal_fence`), and `copy()` and `fill()` place one before the
-enable, so the program's stores into the source are made first. A program that
+(`std::atomic_signal_fence`), and `copy()`, `fill()` and every start of the
+other engines place one before the enable, so the program's stores into the
+source are made first. A program that
 learns of a completion another way (a channel's flags polled by hand, as in "A
 channel by hand" below) places the fence itself, or reads through `volatile`;
 util/ring.hpp's HardwareRing places its own. The fences are compiler-only,

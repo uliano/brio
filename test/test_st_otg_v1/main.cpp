@@ -421,6 +421,34 @@ TEST_CASE("a wake-up at every instant of the suspend's service: both reported, e
     no_breach();
 }
 
+TEST_CASE("the clocks stopped through a suspend: after the resume neither stop stands, whoever takes it back") {
+    for (const bool stand : {false, true}) {
+        CAPTURE(stand);
+        Bare b;
+        core().gates_stand = stand;
+        for (unsigned round = 0; round < 2u; ++round) {
+            b.frame();
+            host().suspend();
+            b.until([] { return Usb::suspended(); });
+            REQUIRE(Usb::suspended());
+            // The program's word alone stops them, at the first suspend.
+            Bare::pass(4'800);
+            CHECK_FALSE(Usb::phy_suspended());
+            if (round == 0u) {
+                Usb::gate_clocks(true);
+                Bare::pass(4'800);
+                CHECK(Usb::phy_suspended());
+            }
+            host().resume();
+            b.until([] { return !Usb::suspended(); });
+            Bare::pass(30u * 48'000u);   // the host's 20 ms of signalling, and its silence
+            b.serve();
+            CHECK((core().look(Regs::Pcgcctl::reg) & (Regs::Pcgcctl::stppclk.mask | Regs::Pcgcctl::gatehclk.mask)) == 0u);
+        }
+    }
+    no_breach();
+}
+
 TEST_CASE("a bus reset while the device signals its wake-up: the signalling and the suspend are over") {
     Bare b;
     b.frame();
@@ -616,6 +644,53 @@ TEST_CASE("an IN endpoint halted at every instant of its packet: the packet once
             CHECK(before > 2u);
             CHECK(after > 2u);
         }
+    }
+    no_breach();
+}
+
+TEST_CASE("a halt whose NAK is never confirmed: counted and recorded, and the packet goes after it") {
+    Bare b;
+    core().nak_needs_token = true;   // and no host is asking
+    claim(b);
+    b.frame();
+    const uint32_t before = Usb::disable_runouts();
+    const size_t released = Usb::release_runouts().size();
+    REQUIRE(Usb::submit_in(2, pattern(7, 64)) == UsbSubmit::offered);
+    Usb::stall(usb_ep_in(2), true);
+    CHECK(Usb::stalled(usb_ep_in(2)));
+    CHECK(Usb::disable_runouts() - before == 1u);
+    CHECK(Usb::last_runout().wait == OtgWait::in_nak);
+    CHECK(Usb::last_runout().endpoint == 2u);
+    CHECK(Usb::release_runouts().size() == released);   // no release's
+    Usb::stall(usb_ep_in(2), false);
+    Bytes got;
+    SimUsbEnd end = SimUsbEnd::pending;
+    host().in(2, 64, [&](SimUsbTransfer& t) {
+        end = t.end;
+        got = t.in;
+    });
+    b.until([&] { return end != SimUsbEnd::pending; });
+    CHECK(end == SimUsbEnd::done);
+    CHECK(got == pattern(7, 64));
+    no_breach();
+}
+
+TEST_CASE("an OUT endpoint whose packet is no whole number of words: every packet whole, its size the chapter's") {
+    for (const uint16_t max : {uint16_t{1}, uint16_t{8}, uint16_t{10}, uint16_t{63}}) {
+        CAPTURE(max);
+        Bare b;
+        REQUIRE(Usb::configure_endpoint(usb_ep_out(1), UsbEndpointType::interrupt, max));
+        host().open_pipe(usb_ep_out(1), 3, max);
+        arm(b, 1, 3);
+        // Three whole packets in one transfer, a fourth and a short one after.
+        const Bytes sent = pattern(max, 4u * max + max / 2u);
+        bool over = false;
+        host().out(1, sent, [&](SimUsbTransfer&) { over = true; });
+        b.until([&] { return over; });
+        b.until([&] { return core().rx_entries() == 0u; });
+        b.serve();
+        CHECK(over);
+        CHECK(joined(b.out[1]) == sent);
     }
     no_breach();
 }

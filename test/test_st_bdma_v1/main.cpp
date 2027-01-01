@@ -306,6 +306,36 @@ TEST_CASE("the two buffers' abandon() against the completion, at every instant: 
     CHECK(given_up > 0u);
 }
 
+TEST_CASE("the receive engine's abandon() under a handler that chains the next run, at every instant: stopped after it") {
+    unsigned alive = 0;
+    unsigned chained_runs = 0;
+    uint32_t first = 0;
+    for (uint32_t at = 0; at < 800u; ++at) {
+        prepare([] {
+            if ((Rx::service() & Rx::flag_complete) != 0u) {
+                ends += Rx::start(std::span<uint8_t>(other).first(5));
+            }
+            tx_body();
+        }, {.access = 3, .latency = 6});   // an entry begun under the store that disarms still comes
+        Rx::arm(SimEchoPort::rx(), SimEchoPort::rx_request());
+        Tx::arm(SimEchoPort::tx(), SimEchoPort::tx_request());
+        loop_back(true);
+        Rx::clear_faults();
+        REQUIRE(Rx::start(std::span<uint8_t>(in).first(3)));
+        REQUIRE(Tx::start(std::span<const uint8_t>(out).first(16)));
+        SimBus::advance(at);
+        CHECK(Rx::abandon());
+        if ((PongCh::enabled() || Rx::capacity() != 0u) && alive++ == 0u) {
+            first = at;
+        }
+        CHECK(Rx::faults() == 1u);
+        chained_runs += ends != 0u;
+        CHECK(joined(SimBus::take_breaches()) == "");
+    }
+    CHECK_MESSAGE(alive == 0u, "left running at ", alive, " instants, the first ", first);
+    CHECK(chained_runs > 0u);
+}
+
 TEST_CASE("the copy's abandon() against the completion, at every instant: one end each") {
     unsigned given_up = 0;
     constexpr uint32_t moments = 120;   // eight items of two cycles, and the verbs around them

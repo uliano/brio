@@ -16,6 +16,7 @@
 
 #include <stdint.h>
 
+#include <optional>
 #include <string>
 
 #include "host/sim_fdcan_v1.hpp"
@@ -277,13 +278,21 @@ TEST_CASE("a receiver that meets only errors turns passive, and one good frame b
             REQUIRE(Left::start());
         }
         (void)Left::tx_put(f);
-        SimBus::advance(60u * bit);
+        // Every attempt is spoiled, wherever in the round it starts.
+        for (uint32_t b = 0; b < 60u; ++b) {
+            SimBus::advance(bit);
+            left_model().spoil = SimCanSpoil::stuff;
+        }
     }
+    left_model().spoil = SimCanSpoil::nothing;
     CHECK(warned);
     const FdcanErrorCounters e = Right::error_counters();
     CHECK(e.receive_passive);
     CHECK(e.receive == 127u);   // seven bits hold no more
     CHECK((Right::flags() & FdcanFlag::error_passive) != 0u);
+    if (Left::in_init()) {
+        REQUIRE(Left::start());
+    }
     SimBus::advance(4000u * bit);
     const FdcanErrorCounters after = Right::error_counters();
     CHECK(!after.receive_passive);
@@ -458,6 +467,119 @@ TEST_CASE("a request or a cancellation written during a Tx scan waits for its en
     SimBus::advance(400u * bit);
     CHECK(Can::tx_occurred() == 3u);
     CHECK(SimBus::take_breaches().empty());
+}
+
+TEST_CASE("frames put one after the other during a Tx scan: none is written over another") {
+    using Can = FdcanV1<SimFdcan, 1>;
+    for (const bool queue : {false, true}) {
+        INFO("queue ", queue);
+        SimDesk::power({.access = 4});
+        FdcanConfig c = node();
+        c.mode = FdcanMode::internal_loop_back;
+        c.tx_queue = queue;
+        REQUIRE(Can::enter(c));
+        REQUIRE(Can::start());
+        SimBus::advance(20u * bit);
+        SimFdcan::model<1>().tx_scan = 500;
+        uint32_t refused = 0;
+        uint8_t used = 0;
+        for (uint32_t id = 1; id <= 3u; ++id) {
+            std::optional<uint8_t> at;
+            while (!(at = Can::tx_put(frame(id, 8, false)))) {
+                REQUIRE(++refused < 1000u);
+            }
+            used = static_cast<uint8_t>(used | 1u << *at);
+        }
+        CHECK(used == 7u);
+        CHECK(refused > 0u);
+        for (uint32_t id = 1; id <= 3u; ++id) {
+            SimBus::advance(300u * bit);
+            FdcanFrame got{};
+            REQUIRE(Can::rx_read(0, got));
+            CHECK(got.id == id);
+            CHECK(whole(got));
+        }
+        const auto broken = SimBus::take_breaches();
+        INFO("breaches:\n" << joined(broken));
+        CHECK(broken.empty());
+    }
+}
+
+TEST_CASE("an extended filter replaced while frames arrive: no frame meets half of each") {
+    using Can = FdcanV1<SimFdcan, 1>;
+    using Type = FdcanExtFilterType;
+    using Action = FdcanFilterAction;
+    // The range 0x100 to 0x200 becomes the two identifiers 0x50 and 0x60. The
+    // frame's 0x80 is in neither, and is in the range from 0x50 to 0x200.
+    FdcanConfig c = node();
+    c.mode = FdcanMode::internal_loop_back;
+    c.non_matching_extended = FdcanNonMatching::reject;
+    c.extended_filters = 1;
+    uint32_t stored = 0;
+    uint32_t sent = 0;
+    // A register every eight bits: what an interrupt between two stores does
+    // to them. The frame is under 100 bits long.
+    for (uint32_t at = 0; at < 120u; ++at) {
+        SimDesk::power({.access = 4});
+        REQUIRE(Can::enter(c));
+        REQUIRE(Can::extended_filter(0, {Type::range, Action::store_fifo0, 0x100, 0x200}));
+        REQUIRE(Can::start());
+        SimBus::advance(20u * bit);
+        FdcanFrame f = frame(0x80, 0, false);
+        f.extended = true;
+        REQUIRE(Can::tx_put(f).has_value());
+        SimBus::advance(at * bit);
+        SimBus::pace({.access = 8u * bit});
+        REQUIRE(Can::extended_filter(0, {Type::dual, Action::store_fifo0, 0x50, 0x60}));
+        SimBus::advance(200u * bit);
+        sent += Can::tx_occurred();
+        stored += Can::rx_available(0);
+    }
+    CHECK(sent == 120u);
+    CHECK(stored == 0u);
+}
+
+TEST_CASE("the overwrite mode's read: the frame that fills the FIFO under its hands costs none") {
+    using Can = FdcanV1<SimFdcan, 1>;
+    FdcanConfig c = node();
+    c.mode = FdcanMode::internal_loop_back;
+    c.rx_fifo0_overwrite = true;
+    // Two frames wait and the third arrives at every instant of the read: the
+    // first round measures how long it takes, the others start to read a little
+    // later each. The last of them starts 220 cycles before it, more than the
+    // one access that reads the status: no read finds the FIFO full, so none
+    // may skip a frame.
+    uint32_t arrives = 0;
+    for (uint32_t at = 0; at <= 1380u; at += 20u) {
+        INFO("the read starts ", 1600u - at, " cycles before the third frame is there");
+        SimDesk::power({.access = 4});
+        REQUIRE(Can::enter(c));
+        REQUIRE(Can::start());
+        SimBus::advance(20u * bit);
+        for (uint32_t id = 1; id <= 2u; ++id) {
+            REQUIRE(Can::tx_put(frame(id, 8, false)).has_value());
+            SimBus::advance(300u * bit);
+        }
+        REQUIRE(Can::tx_put(frame(3, 8, false)).has_value());
+        if (arrives == 0u) {
+            const uint64_t from = SimBus::now();
+            while (Can::rx_available(0) != 3u) {
+            }
+            arrives = static_cast<uint32_t>(SimBus::now() - from);
+            continue;
+        }
+        SimBus::advance(arrives - 1600u + at);
+        SimBus::pace({.access = 200});
+        for (uint32_t id = 1; id <= 3u; ++id) {
+            if (id == 3u) {
+                SimBus::advance(3000);   // by now the third is there, whenever the read began
+            }
+            FdcanFrame got{};
+            REQUIRE(Can::rx_read_overwrite(0, got));
+            CHECK(got.id == id);
+            CHECK(whole(got));
+        }
+    }
 }
 
 TEST_CASE("the model reports what the manual forbids") {

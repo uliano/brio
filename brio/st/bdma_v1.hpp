@@ -82,17 +82,23 @@
  * from the vector the program binds, on a shared vector once per engine
  * the handler owns; complete(), abandon() and fail() are called from
  * that handler on the flags service() reports, and only they decide
- * what a flag means. The readings - take(), remaining(), laps(),
- * progress(), busy(), ready() - are one register or one word read from
- * any context. Nothing in this file waits, spins or blocks. Interrupts are
- * masked for a few instructions at a time: in DmaChannel::arm()'s
+ * what a flag means. The readings - remaining(), laps(), progress(),
+ * busy(), ready() - are one register or one word read from any context;
+ * take() is none of them, it stores what it has counted, and belongs to the
+ * one context that starts the runs. Nothing in this file waits, spins or
+ * blocks. Interrupts are masked for a few instructions at a time: in
+ * DmaChannel::arm()'s
  * read-modify-write of CCR, where an engine's abandon() or DmaTxEngine's
  * stop() takes a block's end, and in DmaPingPongEngine::release(), whose
  * counters the handler shares. The memory an engine is handed stays the
  * caller's and must stay put: a run or a cell until complete() (or
  * abandon()) ends the block, a ring or a table until stop(), the
  * ping-pong's two buffers for the stream's life, the buffer ready() names
- * until release() hands it back; nothing is copied.
+ * until release() hands it back; nothing is copied. What the program stored
+ * there before a start is in memory when the channel runs: every start has a
+ * compiler fence (std::atomic_signal_fence, no instruction) before the store
+ * of EN. The other way is the program's: it reads what a channel wrote
+ * through a volatile access, or after a fence of its own.
  *
  * Every engine has two moments: arm() writes everything constant for a
  * binding once - the clock, the request, CPAR, and the CCR word, which the
@@ -147,6 +153,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <atomic>
 #include <concepts>
 #include <span>
 #include <type_traits>
@@ -554,6 +561,7 @@ public:
             return true;
         }
         tell(true);
+        std::atomic_signal_fence(std::memory_order_seq_cst);   // restart() says why
         regs().CCR = regs().CCR | Ccr::en;
         const bool up = enabled();
         if (!up) {
@@ -665,6 +673,12 @@ public:
      * an engine's arm(). The caller guarantees what 10.4.5 asks of an
      * abort - no transfer in flight on the channel: the previous block
      * complete, a channel never started, or one stopped by an error.
+     *
+     * Before the last store, a compiler fence. CMAR takes an address as a
+     * number and the stores here are volatile, which orders them among
+     * themselves and not after the program's plain ones: with this function
+     * inlined, GCC drops what the program stored into the block when it
+     * stores there again after the block's end.
      */
     [[gnu::always_inline]] static void restart(uint32_t ccr, const volatile void* memory, uint16_t count) {
         auto& c = regs();
@@ -673,6 +687,7 @@ public:
         c.CMAR = C::dma_address(memory);
         c.CNDTR = count;
         tell(true);
+        std::atomic_signal_fence(std::memory_order_seq_cst);
         c.CCR = ccr | Ccr::en;
     }
 
@@ -687,6 +702,7 @@ public:
         c.CMAR = C::dma_address(memory);
         c.CNDTR = count;
         tell(true);
+        std::atomic_signal_fence(std::memory_order_seq_cst);
         c.CCR = ccr | Ccr::en;
     }
 
@@ -922,7 +938,9 @@ constexpr uint32_t beat_bits() {
  * - claim() under its guard, then launch() unmasked, since a claimed
  * channel has no block in flight and so no completion that could run
  * under the programming - and unclaim() gives back a claim that found
- * nothing to send. mark_busy() is the set without the test, for an owner
+ * nothing to send. Nor is there a block for abandon() between the two: it is
+ * for what a launch() has started, and a handler that calls it on its
+ * peripheral's word alone is kept out from the claim to the launch's return. mark_busy() is the set without the test, for an owner
  * whose own state already says no block of its is in flight.
  */
 template <typename C, uint8_t n, uint8_t ch, typename Elem = uint8_t>
@@ -1338,7 +1356,9 @@ public:
      * How many elements have arrived since the last take() - the
      * one-shot run's question. One CNDTR read; nothing is suspended and
      * nothing can be refused, so the return is a plain number and not an
-     * optional.
+     * optional. Asked in one context, the one that starts the runs, or with
+     * the handler that does either masked: what was counted is read and then
+     * stored, and an end served in between would be counted twice.
      */
     static uint16_t take() {
         if (capacity_ == 0u) {
@@ -1392,10 +1412,13 @@ public:
     }
 
     /// Give up the block or ring in flight - counted - and leave the
-    /// channel stopped with its binding standing. Cold and out of line,
-    /// DmaTxEngine::abandon()'s reason.
+    /// channel stopped with its binding standing. Masked whole, seven stores:
+    /// the end of a run served in between would let its handler start the
+    /// next one under this; one that waited finds its flag cleared. Cold and
+    /// out of line, DmaTxEngine::abandon()'s reason.
     [[gnu::noinline, gnu::cold]] static bool abandon() {
-        increment_masked<typename C::Guard>(faults_);   // a handler counts here too
+        typename C::Guard guard;
+        faults_ = faults_ + 1u;
         Channel::halt();
         capacity_ = 0;
         taken_ = 0;
@@ -1674,9 +1697,10 @@ protected:
  * wrap only COUNTS the lap, and a program that never enables it still
  * plays the table for ever.
  *
- * Which is also why nothing about a lap can be lost: laps() is a count
- * kept by software and an interrupt that is late (or masked) delays the
- * COUNT, never the stream. `faults()` counts transfer errors and the
+ * So an interrupt that is late (or masked) never delays the stream. It
+ * delays the COUNT, and held for more than a lap it leaves the count short
+ * for good: the flag is one bit, and two wraps before it is served are one
+ * lap of laps(). `faults()` counts transfer errors and the
  * abandons that follow them, and on this controller a transfer error also
  * disables the channel in hardware (10.4.7) - so a fault really is the end
  * of the stream, which running() then reports honestly.
@@ -1749,10 +1773,11 @@ public:
      *
      * The table is the CALLER'S and must outlive the stream; nothing is
      * copied. THE POINTER IS `const volatile` ON PURPOSE - the controller
-     * reads this memory and the compiler cannot see it happen, so a table
-     * the program fills and then hands over is exactly the shape gcc has
-     * been caught optimizing (a zeroing store sunk past a transfer).
-     * A plain array converts for free.
+     * reads this memory and the compiler cannot see it happen - and a
+     * table may be changed while it plays, by stores that have to be made
+     * through such a pointer too. A plain array converts for free, and what
+     * the program stored into it before the call is in memory when the
+     * channel starts (DmaChannel::restart()'s fence).
      */
     static bool start(const volatile Elem* table, uint16_t length) {
         if (table == nullptr || length == 0u || !bdma_v1_detail::in_page<C, n>(table, length, sizeof(Elem))) {

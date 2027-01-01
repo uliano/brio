@@ -553,6 +553,24 @@ protected:
     }
     static const char* digit(uint8_t n) { return n == 1u ? "1" : "2"; }
 
+    /// Two half-words stored into a block before its start and two others once it has
+    /// ended, with inline code alone in between, which a compiler looks
+    /// through: nothing here tells it that somebody read the first ones, for
+    /// that is the start's to do. True when they are what landed.
+    [[gnu::noinline]] static bool stored_then_started() {
+        static uint16_t run[2];
+        run[0] = 0x5A69;
+        run[1] = 0xC33C;
+        One::restart(Ccr::mem2mem | Ccr::pinc | Ccr::minc | Ccr::psize.of(1) | Ccr::msize.of(1), run, to_.data(), 2);
+        for (uint32_t turns = patience; (One::flags_in(One::flags_word()) & DmaFlag::complete) == 0u && turns != 0u; --turns) {
+            Desk::idle();
+        }
+        run[0] = 0;
+        run[1] = 0;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        return *at<uint16_t>(to_) == 0x5A69u && *at<uint16_t>(to_, 2) == 0xC33Cu;
+    }
+
     static void verbs() {
         auto& b = Desk::bench;
         quiet();
@@ -621,6 +639,9 @@ protected:
                   One::enable(true) && wait([] { return One::flag(DmaFlag::complete); }) && copied(0, 32));
         const DmaProgress over = One::progress(8);
         b.verdict("progress() of a block over", over.remaining == 0u && over.done == 8u);
+
+        b.verdict("what the program stored before a start is what moves, whatever it stores there after the end",
+                  stored_then_started());
 
         // The line is shut, so the flags wait for stop().
         quiet();
