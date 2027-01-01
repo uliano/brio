@@ -2,6 +2,7 @@
 // USART2's default column puts TX on PA7, the CH32V006K8's reset pin:
 // the instance at remap code 0 must be REFUSED on this part (codes 1..6
 // are its).
+#include "ch32v00x/clock.hpp"
 #include "ch32v00x/platform.hpp"
 #include "ch32v00x/usart.hpp"
 

@@ -96,6 +96,9 @@ over tables in `brio/ch32v00x/`, `brio/ch32vx03/` and `brio/ch32x035/`:
 | timer v1 | all, but for TIM3 of the CH32V006 and of the CH32X035 | [timer_v1.md](timer_v1.md), "On a CH32" |
 | WWDG v1 | all | [wwdg_v1.md](wwdg_v1.md) |
 
+The versions that WCH's parts alone carry have their own drivers and their own
+table: [../wch/README.md](../wch/README.md).
+
 RCC, PWR, FLASH, SYSCFG, DBGMCU and EXTI are not in the table: they
 describe the chip itself, hardly two families have them alike, and each
 family drives its own.

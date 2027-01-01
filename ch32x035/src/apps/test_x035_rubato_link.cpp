@@ -6,7 +6,7 @@
 // unchanged instruments (ch32v00x/src/apps/spi_peer.cpp, usart_peer.cpp)
 // while an object of the highest priority preempts them at moments the
 // traffic does not choose. Every verdict is the traffic judged byte-exact,
-// as test_x035_spi's and test_x035_usart's two-board letters judge it;
+// as test_x035_spi's two-board letters judge it;
 // nothing here changes a driver or a service.
 //
 // A test_<target>_<subject> suite in the bench grammar (util/testbench.hpp)
@@ -102,7 +102,7 @@
 //   THE UART KEY'S COMMAND CHANNEL. USART4 polled at 115200 between legs
 //   through x035_link_dut.hpp's reviewed helpers: a character every 87 us,
 //   4156 cycles of this end's HSI (some 2600 ppm slow of a crystal,
-//   test_x035_usart letter j), into a receiver whose DATAR holds one
+//   docs/ch32x035/usart.md), into a receiver whose DATAR holds one
 //   frame (ch32x035/usart.hpp), so a reply's character is lost when two
 //   of the helpers' reads of STATR lie farther apart than that. The
 //   longest such gap is a preemption of the Console by Pressure's
@@ -122,8 +122,7 @@
 //   and says so.
 //
 // THE WIRES, fixed on the desk (docs/boards/weact-ch32x035f8.md,
-// docs/boards/weact-ch32v006f8.md; test_x035_spi's and test_x035_usart's
-// pair, two WeAct boards):
+// docs/boards/weact-ch32v006f8.md; two WeAct boards):
 //   SPI    X035 PA5 - V006 PC5 (SCK), PA7 - PC6 (MOSI), PA6 - PC7 (MISO),
 //          PA4 - PC0 (the select, the V006's SPI1 on column 1)
 //   UART   X035 PB0 (USART4 TX) -> V006 PD3 (USART2 RX, column 3), X035
@@ -193,7 +192,7 @@
 //      holds any lead under 2 / 14400 = 138 ppm, less the lead's wander
 //      between its measurement and the leg: up to 454 ppm against a crystal
 //      peer (this end's HSI alone: two blasts back to back -454 to +314 ppm
-//      apart, docs/ch32x035/usart.md and test_x035_usart's judge_span()), so
+//      apart, docs/ch32x035/usart.md), so
 //      a lead under -316 ppm - the HSI measured some 2300 to 3000 ppm SLOW
 //      of a crystal, the echo never backing up - and up to 1100 ppm against
 //      an RC peer (two oscillators wandering), so a lead under -962 ppm
@@ -929,7 +928,7 @@ constexpr uint16_t sink_lines = 300;
 /// lines of 72, less the lead's wander between the premise's measurement
 /// and the leg. Against a crystal peer that wander is this end's HSI alone:
 /// two blasts back to back read -454 to +314 ppm apart over 252 legs
-/// (test_x035_usart's judge_span(), docs/ch32x035/usart.md), the larger
+/// (docs/ch32x035/usart.md), the larger
 /// side taken. Against an RC peer it is two oscillators: on the WeAct pair
 /// two legs back to back read up to 1051 ppm apart (the same comment),
 /// taken here as 1100. So only a lead under zero, this end the slower, is

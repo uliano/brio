@@ -49,8 +49,7 @@
 // THE HSI WANDERS: the same die read a few hundred ppm apart in runs a
 // fraction of a second apart (docs/ch32x035/clock.md) - an adopted rate is
 // good to that much and no better, and a DUT that judges a figure finer
-// than that calibrates again right before it (test_ch32_serial's
-// two-board key does, letter by letter). Everything this peer serves - a
+// than that calibrates again right before it. Everything this peer serves - a
 // rate tolerance of 2 to 8 per cent, a stretched bit cell, a span at 500
 // ppm - is coarser.
 //

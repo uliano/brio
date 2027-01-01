@@ -40,7 +40,7 @@ static_assert(std::same_as<Swapped::Tx, Pin<'D', 6>> && std::same_as<Swapped::Rx
 #if BRIO_CH32_HAS_USART2
 using Second = Uart<2, P, 64, 64, NoDmaEngine, NoDmaEngine, 3>;
 static_assert(std::same_as<Second::Tx, Pin<'D', 2>> && std::same_as<Second::Rx, Pin<'D', 3>>);
-static_assert(usart_irq_for(2) == Irq::usart2 && usart_clock_for(2) == rcc_pb2_usart2 && usart_on_pb2(2));
+static_assert(usart_irq_for(2) == Irq::usart2 && usart_clock_for(2) == rcc_pb2_usart2);
 static_assert(!usart_remap_valid(2, 0) && usart_remap_valid(2, 6) && !usart_remap_valid(2, 7) &&
               !usart_remap_valid(1, 10));
 #else

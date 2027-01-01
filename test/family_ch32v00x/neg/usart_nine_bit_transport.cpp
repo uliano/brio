@@ -1,6 +1,7 @@
 // mcu: ch32v006k8 ch32v003f4
 // The transport's rings carry bytes: a nine-bit frame in its options
 // must be REFUSED (the resource's write_word()/read_word() speak it).
+#include "ch32v00x/clock.hpp"
 #include "ch32v00x/platform.hpp"
 #include "ch32v00x/usart.hpp"
 

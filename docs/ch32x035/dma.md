@@ -241,12 +241,11 @@ So every transport's `init()` starts from the block's reset line, the gate just
 opened and no channel armed, and its `release()` stops the engines, closes the
 gate and gives the pads back with no reset
 ([../design/dma.md](../design/dma.md), the release contract). With one owner a
-channel only that owner can meet its own request again. Staged on the transport
-(`test_x035_usart` letter i): a frame driven into USART4 with DMAR set and
-channel 8 stopped, then `release()`. The port initialized again holds no byte
-before a frame comes, and the next burst of eight arrives whole. The same
-without the reset, channel 8 armed by hand, moves one item with nothing driven,
-every time.
+channel only that owner can meet its own request again. Staged on the transport:
+a frame driven into USART4 with DMAR set and channel 8 stopped, then
+`release()`. The port initialized again holds no byte before a frame comes, and
+the next burst of eight arrives whole. The same without the reset, channel 8
+armed by hand, moves one item with nothing driven, every time.
 
 ## Not covered yet
 

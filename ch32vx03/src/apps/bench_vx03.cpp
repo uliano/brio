@@ -1845,8 +1845,8 @@ using LoopRes = Usart<2>;
 /// and VC's, and not the 32 KB tier's or the CH32V303CB's and RB's
 /// (parts/<part>.hpp); where its default pads are the desk pair's SPI link
 /// - PC10/PC11 on the CH32V303RC and VC (vx03_pair.hpp) - the crossed pair
-/// is retired, and the serial transport's cost there is the two-board
-/// key's (test_vx03_serial). A part without it declines the letter by name.
+/// is retired, and the serial transport's cost there is not measured. A
+/// part without it declines the letter by name.
 constexpr bool pair_retired = vx03pair::fourth_default_on_spi_link;
 constexpr bool uart_pair_part = device::has_usart(4u) && !pair_retired;
 /// Letter u is formed only in an image that carries it, on a part with the

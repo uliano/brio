@@ -34,7 +34,8 @@ operational page (`README.md`), one document per peripheral driver and
 its vendor documents; and one folder per stratum that is not a target
 (the core strata `cortexm/` and `qingke/`, the IP strata `pl011/`,
 `pl022/`, `dw_apb_i2c/`, the drivers of ST's
-peripherals by version `st/`, and `devices/` for what sits off the chip).
+peripherals by version `st/` and of WCH's `wch/`, and `devices/` for
+what sits off the chip).
 Within each, the kernel's ideas are settled enough to build on, the
 services and drivers are here to stay but will change as targets are
 added, and the bench is disposable.
@@ -88,6 +89,7 @@ documents), and the strata that sit between `util/` and the families:
 | the PL011 IP stratum (`brio/pl011/`) | [pl011/README.md](pl011/README.md) - ARM's PrimeCell UART written once: what is ARM's, what a family owes it, and the rule that births an IP stratum |
 | the PL022 IP stratum (`brio/pl022/`) | [pl022/README.md](pl022/README.md) - ARM's PrimeCell SSP the same way: the SPI host engine, the client, the framings |
 | ST's peripherals by version (`brio/st/`) | [st/README.md](st/README.md) - one driver per version of an ST peripheral, over a table of facts each family gives it, and the table of the versions, each with its page |
+| WCH's peripherals by version (`brio/wch/`) | [wch/README.md](wch/README.md) - the same for the versions that WCH's CH32 alone carry, and what those parts add to a version of ST's |
 | the DesignWare I2C IP stratum (`brio/dw_apb_i2c/`) | [dw_apb_i2c/README.md](dw_apb_i2c/README.md) - Synopsys's DW_apb_i2c the same way: the command FIFO, the host engine, the client |
 | the off-chip devices (`brio/devices/`) | [devices/README.md](devices/README.md) - what sits off the chip over a link the chip provides: the DCS vocabulary, a traits type per display controller, the 24Cxx EEPROM over the I2C bus, each driver judged against a simulator and against the bench |
 | host (`brio/host/`) | [host/README.md](host/README.md) - the native test target: HostPlatform, the doctest suites, what a simulation is allowed, the RP2350's PIO on a PC, on which `test/test_partner` judges the programs of the bench harness's fixed partner, an RP2350B (`test/partner/`); and [host/simulator.md](host/simulator.md), the contract between a host program and a viewer watching it |

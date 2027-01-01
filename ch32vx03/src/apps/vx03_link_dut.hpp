@@ -35,9 +35,8 @@
 // from SRAM more, less than a whole turn of this end's again. timed_blast()
 // measures its own turn (Timed::turn: the span over the turns between the
 // stamps, a frame's turn longer than an idle one, so the figure is an idle
-// turn's ceiling) and letter 1 of test_vx03_serial judges it within half of
-// T, 48 cycles, so that the peer's turn, under twice this end's, stays
-// within T.
+// turn's ceiling); within half of T, 48 cycles, the peer's turn, under twice
+// this end's, stays within T.
 //
 // THE BOUND DESCRIBES THE LOOPS ALONE (the lengtheners rule): an interrupt
 // handler served between the turn that last saw the receiver empty and a

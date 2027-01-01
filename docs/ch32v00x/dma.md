@@ -236,11 +236,11 @@ gate and gives the pads back with no reset
 ([../design/dma.md](../design/dma.md), the release contract). Staged on the
 transports themselves:
 
-- **USART2's receive** (`test_ch32_serial` letter l, the CH32V006K8U6): a frame
-  received with DMAR set and channel 7 stopped, then `release()`. The port
-  initialized again holds no byte before a frame comes, and the next burst of
-  eight arrives whole. The same without the reset, channel 7 armed by hand,
-  moves one item with nothing on the wire, every time.
+- **USART2's receive** (the CH32V006K8U6): a frame received with DMAR set and
+  channel 7 stopped, then `release()`. The port initialized again holds no byte
+  before a frame comes, and the next burst of eight arrives whole. The same
+  without the reset, channel 7 armed by hand, moves one item with nothing on the
+  wire, every time.
 - **SPI1's receive** (`test_ch32_spi` letter l, both parts): a frame received
   with RXDMAEN set and channel 2 stopped, then `release()`. The host initialized
   again reads eight on the engines to `spi_ok` with one interrupt and nothing
@@ -262,7 +262,7 @@ Implemented but not bench-verified:
 - **the driver in this form and its suite, on either part.** One run of
   `test_st_bdma_v1` on each, PC6 joined to PC7, would measure them.
 - **a USART on its engines on the CH32V003F4P6**: no suite that runs there puts
-  a `Uart` on the DMA. On the CH32V006K8U6 `test_ch32_serial` judges USART2's.
+  a `Uart` on the DMA. On the CH32V006K8U6 `test_wch_usart_v1` judges USART2's.
 - **the I2C host's engines on the CH32V003F4P6**: `test_ch32_i2c` letter g
   against a peer. On the CH32V006K8U6 they are measured ([i2c.md](i2c.md)).
 

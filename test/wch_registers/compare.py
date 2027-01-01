@@ -222,8 +222,21 @@ def timer_v1(h):
             yield Place(m, None, {})
 
 
+def usart_v1(h):
+    """One struct in every header. M_EXT is spelled by its values, whose widest
+    is the field's mask; CTLR4 is a member of one header's struct alone."""
+    fields = {r: named(h, f"USART_{r}_") for r in ("STATR", "DATAR", "BRR", "CTLR1", "CTLR2", "CTLR3", "GPR", "CTLR4")}
+    fields["CTLR1"] = {n: m for n, m in fields["CTLR1"].items() if not n.startswith("M_EXT")}
+    if "USART_CTLR1_M_EXT5" in h.macros:
+        fields["CTLR1"]["M_EXT"] = "USART_CTLR1_M_EXT5"
+    if "USART_CTLR1_OVER8" in h.macros:     # `named` takes its number for a bit's
+        fields["CTLR1"]["OVER8"] = "USART_CTLR1_OVER8"
+    fields["CTLR4"] = {n: m for n, m in fields["CTLR4"].items() if not n.startswith("CHECK_") or n == "CHECK_SEL"}
+    return block(h, "USART_TypeDef", *[(r, r, f) for r, f in fields.items() if r in h.structs["USART_TypeDef"]])
+
+
 VERSIONS = {"bdma_v1": bdma_v1, "bdma_v1_extend": bdma_v1_extend, "iwdg_v1": iwdg_v1, "wwdg_v1": wwdg_v1,
-            "crc_v1": crc_v1, "rng_v1": rng_v1, "timer_v1": timer_v1}
+            "crc_v1": crc_v1, "rng_v1": rng_v1, "timer_v1": timer_v1, "usart_v1": usart_v1}
 
 
 MISSING = "described, and no macro in the header"
@@ -271,6 +284,20 @@ KNOWN = [
           "the CH32V303's captures of both edges, CH32FV2x_V3xRM 14.4.21, at the same place: ch32vx03/tim.hpp"),
     Known("timer_v1", "DTCR", "", "*", "TIM_DT1",
           "the CH32V006's dead time on TIM2, CH32V00XRM 12.4.17, at the place of BDTR: ch32v00x/tim.hpp"),
+    *[Known("usart_v1", register, field, MISSING, chip, why)
+      for chip, why in (("__CH32V00x_H", "CH32V003RM 12.10.1 and 12.10.4 reserve the bits"),
+                        ("__CH32V00X_H", "CH32V00XRM 14.8.1 and 14.8.4 reserve them"),
+                        ("__CH32V20x_H", "CH32FV2x_V3xRM 18.10.1 and 18.10.4 give them to the CH32V30x's lots alone"),
+                        ("__CH32X035_H", "CH32X035RM 14.10.1 and 14.10.4 reserve them"))
+      for register, field in (("STATR", "RX_BUSY"), ("STATR", "MS_ERR"), ("CTLR1", "M_EXT"))],
+    Known("usart_v1", "CTLR2", "LBCL", MISSING, "__CH32V00X_H", "no synchronous mode: CH32V00XRM 14.8.5 reserves it"),
+    Known("usart_v1", "CTLR2", "C*", MISSING, "__CH32V00X_H", "CPHA, CPOL and CLKEN: the same"),
+    Known("usart_v1", "CTLR3", "[NS]*", MISSING, "__CH32V00X_H", "no smartcard: 14.8.6 reserves NACK and SCEN"),
+    Known("usart_v1", "GPR", "GT", MISSING, "__CH32V00X_H", "no guard time: 14.8.7"),
+    Known("usart_v1", "CTLR3", "ONEBIT", "the header's mask 0x800, not described", "USART_CTLR3_ONEBIT",
+          "CH32FV2x_V3xRM 18.10.6 reserves bits 31 to 11"),
+    Known("usart_v1", "CTLR1", "OVER8", "the header's mask 0x8000, not described", "USART_CTLR1_OVER8",
+          "the CH32V203's header: bit 15 is M_EXT's in 18.10.4, and of the CH32V30x alone"),
 ]
 
 

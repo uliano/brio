@@ -1,10 +1,9 @@
 // ch32_pair.hpp - the desk pair's three links as the board chooses them:
 // ONE statement each for the I2C bus, the SPI link and the serial link,
 // read by the peers (twi_peer, spi_peer, usart_peer) and by the suites that
-// drive them (test_ch32_i2c, test_ch32_spi, test_ch32_serial, the bench
-// apps), so the two ends of a link are chosen in one place. App-level bench
-// tooling; nothing in brio knows it exists. Constants only: no function
-// here forms code.
+// drive them (test_ch32_i2c, test_ch32_spi, the bench apps), so the two ends
+// of a link are chosen in one place. App-level bench tooling; nothing in brio
+// knows it exists. Constants only: no function here forms code.
 //
 // THE PLAN IS THE BOARD'S, keyed on the board type the build is for
 // (board::type, from the board file board.hpp). The far end is the desk's

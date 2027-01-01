@@ -285,7 +285,7 @@ letter `a`. What they measured:
   15, each read back and the centre restored after, with a console line
   read clean at each of the two trims.
 - **The HSI against a crystal, and the trim's step in hertz**
-  (`test_x035_usart` letter `j`, the desk's CH32V006K8U6 on its 24 MHz
+  (the desk's CH32V006K8U6 on its 24 MHz
   crystal timing a gapless run of 4000 frames at 1 Mbaud - a divisor of
   48, so the oscillator's error alone - on its own clock): -2480 to -2701
   ppm at the factory calibration and the trim's centre over two sessions'
@@ -296,8 +296,7 @@ letter `a`. What they measured:
   against the manual's "about 110KHz" (3.4.1): -25610 ppm at 7, -292 at
   17 - the trim nearest 48 MHz on this die - and +25302 at 28.
 - **The HSI calibrated by a crystal, as an instrument does it**
-  (`usart_peer` under `test_ch32_serial`'s letter `1`, this die timing
-  the same far crystal): the CH32V006K8U6 sends a
+  (`usart_peer`, this die timing the same far crystal): the CH32V006K8U6 sends a
   gapless run at 1 Mbaud, this part counts the HCLK cycles between the
   first and the last frame and so measures its own rate - 47.849 to
   47.870 MHz at the trim's centre (-3154 to -2718 ppm over the sessions),

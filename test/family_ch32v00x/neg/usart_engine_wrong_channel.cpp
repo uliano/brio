@@ -2,6 +2,7 @@
 // Table 8-2: USART1 transmits on DMA channel 4 - a transmit engine on
 // any other channel must be REFUSED.
 #include "ch32v00x/dma.hpp"
+#include "ch32v00x/clock.hpp"
 #include "ch32v00x/platform.hpp"
 #include "ch32v00x/usart.hpp"
 

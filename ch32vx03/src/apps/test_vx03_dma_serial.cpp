@@ -26,8 +26,7 @@
 // four-kilobyte pattern in the image itself. A SERIAL LINE NEEDS NO WIRE: the
 // receive pad PA3 handed to USART2 is an input whose level follows its own
 // pull, which the output data register moves, so software banging the
-// pull puts 8N1 frames on the receive line at 115200 baud
-// (test_vx03_serial's first fact) - and the receive ring of letter g takes
+// pull puts 8N1 frames on the receive line at 115200 baud - and the receive ring of letter g takes
 // bursts with nobody reading. ONE OPTIONAL JUMPER, PA2 to PA3 - USART2's
 // transmitter to its own receiver - turns that half of letter g into a
 // round trip: the letter says whether the strap is there (a plain output
@@ -472,8 +471,7 @@ void need_jumper() {
 // g - the USART's two engines: the ring on a banged line, and the jumper
 // ===========================================================================
 
-/// THE RECEIVE PAD IS A BIT-BANGED TRANSMITTER (test_vx03_serial's first
-/// fact): a pad handed to the USART as RX is an input whose level follows
+/// THE RECEIVE PAD IS A BIT-BANGED TRANSMITTER: a pad handed to the USART as RX is an input whose level follows
 /// its own pull, which the output data register moves. `n` bytes of
 /// `bytes` go out as 8N1 frames back to back, every edge at an ABSOLUTE
 /// offset from the run's start so a handler's delay never accumulates, and
@@ -483,9 +481,8 @@ void need_jumper() {
 /// composed cycle count read and its compare, about twenty instructions -
 /// plus any handler served in that turn (the tick's, a console character's,
 /// the ring's own vector: the bang masks nothing). The receiver samples a
-/// bit no earlier than 37 % of the cell after its start edge (the census of
-/// test_vx03_serial's letter 4, on both parts; chapter 18 does not place
-/// the samples), so an edge up to 462 of the 1250 cycles late is never
+/// bit no earlier than 37 % of the cell after its start edge (measured on both parts,
+/// docs/ch32vx03/usart.md; chapter 18 does not place the samples), so an edge up to 462 of the 1250 cycles late is never
 /// sampled on its wrong side. A later one - a handler past some 400 cycles
 /// in the turn - misreads a bit, which the letters see as a wrong byte or a
 /// counted error: a failure, never a pass.
@@ -3011,7 +3008,9 @@ BRIO_CH32_VECTOR(dma2_channel11_handler) { dma2_vector<11>(); }
 
 BRIO_CH32_LEAF_VECTOR(systick_handler) { brio::Ticker::tick(); }
 BRIO_CH32_LEAF_VECTOR(usart1_handler) { (void)Serial::isr(); }
-BRIO_CH32_LEAF_VECTOR(usart2_handler) {
+// A port with a transmit engine starts its blocks from isr(), which calls out:
+// no leaf.
+BRIO_CH32_VECTOR(usart2_handler) {
     if (ring_watch) {
         ring_entries = ring_entries + 1u;
         if (ring_entries > ring_budget) {
@@ -3027,7 +3026,7 @@ BRIO_CH32_LEAF_VECTOR(usart2_handler) {
         loop_edges = loop_edges + 1u;
     }
 }
-BRIO_CH32_LEAF_VECTOR(uart4_handler) { uart4_vector<>(); }
+BRIO_CH32_VECTOR(uart4_handler) { uart4_vector<>(); }
 
 int main() {
     const bool clock_ok = SysClock::init();

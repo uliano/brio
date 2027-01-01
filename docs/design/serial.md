@@ -198,11 +198,11 @@ controller has copied them and before the host asks for them.
 `tx_capacity()` is its largest value, the ring's capacity, a constant
 that `LineWriter` keeps its stages within (below).
 `tx_drained()` is the transmit edge: true once each time the transmitter
-ran the ring dry, the read clearing it. It is
-raised in the transport's own interrupt body, at the one place that
-finds the ring empty and disarms - an interrupt transmitter's dry
-branch, a transmit engine's completion that finds no next run (on an ST
-USART of version 2 the entry that writes the ring's last byte, below), the USB
+ran the ring dry, the read clearing it. It is raised in the transport's
+own interrupt body, at the one place that finds the ring empty and
+disarms - an interrupt transmitter's dry branch, a transmit engine's
+completion that finds no next run (on an ST USART of version 2 and on a
+CH32's the entry that writes the ring's last byte, below), the USB
 serial port's IN completion with nothing left to send, or its
 configuration by the host while the ring is empty, the moment its room
 goes from none to the whole ring - and the application's interrupt glue
@@ -216,20 +216,23 @@ if (Serial::isr()) { brio::post<Lines>(brio::RxActivity{}); }
 if (Serial::tx_drained()) { brio::post<Edge>(TxDrained{}); }
 ```
 
-Where the transmit engine's completion runs under a vector of its own
-(the DMA line's), that vector's glue reads it. An ST USART of version 2
-is the exception: with an engine or without, its edge is raised in
-`isr()`, in the USART's own vector, because the ring's last byte is
-written there and not by the engine ([the ST USART version 2
-page](../st/usart_v2.md), "The engine slots"). An edge follows every
-write that queued bytes into the ring, so a writer waiting for room
-always gets one; a write the transmitter took whole into its FIFO
-queued nothing and raises none, the room it found being still there. A
-spare edge is possible (a run whose first byte the transmitter took
-before the rest was queued, the zero-length packet behind a full USB
-packet), a missing one is not. The cost is one store in the dry
-branch, taken once a burst, and in the glue a load and a test per
-entry.
+Which body that is with a transmit engine, the page of the port's driver
+says. Where the engine's completion ends the ring, it is the body of the
+DMA line's vector, and the glue there reads the edge. Two USARTs write
+the ring's last byte in their own vector and not by the engine, so there
+the edge is raised in `isr()`, with an engine or without, and the glue
+above is right as it stands: ST's of version 2, which the STM32F4
+carries ([its page](../st/usart_v2.md), "The engine slots"), and the
+CH32's ([its page](../wch/usart_v1.md), "The engine slots"). On these a
+program that reads the edge behind `dma_isr()` alone is not told that
+the ring ran dry. An edge follows every write that queued bytes into the
+ring, so a writer waiting for room always gets one; a write the
+transmitter took whole into its FIFO queued nothing and raises none, the
+room it found being still there. A spare edge is possible (a run whose
+first byte the transmitter took before the rest was queued, the
+zero-length packet behind a full USB packet), a missing one is not. The
+cost is one store in the dry branch, taken once a burst, and in the glue
+a load and a test per entry.
 
 ### No byte is stolen by a clear
 

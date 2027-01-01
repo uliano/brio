@@ -73,7 +73,7 @@ foreach(_main IN LISTS SUITE_MAINS)
     # every bus access, and the PIO's model steps through every cycle of its
     # clock: hundreds of millions of steps, a tenth of the time with
     # the optimizer's first level.
-    if(_suite MATCHES "^test_(st_|sim_pio|partner)")
+    if(_suite MATCHES "^test_(st_|wch_|sim_pio|partner)")
         target_compile_options(${_suite} PRIVATE -O1)
     endif()
     target_link_options(${_suite} PRIVATE
@@ -149,17 +149,13 @@ if(BRIO_PYTHON3)
     set(_wch_blocks "${_blocks}")
     file(GLOB _descriptions CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../brio/wch/regs/*.hpp")
     foreach(_description IN LISTS _descriptions)
+        # The type is read from the file: a block both houses number has WCH's
+        # name before it (usart_v1.hpp holds brio::WchUsartV1Regs).
         get_filename_component(_version "${_description}" NAME_WE)
-        string(REPLACE "_" ";" _words "${_version}")
-        set(_type "")
-        foreach(_word IN LISTS _words)
-            string(SUBSTRING "${_word}" 0 1 _first)
-            string(SUBSTRING "${_word}" 1 -1 _rest)
-            string(TOUPPER "${_first}" _first)
-            string(APPEND _type "${_first}${_rest}")
-        endforeach()
+        file(STRINGS "${_description}" _type REGEX "^struct [A-Za-z0-9]+Regs {")
+        string(REGEX REPLACE "^struct ([A-Za-z0-9]+) {$" "\\1" _type "${_type}")
         string(APPEND _wch_includes "#include \"wch/regs/${_version}.hpp\"\n")
-        string(APPEND _wch_blocks " X(brio::${_type}Regs)")
+        string(APPEND _wch_blocks " X(brio::${_type})")
     endforeach()
     file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/wch_registers/st_registers_list.hpp"
         CONTENT "${_wch_includes}#define ST_REGISTER_BLOCKS(X)${_wch_blocks}\n" @ONLY)

@@ -169,7 +169,7 @@ The headers are
 `test_x035_platform`; the preemptive kernel's are `test_x035_rubato`
 (the scheduler path in SRAM) and `test_x035_rubato_flash` (the same
 letters with the path in the flash); the table of "A handler in SRAM"
-reads `test_x035_spi`, `test_x035_i2c`, `test_x035_usart` and the DMA's
+reads `test_x035_spi`, `test_x035_i2c` and the DMA's
 ([dma.md](dma.md)), whose documents name the peers they run against. A
 suite's letter is one command key of its console and the group of
 verdicts it runs, `z` the key that runs every letter of the suite.
@@ -1212,8 +1212,7 @@ that pressure, and every pass judges the pressure itself: one dispatch
 per period over the pass, none dropped. The target-free half of the
 suite is the link suites' shared body,
 `avrxt/src/apps/rubato_link.hpp`; the UART letters' command channel and
-the HSI's calibration are `x035_link_dut.hpp`, the helpers
-`test_x035_usart` shares. The UART letters, by name (115 verdicts), ran
+the HSI's calibration are `x035_link_dut.hpp`. The UART letters, by name (115 verdicts), ran
 three times on each image, every verdict green; key `y` (120 verdicts, its data windows in
 mode 3, the mode the CH32V006's client answers in) three times on each
 image, and its two SPI letters that judge the host's ways to run a
@@ -1371,8 +1370,8 @@ crt's copy of `.data` moves them into SRAM before `main()`, and the
 platform says so (`Ch32x035Platform::places_fast_text`). A driver of
 this stratum takes a placement, util/placement.hpp's `InFlash` (the
 default) or `InRam`, as the last template parameter of `SpiHost` and
-`I2cHost`, and of `Uart` after its `UartOptions`. An excerpt from
-`test_x035_usart`, with `P` the platform: USART4 with a 512-byte receive
+`I2cHost`, and of `Uart` after its `UartOptions`. An excerpt,
+with `P` the platform: USART4 with a 512-byte receive
 ring and a 256-byte transmit ring, the default frame, a DMA engine on
 channel 1 for transmit and on channel 8 for receive, the default pins
 (remap 0) and options, and its hot paths in SRAM:

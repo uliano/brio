@@ -6,8 +6,8 @@
 // partner and its unchanged instruments (ch32vx03/src/apps/spi_peer.cpp,
 // usart_peer.cpp) while an object of the highest priority preempts them at
 // moments the traffic does not choose. ONE SOURCE, ONE IMAGE PER END of
-// the desk pair, each board the other's peer, as test_vx03_spi's and
-// test_vx03_serial's pair letters are. Every verdict is the traffic judged byte-exact, as those
+// the desk pair, each board the other's peer, as test_vx03_spi's pair
+// letters are. Every verdict is the traffic judged byte-exact, as those
 // Tenuto suites judge it; nothing here changes a driver or a service.
 //
 // A test_<target>_<subject> suite in the bench grammar (util/testbench.hpp)
@@ -90,8 +90,7 @@
 //   character every 87 us (12500 cycles), against the longest preemption
 //   there, a 3000-cycle spin and the scheduler.
 //
-// THE WIRES, fixed on the desk (docs/boards/; test_vx03_spi's and
-// test_vx03_serial's pair), each end on the pads its own rule names:
+// THE WIRES, fixed on the desk (docs/boards/), each end on the pads its own rule names:
 //   SPI    the select, SCK, MISO and MOSI of each end's instance, select to
 //          select (PB12..PB15 on an SPI2 end; PA4, PC10, PC11, PC12 on an
 //          SPI3 end)
@@ -449,7 +448,7 @@ bool peer_act(link::Op op, const link::Params& a) { return D::act(op, a); }
 /// pad parked high (a port in reset drives nothing, and the CH32V303's pad
 /// then reads low: vx03_link_dut.hpp's open()), the block's reset pulsed -
 /// whatever the command path left in it goes - then the transport's init()
-/// and the RX pad's pull-up (test_vx03_serial's link_up()).
+/// and the RX pad's pull-up.
 bool task_up(uint32_t rate) {
     ul::D::WTx::output(true);
     ul::D::W::bus_clock(true);

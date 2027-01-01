@@ -79,9 +79,9 @@ const bool supply_ok = !brio::Pwr::supply_low();
 ## Bench findings
 
 On the CH32X035F8U6 of WCH's evaluation board, fed from its WCH-LinkE's
-3.3 V: at the boot of `test_x035_usart` and `test_x035_pin` - each drives
-pads wired to the desk's CH32V006K8U6 - the detector at 3.0 V reads not
-low, and both suites run their letters; each says so on its banner.
+3.3 V: at the boot of `test_x035_pin`, which drives pads wired to the
+desk's CH32V006K8U6, the detector at 3.0 V reads not low, and the suite
+runs its letters; it says so on its banner.
 
 ## Not covered yet
 
