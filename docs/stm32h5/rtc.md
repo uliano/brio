@@ -303,7 +303,7 @@ system reset and Stop, not Standby or a battery).
 
 On both WeAct boards (revision X) at 250 MHz from PLL1 on the 8 MHz crystal,
 the RTC on the 32.768 kHz crystal, by sequences of the register accesses the
-version's driver makes; that driver itself has not run on this chip. The
+version's driver makes; that driver's own suite passes on the STM32H562RGT6. The
 figures are the STM32H562VGT6's, the spread over 12 runs.
 
 - **The two crystals differ by 64 ppm**: 32768 LSE periods are

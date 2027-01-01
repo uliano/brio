@@ -389,7 +389,9 @@ One suite judges both drivers for every chip that carries the blocks:
 `test/st/rtc_v2_suite.hpp`. It is written against the manuals' description and
 asks nothing of the core that runs it. A time is judged in RTCCLK cycles, with
 the calendar's second made 64 of them, so that a month's end takes
-milliseconds. **No board has run it: it has run on the blocks' models only.**
+milliseconds. **It passes on the blocks' models, and on an STM32H562 for
+version 3 and its TAMP**, but for the tamper inputs of letter `k`, which that
+board's desk gives no pad.
 
 | Letter | What it judges |
 |---|---|
@@ -448,6 +450,18 @@ models; the effect of the reference clock, which wants 50 or 60 Hz on a pad;
 the filter at more than two samples; the errata, staged; the wake from a
 sleep, which each family's power suite has; the costs.
 
+## Bench findings
+
+What the suite prints and the manuals leave open, on an STM32H562RGT6:
+
+- **The century's end, its internal tamper off: the calendar stands** at
+  99-12-31 23:59:59, as it does with the tamper armed.
+- **A shift is pending** (SHPF) for 6 RTCCLK cycles at most with PREDIV_A = 0,
+  and for 767 with PREDIV_A = 127, six periods of ck_apre.
+
+The rest is on the families' pages
+([the STM32H5's](../stm32h5/rtc.md), "Bench findings").
+
 ## Not covered yet
 
 **Driver gaps:**
@@ -457,7 +471,8 @@ sleep, which each family's power suite has; the costs.
 - the triggers the alarms and the wake-up timer can give a DMA or a timer:
   born with the first transfer that is paced by one.
 
-**Implemented, not run on silicon:** everything, in this form. The families'
+**Implemented, not run on silicon in this form:** version 2 (the STM32F4), and
+the version 3 and the TAMP of the STM32G0 and of the STM32G4. The families'
 pages have what was measured on their chips with the same sequences.
 
 **Judged on no model either:**

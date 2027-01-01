@@ -143,8 +143,8 @@ judges the flags calls `clear()` after it.
 ## The suite
 
 `test/st/crs_v1_suite.hpp`, no wire and no USB host: the reference is the
-board's LSE crystal over 32. **No board has run it: it has run on the block's
-model only.** Letter `a` judges the registers, `start()`'s fields and its
+board's LSE crystal over 32. **It passes on the block's model and on an
+STM32H562.** Letter `a` judges the registers, `start()`'s fields and its
 refusals and the trim by hand; `b` the oscillator's error and its trimming step
 against the data sheet; `c` each limit's flag and the steps the hardware makes
 of it; `d` the loop, brought back from ten steps either way and then left at
@@ -165,8 +165,8 @@ On a board it is the application `test_st_crs_v1` of `stm32h5/`, `stm32g4/` and
 ## Bench findings
 
 On an STM32H562RGT6 and an STM32H562VGT6, a USB host's frames the reference and
-the limit at 90 ticks, from the USB's suite on a board with a host. No figure
-comes from the suite above.
+the limit at 90 ticks, from the USB's suite on a board with a host; the last
+entry is the suite's above, against the crystal.
 
 - **A hundred consecutive SYNCs are all SYNCOK under the hardware's
   trimming**, none missed, in every run: the error stayed within -35..+77
@@ -192,6 +192,10 @@ comes from the suite above.
   first at the third or fourth SYNC in every run, and after twelve the trim
   stood where it had been found or one above. The USB port stayed configured
   through it.
+- **Against the LSE crystal over 32**, a SYNC every 46875 ticks, on the
+  STM32H562RGT6: the HSI48 at the middle trim stood 21 ticks low (-450 ppm),
+  the SYNCs swung by 22 ticks, a step of the trim was 1833 ppm, and the loop
+  made one step in 200 SYNCs at rest.
 
 ## Not covered yet
 
@@ -201,8 +205,5 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
-- **the suite, on any board.**
-- **the LSE and a SYNC by software as references**: the suite's letters `b` to
-  `f` would judge them.
 - **the pad as the reference**: a square wave of about 1 kHz on a CRS_SYNC pad
   would.

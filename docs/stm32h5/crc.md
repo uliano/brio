@@ -30,6 +30,10 @@ that must not compile, under `brio check stm32h5`.
 A byte span may start at any address with the core's unaligned-access trap on
 (`Faults::unaligned_trap(true)`, [reset.md](reset.md)).
 
+The version's suite is the application `test_st_crc_v3` of `stm32h5/`, with no
+wire; its letter `g` feeds the unit from GPDMA1's channel 0. It passes on the
+STM32H562RGT6.
+
 ## Not covered yet
 
 Driver gaps: none of this family's own; the driver's are on
@@ -39,5 +43,3 @@ Implemented but not bench-verified:
 
 - **the swaps**: compiled for the parts that have them, none of which is a
   bench board.
-- **the version's suite**: the application `test_st_crc_v3` of `stm32h5/`,
-  no wire. Its letter `g` feeds the unit from GPDMA1's channel 0.

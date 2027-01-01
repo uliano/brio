@@ -99,8 +99,8 @@ waits. All are setup verbs, from the main context or one active object's handler
 
 ## The suite
 
-`test/st/vrefbuf_v1_suite.hpp`, no wire. **No board has run it: it has run on the
-block's model only.** Letter `a` judges the state of the reset, each level
+`test/st/vrefbuf_v1_suite.hpp`, no wire. **It passes on the block's model; on an
+STM32H562 letter `a` passes and the other two skip themselves.** Letter `a` judges the state of the reset, each level
 selected with the buffer off and the trims; `b` each level driven, the wait and
 what is refused meanwhile; `c` the hold mode. **`b` and `c` need a board whose
 VREF+ is free, and no bench board is one**: there they skip themselves, and the
@@ -130,7 +130,6 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
-- **the suite, on any board.**
 - **the buffer driving VREF+, its levels, VRR and hold**: a board whose VREF+ is
   free, with 1 uF on it, runs letters `b` and `c`; a voltmeter on the pin, or
   the ADC against its internal reference, judges the level.

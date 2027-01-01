@@ -273,6 +273,18 @@ board uses itself, so they go in for that suite and come out after it:
 
 On the STM32F429I-DISC1 none of the ten nets stands.
 
+## What has run on a chip
+
+A suite that has passed on one chip that carries the version is not run again for
+another chip: the table of that chip is checked on a PC.
+
+| Version | Passed on | Left out there |
+|---|---|---|
+| CRC v3 | STM32H562RG | the swaps, which the part has not |
+| CRS v1 | STM32H562RG | - |
+| RTC v3, TAMP of the STM32H5 | STM32H562RG | the tamper inputs |
+| VREFBUF v2a2 | STM32H562RG | the buffer on: the board ties VREF+ |
+
 ## Adding a chip to a version
 
 1. Compare the family's registers with the description: add the family to
@@ -302,8 +314,9 @@ changing the driver on purpose in the places a person gets wrong.
 
 ## Not covered yet
 
-- **No version of this directory has run on silicon in this form.** The
-  suites pass on the models.
+- **Most versions of this directory have not run on silicon in this form**: their
+  suites pass on the models. Those whose suite has also passed on a chip are the
+  table of "What has run on a chip".
 - The model of a DMA channel the other suites use (`brio/host/sim_dma.hpp`)
   is a generic one: it proves that a driver asks its engines the right
   thing, not that a family's DMA driver does it. The basic DMA and the

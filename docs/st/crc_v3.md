@@ -231,11 +231,16 @@ half-words, 8055 as bytes, and 109216 through `util/crc.hpp`'s bitwise
 CRC-16. What a DMA channel's beat costs there is on
 [the STM32G0's page](../stm32g0/crc.md).
 
+On an STM32H562 at 250 MHz, 1024 bytes: 1504 cycles as a span of words, 1586 as
+a span of bytes that begins on a word and 1628 as one that begins on an odd
+address, 12299 through `feed8()` in a loop. The block itself takes 1024 cycles
+for them, one a byte (19.4.3).
+
 ## The suite
 
 One suite judges the driver on every chip that carries the block:
-`test/st/crc_v3_suite.hpp`. **No board has run it: it has run on the block's
-model only.** Its judges are the published check values, which come from
+`test/st/crc_v3_suite.hpp`. **It passes on the block's model and on an
+STM32H562**, all letters but `h`, whose swaps that chip has not. Its judges are the published check values, which come from
 outside this repository, and a bitwise remainder written from the
 catalogue's definition. It needs no wire. A letter is one group of verdicts,
 and on a board one command key of the console:
@@ -317,12 +322,9 @@ Driver gaps: none. The chapter is implemented whole.
 
 Implemented but not bench-verified:
 
-- **the suite, on any board**: its letters have run on the model alone.
 - **the STM32G4**: no unit of that family has computed anything under this
   driver.
 - **the swaps**: compiled for the parts that have them; none has been on a
   bench. What the bits above a narrow result hold when the output is swapped
   is said by no manual, and there `value_masked()` keeps the low bits of the
   swapped word.
-- **a DMA channel feeding the unit on the STM32H5**: the suite's letter `g`
-  on an STM32H562 would measure it.
