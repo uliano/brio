@@ -375,6 +375,29 @@ private:
         entries_ = 0;
         pause(lse(105));
         bench.within("the tick's period from 40 to 10, over 105: ticks", moved ? entries_ : 0u, 10u, 11u);
+
+        // Two rewrites, as LptimV1bPeriodicTick::set_period() says to space them.
+        (void)on_lse();
+        watch();
+        bool spaced = Tick::setup(LptimPrescaler::div1, 39) && Tick::set_period(29);
+        entries_ = 0;
+        spaced = wait([] { return entries_ == 2u; }, lse(120)) && Tick::set_period(19) && spaced;
+        pause(lse(80));
+        entries_ = 0;
+        pause(lse(205));
+        bench.within("rewritten twice, to 30 and to 20, over 205: ticks", spaced ? entries_ : 0u, 10u, 11u);
+
+        // The same with no interrupt, by ARROK.
+        (void)on_lse();
+        const auto rewrite = [](uint16_t period) {
+            return L1::clear_flags(Flag::arrok) && Tick::set_period(period) && L1::wait_arr_ok();
+        };
+        const bool polled = Tick::setup(LptimPrescaler::div1, 39, false) && rewrite(29) && rewrite(19);
+        pause(lse(80));
+        uint32_t t0 = 0, t1 = 0;
+        const bool came = seen(Flag::arrm, lse(40), t0) && seen(Flag::arrm, lse(40), t0) && seen(Flag::arrm, lse(40), t1);
+        bench.equals("and without the interrupt, by ARROK: a tick every", polled && came ? periods(t1 - t0) : 0u, 20u,
+                     "counts");
         C::Interrupts::disable(L1::irq());
         L1::release();
     }

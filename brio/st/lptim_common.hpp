@@ -295,7 +295,8 @@ public:
     /// Store ARR. The store is not the end: the value crosses into the kernel
     /// clock's domain and ARROK says it landed; a second store before that
     /// "leads to unpredictable results" (26.4.11, 48.4.11). This neither clears
-    /// ARROK nor waits for it. ARR must stay above every compare value.
+    /// ARROK nor waits for it, and an ARROK left standing by the write before
+    /// says nothing of this one. ARR must stay above every compare value.
     /// Refused while disabled (26.7.7, 48.7.13).
     static bool set_arr(uint16_t v) {
         if (!enabled()) {

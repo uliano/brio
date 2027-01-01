@@ -344,10 +344,13 @@ bool lptim_v1b_bring_up(const typename L::Config& c, uint16_t arr, std::optional
 
 /**
  * LptimV1bPwm<L, top>: a PwmChannel on the timer's one output, ARR = top.
- * The output is high while CNT > CMP and falls at the ARR match (26.4.10), so
- * a duty of v counts in a period of top + 1 is CMP = top - v. The chapter
- * wants CMP below ARR; a duty of 0 is CMP = top, where the output was measured
- * to stay low on an STM32G0. `max` gives CMP = 0. The preload is on, so a new
+ * The output is high while CNT > CMP and falls at the ARR match (26.4.10):
+ * ARR - CMP counts, so a duty of v counts in a period of top + 1 is
+ * CMP = top - v. The chapter gives no count, but a signal of half the clock,
+ * which it promises, is ARR = 1 and CMP = 0, high for one count of two, and an
+ * STM32G0B1 made it. The chapter wants CMP below ARR; a duty of 0 is CMP = top, where the output was measured
+ * to stay low on an STM32G0. `max` gives CMP = 0, `max` counts of
+ * `max` + 1. The preload is on, so a new
  * duty starts with a period; no interrupt is enabled, so the handshake's flag
  * is cleared from the program (fact 2).
  */
@@ -392,8 +395,14 @@ struct LptimV1bPeriodicTick {
         return lptim_v1b_bring_up<L>({.prescaler = prescaler, .interrupts = interrupt ? flag : 0u}, period) &&
                L::start_continuous();
     }
-    /// Another period, under way: the store alone, not to be repeated before
-    /// L::arr_ok() says this one landed.
+    /// Another period, under way: the store alone, to be repeated only once
+    /// this one has landed (26.4.11), within four counts of the tick's clock.
+    /// With the tick's interrupt on ARROK does not say when: it stands from the
+    /// write before until isr() sweeps it, and isr() sweeps this write's too
+    /// (fact 2). Two ticks served since the store do, a whole period lying
+    /// between them, where both periods are of 3 or more. With the interrupt
+    /// off: L::clear_flags(L::Flag::arrok) before the store, L::wait_arr_ok()
+    /// after it.
     static bool set_period(uint16_t period) { return L::set_arr(period); }
     static void stop() { L::disable(); }
 };

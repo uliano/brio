@@ -271,6 +271,21 @@ Some of them carry a rule of their own:
   sampler at a pace of milliseconds, and a stream whose first edge is far off
   are all such cases. In wait mode only the first trigger rearms it: read each
   result within the same time. No verb checks it.
+- **`read()` converts the sequence's first channel, and stops what runs.** The
+  others of a longer sequence go on after it returns. A sequence still under way
+  at the call is stopped, its results lost, and begins again: so two calls in a
+  row give the first channel twice, whatever time lies between them. In
+  discontinuous mode each call converts the next of the sequence. In continuous
+  mode a running converter is not stopped, and the answer is the next result to
+  come, whichever channel's. With the DMA on it is not the verb: it would take
+  the engine's datum.
+- **A clock that changes stays inside the converter's two limits.** Over the
+  ceiling `commit()` divides PCLK further. Under the floor nothing can, nor
+  over the ceiling where the asynchronous source is the core's own clock behind
+  its fixed divider: there `prepare()` answers `cannot` and the clock does not
+  switch. PCLK over 4 reaches the STM32G0's floor of 0.14 MHz at 560 kHz. A
+  program that wants such a rate calls `release()` before the switch and
+  `init()` after it.
 - **`read()` refuses what it could wait for ever on**: a disabled converter, a
   hardware trigger, a trigger a conversion of the sum. Its default bound, a
   million looks, is longer than any conversion but the slowest ones: 256 of
@@ -413,7 +428,7 @@ STM32G0B1, a Cortex-M0+, each compiled alone, its return included:
 | `start()` | 12 | a load of ADC_DR and two stores; with the DMA on, one store |
 | `isr()` | 15 | two loads, one store |
 | `isr()` and the read of a result | 20 | three loads, one store |
-| `read()` | 35 | the start's, a load before it, a poll of ADC_ISR for as long as the conversion lasts, one load |
+| `read()` | 35 | the start's, a load before it, a poll of ADC_ISR for as long as the conversion lasts, one load. A sequence under way to stop is a load of ADC_DR, a load and two stores more, and the wait for ADSTART to fall |
 
 The fastest conversion at 12 bits is 1.5 + 12.5 = 14 ADC cycles, so the fastest
 rate is the ADC clock's over 14. The clock's ceiling is the chip's. A stream

@@ -1145,6 +1145,21 @@ private:
         b.verdict("overwriting: the last of a sequence in the data register, the overrun told",
                   newest && through && A::overrun() && near(d, rank_level(ranks - 1u)));
 
+        // read() with the sequence before it still under way, in conversions or
+        // in the results nobody read.
+        const bool three = A::configure(Config{.sample = longest}) && set_walk(3);
+        uint16_t r0 = 0;
+        uint16_t r1 = 0;
+        const bool twice = A::read(r0) && A::read(r1);
+        const bool rest = A::stop();
+        b.verdict("read() twice over a sequence of three: its first rank both times",
+                  three && twice && near(r0, rank_level(0)) && near(r1, rank_level(0)) && rest);
+        const bool lap = A::configure(Config{.continuous = true, .auto_delay = true, .sample = longest}) && set_walk(3);
+        const bool later = A::read(r0) && A::read(r1);
+        const bool running = A::converting() && A::stop();
+        b.verdict("read() twice in continuous mode: the first rank, then a later one, the sequence not started over",
+                  lap && later && near(r0, rank_level(0)) && !near(r1, rank_level(0)) && running);
+
         // A running group left to itself, then turned to another channel.
         const bool runs = A::configure(Config{.continuous = true, .sample = longest}) && A::select_channel(level_[0].channel);
         A::clear_flags(AdcFlag::overrun);

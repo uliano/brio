@@ -1411,15 +1411,28 @@ public:
     static uint16_t result() { return static_cast<uint16_t>(regs().DR); }
 
     /// One conversion of the selected sequence's first rank: start(), then
-    /// EOC polled at most `spins` times. False on a timeout, the converter
-    /// disabled, or a hardware trigger configured. The default bound is
-    /// shorter than the slowest conversions the driver accepts: a million
-    /// looks of some 8 cycles are 33 ms at 250 MHz and 50 ms at 170, while 256
-    /// conversions of 653 ADC cycles, 167 168, take 111 ms at 1.5 MHz and
-    /// 1.2 s at 0.14. `spins` is the program's to choose there.
+    /// EOC polled at most `spins` times. The ranks behind it go on after the
+    /// return; a sequence still under way at the call, that or another, is
+    /// stopped, and its results are lost. In continuous mode a group already
+    /// running is not stopped, and the answer is the next result to come,
+    /// whichever rank's; in discontinuous mode it is the next rank's, or, with
+    /// more than one rank a start and the last start's not all made, the next
+    /// result of those. Not with the DMA on, whose datum it would take. False
+    /// on a timeout, the converter disabled, or a hardware trigger configured.
+    /// The default bound is shorter than the slowest conversions the driver
+    /// accepts: a million looks of some 8 cycles are 33 ms at 250 MHz and 50 ms
+    /// at 170, while 256 conversions of 653 ADC cycles, 167 168, take 111 ms at
+    /// 1.5 MHz and 1.2 s at 0.14. `spins` is the program's to choose there.
     static bool read(uint16_t& out, uint32_t spins = 0x100000u) {
-        if (!enabled() || cfg_.edge != AdcEdge::none) {
+        const uint32_t cr = regs().CR;
+        if ((cr & Cr::aden) == 0u || cfg_.edge != AdcEdge::none) {
             return false;
+        }
+        if ((cr & Cr::adstart) != 0u && !cfg_.continuous && cfg_.discontinuous == 0u) {
+            discard();   // ADSTART may stand for unread results alone (converting())
+            if (!stop_regular(spins)) {
+                return false;
+            }
         }
         start();
         for (uint32_t i = 0; i < spins; ++i) {

@@ -365,6 +365,15 @@ Some of them carry a rule of their own:
   gets its first one later, through `disable()`, `configure()` and
   `enable()`, needs `calibrate(true)` between `disable()` and `enable()`;
   without it its differential results carry an offset, and nothing says so.
+- **`read()` converts the sequence's first rank, and stops what runs.** The
+  ranks behind it go on after it returns. A sequence still under way at the call,
+  or ended with results nobody read, is stopped or emptied, its results lost, and
+  begins again: so two calls in a row give the first rank twice, whatever time
+  lies between them. In continuous mode a running group is not stopped, and the
+  answer is the next result to come, whichever rank's. In discontinuous mode each
+  call converts the next rank; with more than one rank a start, use `start()` and
+  read as many results. With the DMA on `read()` is not the verb: it would take
+  the engine's datum.
 - **`read()`'s bound is the program's at slow clocks.** The default, a
   million looks of some 8 cycles, is 33 ms at 250 MHz and 50 ms at 170 MHz.
   The slowest conversion the driver accepts, 256 of 653 ADC cycles summed,
@@ -605,7 +614,7 @@ STM32H562, a Cortex-M33, each compiled alone:
 | `discard()` | 17, six of them in a loop | the start's, without its last store |
 | `start_injected()` | 4 | one store |
 | `isr()` and the read of a result | 15 | three loads, one store |
-| `read()`, its poll outside | 21, and `discard()`'s | the start's, a poll of ADC_ISR for as long as the conversion lasts, one load |
+| `read()`, its poll outside | 23, and `discard()`'s | the start's, a load before it, a poll of ADC_ISR for as long as the conversion lasts, one load. A sequence under way to stop is one `discard()` more, a load, a store and the wait for ADSTART to fall |
 
 **A polled conversion is the conversion.** One of 653 ADC cycles, timed on
 an STM32H562 at 250 MHz with the converters at 62.5 MHz, took 2633 to 2647

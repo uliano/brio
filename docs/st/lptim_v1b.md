@@ -112,6 +112,15 @@ store (`set_cmp`, `set_arr`) and the observation (`cmp_ok`, `arr_ok`, the
 bounded `wait_...`) are separate verbs, and every task spends them, but for
 the pulse counter clocked by its input.
 
+A flag left standing by the write before says nothing of the new one, so it
+is cleared before the store. With an interrupt enabled only the handler may
+clear it (the second erratum below), and there are two ways. With ARROK's or
+CMPOK's own interrupt enabled too, `isr()` returns the flag once for each
+write that lands. Without it, the program lets the time pass: a write lands
+within four counts of the counter. `LptimPeriodicTick::set_period()` is the
+second case: another `set_period()` comes after two ticks at least, a whole
+period lying between them, where both periods are of 3 or more.
+
 **With Input1 as the clock, a write lands with the edges.** The input
 then clocks the kernel logic as well as the counter (26.4.12), so ARROK
 and CMPOK rise only once edges arrive, and the first five of them are
@@ -141,8 +150,12 @@ agree, the value having moved, and `count_raw()` is the reader there; it is
 also the only one under RSTARE, where a read resets the counter.
 
 **The output** is high while the counter is above CMP and falls at the
-autoreload match (26.4.10); a period is ARR + 1 counts. The chapter wants
-CMP below ARR; equal to it, the match flag still rises every period and
+autoreload match (26.4.10): high for ARR - CMP counts in a period of
+ARR + 1. The chapter says it in words and gives neither number. It also
+says that signals "up to the LPTIM clock frequency divided by 2 can be
+generated", which settles the first: that is ARR = 1 with CMP = 0, high for
+one count of two, where ARR - CMP + 1 would be an output that never falls.
+The chapter wants CMP below ARR; equal to it, the match flag still rises every period and
 the output stays low, which `LptimPwm` uses for a duty of zero.
 
 What the block offers and brio does not use: nothing of its registers. Its
@@ -188,7 +201,7 @@ The tasks:
 | Task | What it is |
 |---|---|
 | `LptimPwm<L, top>` | a `PwmChannel` (util/pwm_channel.hpp) on the one output: `setup()`, `duty(v)`, `duty()`, `max` |
-| `LptimPeriodicTick<L>` | an ARRM interrupt every `period + 1` counts |
+| `LptimPeriodicTick<L>` | an ARRM interrupt every `period + 1` counts; `set_period()` changes it under way |
 | `LptimCounter<L>` | a free-running count carried to 32 bits by the ARRM interrupt |
 | `LptimPulseCounter<L>` | the edges of Input1, as the clock or sampled |
 | `LptimTimeout<L>` | a compare match when no trigger came in time (26.4.9) |
@@ -317,14 +330,18 @@ chip. None was measured on an STM32G4.
   within 64 over two hundred periods.
 - **The high time follows CMP**: 1000, 750 to 753, 500 to 502, 249 to 252
   and 100 to 102 per mille for CMP = 0, 249, 499, 749 and 899 at
-  ARR = 999, by a sampler that resolves 14 per mille. That does not tell
-  ARR - CMP counts, what 26.4.10 describes, from ARR - CMP + 1.
+  ARR = 999, by a sampler that resolves 14 per mille. That alone does not
+  tell ARR - CMP counts from ARR - CMP + 1; the output at half the kernel
+  clock, below, does.
 - **CMP = ARR gives a flat low**, to the same sampler.
 - **A later trigger is not discarded by set-once**, against 26.4.8: a
   second edge after the first cycle has stopped starts the counter again.
   What set-once keeps is the output's level.
-- **The output reaches half the kernel clock**: ARR = 1 on the crystal
-  gave 3277 edges in 200 ms.
+- **The output reaches half the kernel clock**: ARR = 1 with CMP = 0 on the
+  crystal gave 3277 rising edges in 200 ms, counted by a DMA channel, on
+  both instances. So with CMP = 0 the output falls in every period: it is
+  high for ARR - CMP counts, one of the two here, and not for
+  ARR - CMP + 1.
 - **The lost edges are exactly five** with Input1 as the clock, on the
   rising edge and on the falling one; none when it is sampled.
 - **Both filters are thresholds**: at one sample every 30.5 us, eight
@@ -349,8 +366,11 @@ chip. None was measured on an STM32G4.
 
 - **On silicon, this form of the driver**: no STM32G0 and no STM32G4 has
   run the suite. The STM32G4 has run nothing of this block.
-- The high time to the count: the suite's letter `g` judges ARR - CMP, the
-  manual's, where the older sampler could not tell.
+- The high time to the count, but for ARR = 1 with CMP = 0. The suite's
+  letter `g` times it at three duties in a period of 50, to the nearest
+  count, and prints what it finds: a count more than the duty would be
+  ARR - CMP + 1. Version 2a was found to be ARR - CMP there, on an
+  STM32H562 ([lptim_v2a.md](lptim_v2a.md)).
 - The latency of a write on the STM32G4, and whether set-once discards a
   second trigger there.
 - `debug_freeze()`: the bit is written and read back; nothing here halts a

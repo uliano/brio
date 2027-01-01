@@ -73,8 +73,9 @@
  *    conversion"; or it takes the clock the RCC selects, through PRESC,
  *    which reaches the top rate whatever the bus runs at and adds jitter.
  *    The floor and the ceiling are the data sheet's and the chip's table
- *    knows them: init() and configure() judge the rate, and commit() keeps
- *    it under the ceiling when a dynamic clock moves.
+ *    knows them: init() and configure() judge the rate. When a dynamic clock
+ *    moves, commit() keeps it under the ceiling, and prepare() refuses a
+ *    rate that no division would bring inside the two.
  *
  * 5. One result waits to be read. A conversion that ends with EOC still up
  *    is an overrun, and with OVRMOD = 0, "if OVR remains at 1, further
@@ -722,15 +723,20 @@ public:
      *
      * prepare(): busy while ADSTART is up - a sequence, a stream, a converter
      * armed for a trigger is its owner's to stop first; `cannot` where the
-     * asynchronous source is the core's clock and its fixed divider would take
-     * the converter over the ceiling. serves() cannot know a configuration
-     * and answers true.
+     * converter's clock follows the core's and would be outside its limits at
+     * `hz`: under the floor, or over the ceiling through the fixed divider of
+     * the asynchronous road. A program that wants such a rate calls release()
+     * first. serves() cannot know a configuration and answers true.
      */
     static constexpr bool serves(uint32_t) { return true; }
     static ClockReady prepare(uint32_t hz) {
-        if (core_hz_ != 0u && cfg_.clock_mode == AdcClockMode::async && C::async_is_core(cfg_.async_source) &&
-            adc_clock_hz(hz, async_hz_, cfg_) > C::max_hz) {
-            return ClockReady::cannot;
+        if (core_hz_ != 0u && (cfg_.clock_mode != AdcClockMode::async || C::async_is_core(cfg_.async_source))) {
+            Config c = cfg_;
+            c.clock_mode = effective_clock_mode(cfg_.clock_mode, hz);
+            const uint32_t f = adc_clock_hz(hz, async_hz_, c);
+            if (f < C::min_hz || f > C::max_hz) {
+                return ClockReady::cannot;
+            }
         }
         return converting() ? ClockReady::busy : ClockReady::ready;
     }
@@ -894,16 +900,27 @@ public:
     static uint16_t result() { return static_cast<uint16_t>(regs().DR); }
 
     /// One conversion, started and polled for, at most `spins` looks: the next
-    /// of the sequence in discontinuous mode, else its first. False on a
-    /// timeout, the converter disabled, or one that waits for more than this
-    /// start: a hardware trigger, a trigger a summed conversion
-    /// (triggered_oversampling). The slowest conversions the driver accepts,
+    /// of the sequence in discontinuous mode, else its first. The others of a
+    /// longer sequence go on after the return; one still under way at the call,
+    /// that or another, is stopped, and its results are lost. In continuous
+    /// mode a converter already running is not stopped: the answer is the next
+    /// result to come, whichever channel's. Not with the DMA on, whose datum it
+    /// would take. False on a timeout, the converter disabled, or one that
+    /// waits for more than this start: a hardware trigger, a trigger a summed
+    /// conversion (triggered_oversampling). The slowest conversions the driver accepts,
     /// 256 of 173 cycles at 0.14 MHz, take 316 ms, longer than the default
     /// bound's million looks at 64 MHz: `spins` is the program's to choose
     /// there.
     static bool read(uint16_t& out, uint32_t spins = 0x100000u) {
-        if (!enabled() || cfg_.trigger_edge != AdcEdge::none || cfg_.triggered_oversampling) {
+        const uint32_t cr = regs().CR;
+        if ((cr & Cr::aden) == 0u || cfg_.trigger_edge != AdcEdge::none || cfg_.triggered_oversampling) {
             return false;
+        }
+        if ((cr & Cr::adstart) != 0u && !cfg_.continuous && !cfg_.discontinuous) {
+            discard();   // and stop() looks at ADSTART again: a sequence that ended meanwhile is not aborted
+            if (!stop(spins)) {
+                return false;
+            }
         }
         start();
         for (uint32_t i = 0; i < spins; ++i) {

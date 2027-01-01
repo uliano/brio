@@ -386,8 +386,26 @@ struct CrcV3 {
 
     /// The configuration as the registers hold it.
     static CrcWidth width() { return static_cast<CrcWidth>(Cr::polysize.in(regs().CR)); }
-    static CrcReverse reverse_in() { return static_cast<CrcReverse>(Cr::rev_in.in(regs().CR)); }
-    static bool reverse_out() { return Cr::rev_out.in(regs().CR) != 0u; }
+    /// The reversals of the bits: none under a swap (fact 5), whose code the
+    /// same field holds; control() has it.
+    static CrcReverse reverse_in() {
+        const uint32_t cr = regs().CR;
+        if constexpr (has_reverse_type) {
+            if ((cr & Cr::rtype_in) != 0u) {
+                return CrcReverse::none;
+            }
+        }
+        return static_cast<CrcReverse>(Cr::rev_in.in(cr));
+    }
+    static bool reverse_out() {
+        const uint32_t cr = regs().CR;
+        if constexpr (has_reverse_type) {
+            if ((cr & Cr::rtype_out) != 0u) {
+                return false;
+            }
+        }
+        return Cr::rev_out.in(cr) != 0u;
+    }
     static uint32_t polynomial() { return regs().POL; }
     static uint32_t initial() { return regs().INIT; }
     static uint32_t control() { return regs().CR; }

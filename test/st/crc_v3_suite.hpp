@@ -589,6 +589,17 @@ private:
             (void)Unit::configure(CrcConfig{.init = 0x1122'3344u, .swap_out = CrcSwap::bytes});
             b.verdict("with its bytes swapped, 0x44332211", Unit::value() == 0x4433'2211u);
 
+            // REV_IN and REV_OUT hold the swaps' codes here, and no reversal is
+            // configured (19.5.3).
+            bool told = true;
+            for (const CrcSwap in : {CrcSwap::none, CrcSwap::halfwords, CrcSwap::bytes}) {
+                for (const CrcSwap out : {CrcSwap::none, CrcSwap::halfwords, CrcSwap::bytes}) {
+                    const CrcConfig c{.swap_in = in, .swap_out = out};
+                    told = Unit::configure(c) && holds(c) && told;
+                }
+            }
+            b.verdict("a swap does not read back as a reversal of the bits", told);
+
             (void)Unit::configure(CrcConfig{.swap_in = CrcSwap::bytes});
             Unit::feed(std::span<const uint32_t>(words(), 16));
             b.verdict("little-endian words with their bytes swapped are the byte stream",

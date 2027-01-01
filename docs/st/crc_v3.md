@@ -118,7 +118,7 @@ a swapped input. The family's table says which part has them.
 | starting a checksum | `configure(cfg)`, which answers false and writes nothing for a configuration `crc_config_valid()` refuses; `configure<cfg>()`, which does not compile for one; `restart()`, a new calculation under the same configuration |
 | feeding | `feed(word)`, `feed16()`, `feed8()`, `feed(span of bytes)`, `feed(span of words)`; `narrowest_access()`, the bytes of the narrowest access the configuration admits |
 | reading | `value()`, `value_masked()` (the bits of the polynomial's width), `value_masked_now()` (the width read from the register) |
-| the configuration back | `width()`, `reverse_in()`, `reverse_out()`, `polynomial()`, `initial()`, `control()` |
+| the configuration back | `width()`, `reverse_in()` and `reverse_out()` (none under a swap), `polynomial()`, `initial()`, `control()`, the whole of CRC_CR |
 | the rest | `data_address()`, what a DMA channel writes; `scratch(v)`, `scratch()`, the 32 bits of CRC_IDR |
 
 Every verb is a few loads and stores: none waits, spins or masks

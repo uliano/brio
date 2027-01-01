@@ -747,6 +747,17 @@ private:
         A::commit(Desk::Clock::hz);
         b.verdict("on the core's clock through the fixed divider: a rate past the ceiling cannot be served",
                   fixed && cannot && untouched);
+        // And under the floor, which no division of PCLK brings back: a rate
+        // that init() and configure() refuse.
+        const auto floor_of = [](const Config& c, uint32_t division) {
+            return set(c) && A::prepare(division * C::min_hz) == ClockReady::ready &&
+                   A::prepare(division * C::min_hz - division) == ClockReady::cannot;
+        };
+        bool floors = floor_of(own, 4) && floor_of(half, 2);
+        Config quarter = half;
+        quarter.clock_mode = M::pclk_div4;
+        floors = floor_of(quarter, 4) && floors;
+        b.verdict("a rate that leaves the converter under its floor cannot be served, on either road", floors);
         // The prescaler from code 3 to code 2, a bit to clear; then PCLK's road,
         // with another source's name in the configuration.
         const auto presc = [] { return static_cast<AdcPresc>(Regs::Ccr::presc.in(A::regs().CCR)); };
@@ -1022,6 +1033,19 @@ private:
         const uint16_t last = A::result();
         b.verdict("overwriting: the last of the sequence in the data register, the overrun told",
                   overwriting && through && A::overrun() && near(last, walk_level(2)));
+
+        // read() with the sequence before it still under way.
+        const bool three = set(list) && set_walk(3);
+        uint16_t r0 = 0;
+        uint16_t r1 = 0;
+        const bool twice = A::read(r0) && A::read(r1);
+        b.verdict("read() twice over a sequence of three: its first rank both times",
+                  three && twice && near(r0, walk_level(0)) && near(r1, walk_level(0)));
+        const bool lap = set(usual({.sample1 = longest, .ordered_sequence = true, .continuous = true, .wait = true})) && set_walk(3);
+        const bool later = A::read(r0) && A::read(r1);
+        const bool running = A::converting() && A::stop();
+        b.verdict("read() twice in continuous mode: the first rank, then a later one, the sequence not started over",
+                  lap && later && near(r0, walk_level(0)) && !near(r1, walk_level(0)) && running);
 
         // A running sequence left to itself, then turned to another channel.
         const bool runs = set(usual({.sample1 = longest, .continuous = true})) && A::select_channel(level_[0].channel);
