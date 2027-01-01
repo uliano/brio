@@ -918,6 +918,97 @@ TEST_CASE("a clock too fast for the ceiling: prepare() refuses it, a forced chan
     no_breach();
 }
 
+TEST_CASE("a window that opens and closes behind an interrupt: the run that waits for it takes its frame") {
+    // The handler holds the core over the whole window, one frame of 2048 bus
+    // cycles, while the run polls a pad that reads high before and after.
+    static bool knock;
+    static constexpr uint8_t line = 40;
+    for (const bool answering : {false, true}) {
+        power<SimDesk>({.access = 4}, {.beat = 2});
+        SimBus::attach(hand);
+        knock = false;
+        SimBus::wire(line, [](const void*) { return knock; }, nullptr);
+        SimBus::handler(line, [] {
+            knock = false;
+            Select::clear();
+            H::data8(0x5A);
+            SimBus::advance(3u * 2048u);
+            Select::set();
+        });
+        SimBus::enable(line);
+        Select::output(true);
+        REQUIRE(Host::init(SimDesk::clock));
+        REQUIRE(Client::init(SimDesk::clock));
+        Client::enable();
+        REQUIRE(H::disable());
+        REQUIRE(H::configure({.clock = SpiV2Clock::div256}));
+        H::enable();
+        hand.in_cycles(2000, [] { knock = true; });
+        std::array<uint8_t, 1> got{};
+        const std::array<uint8_t, 1> mine{0xA1};
+        const auto r = answering ? Client::exchange(std::span<const uint8_t>(mine), std::span<uint8_t>(got), 10'000)
+                                 : Client::receive(std::span<uint8_t>(got), 10'000);
+        CAPTURE(answering);
+        CHECK(r.end == Client::RunEnd::complete);
+        CHECK(r.count == 1u);
+        CHECK(got[0] == 0x5A);
+        SimBus::disable(line);
+        Client::release();
+        Host::release();
+        no_breach();
+    }
+}
+
+TEST_CASE("exchange() with its window on no pad: in TI mode and under the software select, with an NSS named") {
+    for (const SpiFrameFormat f : {SpiFrameFormat::ti, SpiFrameFormat::motorola}) {
+        power<SimDesk>({.access = 4}, {.beat = 2});
+        SimBus::attach(hand);
+        const bool ti = f == SpiFrameFormat::ti;
+        CAPTURE(ti);
+        if (ti) {
+            Select::function(SimPinFunction::af5);
+        } else {
+            SimPin<SimDesk::client_pins.nss>::output(true);
+        }
+        SimPin<SimDesk::host_pins.sck>::function(SimPinFunction::af5);
+        SimPin<SimDesk::host_pins.mosi>::function(SimPinFunction::af5);
+        SimPin<SimDesk::host_pins.miso>::function(SimPinFunction::af5);
+        H::bus_clock(true);
+        REQUIRE(H::configure({.clock = SpiV2Clock::div64,
+                              .nss = ti ? SpiV2Nss::hardware_output : SpiV2Nss::software,
+                              .frame_format = f}));
+        H::enable();
+        REQUIRE(Client::init(SimDesk::clock, {.nss = ti ? SpiV2Nss::hardware_input : SpiV2Nss::software,
+                                              .frame_format = f}));
+        Client::enable();
+        static std::array<uint8_t, 4> back;
+        static uint8_t at;
+        back = {};
+        at = 0;
+        SimBus::handler(H::irq, [] {
+            back[at++] = H::data8();
+            if (at < back.size()) {
+                H::data8(static_cast<uint8_t>(0x11u * (at + 1u)));
+            }
+        });
+        H::rxne_interrupt(true);
+        SimBus::enable(H::irq);
+        hand.in_cycles(2000, [] { H::data8(0x11); });
+        const std::array<uint8_t, 4> mine{0xA1, 0xB2, 0xC3, 0xD4};
+        std::array<uint8_t, 4> got{};
+        const auto r = Client::exchange(std::span<const uint8_t>(mine), std::span<uint8_t>(got), 10'000);
+        CHECK(r.end == Client::RunEnd::complete);
+        CHECK(got == std::array<uint8_t, 4>{0x11, 0x22, 0x33, 0x44});
+        SimBus::advance(200);
+        CHECK(back == mine);
+        SimBus::disable(H::irq);
+        Client::release();
+        CHECK(SimPads::mode(SimDesk::client_pins.nss.name()) == (ti ? SimPadMode::analog : SimPadMode::output));
+        (void)H::disable();
+        no_breach();
+    }
+}
+
 TEST_CASE("a mode fault whose select is still low does not clear, and clear_mode_fault() says so") {
     power<SimDesk>({.access = 4}, {.beat = 2});
     Select::function(SimPinFunction::af5);

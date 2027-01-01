@@ -1104,6 +1104,15 @@ private:
         bench.verdict("ends with two polynomials: the data exact, CRCERR at both, cleared by a zero",
                       k.data && k.error_host && k.error_client && standing && !H::crc_error() && !P::crc_error());
         done();
+        // The same configuration again over the sums of a message, no reset between.
+        const Config c{.clock = Rate::div256, .crc = true};
+        const Checked before = summed(c, c.crc_polynomial, 4);
+        const bool held = H::tx_crc() != 0u && P::rx_crc() != 0u;
+        done();
+        const bool anew = H::configure(c) && P::configure(answering(c));
+        bench.verdict("configure() over a block that holds two sums starts both from zero",
+                      before.registers && held && anew && H::tx_crc() == 0u && H::rx_crc() == 0u && P::tx_crc() == 0u &&
+                          P::rx_crc() == 0u);
         quiet();
     }
 
@@ -1183,6 +1192,19 @@ private:
             bench.verdict("a read of SR clears it, clear_frame_error()'s too", ran && read_away && cleared);
             bench.verdict("and the link is exact when both ends start again", link(c) && in_step(c.bits, 3));
             done();
+            // The clock's two bits mean nothing in TI mode, but for the checksum
+            // (RM0390 26.4.2's Note): a configuration that leaves them alone
+            // sums right.
+            if (!too_slow_for_crc_next()) {
+                const Config checked{.clock = Rate::div256, .nss = Nss::hardware_output,
+                                     .frame_format = SpiFrameFormat::ti, .crc = true};
+                const Checked k = summed(checked, checked.crc_polynomial, 4);
+                const auto kept = [](uint32_t cr1) { return (cr1 & (Cr1::cpol | Cr1::cpha)) == Cr1::cpha.mask; };
+                const bool mode = kept(H::regs().CR1) && kept(P::regs().CR1);
+                done();
+                bench.verdict("under the CRC the two ends keep CPOL = 0 and CPHA = 1, the sums right",
+                              mode && k.data && k.registers && k.frame && !k.error_host && !k.error_client);
+            }
             quiet();
         }
     }
@@ -1995,9 +2017,78 @@ private:
                       by_ssi(Verb::exchange, true, PadlessEnd::complete, 8));
         bench.verdict("...answer(): complete with its last answer written, and all eight exact at the host",
                       by_ssi(Verb::answer, true, PadlessEnd::complete, 8));
-        C::Interrupts::disable(H::irq);
         Padless::release();
+        if constexpr (C::has_ti_format) {
+            no_window(SpiFrameFormat::ti);
+        }
+        no_window(SpiFrameFormat::motorola);
+        C::Interrupts::disable(H::irq);
         quiet();
+    }
+
+    /// The runs of a client whose window is on no pad, its pins naming an NSS
+    /// all the same: TI mode, where the pad pulses with every frame (28.3.1),
+    /// and the software select, where the pad is the program's - here an output
+    /// that says high from before init() to after release().
+    static void no_window(SpiFrameFormat f) {
+        auto& bench = Desk::bench;
+        using RunEnd = typename Client::RunEnd;
+        const bool ti = f == SpiFrameFormat::ti;
+        const char* const name = ti ? "TI mode: " : "the software select: ";
+        quiet();
+        const Config c{.clock = rate_of(Size::bits8, 24).value_or(Rate::div256),
+                       .nss = ti ? Nss::hardware_output : Nss::software,
+                       .frame_format = f};
+        const typename Client::Config listening{.nss = ti ? Nss::hardware_input : Nss::software,
+                                                .frame_format = f,
+                                                .miso_speed = Desk::speed};
+        if (ti) {
+            HostNss::function(Desk::host_pins.nss.function, {.speed = Desk::speed});
+        } else {
+            ClientNss::output(true);
+        }
+        wires(c);
+        (void)H::configure(c);
+        H::enable();
+        static std::array<uint8_t, longest> in{};
+        in.fill(0xEE);
+        bool ok = Client::init(Desk::clock, listening);
+        Client::enable();
+        const uint32_t budget = 4u * (12u + 8u) * (frame_cycles(c.bits, c.clock) + 60u * turn());
+        pump_ = {};
+        pump_.n = 12;
+        pump_.c = c;
+        pump_.live = true;
+        H::rxne_interrupt(true);
+        pump_out(0);
+        const auto r = Client::receive(std::span<uint8_t>(in.data(), 12), budget);
+        ok = window_over(budget) && ok && r.end == RunEnd::complete && r.count == 12u;
+        for (uint8_t i = 0; ok && i < 12u; ++i) {
+            ok = in[i] == word(End::host, i, c.bits);
+        }
+        bench.verdict(name, "receive() takes twelve frames whole, whatever the NSS pad says", ok);
+
+        // The answer waits in the buffer for a clock that is the host's to start.
+        (void)H::disable();
+        ok = Client::init(Desk::clock, listening);
+        Client::enable();
+        const uint8_t one = static_cast<uint8_t>(word(End::client, 5, c.bits));
+        const auto a = Client::answer(std::span<const uint8_t>(&one, 1), 1000);
+        ok = ok && a.end == RunEnd::complete && a.count == 1u;
+        H::enable();
+        H::data(word(End::host, 0, c.bits));
+        ok = came<H>(Sr::rxne) && ok && H::data8() == one;
+        bench.verdict(name, "answer() is complete with its last answer written", ok);
+        (void)at_rest(c.mode);
+        (void)H::disable();
+        Client::release();
+        if (!ti) {
+            // Nothing else drives the select's wire: a pull the other way asks
+            // whether the program's output still does.
+            HostNss::function(Desk::host_pins.nss.function, {.pull = Desk::pull_down});
+            settle();
+            bench.verdict(name, "the pad named as NSS is still the program's output, high", HostNss::read());
+        }
     }
 
     // =============================================================================

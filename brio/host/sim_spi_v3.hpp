@@ -410,6 +410,10 @@ private:
             judge_crc_next();
         }
         if ((rose & Cr1::spe) != 0u) {
+            if (ti() && regs_.has(Cr1::reg, Cr1::crcen) && (cpol() || !cpha())) {
+                // 35.5.14's Note on the TI mode.
+                regs_.breach("TI mode under the CRC without CPOL = 0 and CPHA = 1");
+            }
             stopping_ = false;
             count_ = 0;
             begun_ = fresh_ = armed_ = false;
@@ -719,7 +723,10 @@ private:
     void end_frame() {
         sck_level_ = cpol();
         if (goes_on()) {
-            begin_frame(false);   // its first half period is this instant
+            // Its first half period is this instant. In TI mode a pulse is ahead
+            // of every frame (Figure 370): one that came too late for the last
+            // bit's, the checksum's among them, brings its own.
+            begin_frame(ti() && !nss_level_);
         } else {
             running_ = stopping_ = false;
             due_ = SimBus::never;

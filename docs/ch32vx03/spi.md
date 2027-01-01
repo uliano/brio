@@ -139,7 +139,8 @@ refused below 120 MHz of the instance's bus, which leaves it to SPI1, PB1 being
 capped at 72 - reading HSCR's word before it writes, because an address that
 answers for another register has been met on this class ([opa.md](opa.md)'s
 EXTEN_CTR2): a word with a bit outside HSCR's two is taken as no, and the two
-bits written must come back exactly. The mode outlives a reconfiguration (HSCR
+bits written must come back exactly. Turned off, HSRXEN2 falls and HSRXEN
+stands as it was last asked for. The mode outlives a reconfiguration (HSCR
 is not CTLR1), so a host that moves off /2 turns it off first.
 
 What the mode buys is measured on the CH32V303VCT6: SPI2 hosting SPI3 at /2 -

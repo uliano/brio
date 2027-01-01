@@ -290,7 +290,8 @@ struct Spi : WchSpiV1<Ch32vx03Spi, n> {
     /// kept both bits, else HSRXEN alone is left on. A CH32V303CBT6 kept it, a
     /// CH32V303VCT6 did not. HSCR's word is read first: with a bit outside its
     /// two it is another register's, and the answer is false with nothing
-    /// written.
+    /// written. Off: HSRXEN2 down, and HSRXEN as it was last asked for, which
+    /// a true answer to `on` is.
     static bool high_speed_read2(bool on, uint32_t bus_hz) {
         static_assert(device::device_class == DeviceClass::v30x_d8,
                       "brio Spi: HSRXEN2 is the CH32V30x_D8's (20.4.10's note) - no CH32V203 has it");
@@ -301,10 +302,11 @@ struct Spi : WchSpiV1<Ch32vx03Spi, n> {
         if ((Base::hscr_register() & static_cast<uint16_t>(~both)) != 0u) {
             return false;   // the address answers for another register: nothing is written
         }
-        Base::high_speed_read_raw(true);
         if (!on) {
+            Base::high_speed_read_raw(Base::high_speed_read());
             return true;
         }
+        Base::high_speed_read_raw(true);
         Base::regs().HSCR = both;
         if (Base::hscr_register() == both) {
             return true;

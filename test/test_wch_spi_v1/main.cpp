@@ -551,6 +551,86 @@ TEST_CASE("the select rises with a frame's last edge: the frame is the run's, wh
     }
 }
 
+TEST_CASE("a window that opens and closes behind an interrupt: the run that waits for it takes its frame") {
+    using Sck = X035::Chip::Pad<X035::pins.sck>;
+    using Select = X035::Chip::Pad<X035::pins.nss>;
+    static bool done;
+    for (const bool both : {false, true}) {
+        CAPTURE(both);
+        B::power(4);
+        REQUIRE(B::Client::init(X035::clock, {.mode = SpiMode::mode0, .drive_output = both}));
+        (void)Sck::input(X035::Pull::down);
+        (void)Select::input(X035::Pull::up);
+        done = false;
+        B::on_timer = [] {
+            if (done) {
+                return;
+            }
+            done = true;
+            Select::clear();
+            for (uint8_t bit = 0; bit < 8u; ++bit) {
+                SimBus::advance(64);
+                Sck::set();
+                SimBus::advance(64);
+                Sck::clear();
+            }
+            SimBus::advance(64);
+            Select::set();
+        };
+        std::array<uint8_t, 1> got{};
+        const auto run = both ? B::Client::exchange(std::span<const uint8_t>(B::out.data(), 1),
+                                                    std::span<uint8_t>(got), 50'000u)
+                              : B::Client::receive(std::span<uint8_t>(got), 50'000u);
+        B::on_timer = nullptr;
+        CHECK(done);
+        CHECK(run.count == 1u);
+        CHECK(run.end == B::Client::RunEnd::complete);
+    }
+}
+
+TEST_CASE("every frame in as the select rises: the run is complete, wherever the loop was") {
+    // The select rises with the last sampling edge of a run's second and last
+    // frame: some looks at the flag miss it and the look at the pad finds the
+    // close.
+    using Sck = X035::Chip::Pad<X035::pins.sck>;
+    using Select = X035::Chip::Pad<X035::pins.nss>;
+    static unsigned edge;
+    for (const bool both : {false, true}) {
+        for (uint32_t at = 0; at < 200u; ++at) {
+            CAPTURE(both);
+            CAPTURE(at);
+            B::power(1u + at % 10u);
+            REQUIRE(B::Client::init(X035::clock, {.mode = SpiMode::mode0, .drive_output = both}));
+            (void)Sck::input(X035::Pull::down);
+            (void)Select::input(X035::Pull::up);
+            SimBus::advance(at);
+            edge = 0;
+            B::on_timer = [] {
+                if (edge == 0u) {
+                    Select::clear();
+                } else if (edge <= 32u) {
+                    if (edge % 2u != 0u) {
+                        Sck::set();
+                    } else {
+                        Sck::clear();
+                    }
+                    if (edge == 31u) {   // the sixteenth bit is sampled here
+                        Select::set();
+                    }
+                }
+                ++edge;
+            };
+            std::array<uint8_t, 2> got{};
+            const auto run = both ? B::Client::exchange(std::span<const uint8_t>(B::out.data(), 2),
+                                                        std::span<uint8_t>(got), 1'000'000u)
+                                  : B::Client::receive(std::span<uint8_t>(got), 1'000'000u);
+            B::on_timer = nullptr;
+            CHECK(run.count == 2u);
+            CHECK(run.end == B::Client::RunEnd::complete);
+        }
+    }
+}
+
 TEST_CASE("a closed clock gate: nothing reaches the block, and the reset stays owed") {
     B::power();
     REQUIRE(B::DmaHost::init(X035::clock));

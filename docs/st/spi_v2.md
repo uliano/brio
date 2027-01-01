@@ -612,7 +612,10 @@ in one polled call. What this block offers a run, each item used or declined:
 - **No end-of-transaction flag on a slave, BSY no witness** (ES0298 2.14.6) -
   DECLINED BSY: the NSS PAD is the window. A run reads the pad once every four
   polls of the flag, waits for it to fall before a high pad means the close,
-  and without a pad ends on its count or budget.
+  and ends on its count or budget where no pad frames the window: none named,
+  the software select, TI mode. A window shorter than the time an interrupt
+  holds the core is known to `exchange()` and `receive()` by the frame it left
+  in the buffer; `answer()` does not see it.
 - **The TXE and RXNE interrupts** - DECLINED for the runs: a run is a polled
   loop and the ISR body stays for a program that wants an interrupt client -
   one that answers on TXEIE alone through the resource's `isr()` is measured
@@ -633,9 +636,8 @@ in one polled call. What this block offers a run, each item used or declined:
   a run of its own over the resource in the runs' shape, CRCNEXT written "as
   soon as the last data is written" (26.7.1), so the bit lands while the frame
   before the last is still shifting.
-- **TI frames** - not in the runs, which read the select's pad as a level and
-  not as a pulse: a TI client takes its frames one by one (`poll()`,
-  `write()`).
+- **TI frames** - the runs carry them, on the count alone: the pad pulses with
+  every frame (28.3.1) and its level says nothing of the window.
 
 A run cut short by the host leaves its last answer in the buffer, and a window
 closed in the middle of a frame leaves the frame's bits in the shifter: a
@@ -729,7 +731,8 @@ const bool up = Bus::init(clock, {.max_sck_hz = 10'000'000,
 
 and a client's answer line the same way. This shows the class alone: a client
 must also be selected, so its pins name an `nss` pad, or it takes
-`SpiNss::software` and `select(true)`, or it stays deaf:
+`SpiNss::software`, under which `init()` leaves it selected and `select(false)`
+makes it deaf:
 
 ```cpp
 using Peer = brio::SpiClient<5, spi5>;
@@ -892,12 +895,12 @@ command key of the console:
 | `c` | the four modes, both bit orders and both frame sizes, both ways |
 | `d` | the eight rates, timed between frames |
 | `e` | the client's select input, the mode fault from the pad and from SSI and the way back, NSS as an output |
-| `f` | the checksum driven by the core: 8 and 16 bits, both registers at both ends and the frame on the wire against a software reference, CRCERR with two polynomials |
-| `g` | TI mode: both frame sizes, one frame and a run, at every rate the wires carry; the frame error |
+| `f` | the checksum driven by the core: 8 and 16 bits, both registers at both ends and the frame on the wire against a software reference, CRCERR with two polynomials, `configure()` again over a message's sums |
+| `g` | TI mode: both frame sizes, one frame and a run, at every rate the wires carry; the frame error; the checksum, and the clock's two bits it asks for |
 | `h` | the overrun at both ends, what the buffer keeps and the clearing sequence; `disable()` with a frame under way, and on a client nobody clocks |
 | `i` | the four DMA requests: blocks in both widths at every rate the engines keep, the checksum on the engines |
 | `j` | `SpiHost`: a write, a read, both, neither and a command ahead of a read, in every mode, polled and on the engines, with the select, the D/C line and SCK at rest when each ends; the refusals; the select's setup; a stall and the request after it |
-| `k` | `SpiClient`: `exchange()`, `receive()` and `answer()`, the three ways a run ends, and what a run leaves for the next; the client that names no select pad, deaf with SSI high and exact with SSI low |
+| `k` | `SpiClient`: `exchange()`, `receive()` and `answer()`, the three ways a run ends, and what a run leaves for the next; the client that names no select pad, deaf with SSI high and exact with SSI low; the runs in TI mode and under the software select, an NSS pad named, which the software select leaves to the program |
 | `l` | the receive-only host and client, and the single line at either end |
 | `m` | `SpiHost` between requests: the ceiling, a clock that changes, the bit order, a second `init()`, `release()` |
 | `n` | the interrupt line under each of the three enables, source by source |

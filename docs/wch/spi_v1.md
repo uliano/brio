@@ -349,7 +349,9 @@ they keep.
 `receive()` takes a frame already in the buffer as its first, so that a host
 quicker than the client loses nothing. One left by a window that went on after
 the run before had ended is taken too: when the line is known to be quiet,
-`Spi<n>::flush_rx()` before the run drops it.
+`Spi<n>::flush_rx()` before the run drops it. A window shorter than the time an
+interrupt holds the core is known to `receive()` and `exchange()` by the frame
+it left in the buffer; `answer()` does not see it.
 
 On the CH32V203 and the CH32V303 a run takes the close from two reads in a row
 of a high select: on a cable between two boards the pad was seen to read high
@@ -360,9 +362,12 @@ the next answer: on the CH32V006K8U6 a read of the data register in the last
 bit of a frame, as the answer moved into the shifter, lost that answer.
 `exchange()` keeps its reads in the middle of a frame for the same reason.
 
-**With no select pad** a client uses `SpiNss::software` and is deaf until
-`select(true)`. Named with a hardware select and no pad in its `SpiPins`, it
-still obeys the pad of its column, whatever drives that.
+**With no select pad** a client uses `SpiNss::software`: `init()` leaves it
+selected, and on a bus it shares `select(false)` comes before `enable()`. A run
+then ends on its count or its budget, and a select pad its `SpiPins` name all
+the same is left to the program, by `init()` and by `release()`. Named with a
+hardware select and no pad in its `SpiPins`, it still obeys the pad of its
+column, whatever drives that.
 
 ## The I2S
 
@@ -471,7 +476,7 @@ of their pads.
 | `c` | a host's frame on the pads, in the four modes, both bit orders and both widths |
 | `d` | a host's flags, `isr()` under each enable, the overrun and its clear with no look at the flag before it, `disable()` with a frame under way |
 | `e` | one line both ways, and a host that only receives; how each stops |
-| `f` | the checksum in both widths against a software reference, CRCERR |
+| `f` | the checksum in both widths against a software reference, CRCERR, `configure()` again over a message's sums |
 | `g` | the mode fault by both its causes and its clear, the select driven by the block |
 | `h` | requests in the loop: every shape, the select, the D/C line and the clock at rest when each ends, nothing left in the receiver by 2048 writes, and a read exact behind a frame left there by hand |
 | `i` | a request refused, one with a setup time, one that stalls and the one after it |
@@ -480,7 +485,7 @@ of their pads.
 | `l` | the ceiling, a clock that changes or falls, the bit order, a second `init()`, `release()` |
 | `m` | a client that listens, in the four modes, both orders and both widths; what `release()` leaves |
 | `n` | a client's answers, frame by frame, and MISO let go by `release()` |
-| `o` | a run the host cuts short, one never selected, a frame already in the buffer, a client with no select pad |
+| `o` | a run the host cuts short, one never selected, a frame already in the buffer, a client with no select pad, one under the software select whose pins name a pad |
 | `p` | a client in its interrupt, and its overrun |
 | `q` | an enable moved while the vector drops its own |
 | `r` | the rates, timed between frames |

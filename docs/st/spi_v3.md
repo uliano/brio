@@ -458,11 +458,14 @@ level - the pad is sampled into IDR every AHB clock in its alternate function
 (RM0444 7.3.12, RM0440 9.3.11) - once a request, on the transaction's budget.
 The transmit-only tail needs nothing more: FTLVL and then BSY already put it
 after the edge (never early in any mode, measured at PCLK/256, the rate where
-an early end shows). The engines' completion needs no wait either: half a bit
-is at most 128 core cycles (PCLK is HCLK, /256 the slowest code), and the
+an early end shows). The engines' completion is the same last RXNE, so the
+vector looks at the pad too before it lets the select go. Half a bit is at most
+128 core cycles (PCLK is HCLK, /256 the slowest code); on the STM32G0B1 the
 vector's own body from entry to `dma_isr()`'s answer is longer (258 to 260
-cycles on the STM32G0B1), so the pad reads idle when `dma_isr()` answers, at
-every code and in every mode.
+cycles), and there one read of the pad finds it idle, two loads and a compare a
+request; a quicker core waits for what is left of the half bit. The wait is
+bounded at that half bit and 16 reads more, and one that runs out ends the
+request `spi_stalled`, the block's reset owed.
 
 ## The client run
 
@@ -491,7 +494,10 @@ or declined:
 - **No end-of-transaction flag on a slave, BSY no witness** (the second BSY
   erratum) - BSY declined: the NSS pad is the window. A run reads the pad once
   every four polls of the flag, waits for it to fall before a high pad means
-  the close, and without a pad ends on its count or budget.
+  the close, and ends on its count or budget where no pad frames the window:
+  none named, the software select, TI mode. A window shorter than the time an
+  interrupt holds the core is known to `exchange()` and `receive()` by the
+  frames it left in the FIFO; `answer()` does not see it.
 - **The TXE and RXNE interrupts** - declined for the runs: a run is a polled
   loop; the ISR body stays for a program that wants an interrupt client.
 - **The DMA requests** - declined in the driver: `SpiClient` has no engine
@@ -508,7 +514,9 @@ or declined:
   ("as soon as the last data is written", 35.9.1) and a frame read an access,
   the reception buffer being "a single 16-bit buffer used to receive only one
   data frame at a time" in CRC mode (35.5.14).
-- **TI frames, NSS pulse** - not in the runs.
+- **TI frames** - the runs carry them, on the count alone: the pad pulses with
+  every frame (35.5.13) and its level says nothing of the window.
+- **NSS pulse** - not in the runs.
 
 Cost, counted in the STM32G0's release listing: the block's base held in a
 register by an empty asm, so SR, both views of DR and CR2 are offsets from one
@@ -715,14 +723,14 @@ command key of the console:
 | `c` | the four modes and both bit orders at every frame size from 4 to 16 bits, both ways; ends that disagree on the order; the bits above a short frame |
 | `d` | the eight rates, a burst timed against its bit times and its frames exact |
 | `e` | the client's select input, the mode fault from the pad and from SSI and the way back, NSS as an output, NSS pulse mode |
-| `f` | the checksum driven by the core: 8 and 16 bits, both registers at both ends and the frame on the wire against a software reference, CRCERR with two polynomials, `restart_crc()` |
-| `g` | TI mode: five frame sizes, one frame and a run without pause, at every rate; the frame error, its interrupt and its clearing |
+| `f` | the checksum driven by the core: 8 and 16 bits, both registers at both ends and the frame on the wire against a software reference, CRCERR with two polynomials, `restart_crc()`, `configure()` again over a message's sums |
+| `g` | TI mode: five frame sizes, one frame and a run without pause, at every rate; the frame error, its interrupt and its clearing; the checksum, and the clock's two bits it asks for |
 | `h` | the overrun at both ends, what the FIFO keeps and the clearing sequence; `flush_rx()`; `disable()` with four frames in the FIFO, and on a client nobody clocks |
 | `i` | the four DMA requests: blocks of 33 frames in both widths, packed frames with LDMA_TX and LDMA_RX, the checksum on the engines |
 | `j` | `SpiHost`: a write, a read, both, neither and a command ahead of a read, in every mode, polled and on the engines, with the select, the D/C line and SCK at rest when each ends; the refusals; the select's setup; a stall and the request after it |
-| `k` | `SpiClient`: `exchange()`, `receive()` and `answer()`, the three ways a run ends, and what a run leaves for the next |
+| `k` | `SpiClient`: `exchange()`, `receive()` and `answer()`, the three ways a run ends, and what a run leaves for the next; the runs in TI mode and under the software select, an NSS pad named, which the software select leaves to the program |
 | `l` | the receive-only host and `disable_receive_only()`, the single line out at either end, the receive-only client |
-| `m` | `SpiHost` between requests: the ceiling, a clock that changes, the bit order, a second `init()`, `release()` |
+| `m` | `SpiHost` between requests: the ceiling, a clock that changes and one the ceiling refuses, the bit order, a second `init()`, `release()` |
 | `n` | the interrupt line under each of the three enables, for TXE, RXNE, OVR, MODF and CRCERR |
 | `o` | the I2S's registers: eight configurations against the two registers' codes, `i2s_configure()` read back, what is refused, an instance that has no I2S |
 | `p` | the I2S's samples: the five standards, the four data and channel lengths and both CKPOL levels, a transmitter at either end, every half-word on its channel; the last sample whole after `i2s_stop_transmit()` |
@@ -898,7 +906,11 @@ and 256 frames, in permille of its SCK periods at the rate asked):
 
 With a stated 1 MHz ceiling under a dynamic clock the BR code is resolved
 again at every rate - PCLK/64 at 64 MHz, PCLK/16 at 16 MHz, PCLK/2 at
-2 MHz - and the link is byte-exact at every one, in both directions.
+2 MHz - and the link is byte-exact at every one, in both directions. A rate at
+which not even PCLK/256 stays under the ceiling is refused: `prepare()` answers
+`cannot`, as `init()` answers false there. A change forced by a crystal's
+failure cannot be refused: `fail_over()` then answers false, and requests are
+held to no ceiling until the program gives the host another `init()`.
 
 **How fast the other end can answer.** On the self-link, with the host's
 polled loop pacing the wire, all eight codes are byte-exact in both

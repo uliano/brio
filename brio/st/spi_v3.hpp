@@ -143,9 +143,10 @@
  *    whose contract is the erratum's own advice: ignore BSY there.
  *
  *  - The second erratum the two families share says BSY may stay high at
- *    the end of a slave transfer (ES0548 2.12.2, ES0430 2.18.2). So nothing
- *    on the client side of this file waits on BSY: a received frame is RXNE,
- *    and the end of a transaction is the NSS pad going high.
+ *    the end of a slave transfer (ES0548 2.12.2, ES0430 2.18.2). So no
+ *    transaction of a client here ends on BSY: a received frame is RXNE,
+ *    and the end of a transaction is the NSS pad going high. disable() alone
+ *    looks at it, for 35.5.9 asks that of a client too, under its bound.
  *
  *  - RXNE paces the host's receive loop and the FIFO is its
  *    write-ahead. TXE means "the transmit FIFO has room", which is true
@@ -580,10 +581,13 @@ constexpr uint32_t spi_cr1(const SpiConfig& c) {
     if (c.role == SpiRole::host) {
         v |= Cr1::mstr;
     }
-    if (spi_cpol(c.mode)) {
+    // TI mode fixes the clock itself, whatever `mode` says (35.5.13), but
+    // under the CRC CPOL = 0 and CPHA = 1 "has to be kept" (35.5.14's Note).
+    const SpiMode mode = c.crc && c.format == SpiFrameFormat::ti ? SpiMode::mode1 : c.mode;
+    if (spi_cpol(mode)) {
         v |= Cr1::cpol;
     }
-    if (spi_cpha(c.mode)) {
+    if (spi_cpha(mode)) {
         v |= Cr1::cpha;
     }
     return v;
@@ -1010,10 +1014,15 @@ struct SpiV3 {
 
     /// The whole of CR1 and CR2 in one pair of stores, plus CRCPR.
     /// Refused - nothing written - while the instance is enabled or the
-    /// configuration breaks one of the chapter's own rules.
+    /// configuration breaks one of the chapter's own rules. With `crc` both
+    /// checksums start from zero, as restart_crc() starts them: CRCEN goes
+    /// down first, for its rise is what clears them (35.9.6, 35.9.7).
     static bool configure(const SpiConfig& c) {
         if (enabled() || !spi_config_valid(c)) {
             return false;
+        }
+        if (c.crc) {
+            regs().CR1 = regs().CR1 & ~Cr1::crcen;
         }
         regs().CR1 = spi_cr1(c);
         regs().CR2 = spi_cr2(c);
@@ -1652,10 +1661,10 @@ struct SpiV3 {
  * on the transaction's budget (wire_ended()); the transmit-only shape's
  * tail, FTLVL and then BSY, is already after the edge (measured at /256,
  * where an early end would show). The
- * engines' completion needs no wait: half a bit is at most 128 core
- * cycles (PCLK is HCLK, and /256 the slowest code), and the vector's
- * own body is longer (measured on the STM32G0B1: the pad already idle when
- * dma_isr() answers, at every code, docs/st/spi_v3.md).
+ * engines' completion is the same last RXNE, so it waits for the pad too,
+ * in the vector: half a bit at most, 128 core cycles at /256 (PCLK is HCLK)
+ * less what the vector took to get there (wire_ended_isr()); a wait that runs
+ * out ends the request spi_stalled, the reset owed.
  *
  * THE REQUEST IS LENT FOR THE CALL (util/bus_master.hpp's contract): it is
  * read through the reference and copied nowhere, but for the select and
@@ -2133,21 +2142,30 @@ public:
     /// frame in flight breaks it (the class comment's paragraph on what
     /// a clock switch does to a transfer in flight).
     /// The ClockUser trio (util/clock.hpp): serves() is true for every
-    /// rate (a speed the new rate cannot make is refused per request
-    /// afterwards); prepare() answers busy while a transfer is in flight
-    /// on an engine and ready otherwise, never waiting, so a commit() that
+    /// rate, the ceiling being a run-time figure of init(): whether a rate can
+    /// honour it is prepare()'s question. prepare(hz) answers busy while a
+    /// transfer is in flight on an engine, cannot when not even PCLK/256 stays
+    /// under the ceiling at `hz` - spi_rate_for(), the solver init() refuses
+    /// on - and ready otherwise; never waiting, so a commit() that
     /// follows a ready prepare() finds the bus idle; commit() is the body
     /// below, after the switch, and fail_over() the forced commit after a
     /// crystal's failure, which ends a transfer it finds.
     static constexpr bool serves(uint32_t) { return true; }
-    static ClockReady prepare(uint32_t) { return dma_active_ ? ClockReady::busy : ClockReady::ready; }
+    static ClockReady prepare(uint32_t hz) {
+        if (dma_active_) {
+            return ClockReady::busy;
+        }
+        return ceiling_hz_ == 0u || spi_rate_for(hz, ceiling_hz_) ? ClockReady::ready : ClockReady::cannot;
+    }
     /// The forced commit after a crystal's failure (util/clock.hpp's
     /// fail_over): a transfer in flight is claimed under the mask (its
     /// state set idle, so a completion racing the claim ends nothing),
     /// then silenced by recover() outside it and owed
     /// its requester the answer clock_lost_status, told once by
-    /// clock_lost(); then commit(), which now finds the bus idle. Main
-    /// context; recover()'s own bounded waits.
+    /// clock_lost(); then commit(), which now finds the bus idle. False when
+    /// the ceiling cannot be honoured at `hz` (prepare()'s cannot): requests
+    /// then run at the division they ask for, held to NO ceiling, until the
+    /// program gives the host another init(). Main context; waits for nothing.
     static bool fail_over(uint32_t hz) {
         bool cut = false;
         {
@@ -2166,7 +2184,7 @@ public:
             clock_lost_ = true;
         }
         commit(hz);
-        return true;
+        return ceiling_hz_ == 0u || ceiling_.has_value();
     }
     /// True once after fail_over() ended a transfer: the program then posts
     /// TransferDone{clock_lost_status} to the bus object that waits for it.
@@ -2487,6 +2505,7 @@ public:
     /// dropped before the channels stop - no completion is reported for it,
     /// and its select and D/C go high.
     static void release() {
+        ceiling_hz_ = 0;   // prepare() has nothing of this host's to refuse for
         if constexpr (has_engines) {
             if (dma_active_) {
                 // Dropped first: a completion that raced the stop finds no
@@ -2872,6 +2891,26 @@ private:
         return true;
     }
 
+    /// The same end in the vector, where the receive block's completion is the
+    /// last RXNE. Half a bit is 2^BR core cycles (PCLK is HCLK), a read of the
+    /// pad takes at least one, and end_margin_polls more cover the pad's own
+    /// climb: false when they ran out. Two loads and a compare where the edge
+    /// has passed, which is every rate but the slowest few.
+    [[gnu::always_inline]] static bool wire_ended_isr() {
+        const bool idle_high = spi_cpol(applied_.mode);
+        if (SckPin::read() == idle_high) [[likely]] {
+            return true;
+        }
+        uint32_t left = (1u << static_cast<uint8_t>(applied_.clock)) + end_margin_polls;
+        while (SckPin::read() != idle_high) {
+            if (--left == 0u) {
+                return false;
+            }
+        }
+        return true;
+    }
+    static constexpr uint32_t end_margin_polls = 16;
+
     /// The polled transaction, ONE function of the host's placement (the
     /// class comment) called once a request, both widths and every shape
     /// in it: under InRam the instance in SRAM, under InFlash a function
@@ -3074,9 +3113,9 @@ private:
     /// On a transfer error this decides and does not work: no disable, no
     /// reset, no configuration - frames may still stand in the TXFIFO, be on
     /// the wire and stand in the RXFIFO, and the flag makes the next start()
-    /// reset them away. The status is written here on every end, spi_ok
-    /// too: a request the busy check refused while this block was in flight
-    /// has left its own answer there since.
+    /// reset them away. On a good block the wire's end is waited for, half a
+    /// bit at most; a wait that ran out owes the reset the same way, with
+    /// spi_stalled.
     static void finish_dma(uint8_t st) {
         status_ = st;
         block_errors(false);
@@ -3090,6 +3129,10 @@ private:
             // transmit engine takes no completion interrupt (arm_engines())
             // and is completed here, on that proof.
             (void)TxEngine::complete();
+            if (!wire_ended_isr()) [[unlikely]] {
+                status_ = spi_stalled;
+                reset_owed_ = true;
+            }
         }
         tenure_dc_.set();
         dma_active_ = false;
@@ -3310,11 +3353,14 @@ public:
         SpiMode mode = SpiMode::mode0;
         SpiDataSize bits = SpiDataSize::bits8;
         bool lsb_first = false;
-        /// software: the pad is free and select() drives SSI.
+        /// software: the pad is the program's, never touched here, and
+        /// select() drives SSI, low out of init(): selected.
         /// hardware_input: the NSS pad IS the chip select (the default,
         /// and what a real client on a real bus wants).
         SpiNss nss = SpiNss::hardware_input;
         SpiDirection direction = SpiDirection::full_duplex;
+        /// ti: the NSS pad is the protocol's whatever `nss` says (35.5.13),
+        /// and it pulses with every frame, so it bounds no run (below).
         SpiFrameFormat format = SpiFrameFormat::motorola;
         bool crc = false;
         SpiCrcLength crc_length = SpiCrcLength::crc8;
@@ -3370,7 +3416,12 @@ public:
         SckPin::function(pins.sck.function);
         MosiPin::function(pins.mosi.function);
         if constexpr (has_nss_pad) {
-            NssPin::function(pins.nss.function);
+            const bool ti = cfg.format == SpiFrameFormat::ti;
+            nss_claimed_ = ti || cfg.nss != SpiNss::software;
+            nss_frames_ = nss_claimed_ && !ti;
+            if (nss_claimed_) {
+                NssPin::function(pins.nss.function);
+            }
         }
         miso_speed_ = cfg.miso_speed;
         drive_output(cfg.drive_output);
@@ -3409,7 +3460,10 @@ public:
 
     /// The disable procedure, through the resource (the client's own
     /// FIFO is drained by it, which is what keeps the NEXT transaction
-    /// from reading this one's leftovers).
+    /// from reading this one's leftovers). It waits on BSY, which may stay
+    /// high after a client's good transfer (the slave-transfer erratum): then
+    /// the whole bound is spent and the answer is false with SPE cleared and
+    /// nothing lost.
     static bool disable() { return S::disable(); }
 
     /// How many answers must be queued ahead of the frame the host is
@@ -3483,7 +3537,11 @@ public:
     // slave transaction (the erratum takes BSY away too), so a run reads
     // the NSS pad once for every four polls of the flag: it waits for the
     // select to FALL before it takes a high pad for the close, and a run
-    // without an NSS pad ends on its count or its budget alone.
+    // whose window is not on a pad - no NSS pad, the software select, TI
+    // mode, where the pad pulses with every frame (35.5.13) - ends on its
+    // count or its budget alone. A window that opened and closed while an
+    // interrupt held the core is known to exchange() and receive() by the
+    // frames it left; answer(), which reads none, does not see it.
     //
     // THEY ARE ALWAYS INLINE, and the program places the function that
     // calls them. Counted in the STM32G0's release listing and measured
@@ -3492,7 +3550,7 @@ public:
     /// How a run ended.
     enum class RunEnd : uint8_t {
         complete,   ///< every frame of the run moved (exchange, receive; answer
-                    ///< without an NSS pad, its answers all written)
+                    ///< with no window on a pad, its answers all written)
         closed,     ///< the host raised the select (the NSS pad read high)
         stalled,    ///< the spin budget ran out first
     };
@@ -3571,7 +3629,7 @@ public:
         // Every answer is written, the last few still to be clocked: the
         // host's close is the end - and without a pad to close, the run is
         // complete here.
-        if constexpr (has_nss_pad) {
+        if (window_on_pad()) {
             while (pad_low()) {
                 if (--spins == 0u) {
                     how = RunEnd::stalled;
@@ -3627,7 +3685,7 @@ public:
         // run's end.
         uint32_t left = len - static_cast<uint32_t>(p - out.data());
         uint32_t want = 0;
-        if (!await_select(spins)) {
+        if (!await_window(b, spins)) {
             how = RunEnd::stalled;
             goto drain;
         }
@@ -3714,7 +3772,7 @@ public:
         T* q = first;
         uint32_t want = static_cast<uint32_t>(in.size());
         RunEnd how = RunEnd::complete;
-        if ((b.sr() & Sr::frlvl) == 0u && !await_select(spins)) {
+        if (!await_window(b, spins)) {
             return {0, RunEnd::stalled};
         }
         if constexpr (std::is_same_v<T, uint8_t>) {
@@ -3763,8 +3821,8 @@ public:
 
     /// Give the instance back: its hold on the vector's line given up (the
     /// line off unless another task holds it, StLine), the peripheral
-    /// disabled by its procedure, its bus clock off, every pad named in
-    /// `pins` returned to analog - no reset pulse: the next use is a fresh
+    /// disabled by its procedure, its bus clock off, every pad init() took
+    /// returned to analog - no reset pulse: the next use is a fresh
     /// init(), which starts from the reset line (the release contract, as
     /// SpiHost::release()). For a client no host is clocking, from setup
     /// or an active object's handler.
@@ -3778,7 +3836,10 @@ public:
             MisoPin::release();
         }
         if constexpr (has_nss_pad) {
-            NssPin::release();
+            if (nss_claimed_) {
+                NssPin::release();
+                nss_claimed_ = false;
+            }
         }
     }
 
@@ -3894,11 +3955,20 @@ private:
         return {static_cast<uint16_t>(q - first), q == end ? RunEnd::complete : how};
     }
 
-    /// The NSS pad read low, the window open. Without a pad there is no
-    /// window to wait for and the answer is yes at once.
+    /// Whether the NSS pad frames this client's transactions: init()'s word.
+    [[gnu::always_inline]] static bool window_on_pad() {
+        if constexpr (has_nss_pad) {
+            return nss_frames_;
+        } else {
+            return false;
+        }
+    }
+    /// The NSS pad read low, the window open. Where no pad frames it there is
+    /// no window to wait for and the answer is yes; that is asked only of a
+    /// pad that reads high, so an open window costs the pad's load alone.
     [[gnu::always_inline]] static bool pad_low() {
         if constexpr (has_nss_pad) {
-            return !NssPin::read();
+            return !NssPin::read() || !nss_frames_;
         } else {
             return true;
         }
@@ -3908,6 +3978,18 @@ private:
     /// reads low, false when the budget ran out first.
     [[gnu::always_inline]] static bool await_select(uint32_t& spins) {
         while (!pad_low()) {
+            if (--spins == 0u) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// The same for a run that reads, over a receive FIFO that holds nothing
+    /// but the run's: a frame in it is a window too, one that may have closed
+    /// again while an interrupt held the core off the pad.
+    [[gnu::always_inline]] static bool await_window(const Block& b, uint32_t& spins) {
+        while ((b.sr() & Sr::frlvl) == 0u && !pad_low()) {
             if (--spins == 0u) {
                 return false;
             }
@@ -3954,6 +4036,8 @@ private:
 
     static inline SpiDataSize bits_ = SpiDataSize::bits8;
     static inline PinSpeed miso_speed_ = PinSpeed::medium;
+    static inline bool nss_claimed_ = false;   ///< init() gave the NSS pad to the block
+    static inline bool nss_frames_ = false;    ///< and a low level on it is the window
     /// This client's hold on the instance's line (StLine), from init() to
     /// release().
     static inline bool line_held_ = false;

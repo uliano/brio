@@ -812,6 +812,51 @@ TEST_CASE("the select lost in the middle of a frame: the run ends with the whole
     }
 }
 
+TEST_CASE("a window that opens and closes behind an interrupt: the run that waits for it takes its frames") {
+    // The handler holds the core over the whole window, three frames of 8192
+    // cycles, while the run polls a pad that reads high before and after.
+    static bool knock;
+    static constexpr uint8_t line = 40;
+    for (const unsigned verb : {0u, 1u, 2u}) {
+        power<SimDesk>({.access = 4});
+        SimBus::attach(hand);
+        knock = false;
+        SimBus::wire(line, [](const void*) { return knock; }, nullptr);
+        SimBus::handler(line, [] {
+            knock = false;
+            Select::clear();
+            H::start();
+            SimBus::advance(5u * 8192u);
+            Select::set();
+        });
+        SimBus::enable(line);
+        Select::output(true);
+        REQUIRE(Host::init(SimDesk::clock));
+        REQUIRE(Client::init(SimDesk::clock));
+        Host::prime(SpiMode::mode0, SpiV5Clock::div256);
+        H::disable();
+        REQUIRE(H::size(3));
+        H::enable();
+        for (const uint8_t v : {0x11, 0x22, 0x33}) {
+            H::write8(v);
+        }
+        hand.in_cycles(2000, [] { knock = true; });
+        std::array<uint8_t, 3> got{};
+        const std::array<uint8_t, 3> said{0x5A, 0xC3, 0x96};
+        const auto r = verb == 0u   ? Client::receive(std::span<uint8_t>(got), 10'000)
+                       : verb == 1u ? Client::exchange(std::span<const uint8_t>(said), std::span<uint8_t>(got), 10'000)
+                                    : Client::answer(std::span<const uint8_t>(said), 10'000);
+        CAPTURE(verb);
+        CHECK(r.end == Client::RunEnd::complete);
+        CHECK(r.count == 3u);
+        CHECK((verb == 2u || got == std::array<uint8_t, 3>{0x11, 0x22, 0x33}));
+        SimBus::disable(line);
+        Client::release();
+        Host::release();
+        no_breach();
+    }
+}
+
 TEST_CASE("a stall's reset moves SCK behind a released select") {
     // A pull-down on the clock's wire and a mode that rests it high: SCK falls
     // when the reset takes AFCNTR away and rises when the setting is written

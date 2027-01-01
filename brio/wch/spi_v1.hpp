@@ -654,6 +654,9 @@ private:
         auto& r = regs();
         r.CTLR1 = r.CTLR1 & ~Ctlr1::spe;
         if (c.crc) {
+            // Both sums start from zero: CRCEN's rise is what clears them
+            // (20.2.5), so it goes down first.
+            r.CTLR1 = r.CTLR1 & ~Ctlr1::crcen;
             r.CRCR = c.crc_polynomial;
         }
         r.CTLR1 = wch_spi_v1_ctlr1_of(c);
@@ -1604,6 +1607,8 @@ public:
         SpiMode mode = SpiMode::mode0;
         WchSpiV1DataSize bits = WchSpiV1DataSize::bits8;
         bool lsb_first = false;
+        /// hardware_input: the NSS pad is the select. software: select()
+        /// drives SSI, and the pad is the program's, never touched here.
         WchSpiV1Nss nss = WchSpiV1Nss::hardware_input;
         WchSpiV1Direction direction = WchSpiV1Direction::full_duplex;
         bool crc = false;
@@ -1640,7 +1645,8 @@ public:
         C::template listen<pins.sck>(false);
         C::template listen<pins.mosi>(false);
         if constexpr (has_nss_pad) {
-            if (cfg.nss == WchSpiV1Nss::hardware_input) {
+            nss_frames_ = cfg.nss == WchSpiV1Nss::hardware_input;
+            if (nss_frames_) {
                 C::template listen<pins.nss>(true);   // unselected while no host drives it
             }
         }
@@ -1703,13 +1709,14 @@ public:
     /// The NSS pad reads low now; false without one.
     static bool selected() {
         if constexpr (has_nss_pad) {
-            return pad_low();
+            return !NssPin::read();
         } else {
             return false;
         }
     }
-    /// The select of a client under WchSpiV1Nss::software, which is deaf until
-    /// it is given: SSI is high out of init().
+    /// The select of a client under WchSpiV1Nss::software, which is GIVEN out
+    /// of init(): SSI is low there, and the client hears every clock from
+    /// enable() on. On a bus it shares, select(false) comes before enable().
     static void select(bool on) { S::software_select(on); }
 
     static bool overrun() { return S::overrun(); }
@@ -1724,8 +1731,11 @@ public:
     // A client's unit is the RUN: the frames of one transaction, polled in one
     // call under the caller's budget of polls. Each run writes its first answer
     // and then raises SPE (nothing when it stands), waits for the select pad to
-    // fall, and ends `closed` when the pad rises first; with no NSS pad it ends
-    // on its count or its budget. Always inline: the caller chooses where the
+    // fall, and ends `closed` when the pad rises first; with no NSS pad, or
+    // under the software select, it ends on its count or its budget. A window
+    // that opened and closed while an interrupt held the core is known to
+    // exchange() and receive() by the frame it left; answer(), which reads
+    // none, does not see it. Always inline: the caller chooses where the
     // loops live, and from a flash behind wait states that is what bounds them.
 
     enum class RunEnd : uint8_t {
@@ -1771,7 +1781,7 @@ public:
                 regs.DATAR = next;
             } while (++p != end);
         }
-        if constexpr (has_nss_pad) {
+        if (window_on_pad()) {
             while (!pad_closed()) {
                 if (--spins == 0u) {
                     how = RunEnd::stalled;
@@ -1812,7 +1822,7 @@ public:
         RunEnd how = RunEnd::complete;
         regs.DATAR = *p++;
         raise_spe();
-        if (!await_select(spins)) {
+        if (!await_window(spins)) {
             return {0, RunEnd::stalled};
         }
         if (p != p_end) {
@@ -1847,7 +1857,7 @@ public:
         if (q != q_end && (regs.STATR & Statr::rxne) != 0u) {
             *q++ = static_cast<T>(regs.DATAR);
         }
-        return {static_cast<uint16_t>(q - first), how};
+        return ended(q, first, q_end, how);
     }
 
     /// Keep what comes in `in` and answer nothing: MISO carries what the
@@ -1863,7 +1873,7 @@ public:
         T* q = first;
         RunEnd how = RunEnd::complete;
         raise_spe();
-        if ((regs.STATR & Statr::rxne) == 0u && !await_select(spins)) {
+        if (!await_window(spins)) {
             return {0, RunEnd::stalled};
         }
         while (q != q_end) {
@@ -1875,7 +1885,7 @@ public:
             }
             *q++ = static_cast<T>(regs.DATAR);
         }
-        return {static_cast<uint16_t>(q - first), how};
+        return ended(q, first, q_end, how);
     }
 
     // ---- interrupts ---------------------------------------------------------
@@ -1896,7 +1906,10 @@ public:
         MosiPin::release();
         drive_output(false);
         if constexpr (has_nss_pad) {
-            NssPin::release();
+            if (nss_frames_) {   // init() took it
+                NssPin::release();
+                nss_frames_ = false;
+            }
         }
     }
 
@@ -1923,10 +1936,28 @@ private:
 
     [[gnu::always_inline]] static void raise_spe() { S::regs().CTLR1 = S::regs().CTLR1 | Ctlr1::spe; }
 
-    /// The select pad; low for ever without one.
+    /// A run whose every frame came is complete, whatever ended its wait: the
+    /// select can rise between the look at the flag and the look at the pad,
+    /// the last frame already in.
+    template <typename T>
+    [[gnu::always_inline]] static Run ended(const T* q, const T* first, const T* end, RunEnd how) {
+        return {static_cast<uint16_t>(q - first), q == end ? RunEnd::complete : how};
+    }
+
+    /// Whether the select pad frames the transactions: init()'s word.
+    [[gnu::always_inline]] static bool window_on_pad() {
+        if constexpr (has_nss_pad) {
+            return nss_frames_;
+        } else {
+            return false;
+        }
+    }
+    /// The select pad; low for ever where none frames the transactions, which
+    /// is asked only of a pad that reads high: an open window costs the pad's
+    /// load alone.
     [[gnu::always_inline]] static bool pad_low() {
         if constexpr (has_nss_pad) {
-            return !NssPin::read();
+            return !NssPin::read() || !nss_frames_;
         } else {
             return true;
         }
@@ -1946,6 +1977,16 @@ private:
     }
     [[gnu::always_inline]] static bool await_select(uint32_t& spins) {
         while (!pad_low()) {
+            if (--spins == 0u) {
+                return false;
+            }
+        }
+        return true;
+    }
+    /// The same for a run that reads, over a receive buffer that holds nothing
+    /// but the run's: a frame in it is a window too, one that may have closed.
+    [[gnu::always_inline]] static bool await_window(uint32_t& spins) {
+        while ((S::regs().STATR & Statr::rxne) == 0u && !pad_low()) {
             if (--spins == 0u) {
                 return false;
             }
@@ -1985,6 +2026,7 @@ private:
     static inline PinSpeed speed_ = C::default_speed;
     static inline bool driven_ = false;
     static inline bool line_held_ = false;
+    static inline bool nss_frames_ = false;   ///< init() took the NSS pad, and its low level is the window
 };
 
 // ---- the audio face ---------------------------------------------------------

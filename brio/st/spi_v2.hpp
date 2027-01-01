@@ -304,8 +304,11 @@ constexpr bool spi_v2_config_valid(const SpiV2Config& c) {
 constexpr uint32_t spi_v2_cr1_of(const SpiV2Config& c) {
     using Cr1 = SpiV2Regs::Cr1;
     uint32_t v = 0;
-    if (spi_cpha(c.mode)) { v |= Cr1::cpha; }
-    if (spi_cpol(c.mode)) { v |= Cr1::cpol; }
+    // TI mode fixes the clock itself, whatever `mode` says (28.3.1), but under
+    // the CRC CPOL = 0 and CPHA = 1 "has to be kept" (RM0390 26.4.2's Note).
+    const SpiMode mode = c.crc && c.frame_format == SpiFrameFormat::ti ? SpiMode::mode1 : c.mode;
+    if (spi_cpha(mode)) { v |= Cr1::cpha; }
+    if (spi_cpol(mode)) { v |= Cr1::cpol; }
     if (c.role == SpiRole::host) { v |= Cr1::mstr; }
     v |= Cr1::br.of(static_cast<uint32_t>(c.clock));
     if (c.lsb_first) { v |= Cr1::lsbfirst; }
@@ -557,6 +560,9 @@ struct SpiV2 {
             r.CR1 = cr1 & ~Cr1::spe;   // never after the reset: it would put the receiving client back
         }
         if (c.crc) {
+            // Both sums start from zero: CRCEN's rise is what clears them
+            // (28.3.6), so it goes down first.
+            r.CR1 = r.CR1 & ~Cr1::crcen;
             r.CRCPR = c.crc_polynomial;
         }
         r.CR1 = spi_v2_cr1_of(c);
@@ -866,7 +872,10 @@ enum class I2sV2Standard : uint8_t {
     philips = 0,        ///< the I2S Philips standard, WS one clock ahead
     msb_justified = 1,  ///< left justified
     lsb_justified = 2,  ///< right justified
-    pcm = 3,            ///< PCM, whose frame length PCMSYNC picks
+    pcm = 3,            ///< PCM, whose frame length PCMSYNC picks; a client in
+                        ///< the short frame may be one bit off on the F446 and
+                        ///< the F469 class (ES0298 2.14.3), and ASTREN, the way
+                        ///< out, is not covered
 };
 
 /// DATLEN[1:0]: the data a frame carries.
@@ -1087,8 +1096,11 @@ struct I2sV2 {
     static void enable() { regs().I2SCFGR = regs().I2SCFGR | I2scfgr::i2se; }
     static bool enabled() { return (regs().I2SCFGR & I2scfgr::i2se) != 0u; }
     /// The transmitting configurations want the last frame out first
-    /// (the SPI face's rule, and the same registers); a receiving one
-    /// stops where it stands. Bounded; false says a wait ran out.
+    /// (the SPI face's rule, and the same registers). A receiving one is cut
+    /// where it stands: WHEN to cut is the caller's, for a receiving host
+    /// clocks on until I2SE falls and stops clean only in the window the
+    /// chapter counts from RXNE, one slot and a data format at a time (28.4.5).
+    /// Bounded; false says a wait ran out.
     static bool disable() {
         bool ok = true;
         if (enabled() && i2s_v2_mode_is_transmit(mode())) {
@@ -1612,8 +1624,8 @@ public:
     /// clock_lost(); then commit(), which now finds the bus idle. False
     /// when the ceiling cannot be honoured at `hz` (prepare()'s `cannot`):
     /// commit() has then clamped every request to the slowest division,
-    /// and the clock's follow_failure() answers failed. Main context;
-    /// recover()'s own bounded waits.
+    /// and the clock's follow_failure() answers failed. Main context; waits
+    /// for nothing.
     static bool fail_over(uint32_t hz) {
         bool cut = false;
         {
@@ -2508,8 +2520,6 @@ private:
     static void finish_dma(uint8_t st) {
         State& s = st_;
         S::engine_requests(false, false);
-        // Written on every end, spi_ok too: a request the busy check refused
-        // while this block was in flight has left its own answer there since.
         s.status = st;
         if (st != spi_ok) {
             (void)TxEngine::abandon();
@@ -2589,10 +2599,13 @@ public:
         SpiMode mode = SpiMode::mode0;
         SpiV2DataSize bits = SpiV2DataSize::bits8;
         bool lsb_first = false;
-        /// software: the pad is free and select() drives SSI.
+        /// software: the pad is the program's, never touched here, and
+        /// select() drives SSI, low out of init(): selected.
         /// hardware_input: the NSS pad IS the chip select (the default).
         SpiV2Nss nss = SpiV2Nss::hardware_input;
         SpiV2Direction direction = SpiV2Direction::full_duplex;
+        /// ti: the NSS pad is the protocol's (hardware_input, or refused), and
+        /// it pulses with every frame (28.3.1), so it bounds no run (below).
         SpiFrameFormat frame_format = SpiFrameFormat::motorola;
         bool crc = false;
         uint16_t crc_polynomial = 0x0007u;
@@ -2631,7 +2644,9 @@ public:
         SckPin::function(pins.sck.function);
         MosiPin::function(pins.mosi.function);
         if constexpr (has_nss_pad) {
-            if (cfg.nss != SpiV2Nss::software) {
+            nss_claimed_ = cfg.nss != SpiV2Nss::software;
+            nss_frames_ = nss_claimed_ && cfg.frame_format != SpiFrameFormat::ti;
+            if (nss_claimed_) {
                 NssPin::function(pins.nss.function, {.pull = C::PinPull::up});
             }
         }
@@ -2722,9 +2737,11 @@ public:
     // run reads the NSS pad - the pad of `pins.nss`, under the hardware
     // input arrangement - once for every four polls of the flag: it waits
     // for the select to FALL before it takes a high pad for the close, and
-    // a run without an NSS pad (a software select) ends on its count or
-    // its budget alone. A host that opens a window shorter than the run's
-    // look at the pad is a window the run does not see.
+    // a run whose window is not on a pad - no NSS pad, the software select,
+    // TI mode, where the pad pulses with every frame (28.3.1) - ends on its
+    // count or its budget alone. A window that opened and closed while an
+    // interrupt held the core is known to exchange() and receive() by the
+    // frame it left; answer(), which reads none, does not see it.
     //
     // THEY ARE ALWAYS INLINE, and the program places the function that
     // calls them. Counted in the STM32F4's release listing and measured
@@ -2733,7 +2750,7 @@ public:
     /// How a run ended.
     enum class RunEnd : uint8_t {
         complete,   ///< every frame of the run moved (exchange, receive; answer
-                    ///< without an NSS pad, its answers all written)
+                    ///< with no window on a pad, its answers all written)
         closed,     ///< the host raised the select (the NSS pad read high)
         stalled,    ///< the spin budget ran out first
     };
@@ -2798,7 +2815,7 @@ public:
         // Every answer is written, the last one or two still to be
         // clocked: the host's close is the end - and without a pad to
         // close, the run is complete here.
-        if constexpr (has_nss_pad) {
+        if (window_on_pad()) {
             while (pad_low()) {
                 if (--spins == 0u) {
                     how = RunEnd::stalled;
@@ -2847,7 +2864,7 @@ public:
         T* q = first;
         RunEnd how = RunEnd::complete;
         regs.DR = *p++;
-        if (!await_select(spins)) {
+        if (!await_window(spins)) {
             return {0, RunEnd::stalled};
         }
         // The steady state: the next answer on its frame's TXE, then that
@@ -2897,7 +2914,7 @@ public:
         T* const q_end = first + in.size();
         T* q = first;
         RunEnd how = RunEnd::complete;
-        if ((regs.SR & SpiV2Flag::rxne) == 0u && !await_select(spins)) {
+        if (!await_window(spins)) {
             return {0, RunEnd::stalled};
         }
         for (; q != q_end; ++q) {
@@ -2922,8 +2939,8 @@ public:
 
     static SpiV2DataSize bits() { return bits_; }
 
-    /// The hold on the vector's line given up, the block disabled, its clock closed, the pads to
-    /// analog - no reset pulse: init() starts from one (the release
+    /// The hold on the vector's line given up, the block disabled, its clock closed, the pads
+    /// init() took to analog - no reset pulse: init() starts from one (the release
     /// contract, as SpiHost::release()).
     static void release() {
         Line::give(line_held_);   // off only when no other task holds it
@@ -2935,7 +2952,10 @@ public:
             MisoPin::release();
         }
         if constexpr (has_nss_pad) {
-            NssPin::release();
+            if (nss_claimed_) {
+                NssPin::release();
+                nss_claimed_ = false;
+            }
         }
     }
 
@@ -2968,11 +2988,20 @@ private:
         return {static_cast<uint16_t>(q - first), q == end ? RunEnd::complete : how};
     }
 
-    /// The NSS pad read low, the window open. Without a pad there is no
-    /// window to wait for and the answer is yes at once.
+    /// Whether the NSS pad frames this client's transactions: init()'s word.
+    [[gnu::always_inline]] static bool window_on_pad() {
+        if constexpr (has_nss_pad) {
+            return nss_frames_;
+        } else {
+            return false;
+        }
+    }
+    /// The NSS pad read low, the window open. Where no pad frames it there is
+    /// no window to wait for and the answer is yes; that is asked only of a
+    /// pad that reads high, so an open window costs the pad's load alone.
     [[gnu::always_inline]] static bool pad_low() {
         if constexpr (has_nss_pad) {
-            return !NssPin::read();
+            return !NssPin::read() || !nss_frames_;
         } else {
             return true;
         }
@@ -2982,6 +3011,18 @@ private:
     /// reads low, false when the budget ran out first.
     [[gnu::always_inline]] static bool await_select(uint32_t& spins) {
         while (!pad_low()) {
+            if (--spins == 0u) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// The same for a run that reads, over a receive buffer that holds nothing
+    /// but the run's: a frame in it is a window too, one that may have closed
+    /// again while an interrupt held the core off the pad.
+    [[gnu::always_inline]] static bool await_window(uint32_t& spins) {
+        while ((S::regs().SR & SpiV2Flag::rxne) == 0u && !pad_low()) {
             if (--spins == 0u) {
                 return false;
             }
@@ -3026,6 +3067,8 @@ private:
 
     static inline SpiV2DataSize bits_ = SpiV2DataSize::bits8;
     static inline PinSpeed miso_speed_ = PinSpeed::medium;
+    static inline bool nss_claimed_ = false;   ///< init() gave the NSS pad to the block
+    static inline bool nss_frames_ = false;    ///< and a low level on it is the window
     /// This client's hold on the instance's line (StLine), from init() to
     /// release().
     static inline bool line_held_ = false;

@@ -1867,6 +1867,7 @@ private:
     struct Pump {
         volatile bool live = false;
         bool lead = false;         ///< the four frames nobody hears
+        bool padless = false;      ///< the window is on no pad: TI's pulses, or the client's SSI
         uint16_t n = 0;            ///< frames of the window
         uint16_t cut = 0;          ///< the select raised inside the frame after this many; 0: after the last
         volatile bool inside = false;      ///< and it was inside
@@ -1916,7 +1917,13 @@ private:
         H::disable();
         if (pump_.lead) {
             pump_.lead = false;
-            HostNss::clear();
+            if (!pump_.padless) {
+                HostNss::clear();
+            } else if (pump_.c.format == SpiFrameFormat::ti) {
+                HostNss::function(Desk::host_pins.nss.function, {.speed = Desk::host_pins.speed});
+            } else {
+                Client::select(true);
+            }
             if (pump_.n != 0u) {
                 pump_start(pump_.n);
                 return;
@@ -1928,8 +1935,9 @@ private:
     }
     /// A window of `n` frames, on its way; `cut` closes it inside the frame
     /// after that many.
-    static bool open_window(const Config& c, uint16_t n, uint16_t cut = 0) {
+    static bool open_window(const Config& c, uint16_t n, uint16_t cut = 0, bool padless = false) {
         pump_ = {};
+        pump_.padless = padless;
         pump_.n = n;
         pump_.cut = cut;
         pump_.c = c;
@@ -2085,7 +2093,67 @@ private:
                       none.end == RunEnd::complete && none.count == 0u && zero.end == RunEnd::complete &&
                           nil.end == RunEnd::complete);
         Client::release();
+        for (const SpiFrameFormat f : {SpiFrameFormat::ti, SpiFrameFormat::motorola}) {
+            no_window(f);
+        }
         quiet();
+    }
+
+    /// The runs of a client whose window is on no pad, its pins naming an NSS
+    /// all the same: TI mode, where the pad pulses with every frame (58.5.1),
+    /// and the software select, where the pad is the program's - here an output
+    /// that says high from before init() to after release(). The frames ahead of
+    /// the window find the pad held low, or SSI at its other level.
+    static void no_window(SpiFrameFormat f) {
+        auto& bench = Desk::bench;
+        using RunEnd = typename Client::RunEnd;
+        const bool ti = f == SpiFrameFormat::ti;
+        const char* const name = ti ? "TI mode: " : "the software select: ";
+        quiet();
+        C::Interrupts::enable(H::irq());
+        Config c = calling(rate_of(Size::bits8, 30).value_or(Rate::div256));
+        c.format = f;
+        constexpr uint16_t n = 12;
+        static std::array<uint8_t, n> out, in;
+        for (uint16_t i = 0; i < n; ++i) {
+            out[i] = static_cast<uint8_t>(word(End::client, i, c.bits));
+        }
+        for (const Verb v : {Verb::exchange, Verb::receive, Verb::answer}) {
+            H::disable();
+            (void)H::configure(c);
+            wires();
+            if (ti) {
+                HostNss::output(false);
+            } else {
+                ClientNss::output(true);
+            }
+            in.fill(0xEE);
+            bool ok = Client::init(Desk::clock, {.nss = ti ? SpiV5Nss::hardware_input : SpiV5Nss::software, .format = f});
+            Client::select(ti);
+            const uint32_t budget = patience(n + 4u, c.bits, c.clock);
+            ok = open_window(c, n, 0, true) && ok;
+            const typename Client::Run r =
+                v == Verb::exchange ? Client::exchange(std::span<const uint8_t>(out), std::span<uint8_t>(in), budget)
+                : v == Verb::answer ? Client::answer(std::span<const uint8_t>(out), budget)
+                                    : Client::receive(std::span<uint8_t>(in), budget);
+            ok = window_over(n) && ok && r.end == RunEnd::complete && r.count == n;
+            for (uint16_t i = 0; ok && i < n; ++i) {
+                ok = (v == Verb::answer || in[i] == word(End::host, i, c.bits)) &&
+                     (v == Verb::receive || pump_.back[i] == out[i]);
+            }
+            bench.verdict(name, v == Verb::exchange  ? "exchange(), twelve frames whole, whatever the NSS pad says"
+                                : v == Verb::receive ? "receive(), the same"
+                                                     : "answer(), the same", ok);
+        }
+        H::disable();
+        Client::release();
+        if (!ti) {
+            // Nothing else drives the select's wire: a pull the other way asks
+            // whether the program's output still does.
+            HostNss::input(C::PinPull::down);
+            settle();
+            bench.verdict(name, "the pad named as NSS is still the program's output, high", HostNss::read());
+        }
     }
 
     // =============================================================================

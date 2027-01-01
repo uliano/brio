@@ -466,6 +466,10 @@ private:
             judge_crc_next();
         }
         if ((rose & Cr1::spe) != 0u) {
+            if (ti() && regs_.has(Cr1::reg, Cr1::crcen) && (cpol() || !cpha())) {
+                // RM0390 26.4.2, the Note on the TI mode.
+                regs_.breach("TI mode under the CRC without CPOL = 0 and CPHA = 1");
+            }
             stopping_ = tail_ = false;
             count_ = 0;
             begun_ = fresh_ = armed_ = false;

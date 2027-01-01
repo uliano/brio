@@ -373,7 +373,11 @@ FIFO with the select inactive, ends `complete` when its count is whole,
 budget runs out, `refused` when the window could not be armed; the count of a
 `closed` run is TSIZE less CTSIZE, and the manual does not say whether a frame
 cut in its middle is in it: letter `w` prints it); `isr()`,
-`drive_output()`, `release()`; `frames_ahead` (two).
+`drive_output()`, `release()`; `frames_ahead` (two). Where no pad frames the
+window - none named, the software select, which leaves a named pad to the
+program, or TI mode, where the pad pulses with every frame (58.5.1) - a run
+ends on its count or its budget. A window that closes while an interrupt holds
+the core is known to the run that waited for it by the frames it left.
 
 ## The engine against the chapter
 
@@ -574,7 +578,7 @@ one group of verdicts, and on a board one command key of the console:
 | `h` | the overrun, what the FIFO keeps and the clearing; `finish()`; `suspend()` |
 | `i` | the DMA requests at both ends, packed beats, the checksum on the engines |
 | `j` | `SpiHost`: a write, a read, both, neither and a command ahead of a read, in every mode, polled and on the engines, with the select, the D/C line and SCK at rest when each ends; the refusals; the select's setup; a stall and the request after it |
-| `k` | `SpiClient`: `exchange()`, `receive()` and `answer()`, how a run ends, and what it leaves for the next |
+| `k` | `SpiClient`: `exchange()`, `receive()` and `answer()`, how a run ends, and what it leaves for the next; the runs in TI mode and under the software select, an NSS pad named, which the software select leaves to the program |
 | `l` | the one-way links, the single line turned round, IOSWP |
 | `m` | `SpiHost` between requests: the ceiling, the bit order, a core clock that changes, a second `init()`, `release()` |
 | `n` | the interrupt line under each enable, source by source |

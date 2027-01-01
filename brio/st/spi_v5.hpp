@@ -1138,8 +1138,8 @@ public:
     /// clock_lost(); then commit(), which now finds the bus idle. False
     /// when the ceiling cannot be honoured at `hz` (prepare()'s `cannot`):
     /// commit() has then clamped every request to the slowest division,
-    /// and the clock's follow_failure() answers failed. Main context;
-    /// recover()'s own bounded waits.
+    /// and the clock's follow_failure() answers failed. Main context; waits
+    /// for nothing.
     static bool fail_over(uint32_t hz) {
         bool cut = false;
         {
@@ -2145,7 +2145,8 @@ public:
         SpiV5DataSize bits = SpiV5DataSize::bits8;
         bool lsb_first = false;
         /// hardware_input: the NSS pad is the select (the default); software:
-        /// select() drives SSI.
+        /// select() drives SSI, not selected until it says so, and the pad is
+        /// the program's, never touched here.
         SpiV5Nss nss = SpiV5Nss::hardware_input;
         bool nss_active_high = false;    ///< SSIOP: the select is active high
         /// With an NSS pad: init() pulls it toward the inactive level (up
@@ -2153,6 +2154,8 @@ public:
         /// leaves it with no pull, the wire held by the host alone.
         bool nss_pull = true;
         SpiV5Communication communication = SpiV5Communication::full_duplex;
+        /// ti: the NSS pad is the protocol's whatever `nss` says (58.5.1), and
+        /// it pulses with every frame, so it bounds no run (below).
         SpiFrameFormat format = SpiFrameFormat::motorola;
         bool crc = false;
         uint8_t crc_bits = 8;
@@ -2225,7 +2228,12 @@ public:
         if constexpr (has_nss_pad) {
             const auto pull =
                 !cfg.nss_pull ? C::PinPull::none : (cfg.nss_active_high ? C::PinPull::down : C::PinPull::up);
-            NssPin::function(pins.nss.function, {.pull = pull});
+            const bool ti = cfg.format == SpiFrameFormat::ti;
+            nss_claimed_ = ti || cfg.nss != SpiV5Nss::software;
+            nss_frames_ = nss_claimed_ && !ti;
+            if (nss_claimed_) {
+                NssPin::function(pins.nss.function, {.pull = pull});
+            }
         }
         drive_output(cfg.drive_output);
         if constexpr (has_ready) {
@@ -2331,6 +2339,12 @@ public:
     static SpiV5DataSize bits() { return bits_; }
 
     // ---- the polled runs ---------------------------------------------------------
+    //
+    // Where the NSS pad is the select, a run waits for it to go active, or for
+    // a frame (an interrupt may have held the core over the whole window), and
+    // takes it inactive for the host's close. Where the window is on no pad -
+    // no NSS pad, the software select, TI mode, where the pad pulses with every
+    // frame (58.5.1) - a run ends on its count or its budget alone.
 
     enum class RunEnd : uint8_t {
         complete,   ///< every frame of the run moved (EOT)
@@ -2500,7 +2514,7 @@ public:
     [[gnu::always_inline]] static uint32_t isr() { return S::pending(); }
 
     /// Give the instance back: the vector off, SPE cleared, the gate closed,
-    /// every named pad to analog, no reset.
+    /// every pad init() took to analog, no reset.
     static void release() {
         C::Interrupts::disable(S::irq());
         S::disable();
@@ -2511,7 +2525,10 @@ public:
             MisoPin::release();
         }
         if constexpr (has_nss_pad) {
-            NssPin::release();
+            if (nss_claimed_) {
+                NssPin::release();
+                nss_claimed_ = false;
+            }
         }
         if constexpr (has_ready) {
             RdyPin::release();
@@ -2549,15 +2566,18 @@ private:
         }
         return S::read32();
     }
+    /// The select read active; yes where no pad frames the client's window.
     [[gnu::always_inline]] static bool selected_raw() {
         if constexpr (has_nss_pad) {
-            return NssPin::read() == active_high_;
+            return NssPin::read() == active_high_ || !nss_frames_;
         } else {
             return true;
         }
     }
+    /// The window open - or shut again, with a frame in the FIFO that arm()
+    /// left empty.
     [[gnu::always_inline]] static bool await_select(uint32_t& spins) {
-        while (!selected_raw()) {
+        while (!selected_raw() && (S::regs().SR & (Sr::rxp | Sr::eot)) == 0u) {
             if (--spins == 0u) {
                 return false;
             }
@@ -2585,6 +2605,8 @@ private:
 
     static inline SpiV5DataSize bits_ = SpiV5DataSize::bits8;
     static inline bool active_high_ = false;
+    static inline bool nss_claimed_ = false;   ///< init() gave the NSS pad to the block
+    static inline bool nss_frames_ = false;    ///< and its active level is the window
 };
 
 // =============================================================================

@@ -714,6 +714,10 @@ private:
             bench.verdict(name, ": both sums are the bitwise one, and no error",
                           S::tx_crc() == sum && S::rx_crc() == sum && !S::crc_error());
             (void)S::disable();
+            // The same again over the sums of a message, no reset between.
+            bench.verdict(name, ": configure() starts both from zero",
+                          sum != 0u && S::configure({.clock = Rate::div64, .bits = d, .crc = true, .crc_polynomial = poly}) &&
+                              S::tx_crc() == 0u && S::rx_crc() == 0u);
         }
 
         // The wire at one level: zeros sum to zero, ones do not sum to ones.
@@ -1603,6 +1607,33 @@ private:
         bench.verdict("select(true): four frames exact, and complete",
                       ok && heard.count == 4u && heard.end == Padless::RunEnd::complete && got == out);
         Padless::release();
+
+        // An NSS named in the pins under the software select: the pad is the
+        // program's, here an output that says high all along, and the client is
+        // selected out of init().
+        for (const bool both : {true, false}) {
+            got = {};
+            ok = client({.mode = run_mode, .nss = Nss::software});
+            Select::set();
+            Select::output(true);
+            settle();
+            spins = clocks(run_mode, Size::bits8, false, halves(4, Size::bits8), false);
+            run = both ? Client::exchange(std::span<const uint8_t>(out), std::span<uint8_t>(got), spins)
+                       : Client::answer(std::span<const uint8_t>(out), spins);
+            ok = hand_done() && ok && run.count == 4u && run.end == Client::RunEnd::complete;
+            for (uint8_t i = 0; i < 4u; ++i) {
+                ok = ok && hand_.heard[i] == out[i];
+            }
+            bench.verdict(both ? "the software select, an NSS named and high: exchange(), four frames exact, complete"
+                               : "...answer(): complete with its last answer written, all four exact",
+                          ok && (!both || got == out));
+        }
+        Client::release();
+        Select::clear();
+        const bool low = wait([] { return !Select::read(); }, us(20));   // a wire that rings reads high at a look
+        Select::set();
+        settle();
+        bench.verdict("...and release() leaves the program its output", low && Select::read());
         quiet();
     }
 

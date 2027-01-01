@@ -611,6 +611,116 @@ TEST_CASE("fail_over() against a block's own end: one answer, never two, at ever
     CHECK(ended);
 }
 
+TEST_CASE("a released host refuses no clock, whatever its ceiling was") {
+    constexpr uint32_t hz = SimDesk::Clock::hz;
+    loop_back({.access = 4});
+    REQUIRE(Host::init(SimDesk::clock, hz / 256u));
+    const uint32_t cr1 = H::regs().CR1;
+    CHECK(Host::prepare(2u * hz) == ClockReady::cannot);
+    CHECK(H::regs().CR1 == cr1);
+    CHECK(Host::reference_hz() == hz);
+    Host::release();
+    CHECK(Host::prepare(2u * hz) == ClockReady::ready);
+    no_breach();
+}
+
+TEST_CASE("an SCK that never rests: the vector gives up after half a bit, spi_stalled, and the next request is exact") {
+    // One frame of 2048 cycles, its RXNE half a bit ahead of the last edge: the
+    // pad is taken from the block before either, and reads high from there on.
+    loop_back({.access = 4});
+    SimBus::attach(hand);
+    REQUIRE(DmaHost::init(SimDesk::clock));
+    CHECK_FALSE(DmaHost::start(request<DmaHost>(1, SpiEngine::dma, SpiClock::div256)).ended);
+    hand.in_cycles(1700, [] { SimPads::configure({'A', 5}, SimPadMode::input, SimPull::up, false, 0); });
+    CHECK(told());
+    CHECK(DmaHost::status() == spi_stalled);
+    CHECK(lines_high());
+    SimPin<SimDesk::host_pins.sck>::function(SimPinFunction::af5);
+    CHECK(crosses<DmaHost>(9, SpiEngine::dma));
+    DmaHost::release();
+    no_breach();
+}
+
+TEST_CASE("a window that opens and closes behind an interrupt: the run that waits for it takes its frames") {
+    // The handler holds the core over the whole window, three frames of 2048
+    // cycles, while the run polls a pad that reads high before and after.
+    static bool knock;
+    constexpr uint8_t line = 40;
+    for (const bool answering : {false, true}) {
+        SimDesk::power({.access = 4}, {.beat = 2});
+        SimBus::attach(hand);
+        knock = false;
+        SimBus::wire(line, [](const void*) { return knock; }, nullptr);
+        SimBus::handler(line, [] {
+            knock = false;
+            Select::clear();
+            H::data_halfword(0x2211);
+            H::data_byte(0x33);
+            SimBus::advance(4u * 2048u);
+            Select::set();
+        });
+        SimBus::enable(line);
+        Select::output(true);
+        REQUIRE(Host::init(SimDesk::clock));
+        REQUIRE(Client::init(SimDesk::clock));
+        Client::enable();
+        REQUIRE(H::disable());
+        REQUIRE(H::configure({.clock = SpiClock::div256}));
+        H::enable();
+        hand.in_cycles(2000, [] { knock = true; });
+        std::array<uint8_t, 3> got{};
+        const std::array<uint8_t, 3> mine{0xA1, 0xB2, 0xC3};
+        const auto r = answering ? Client::exchange(std::span<const uint8_t>(mine), std::span<uint8_t>(got), 10'000)
+                                 : Client::receive(std::span<uint8_t>(got), 10'000);
+        CAPTURE(answering);
+        CHECK(r.end == Client::RunEnd::complete);
+        CHECK(r.count == 3u);
+        CHECK(got == std::array<uint8_t, 3>{0x11, 0x22, 0x33});
+        SimBus::disable(line);
+        Client::release();
+        Host::release();
+        no_breach();
+    }
+}
+
+TEST_CASE("exchange() with its window on no pad: in TI mode and under the software select, with an NSS named") {
+    for (const SpiFrameFormat f : {SpiFrameFormat::ti, SpiFrameFormat::motorola}) {
+        SimDesk::power({.access = 4}, {.beat = 2});
+        SimBus::attach(hand);
+        const bool ti = f == SpiFrameFormat::ti;
+        CAPTURE(ti);
+        if (ti) {
+            Select::function(SimPinFunction::af5);
+        } else {
+            SimPin<SimDesk::client_pins.nss>::output(true);
+        }
+        SimPin<SimDesk::host_pins.sck>::function(SimPinFunction::af5);
+        SimPin<SimDesk::host_pins.mosi>::function(SimPinFunction::af5);
+        SimPin<SimDesk::host_pins.miso>::function(SimPinFunction::af5);
+        H::bus_clock(true);
+        REQUIRE(H::configure({.clock = SpiClock::div64, .format = f}));
+        H::enable();
+        REQUIRE(Client::init(SimDesk::clock, {.nss = ti ? SpiNss::hardware_input : SpiNss::software, .format = f}));
+        Client::enable();
+        hand.in_cycles(2000, [] {
+            H::data_halfword(0x2211);
+            H::data_halfword(0x4433);
+        });
+        const std::array<uint8_t, 4> mine{0xA1, 0xB2, 0xC3, 0xD4};
+        std::array<uint8_t, 4> got{};
+        const auto r = Client::exchange(std::span<const uint8_t>(mine), std::span<uint8_t>(got), 10'000);
+        CHECK(r.end == Client::RunEnd::complete);
+        CHECK(got == std::array<uint8_t, 4>{0x11, 0x22, 0x33, 0x44});
+        SimBus::advance(200);
+        CHECK(H::data_halfword() == 0xB2A1);
+        CHECK(H::data_halfword() == 0xD4C3);
+        Client::release();
+        CHECK(SimPads::mode(SimDesk::client_pins.nss.name()) == (ti ? SimPadMode::analog : SimPadMode::output));
+        (void)H::disable();
+        no_breach();
+    }
+}
+
 TEST_CASE("a mode fault whose select is still low does not clear, and clear_mode_fault() says so") {
     SimDesk::power({.access = 4}, {.beat = 2});
     Select::function(SimPinFunction::af5);
