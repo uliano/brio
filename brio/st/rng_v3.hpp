@@ -47,7 +47,8 @@
  *    registers are taken only while CONDRST is set, for CR in the same
  *    write, and the conditioning restarts when CONDRST is written back to 0,
  *    the bit falling by itself after "about 2 AHB clock cycles + 2 RNG clock
- *    cycles" (36.7.1, 36.7.4, 36.7.5). configure() is that pair of writes
+ *    cycles" (36.7.1, 36.7.4, 36.7.5), and so never while the RNG clock does
+ *    not run. configure() is that pair of writes
  *    and the wait. CONFIGLOCK freezes the lot until the next RNG reset and
  *    is offered as a separate, one-way verb.
  *
@@ -82,7 +83,10 @@
  *
  * 6. Errors are of two kinds and recover differently. A clock error
  *    (CEIS/CECS): CECS falls by itself when the clock is right again, and the
- *    program clears CEIS. A seed error (SEIS/SECS) stops the generator; with
+ *    program clears CEIS, or calls recover(). CEIS may rise once more by
+ *    itself while the first words are read, CECS staying down (STM32H562RG,
+ *    docs/st/rng_v3.md): fill() then says clock_error again, and a second
+ *    clear ends it. After recover() it was not seen. A seed error (SEIS/SECS) stops the generator; with
  *    the auto-reset on (ARDIS = 0, every configuration here) the program
  *    clears SEIS and the generator restarts by itself, and recover()
  *    runs 36.3.7's full sequence (CONDRST pulse, wait, clear SEIS, SECS
@@ -260,7 +264,10 @@ struct RngV3 {
      * (taken only while CONDRST stands, 36.7.4/5), CONDRST cleared and
      * its fall awaited, then RNGEN and IE as asked. False when CONDRST
      * never falls, or when CONFIGLOCK is set (every write but the enable
-     * is ignored then - lock() says why). `clock_check` false sets CED.
+     * is ignored then - lock() says why). The RNG clock must run: without it
+     * CONDRST does not fall (STM32H562RG, docs/st/rng_v3.md). init() has
+     * started its source; a program that calls this alone starts it first.
+     * `clock_check` false sets CED.
      * The first words follow ready() - init() waits for them.
      */
     static bool configure(RngConfig c, bool interrupt = false, bool clock_check = true,
@@ -334,7 +341,8 @@ struct RngV3 {
     static bool clock_error() { return (regs().SR & Sr::cecs) != 0u; }
     static bool seed_error_flag() { return (regs().SR & Sr::seis) != 0u; }
     static bool clock_error_flag() { return (regs().SR & Sr::ceis) != 0u; }
-    /// SEIS and CEIS are rc_w0: written 0 to clear, 1 to leave.
+    /// SEIS and CEIS are rc_w0: written 0 to clear, 1 to leave. CEIS may have
+    /// to be cleared once more (fact 6).
     static void clear_seed_error() { regs().SR = Sr::ceis; }
     static void clear_clock_error() { regs().SR = Sr::seis; }
 

@@ -454,6 +454,89 @@ TEST_CASE_TEMPLATE("a watchdog that runs, re-timed from any prescaler to any oth
     }
 }
 
+TEST_CASE("version 3: the prescaler and the reload cross in 6 periods, the early interrupt and the window with a step") {
+    // The stores made one at a time on the STM32H562RG, whose oscillator was
+    // at 32'341 Hz: at /1024 EWU stood 7231 us and WVU, its store 80 ms and some
+    // later, 14926, which is the same count of 1024 periods; at /4 EWU stood
+    // 216 us.
+    using Regs = IwdgV3Regs;
+    using Sr = Regs::Sr;
+    constexpr uint32_t lsi = 32'341;
+    const auto stands = [](uint32_t mask) {
+        const uint64_t t0 = SimBus::now();
+        while (V3::Wdg::busy(mask)) {
+        }
+        return SimBus::now() - t0;
+    };
+    const auto least = [](uint32_t periods) { return static_cast<uint64_t>(periods) * V3::Chip::core_hz / lsi; };
+    for (uint32_t at = 0; at < 1024u; at += 61u) {
+        V3::power({.lsi_hz = lsi}, {.access = 2});
+        REQUIRE(V3::Wdg::arm({}));
+        SimBus::advance(least(at));
+        auto& r = V3::Chip::regs();
+        V3::Wdg::unlock();
+        r.PR = 8u;
+        CHECK(stands(Sr::pvu) <= least(6) + 8u);
+        r.RLR = 0x0FFFu;
+        CHECK(stands(Sr::rvu) <= least(6) + 8u);
+        r.EWCR = Regs::Ewcr::ewic.mask;
+        const uint64_t ewu = stands(Sr::ewu);
+        CHECK(ewu > least(5));
+        CHECK(ewu <= least(6 + 1024) + 8u);
+        const uint64_t fell = SimBus::now();
+        SimBus::advance(80'000u * (V3::Chip::core_hz / 1'000'000u));   // 2587 periods
+        r.WINR = 0x0800u;
+        (void)stands(Sr::wvu);
+        const uint64_t between = SimBus::now() - fell;
+        CHECK(between >= least(3u * 1024u) - 8u);
+        CHECK(between <= least(3u * 1024u) + 8u);
+        SimBus::advance(least(2u * 1024u));
+        r.PR = 0u;
+        (void)stands(Sr::pvu);
+        SimBus::advance(least(1024u));                                 // the last slow step over
+        r.EWCR = Regs::Ewcr::ewic.mask;
+        const uint64_t quick = stands(Sr::ewu);
+        CHECK(quick > least(5));
+        CHECK(quick <= least(6 + 4) + 8u);
+        V3::clean();
+    }
+}
+
+TEST_CASE("version 3: sync() gives up after the longest crossing there is, and not before") {
+    V3::power();
+    V3::Wdg::unlock();
+    V3::Chip::regs().EWCR = IwdgV3Regs::Ewcr::ewic.mask;   // stopped: it never crosses
+    const uint64_t t0 = SimBus::now();
+    CHECK_FALSE(V3::Wdg::sync());
+    CHECK(V3::Wdg::sync_us == 35'035u);   // 1030 periods at 29.4 kHz: 35'034.01
+    const uint64_t longest = (6ull + 1024u) * V3::Chip::core_hz / V3::Chip::lsi_min_hz;
+    CHECK(SimBus::now() - t0 >= longest);
+    // A look is 8 cycles here beside the 4 of the microsecond it is made after.
+    CHECK(SimBus::now() - t0 <= 3u * longest + 100u);
+    V3::clean();
+}
+
+TEST_CASE("version 3: from /1024 to /4 just before a slow step, the counter starts from the new reload") {
+    // The early interrupt's update may end with the very step at which the
+    // prescaler crosses, and one more slow step then follows: a wait worked
+    // out from the new prescaler alone is short there, and there only.
+    for (uint32_t before = 1; before <= 12u; ++before) {
+        V3::power({}, {.access = 4});
+        REQUIRE(V3::Wdg::arm({.prescaler = V3::Prescaler::div1024}));
+        SimBus::advance(V3::periods(2u * 1024u));
+        const uint32_t from = V3::Chip::block.counter();
+        while (V3::Chip::block.counter() == from) {
+            SimBus::advance(8);
+        }
+        SimBus::advance(V3::periods(1024u - before));
+        CHECK(V3::Wdg::configure({.prescaler = V3::Prescaler::div4, .reload = 1000, .window = 800}));
+        SimBus::advance(V3::periods(2u + 2u * 4u));
+        CHECK(V3::Chip::block.counter() <= 1000u);
+        CHECK(V3::Chip::block.counter() >= 990u);
+        V3::clean();
+    }
+}
+
 TEST_CASE("version 3: force_reset() waits for a window on its way before it writes its own") {
     V3::power();
     CHECK(V3::Wdg::arm({}));

@@ -168,12 +168,17 @@ private:
     // =========================================================================
 
     static void registers() {
-        if constexpr (Chip::gate_closes) {
-            Wdg::bus_clock(false);
-            bench().verdict("the gate closes", !Wdg::bus_clock());
-        }
+        // Opened first: a reset left it closed, and that would answer for a
+        // store that closes nothing.
         Wdg::bus_clock(true);
         bench().verdict("the gate opens", Wdg::bus_clock());
+        Wdg::bus_clock(false);
+        if constexpr (Chip::gate_closes) {
+            bench().verdict("the gate closes", !Wdg::bus_clock());
+        } else {
+            bench().verdict("bus_clock(false) leaves it open, as the chip's table says", Wdg::bus_clock());
+        }
+        Wdg::bus_clock(true);
         bench().verdict("the watchdog is not started", !Wdg::enabled());
         if (written_) {
             bench().skip("CFR was written since the last reset");

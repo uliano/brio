@@ -65,8 +65,12 @@ register (36.3.3). DRDY stands until the fourth word of a set is read, so
 **The configuration is taken only under CONDRST.** CONFIG1 to CONFIG3, NISTC,
 CLKDIV, ARDIS and CED, and the registers NSCR and HTCR, are ignored in a write
 that does not find or set CONDRST; the conditioning restarts when CONDRST is
-written back to 0 (36.7.1, 36.7.4, 36.7.5). CONFIGLOCK freezes the
-configuration until a reset of the block by the RCC.
+written back to 0 (36.7.1, 36.7.4, 36.7.5). That bit falls by the generator's
+own clock: while the clock does not run it stands, and `configure()` and
+`recover()` answer false after their wait (STM32H562RG). `init()` starts the
+clock's source; a program that calls `configure()` without `init()` starts it
+first. CONFIGLOCK freezes the configuration until a reset of the block by the
+RCC.
 
 **The configurations are the vendor's.** Table 360 names A, the one that can
 be certified by NIST SP800-90B, B, faster and not compliant, and C, tested by
@@ -74,10 +78,20 @@ AIS-31. The driver offers these and the reset values, and no free fields.
 
 **Two errors.** A clock error (CECS, CEIS) comes when the generator's clock is
 not above HCLK / 32 with the check on, and CECS falls by itself when it is
-again. A seed error (SECS, SEIS) comes when a health test fails, and stops the
-generator until CONDRST or, with the auto-reset on, until SEIS is cleared
-(36.3.7). `fill()` refuses while any of the four stands. A hardware fault is a
-tamper event and needs the RCC's reset: `release()`, then `init()`.
+again; CEIS stays, and is the program's to clear. A seed error (SECS, SEIS)
+comes when a health test fails, and stops the generator until CONDRST or, with
+the auto-reset on, until SEIS is cleared (36.3.7). `fill()` refuses while any
+of the four stands. A hardware fault is a tamper event and needs the RCC's
+reset: `release()`, then `init()`.
+
+**CEIS may rise once more after a clock error that is over.** On the
+STM32H562RG, with the clock put right and CECS down, CEIS cleared, CEIS rose
+again by itself while the first words were read, CECS at 0, in three runs of
+five. `fill()` then refuses with `clock_error` until it is cleared again. So a
+program that has put its clock right calls `recover()`, which clears the flag
+and restarts the conditioning and after which it did not come back; or, to
+keep what is conditioned, `clear_clock_error()` once CECS has fallen, and once
+more if `fill()` says `clock_error` again ("How to use it").
 
 **The two latched flags are cleared by writing 0**, and writing 1 changes
 nothing (36.7.2). A clearing store writes 1 to the flag it leaves alone.
@@ -105,7 +119,7 @@ nothing (36.7.2). A clearing store writes 1 to the flag it leaves alone.
 | the statuses | `status()`, `ready()`, `seed_error()`, `clock_error()` |
 | the latched flags | `seed_error_flag()`, `clock_error_flag()`, `clear_seed_error()`, `clear_clock_error()` |
 | taking words | `fill(span)`, `read()`, `fill_blocking(span)`, `wait_ready()`, `last_error()` |
-| after a seed error | `recover()` |
+| after a seed error, or a clock error put right | `recover()` |
 | the ISR body | `isr()` |
 | teardown | `release()` |
 
@@ -136,6 +150,18 @@ if (brio::Rng::configure(brio::RngConfig::nist, true)) {   // IE on
 }
 ```
 
+**The way back from a clock error**, once the program has put the clock right
+(an excerpt):
+
+```cpp
+if (brio::Rng::last_error() == brio::RngError::clock_error) {
+    // ... the generator's clock started again, or HCLK brought down ...
+    if (!brio::Rng::recover()) {
+        // no words: the clock is not right yet
+    }
+}
+```
+
 **The fastest words** (not NIST-compliant): `configure(RngConfig::fast)`.
 
 ## The block's offer, and what this driver takes
@@ -160,11 +186,12 @@ validation.
 
 ## The suite
 
-`test/st/rng_v3_suite.hpp`, no wire. **No board has run it: it has run on the
-block's model only.** Letter `a` judges the registers, the gate and
+`test/st/rng_v3_suite.hpp`, no wire. **It passes on the block's model
+and on an STM32H562.** Letter `a` judges the registers, the gate and
 `configure()`'s arguments, `b` each configuration and its period, `c` 625
 words by FIPS 140-2's four tests, `d` runs of odd lengths and a stopped
-generator, `e` the interrupt, `f` the clock error, `g` the seed error staged
+generator, `e` the interrupt, `f` the clock error and the way back, with one
+more clear of CEIS allowed and no second, `g` the seed error staged
 by switching every noise oscillator off, `h` CONFIGLOCK. The model
 (`brio/host/sim_rng_v3.hpp`) reports a configuration written where the write is
 ignored and a data read no status read allows.
@@ -179,7 +206,7 @@ On a board it is the application `test_st_rng_v3` of `stm32h5/`.
 ## Bench findings
 
 On an STM32H562VGT6 and an STM32H562RGT6, revision X, HCLK at 250 MHz and the
-HSI48 sampling. No figure comes from the suite above.
+HSI48 sampling.
 
 - **The period is the manual's.** Configurations A, C and the reset one:
   1332..1334 cycles per four words, 750 000 words a second, where 36.5 says
@@ -195,6 +222,12 @@ HSI48 sampling. No figure comes from the suite above.
   words taken.
 - **Table 360's HTCR of 0x0000 for configuration B is a seed error**: SECS and
   SEIS at once. With 0xAAC7 B delivers words, and the driver's B takes that.
+- **CONDRST waits for the generator's clock** (RG): with the HSI48 off,
+  `configure()` answered false and CONDRST stood.
+- **After a clock error** (RG), the sampling clock moved from the LSI back to the
+  HSI48: CECS fell within some 15 000 cycles of the 250 MHz. In three runs of
+  five CEIS then rose once more while the first words were read (RNG_SR 0x21,
+  DRDY and CEIS). `recover()` brought the words back every time.
 - **The clock check runs only while a set is made.** With the sampling clock
   moved to the LSI and both sets standing CECS stays clear; the standing words
   taken, CECS and CEIS rise within 289 cycles.
@@ -222,5 +255,4 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
-- **the suite, on any board.**
 - **the tamper path**: a hardware fault cannot be provoked from software.

@@ -135,6 +135,12 @@ private:
 
     static void registers() {
         auto& b = Desk::bench;
+        // The RNG clock started, or CONDRST never falls and configure() below
+        // has nothing but false to answer: this may be the first letter after
+        // a boot. And the gate found open, or its closing would show nothing.
+        if (!up()) {
+            return;
+        }
         Unit::bus_clock(false);
         b.verdict("the clock gate closes", !Unit::bus_clock());
         Unit::bus_clock(true);
@@ -330,8 +336,26 @@ private:
         }, patience);
     }
 
+    /// The words after a clock error that is over and cleared. CEIS may rise
+    /// once more by itself while the first are read, CECS at 0, and fill() then
+    /// refuses until it is cleared again (docs/st/rng_v3.md): one clear more is
+    /// the silicon's, a second is a fault.
+    static bool words_after_clear() {
+        bool came = some_words(16);
+        const bool again = !came && Unit::last_error() == RngError::clock_error && !Unit::clock_error() &&
+                           Unit::clock_error_flag();
+        if (again) {
+            Unit::clear_clock_error();
+            came = some_words(16);
+        }
+        rose_again_ = rose_again_ || again;
+        return came;
+    }
+    static inline bool rose_again_ = false;
+
     static void clock_error() {
         auto& b = Desk::bench;
+        rose_again_ = false;
         if constexpr (!has_slow_clock) {
             b.skip("the clock error", "this desk cannot slow the RNG clock");
         } else {
@@ -353,8 +377,8 @@ private:
             b.verdict("fill() refuses on CECS alone",
                       Unit::fill(std::span<uint32_t>(got_).first(4)) == 0u && Unit::last_error() == RngError::clock_error);
             Desk::slow_clock(false);
-            b.verdict("the clock right again, CECS falls by itself and the words come",
-                      wait([] { return !Unit::clock_error(); }, patience) && some_words(16));
+            b.verdict("the clock right again, CECS falls by itself and the words come, CEIS cleared once more at most",
+                      wait([] { return !Unit::clock_error(); }, patience) && words_after_clear());
 
             (void)slowed();
             Desk::slow_clock(false);
@@ -364,8 +388,12 @@ private:
             Unit::clear_seed_error();
             const bool left = Unit::clock_error_flag();
             Unit::clear_clock_error();
-            b.verdict("CEIS stays, and fill() refuses, until clear_clock_error(); clear_seed_error() leaves it",
-                      latched && refused && left && !Unit::clock_error_flag() && some_words(16));
+            // Whether the clear took is the words' to say: CEIS may be up again
+            // before a read of it.
+            b.verdict("CEIS stays, and fill() refuses, until clear_clock_error(), called twice at most; "
+                      "clear_seed_error() leaves it",
+                      latched && refused && left && words_after_clear());
+            say(rose_again_ ? "CEIS rose once more after a clear" : "CEIS stayed down once cleared");
 
             (void)slowed();
             Desk::slow_clock(false);

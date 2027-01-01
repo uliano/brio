@@ -286,9 +286,12 @@ another chip: the table of that chip is checked on a PC.
 | DAC v6 | STM32H562RG | the sawtooth, which is version 7's |
 | FDCAN v1 | STM32H562RG, in loop-back | a second node |
 | GPDMA v1 | STM32H562RG | - |
+| IWDG v3 | STM32H562RG | - |
 | LPTIM v2a | STM32H562RG | - |
+| RNG v3 | STM32H562RG | a fault of the noise source |
 | RTC v3, TAMP of the STM32H5 | STM32H562RG | the tamper inputs |
 | VREFBUF v2a2 | STM32H562RG | the buffer on: the board ties VREF+ |
+| WWDG v2 | STM32H562RG | - |
 
 ## Adding a chip to a version
 

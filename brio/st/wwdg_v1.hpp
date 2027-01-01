@@ -50,9 +50,10 @@
  *    nothing to tell it. So configure() and start() open it where it is
  *    closed, and a program names the gate for two things only: to read the
  *    registers before either, and to close it. Whether software can
- *    close it again is the chip's: on the STM32G0 and the STM32G4 only a
- *    system reset clears its enable bit (RM0444 5.4.15, RM0440 7.4.17), on
- *    the STM32F4, the STM32H5 and WCH's parts a store does.
+ *    close it again is the chip's: on the STM32G0, the STM32G4 and the
+ *    STM32H5 only a system reset clears its enable bit (RM0444 5.4.15, RM0440
+ *    7.4.17; on the STM32H5 measured, against RM0481 11.8.29), on the STM32F4
+ *    and WCH's parts a store does.
  *
  * 3. The activation bit WDGA and the interrupt's enable EWI are set by
  *    software and cleared by a reset alone (29.5.1, 29.5.2), a chip's own

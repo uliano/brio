@@ -155,10 +155,13 @@ software reset, below).
 
 **The WWDG** counts PCLK1, which the clock task keeps at the core's rate. Its
 gate is RCC_APB1LENR.WWDGEN, its early interrupt WWDG_IRQn, position 0 of the
-vector table, and it does not run in Stop (table 551). Under a `DynamicClock`
-PCLK1 moves at every switch and the WWDG neither follows nor refuses it: its
-time-out and its window scale with the rate, and a program that switches rate
-re-arms it for the new one ([clock.md](clock.md)).
+vector table, and it does not run in Stop (table 551). Software opens the gate
+and a reset alone closes it, whatever 11.8.29 says ("set and reset by
+software"): on the STM32H562RG the bit written 0 reads back 1. So
+`Wwdg::bus_clock(false)` does nothing. Under a `DynamicClock` PCLK1 moves at
+every switch and the WWDG neither follows nor refuses it: its time-out and its
+window scale with the rate, and a program that switches rate re-arms it for
+the new one ([clock.md](clock.md)).
 
 **The debugger's freeze** of either is a bit of DBGMCU_APB1LFZR (66.12.4),
 which `debug_freeze(bool)` writes: the core's own stores land there.

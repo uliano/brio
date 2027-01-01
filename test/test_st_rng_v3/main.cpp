@@ -120,6 +120,74 @@ TEST_CASE("what the manual leaves open: one more set after the stop, SECS fallin
     }
 }
 
+TEST_CASE("a clock error that is over: CEIS rises once more at some times and not at others, and letter f takes both") {
+    if (Desk::bench.letters().empty()) {
+        Suite::letters();
+    }
+    for (const bool again : {false, true}) {
+        for (const SimPace& pace : paces) {
+            CAPTURE(again);
+            CAPTURE(pace.access);
+            SimRng::power(pace);
+            SimBus::handler(SimRng::line, [] { Suite::isr(); });
+            SimRng::model().clock_error_again(again);
+            const SimScore f = Desk::bench.run(Desk::bench.letters().at(5));
+            INFO(f.text);
+            CHECK(f.fail == 0u);
+            CHECK(f.text.contains(again ? "CEIS rose once more" : "CEIS stayed down once cleared"));
+            CHECK(SimBus::take_breaches().empty());
+        }
+    }
+}
+
+TEST_CASE("after a clock error: clear_clock_error() twice at most, and recover() once") {
+    for (const bool again : {false, true}) {
+        for (const bool whole : {false, true}) {
+            SimRng::power({.access = 4});
+            REQUIRE(Rng::init(clock_64));
+            SimRng::model().clock_error_again(again);
+            std::array<uint32_t, 16> w{};
+            (void)SimRng::kernel_clock(Source::slow);
+            while (!Rng::clock_error()) {
+                (void)Rng::read();
+            }
+            (void)SimRng::kernel_clock(Source::usual);
+            CHECK(!Rng::clock_error());
+            CHECK(Rng::fill_blocking(std::span(w).first(4)) < 4u);   // latched: no new set is begun
+            CHECK(Rng::last_error() == RngError::clock_error);
+            uint32_t refused = 0;
+            if (whole) {
+                CHECK(Rng::recover());
+            } else {
+                Rng::clear_clock_error();
+            }
+            while (Rng::fill_blocking(w) != w.size() && refused < 3u) {
+                CHECK(Rng::last_error() == RngError::clock_error);
+                CHECK(!Rng::clock_error());
+                Rng::clear_clock_error();
+                ++refused;
+            }
+            CHECK(refused == (again && !whole ? 1u : 0u));
+            CHECK(SimBus::take_breaches().empty());
+        }
+    }
+}
+
+TEST_CASE("without the RNG clock CONDRST does not fall: configure() answers false, and right once the clock runs") {
+    SimRng::power({.access = 4});
+    Rng::bus_clock(true);
+    CHECK(!Rng::configure(RngConfig::ais31, false, true, 0, 2'000));
+    CHECK((Rng::regs().CR & RngV3Regs::Cr::condrst) != 0u);
+    CHECK(!Rng::enabled());
+    CHECK(!Rng::recover(2'000));
+    CHECK(SimRng::start_source<Source::usual, void>());
+    SimBus::advance(2u + 2u * 5u);
+    CHECK((Rng::regs().CR & RngV3Regs::Cr::condrst) == 0u);
+    CHECK(Rng::configure(RngConfig::ais31));
+    CHECK(Rng::wait_ready());
+    CHECK(SimBus::take_breaches().empty());
+}
+
 TEST_CASE("a zero word is a seed error, and the run stops at it") {
     SimRng::power({.access = 2});
     REQUIRE(Rng::init(clock_64));
@@ -281,6 +349,7 @@ TEST_CASE("the configurations are table 360's, bit by bit as 36.7.1 places them"
 
 TEST_CASE("the model objects to what the manual forbids") {
     SimRng::power({.access = 1});
+    CHECK(SimRng::start_source<Source::usual, void>());
     const auto one_breach = [] { return SimBus::take_breaches().size() == 1u; };
     using Cr = RngV3Regs::Cr;
     auto& r = Rng::regs();

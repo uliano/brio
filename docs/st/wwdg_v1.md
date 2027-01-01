@@ -69,11 +69,13 @@ What decides correctness even there:
   gate the registers do not read as what they hold and a store is lost, with
   nothing to tell it. So `bus_clock(true)` is for a program that reads the
   registers, or asks for `force_reset()`, before either.
-- **`bus_clock(false)` suspends a started watchdog** on the STM32F4, the STM32H5
-  and the CH32 chips: the counter stands until the gate is open again, by
-  `bus_clock(true)`, `configure()` or `start()`. On the STM32G0 and the STM32G4
-  only a system reset closes the gate (RM0444 5.4.15, RM0440 7.4.17) and the
-  call changes nothing: once configured, the block is clocked until then.
+- **`bus_clock(false)` suspends a started watchdog** on the STM32F4 and the CH32
+  chips: the counter stands until the gate is open again, by `bus_clock(true)`,
+  `configure()` or `start()`. On the STM32G0, the STM32G4 and the STM32H5 only a
+  system reset closes the gate and the call changes nothing: once configured,
+  the block is clocked until then. RM0444 5.4.15 and RM0440 7.4.17 say so;
+  RM0481 11.8.29 says "set and reset by software" of the STM32H5's bit, and the
+  STM32H562RG keeps it at 1.
 - **The times are the bus clock's.** `wwdg_timeout_us(pclk_hz, prescaler,
   counter)` gives them at a stated rate, the APB's that carries the watchdog
   and not the core's. A program that changes the rate changes the time-out and
@@ -152,7 +154,7 @@ anything from n - 1 to n.
   `configure()` applies.
 - `Wwdg`:
   - `bus_clock(on)`, `bus_clock()` - the gate. Closing it does nothing on the
-    STM32G0 and the STM32G4.
+    STM32G0, the STM32G4 and the STM32H5.
   - `configure(cfg)` - the gate opened where it is closed, and one store; false,
     and nothing touched, for a setting that cannot be served. `configure<cfg>()`
     refuses it at compile time.
@@ -219,12 +221,12 @@ and the one that must be set.
 One suite judges the driver for every chip that carries the block:
 `test/st/wwdg_v1_suite.hpp`, over `test/st/reboot.hpp`, which carries a letter
 across the resets it causes. A letter is one group of verdicts, and on a board
-one command key of the console. **No board has run it: it has run on the
-block's model only.**
+one command key of the console. **It passes on the block's
+model and, for version 2, on an STM32H562.**
 
 | Letter | What it judges |
 |---|---|
-| `a` | the clock gate, opened, and closed where software can; the registers as a reset leaves them |
+| `a` | the clock gate, opened, and then closed where the chip's table says that software can and seen to stay open where it says not; the registers as a reset leaves them |
 | `b` | every prescaler with three windows, written and read back; the closed gate opened by `configure()` and left closed by a refused setting, where software can close it; what is refused, with nothing written |
 | `c` | the arithmetic, against the manuals' own examples and tables |
 | `d` | the counter, not started: loaded by a refresh, its top bit set, 32 steps timed at /1, at /8 and at the version's slowest prescaler. Where the counter stands until the start, that it stands, and then the same times on a watchdog started through its closed gate |
@@ -307,6 +309,8 @@ On ST's chips:
   STM32F446RE).
 - **The reset stops the watchdog**: WDGA is clear at the next boot (STM32G0B1RE,
   STM32F446RE), and the clock gate closed (STM32F446RE).
+- **The gate once open stays open on the STM32H562RG**: RCC_APB1LENR.WWDGEN reads
+  back 1 after a store of 0, and 0 after a reset.
 - **Through the closed gate** WWDG_CR reads 0x7F, its reset value, on the
   STM32H562 and 0 on the STM32G0B1RE.
 
@@ -350,8 +354,8 @@ Driver gaps, each with its reason:
 
 Implemented, not bench-verified:
 
-- **Everything, in this form.** The driver, the suite and the seven tables have
-  run on the models alone. On a chip the suite's own letters judge them.
+- **Version 1, and version 2 on the STM32G0, in this form**: the driver and the
+  suite have run for them on the model alone.
 - **32-bit accesses on a CH32.** The figures of WCH's chips were taken through
   16-bit ones. WCH's device headers declare the registers as 32 bits wide, and
   no manual forbids the access.

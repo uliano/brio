@@ -28,8 +28,8 @@
  *   an update of   version 1      version 2        version 3
  *   PR             5 periods      6 periods        6 periods
  *   RLR            5 periods      6 steps          6 periods
- *   WINR           -              6 steps          6 periods
- *   EWCR           -              -                6 periods
+ *   WINR           -              6 steps          6 periods, then the
+ *   EWCR           -              -                next step
  *   a refresh      3 periods, then the next step   2 periods, then the
  *                  (v2: the 4th step)              next step
  *
@@ -37,7 +37,11 @@
  * reload by a write of WINR lands at the third step; version 3's reloads by
  * a write of WINR or EWCR land at the step after their update bit falls,
  * and carry the reload value that had crossed when the register was
- * written.
+ * written. Table 546 gives those two bits 6 periods and no step: that they
+ * wait for one, 32 ms at /1024, was measured on the STM32H562RG
+ * (docs/st/iwdg_v1.md). So was it that version 3's steps are the wraps of one
+ * count of periods that goes on through a change of prescaler: the first step
+ * of a slower one may be short.
  *
  * On a stopped watchdog nothing crosses on versions 1 and 2; on version 3
  * PR and RLR do, while the LSI runs (`lsi_runs`), and WINR and EWCR do not.
@@ -261,6 +265,7 @@ private:
         uint64_t due = SimBus::never;   ///< at_core_rate: when it lands, whatever the periods
         bool before_clock = false;
         bool reloads = false;
+        bool ignored = false;    ///< version 3: its refresh met another on its way
         uint32_t reload = 0;
     };
     /// A reload of the counter on its way.
@@ -326,7 +331,7 @@ private:
         u.value = value & r.bits(Access::rw);
         u.gone = 0;
         u.due = v1 && pace_.at_core_rate ? SimBus::now() + 5u : SimBus::never;
-        u.before_clock = false;
+        u.before_clock = u.ignored = false;
         regs_.set(Regs::Sr::reg, bit, 1);
     }
     void finish_pr() {
@@ -344,6 +349,7 @@ private:
 
     /// One period of the LSI.
     void period() {
+        [[maybe_unused]] bool stepped = false;
         if (started_ && !loaded_) {
             // The start's own load: the reset value, but for version 1 a
             // reload already waiting for the first period.
@@ -351,12 +357,15 @@ private:
             phase_ = 0;
             counter_ = v1 && rlr_.standing && rlr_.before_clock ? rlr_.value : 0x0FFFu;
             divider_ = next_divider_;
-        } else if (started_ && ++phase_ >= divider_) {
-            phase_ = 0;
+        } else if (started_ && ++phase_ % divider_ == 0u) {
+            if constexpr (!v3) {
+                phase_ = 0;
+            }
             divider_ = next_divider_;   // "effective when the current division sequence is completed" (49.4.4)
             if (!step()) {
                 return;                 // it reset
             }
+            stepped = true;
         }
         if (!v2 && refresh_.standing) {
             ++refresh_.gone;
@@ -375,21 +384,35 @@ private:
             }
             // The early interrupt's reload before the window's: the later
             // one is ignored while the first is on its way.
-            if (ewcr_.standing && ++ewcr_.gone >= update_periods) {
+            if (crossed(ewcr_) && stepped) {
                 finish(ewcr_, Regs::Ewcr::reg, Regs::Sr::ewu);
                 follow(ewcr_);
             }
-            if (winr_.standing && ++winr_.gone >= update_periods) {
+            if (crossed(winr_) && stepped) {
                 finish(winr_, Regs::Winr::reg, Regs::Sr::wvu);
                 follow(winr_);
             }
         }
     }
 
-    /// Version 3: the refresh a write of WINR or EWCR performs once its
-    /// update bit has fallen. A window written unchanged reloads nothing.
+    /// Version 3: one period more of a write of WINR or EWCR; whether its value
+    /// has crossed, and it waits for a step alone. As it crosses it asks for
+    /// its refresh, which is ignored while another is on its way, the other
+    /// register's included.
+    bool crossed(Update& u) {
+        if (!u.standing) {
+            return false;
+        }
+        if (++u.gone == update_periods) {
+            u.ignored = refresh_.standing || (&u == &winr_ && ewcr_.standing);
+        }
+        return u.gone >= update_periods;
+    }
+
+    /// That refresh, once the update bit has fallen. A window written
+    /// unchanged reloads nothing.
     void follow(const Update& u) {
-        if (!refresh_.standing) {
+        if (!u.ignored) {
             refresh_ = {.standing = true, .loads = u.reloads, .value = u.reload, .gone = refresh_periods};
         }
     }
@@ -513,8 +536,8 @@ struct SimIwdg : SimChip {
     static auto& regs() { return block.block; }
     static constexpr uint8_t irq() { return 1; }
 
-    /// Six steps at /256 and the lowest rate below are 209'000 cycles, and a
-    /// turn of a polling loop is at least one: twice that.
+    /// Versions 1 and 2: six steps at /256 and the lowest rate below are
+    /// 209'000 cycles, and a turn of a polling loop is at least one: twice that.
     static constexpr uint32_t sync_turns = 420'000;
     static constexpr uint32_t lsi_min_hz = 29'400;
     static void spin_us(uint32_t us) { SimBus::advance(static_cast<uint64_t>(us) * (core_hz / 1'000'000u)); }

@@ -30,7 +30,7 @@
  * serves one event at a time) or an interrupt handler - but a refresh
  * outside the window is a reset, so the caller times it. Iwdg::configure()
  * and arm() spin, bounded, for the watchdog's own clock domain to take
- * each value (Iwdg::sync_spin_limit says how long before they give up);
+ * each value (Iwdg::sync_us says how long before they give up);
  * nothing here masks interrupts. Iwdg::isr() and Wwdg::isr() are the
  * bodies the program binds to IWDG_IRQHandler and WWDG_IRQHandler;
  * hard_fault_reset<P>() is the body it binds to HardFault_Handler (and,
@@ -357,12 +357,6 @@ struct Stm32h5Iwdg : Stm32h5Chip {
     /// is 32 kHz).
     static constexpr uint32_t lsi_min_hz = 29'400;
 
-    /// Six LSI periods at that floor are 204 us (RM0481 table 546), which at
-    /// 250 MHz is 51'000 cycles, and a turn of sync()'s loop is at least
-    /// two: 200'000 turns are eight times the crossing there, and a few
-    /// tens of milliseconds at the reset clock.
-    static constexpr uint32_t sync_turns = 200'000;
-
     /// Turns of at least three cycles counted at the family's 250 MHz
     /// ceiling, so a slower core waits longer and never shorter.
     static void spin_us(uint32_t us) {
@@ -389,9 +383,10 @@ struct Stm32h5Wwdg : Stm32h5Chip {
     /// Position 0 of the vector table, the WWDG's alone.
     static constexpr IRQn_Type irq() { return WWDG_IRQn; }
 
-    /// RCC_APB1LENR.WWDGEN, clear at reset, set and reset by software
-    /// (11.8.29).
-    static constexpr bool gate_closes = true;
+    /// RCC_APB1LENR.WWDGEN, clear at reset. 11.8.29 says "set and reset by
+    /// software", and the STM32H562RG does not do the second: written 0 the
+    /// bit reads back 1, and a system reset alone clears it.
+    static constexpr bool gate_closes = false;
     static void bus_clock(bool on) { Rcc::apb1l_clock(RCC_APB1LENR_WWDGEN, on); }
     static bool bus_clock() { return Rcc::apb1l_clock(RCC_APB1LENR_WWDGEN); }
 

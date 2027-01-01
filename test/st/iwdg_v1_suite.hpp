@@ -516,11 +516,13 @@ private:
     /// force_reset() in periods, from the call to the reset, with the
     /// counter stepping every `divider` periods. Version 1: two crossings of
     /// 5, the refresh's 3 and the step it waits for, at the old divider at
-    /// worst, one step of 4. Version 2: four steps. Version 3: one crossing
-    /// of 6, 2 and a step waited out at the oscillator's floor, a sixth more
-    /// at its ceiling, then 2, the step the refresh waits for and the one
-    /// after it. The most of the three is under 20 periods and 4 steps.
-    static constexpr uint32_t forced_periods(uint32_t divider) { return 20u + 4u * divider; }
+    /// worst, one step of 4. Version 2: four steps. Version 3: the window's
+    /// crossing, 6 and the step it ends with, 2 and a step waited out at the
+    /// oscillator's floor, a sixth more at its ceiling, then 2, the step the
+    /// refresh waits for and the one after it: 11 periods and 4 steps and a
+    /// sixth. The most of the three is under 20 periods and 4 steps and a
+    /// quarter.
+    static constexpr uint32_t forced_periods(uint32_t divider) { return 20u + 4u * divider + divider / 4u; }
 
     static void forced() { weigh('f'); }
 
@@ -606,7 +608,9 @@ private:
             Legs::stage(static_cast<uint16_t>(Legs::stage() + 1u));
 
             // Re-timed while it runs, to the slowest prescaler and from there
-            // to the fastest. The counter stood at 0xFFF: with the new reload
+            // to the fastest. On version 3 each call waits for updates that
+            // end with a step of the slow prescaler, tens of milliseconds
+            // after the store, and must not give up before. The counter stood at 0xFFF: with the new reload
             // lost behind a step of the old prescaler, a refresh inside the
             // window counted from w_reload is far above it, once that step
             // is over. The pause covers it, and leaves 500 steps to the end.

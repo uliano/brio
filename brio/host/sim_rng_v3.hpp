@@ -13,7 +13,9 @@
  * 359, the period of 36.5, sets of four words, one in the output buffer and
  * one behind it (36.3.3), the reset of the conditioning by CONDRST and its
  * fall 2 AHB and 2 RNG clocks after (36.7.1). Its unit of time is HCLK, and an
- * RNG clock lasts `hclk_per_rng` of them.
+ * RNG clock lasts `hclk_per_rng` of them. At power on that clock does not run,
+ * and while it does not CONDRST does not fall, as was measured on the
+ * STM32H562RG (docs/st/rng_v3.md).
  *
  * WHAT A TEST CAN BREAK. rng_clock(n) slows the RNG clock, 0 stopping it;
  * bad_noise(on) makes the noise source fail its test for as long as it
@@ -24,7 +26,10 @@
  * leaves it open: raw_bits_left(on) leaves enough raw bits at the stop for one
  * more set, made once there is room for it, RNGEN clear or not (36.3.3,
  * 36.3.8); secs_falls_with_seis(on) makes SECS fall when SEIS is cleared, ARDIS
- * being clear (36.7.1). tainted(w) says whether a word came from a buffer that
+ * being clear (36.7.1). clock_error_again(on) has CEIS rise once more, CECS
+ * staying down, as the first word is read after a clock error that is over and
+ * cleared: the STM32H562RG does so at some times and not at others. CONDRST
+ * ends it. tainted(w) says whether a word came from a buffer that
  * a seed error had condemned.
  *
  * Its words come from a fixed sequence, never zero and never twice in a row.
@@ -76,13 +81,14 @@ public:
     void reset() {
         regs_.reset();
         fall_ = SimBus::never;
+        released_ = false;
         restart();
     }
     void power_on() {
         gate_ = false;
-        hclk_per_rng_ = 5;
+        hclk_per_rng_ = 0;
         noise_ok_ = true;
-        between_ = sticks_ = raw_left_ = secs_falls_ = false;
+        between_ = sticks_ = raw_left_ = secs_falls_ = again_ = false;
         tainted_.clear();
         reset();
     }
@@ -91,6 +97,8 @@ public:
 
     void rng_clock(uint32_t hclk_per_rng) {
         hclk_per_rng_ = hclk_per_rng;
+        fall_ = hclk_per_rng == 0u ? SimBus::never : fall_;
+        let_fall();
         monitor();
     }
     void bad_noise(bool on) { noise_ok_ = !on; }
@@ -98,6 +106,7 @@ public:
     void condrst_sticks(bool on) { sticks_ = on; }
     void raw_bits_left(bool on) { raw_left_ = on; }
     void secs_falls_with_seis(bool on) { secs_falls_ = on; }
+    void clock_error_again(bool on) { again_ = on; }
     bool tainted(uint32_t w) const { return std::find(tainted_.begin(), tainted_.end(), w) != tainted_.end(); }
 
     /// The interrupt line's level (36.4: only while enabled).
@@ -129,7 +138,7 @@ public:
             control(value, bytes);
         } else if (offset == Regs::Nscr::reg.offset || offset == Regs::Htcr::reg.offset) {
             const bool noise = offset == Regs::Nscr::reg.offset;
-            if (locked() || !regs_.has(Cr::reg, Cr::condrst) || fall_ != SimBus::never) {
+            if (locked() || !regs_.has(Cr::reg, Cr::condrst) || released_) {
                 regs_.breach(std::string(noise ? "NSCR" : "HTCR") + " written where the write is ignored");
                 return;
             }
@@ -150,6 +159,7 @@ public:
         const uint64_t now = SimBus::now();
         if (fall_ <= now) {
             fall_ = SimBus::never;
+            released_ = false;
             regs_.set(Cr::reg, Cr::condrst, 0);
             restart();
             go();
@@ -193,7 +203,7 @@ private:
     void restart() {
         stage_ = Stage::startup;
         standing_ = 0;
-        behind_ = condemned_ = raw_ = false;
+        behind_ = condemned_ = raw_ = echo_ = false;
         allowance_ = 0;
         due_ = SimBus::never;
         regs_.put(Sr::reg, 0);
@@ -253,7 +263,15 @@ private:
             due_ = SimBus::never;
         } else if (was && clock_ok()) {
             regs_.set(Sr::reg, Sr::cecs, 0);
+            echo_ = again_;
             go();
+        }
+    }
+
+    /// CONDRST written back to 0 falls by the RNG clock, and so not without it.
+    void let_fall() {
+        if (released_ && fall_ == SimBus::never && !sticks_ && hclk_per_rng_ != 0u) {
+            fall_ = SimBus::now() + 2u + 2u * uint64_t{hclk_per_rng_};
         }
     }
 
@@ -273,13 +291,13 @@ private:
         }
         regs_.software_write(Cr::reg.offset, value, bytes);
         if ((value & Cr::condrst) != 0u) {
+            released_ = false;
             fall_ = SimBus::never;
             due_ = SimBus::never;
         } else if ((held & Cr::condrst) != 0u) {
             regs_.set(Cr::reg, Cr::condrst, 1);   // until the reset is done
-            if (fall_ == SimBus::never && !sticks_) {
-                fall_ = SimBus::now() + 2u + 2u * uint64_t{hclk_per_rng_};
-            }
+            released_ = true;
+            let_fall();
         }
         if (!enabled()) {
             due_ = SimBus::never;   // the noise source off; what is buffered stays (36.3.8)
@@ -296,6 +314,10 @@ private:
         }
         if (standing_ == 0u) {
             return 0;
+        }
+        if (echo_ && !regs_.has(Sr::reg, Sr::ceis)) {
+            echo_ = false;
+            regs_.set(Sr::reg, Sr::ceis, 1);
         }
         const bool bad = condemned_;
         if (--standing_ == 0u) {
@@ -331,13 +353,16 @@ private:
     const uint32_t nist_htcr_;
     SimRegisters regs_;
     bool gate_ = false;
-    uint32_t hclk_per_rng_ = 5;
+    uint32_t hclk_per_rng_ = 0;
     bool noise_ok_ = true;
     bool between_ = false;
     bool raw_left_ = false;
     bool secs_falls_ = false;
     bool raw_ = false;   // the raw bits of one more set, the generator stopped
     bool sticks_ = false;
+    bool released_ = false;  // CONDRST written back to 0, and not yet fallen
+    bool again_ = false;
+    bool echo_ = false;      // CECS has fallen, and CEIS is to rise once more
     Stage stage_ = Stage::startup;
     uint8_t standing_ = 0;      // words left in the output buffer
     bool behind_ = false;       // a set made and waiting behind them
@@ -350,7 +375,9 @@ private:
 };
 
 /// A chip with one such generator (RngV3Chip) and three clocks to sample on,
-/// of 5, 4 and 40 cycles of HCLK: the last trips the clock check.
+/// of 5, 4 and 40 cycles of HCLK: the last trips the clock check. The usual one,
+/// selected out of a reset, is off until start_source() starts it; the others
+/// run for something else.
 struct SimRng : SimChip {
     enum class Source : uint8_t { usual, other, slow };
 
@@ -375,7 +402,7 @@ struct SimRng : SimChip {
     static bool kernel_clock(Source s) {
         SimBus::idle();
         source_ = s;
-        model_.rng_clock(s == Source::usual ? 5 : s == Source::other ? 4 : 40);
+        model_.rng_clock(s == Source::usual ? (usual_runs_ ? 5 : 0) : s == Source::other ? 4 : 40);
         return true;
     }
     static Source kernel_clock() { return source_; }
@@ -387,6 +414,7 @@ struct SimRng : SimChip {
     static inline bool source_starts = true;
     template <Source source, typename Clock>
     static bool start_source() {
+        usual_runs_ = usual_runs_ || (source_starts && source == Source::usual);
         return source_starts && kernel_clock(source);
     }
 
@@ -396,12 +424,14 @@ struct SimRng : SimChip {
         model_.power_on();
         source_ = Source::usual;
         source_starts = true;
+        usual_runs_ = false;
         SimBus::attach(model_, &model_.block, sizeof model_.block);
         SimBus::wire(line, [](const void* m) { return static_cast<const SimRngV3*>(m)->raised(); }, &model_);
     }
 
 private:
     static inline Source source_ = Source::usual;
+    static inline bool usual_runs_ = false;
     static inline SimRngV3 model_{"RNG", nist().htcr};
 };
 

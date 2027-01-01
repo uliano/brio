@@ -59,11 +59,15 @@ refuses a type not running PLL1's Q
 the output buffer, a set in the conditioning register) and flags a clock
 error. `Rng::init(clock)` is the way back, with every step the generator
 needs. Cheaper, and enough when the configuration is to stay: the HSI48
-started again (`Rcc::hsi48_enable(true)`, `Rcc::hsi48_wait_ready()`) and
-the latched flag cleared (`Rng::clear_clock_error()`), without which
-`fill()` goes on refusing. On PLL1's Q the generator goes on by itself once
-the sleep site's `resume_clock()` has locked the PLL. Measured on both
+started again (`Rcc::hsi48_enable(true)`, `Rcc::hsi48_wait_ready()`) and the
+latched flag cleared (`Rng::clear_clock_error()`), without which `fill()` goes
+on refusing; the flag may rise once more and want a second clear ([the
+version's page](../st/rng_v3.md)). On PLL1's Q the generator goes on by itself
+once the sleep site's `resume_clock()` has locked the PLL. Measured on both
 boards (`test_stm32h5_pll` letter g).
+
+The version's suite is the application `test_st_rng_v3` of `stm32h5/`, no wire. It
+passes on the STM32H562RGT6.
 
 ## Not covered yet
 
@@ -75,6 +79,4 @@ Driver gaps of this family's own; the driver's are on
 
 Implemented, not bench-verified, each with what would measure it:
 
-- **The version's suite**: the application `test_st_rng_v3` of `stm32h5/`, no
-  wire.
 - **The H523/533 and H563/573**: compiled from their headers.

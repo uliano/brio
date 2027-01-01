@@ -110,6 +110,30 @@ TEST_CASE("the suite on the model of version 1 as WCH builds it: the counter wai
 }
 TEST_CASE("the same, its bus at half the core's clock") { suite<Desk<WwdgV1Regs, 2, true, true>>(); }
 
+namespace {
+/// A chip whose table says that software closes the gate, where silicon lets a
+/// reset alone do it.
+struct WrongTable : SimWwdg<WwdgV2Regs, false> {
+    static constexpr bool gate_closes = true;
+};
+struct WrongDesk : Desk<WwdgV2Regs, 1, false> {
+    using Chip = WrongTable;
+    static inline SimRebootBench bench{};
+};
+} // namespace
+
+TEST_CASE("a table wrong about its clock gate fails letters a and b") {
+    using Suite = WwdgV1Suite<WrongDesk>;
+    Suite::letters();
+    for (const size_t at : {size_t{0}, size_t{1}}) {
+        WrongTable::reset(cores[1].pace, cores[1].watchdog);
+        const SimScore s = SimReboot::run_letter(WrongDesk::bench, WrongDesk::bench.letters().at(at), &Suite::resume);
+        INFO(s.text);
+        CHECK(s.fail == 1u);
+        CHECK(s.text.contains(at == 0u ? "FAIL  the gate closes" : "FAIL  a refused one leaves it closed"));
+    }
+}
+
 TEST_CASE("the letters of z in every order, on a counter that runs and on one that waits for the start") {
     const auto orders = []<typename D>(D) {
         using Suite = WwdgV1Suite<D>;

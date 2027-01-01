@@ -50,7 +50,10 @@
  * 1. Two clocks. The registers are on the bus and the counter on the LSI,
  *    so each value written crosses from one to the other, and its bit in SR
  *    stands meanwhile. While it stands the register must not be written
- *    again and reads back an old value (28.4.2, 28.4.3, 28.4.5).
+ *    again and reads back an old value (28.4.2, 28.4.3, 28.4.5). It is some
+ *    periods of the LSI, but for version 2's reload and window and version 3's
+ *    window and early interrupt, which wait for steps of the counter: on
+ *    version 3 up to 35 ms at /1024.
  *
  * 2. The path of an update is clocked by the watchdog's own start: on a
  *    stopped watchdog no update completes on versions 1 and 2, and on
@@ -230,10 +233,6 @@ concept IwdgV1Chip = requires {
     typename C::Regs;
     typename C::Word;
     { C::regs() } -> std::same_as<typename C::Regs::template Block<typename C::Word>&>;
-    /// How many turns of the loop in sync() outlast any crossing at the
-    /// slowest prescaler, the lowest LSI rate and the fastest core. It ends
-    /// a wait for a crossing that never comes, and times nothing.
-    { C::sync_turns } -> std::convertible_to<uint32_t>;
     /// The debug unit's freeze bit for this block: whether the counter
     /// stops while a debugger halts the core. A table whose family leaves
     /// the bit to the debugger has this reader alone; the others also have
@@ -245,7 +244,12 @@ concept IwdgV1Chip = requires {
     /// start and no manual says whether an update crosses then, nor how
     /// fast: the driver does the same either way, and the suite judges what
     /// it finds.
-} && (!IwdgHasEarlyWakeup<typename C::Regs> || requires(uint32_t us) {
+} && (IwdgHasEarlyWakeup<typename C::Regs> || requires {
+    /// Versions 1 and 2: how many turns of the loop in sync() outlast any
+    /// crossing at the slowest prescaler, the lowest LSI rate and the fastest
+    /// core. It ends a wait for a crossing that never comes, and times nothing.
+    { C::sync_turns } -> std::convertible_to<uint32_t>;
+}) && (!IwdgHasEarlyWakeup<typename C::Regs> || requires(uint32_t us) {
     /// Version 3: the early interrupt's line; a wait of at least `us`
     /// microseconds whatever rate the core runs at, needing no clock and
     /// masking nothing; and the lowest rate the data sheet gives the LSI.
@@ -322,16 +326,39 @@ struct IwdgV1 {
     static uint32_t status() { return C::regs().SR; }
     static bool busy(uint32_t mask = update_mask) { return (C::regs().SR & mask) != 0u; }
 
-    /// The bound of sync(), in turns of its loop (the table's).
-    static constexpr uint32_t sync_spin_limit = C::sync_turns;
+    /// The bound of sync() on version 3, in microseconds. EWU and WVU fall
+    /// with a step of the counter, and not within the 6 periods RM0481 table
+    /// 546 gives them (STM32H562RG: EWU 7.2 ms after the store at /1024, WVU
+    /// 14.9). So the longest crossing is 6 periods and a step, and the step
+    /// may be the slowest prescaler's whatever the new one is: 1030 periods,
+    /// 35 ms at the LSI's lowest rate.
+    static constexpr uint32_t sync_us = [] {
+        if constexpr (has_early_wakeup) {
+            return (6u + iwdg_divider(detail::IwdgWords<Regs>::slowest)) * 1'000'000u / C::lsi_min_hz + 1u;
+        } else {
+            return uint32_t{0};
+        }
+    }();
 
     /// Wait, bounded, until the updates named have crossed; false when the
     /// bound came first, as it does on a stopped watchdog (fact 2). It
-    /// turns what would be a hang into an answer.
+    /// turns what would be a hang into an answer. The bound is the table's
+    /// turns on versions 1 and 2, and sync_us on version 3, a look every
+    /// microsecond; a core below the rate spin_us() is counted at waits as
+    /// many times longer.
     static bool sync(uint32_t mask = update_mask) {
-        for (uint32_t spin = 0; spin < sync_spin_limit; ++spin) {
-            if (!busy(mask)) {
-                return true;
+        if constexpr (has_early_wakeup) {
+            for (uint32_t waited = 0; waited <= sync_us; ++waited) {
+                if (!busy(mask)) {
+                    return true;
+                }
+                C::spin_us(1);
+            }
+        } else {
+            for (uint32_t spin = 0; spin < C::sync_turns; ++spin) {
+                if (!busy(mask)) {
+                    return true;
+                }
             }
         }
         return false;
@@ -400,7 +427,8 @@ struct IwdgV1 {
      * run). That refresh lands when a step of the counter ends, and the
      * step under way when PVU falls is finished at the old division ratio
      * (49.4.4, the note on the new prescaler value), so the wait is for the
-     * slower of the two prescalers. EWCR is written with EWIC, so that a
+     * slower of the two prescalers. EWU itself stands until such a step, and
+     * so does WVU (sync_us). EWCR is written with EWIC, so that a
      * flag left from an older timing does not outlive it.
      */
     static bool configure(const Config& cfg) {
@@ -475,9 +503,9 @@ struct IwdgV1 {
      * (STM32G0B1RE). Version 3 waits for the window to cross, or the
      * refresh would be judged by the old one, and then for the reload that
      * the window's change performs, or the refresh would be ignored (RM0481
-     * 49.4.4: 0.2 ms at /4, 35 ms at /1024); the reset comes one step after
-     * the refresh. Without a window: the shortest time-out, a reload of 0
-     * at /4.
+     * 49.4.4): up to 0.35 ms and then 0.2 at /4, up to 35 ms and then 35 at
+     * /1024. The reset comes one step after the refresh. Without a window: the
+     * shortest time-out, a reload of 0 at /4.
      *
      * False when an update it waited for did not cross; the watchdog runs
      * all the same, and the reset is only later.

@@ -100,6 +100,14 @@ for the early interrupt. While it stands the register must not be written
 again, and it reads back an old value (28.4.2, 28.4.3, 28.4.5). The bit rises
 at the store itself; its fall waits for the watchdog's clock.
 
+**On version 3 the window's and the early interrupt's updates end with a step
+of the counter.** RM0481 table 546 gives all four updates 6 periods of the LSI
+at most. On the STM32H562RG PVU and RVU keep to it, and WVU and EWU stand on
+until the counter's next step: at /1024 up to 1030 periods in all, 32 ms. The
+prescaler is one running count, so after a change to a slower one the first
+step may come at any time. The driver waits for the longest there can be before
+it answers false ("What it costs").
+
 **The updates are clocked by the watchdog's own start**, and no chapter says
 so. On an ST chip an update of a watchdog that was never started does not
 complete, whether the oscillator runs or not: on versions 1 and 2 none does,
@@ -247,14 +255,21 @@ any other. A refresh made after it lands with the next step of the counter,
 and the step under way may still be one of the old prescaler.
 
 **`configure()` on version 3** waits for the prescaler, the reload and the
-early interrupt to cross, then waits out the refresh that the write of EWCR
-starts by itself (RM0481 49.6), and only then writes the window. Written at
-once, as RM0481 49.4.4 lists them, the window's own reload did not leave the
-counter at the reload value. That refresh lands when a step of the counter
-ends, and the step under way when the prescaler crosses is finished at the old
-division ratio (RM0481 49.4.4, the note on the new prescaler value). So the
-wait is for the slower of the old and the new prescaler: from /1024 to /4 it
-is /1024's, 35 ms.
+early interrupt to cross, the last of them with a step of the counter, then
+waits out the refresh that the write of EWCR starts by itself (RM0481 49.6),
+and only then writes the window. Written at once, as RM0481 49.4.4 lists them,
+the window's own reload did not leave the counter at the reload value. That
+refresh lands when a step of the counter ends, and the step under way when the
+prescaler crosses is finished at the old division ratio (RM0481 49.4.4, the
+note on the new prescaler value). So the wait is for the slower of the old and
+the new prescaler: from /1024 to /4 it is /1024's, 35 ms.
+
+**A short reload is not safe there.** The wait for the old prescaler's step runs
+with the new one already in force and the old reload in the counter. Going from
+/1024 to /4 with a reload under about 300 (37 ms at /4) the watchdog can reset
+the chip inside `configure()`: seen on the model, where 250 resets and 300 does
+not. Take the new prescaler with a long reload, then call again with the short
+one.
 
 **`arm()` on version 3** waits before its closing refresh too, for the same
 reason: a refresh sent while another is on its way is ignored (RM0481
@@ -279,15 +294,20 @@ compiler leaves them.
 
 The setup verbs take the watchdog's time and not the core's: `arm()` returned
 1.66 ms after the call at /4 on the STM32G0B1RE, the oscillator's start
-included. On version 3 there are, beside the crossings of up to 6 periods, two
-waits of `settle_refresh()` in it: 205 us each at /4, 341 us at /8, 35 ms at
-/1024. The first, which `configure()` makes, is the longer of the old
-prescaler's and the new one's.
+included. On version 3 it waits four times: for the early interrupt's update
+and for the window's, each up to 6 periods and a step of the counter, and after
+each a `settle_refresh()`, 205 us at /4, 341 us at /8, 35 ms at /1024. At the
+slowest LSI that is up to 1.1 ms in all at /4 and up to 140 ms at /1024.
+`configure()` makes the first three waits, and the step and the
+`settle_refresh()` before it writes the window may be the old prescaler's: from
+/1024 to /4 those two are up to 70 ms.
 
-On a stopped watchdog `configure()` gives up after a bound the family's table
-sets: 355 ms on an STM32F446 at 180 MHz, 626 ms on an STM32G0B1 at 64 MHz,
-7.2 ms on an STM32H562 at 250 MHz, all measured. The CH32 tables' bounds have
-not been timed.
+On a stopped watchdog `configure()` gives up after a bound. On versions 1 and 2
+the family's table sets it: 355 ms on an STM32F446 at 180 MHz, 626 ms on an
+STM32G0B1 at 64 MHz, both measured. The CH32 tables' bounds have not been
+timed. On version 3 it is the longest crossing there can be, `Iwdg::sync_us`:
+1030 periods of the slowest LSI, 35 ms. The STM32H5 counts that time in turns
+of a loop at 250 MHz, so a slower core waits as many times longer.
 
 ## The suite
 
@@ -295,8 +315,8 @@ One suite judges the driver for every chip that carries the block:
 `test/st/iwdg_v1_suite.hpp`, over `test/st/reboot.hpp`, which carries a letter
 across the resets it causes. A letter is one group of verdicts, and on a board
 one command key of the console. It is written against the block's description
-and asks nothing of the core that runs it. **No board has run it: it has run
-on the block's model only.**
+and asks nothing of the core that runs it. **It passes on
+the block's model and, for version 3, on an STM32H562.**
 
 | Letter | What it judges |
 |---|---|
@@ -307,7 +327,7 @@ on the block's model only.**
 | `g` | the debugger's freeze bit, written where the family writes it |
 | `t` | resets twice. The time-out of the reset setting; `arm()`, its setting in force, three refreshes that hold the reset off, the time-out after the last; the next boot outliving it |
 | `f` | resets three times. `force_reset()` of a stopped watchdog and of one running at its slowest prescaler, after `arm()`'s own refresh has landed |
-| `w` | resets twice, versions 2 and 3. Refreshes just inside the window's edge and near the end, the running watchdog re-timed to its slowest prescaler, from there to /4 and then to /16, with a refresh inside the window at each of the last two, then a refresh just above the edge |
+| `w` | resets twice, versions 2 and 3. Refreshes just inside the window's edge and near the end, the running watchdog re-timed to its slowest prescaler, each call answering true although version 3's updates then take tens of milliseconds, from there to /4 and then to /16, with a refresh inside the window at each of the last two, then a refresh just above the edge |
 | `e` | resets three times, version 3. The early interrupt polled and acknowledged with the reset on time after it; then taken as an interrupt, once recovered from and once not |
 
 `z`, the command that runs the letters, runs `a` to `g` and never starts the
@@ -335,8 +355,8 @@ oscillator that never comes, a refresh swept across the window's edge a
 quarter of a step at a time, a running watchdog re-timed from every prescaler
 to every other.
 
-The suite's own strength was measured by breaking the driver on purpose: of 95
-changes, each in a place a person gets wrong, it tells 94. The last one makes
+The suite's own strength was measured by breaking the driver on purpose: of 101
+changes, each in a place a person gets wrong, it tells 100. The last one makes
 no difference: a closing refresh in `arm()` when the window equals the reload,
 just after the window's write has reloaded the counter.
 
@@ -356,9 +376,9 @@ brio run h562r z --app test_st_iwdg_v1
 ## Bench findings
 
 Measured on the chips named, by each family's own suite over the same
-sequences. Two sequences differ from what was measured: `force_reset()`'s on
-version 3 ("Not covered yet"), and `arm()` and `force_reset()` on the CH32V203
-and the CH32V303, where the ones measured waited for no crossing.
+sequences, and on the STM32H562RG by the suite above too. One sequence differs
+from what was measured: `arm()` and `force_reset()` on the CH32V203 and the
+CH32V303, where the ones measured waited for no crossing.
 
 On ST's chips:
 
@@ -368,6 +388,11 @@ On ST's chips:
   ONF 1 after `arm()`, 0 at the next boot, every run.
 - **The update bit rises at the store.** The read right after a keyed write
   already sees it (STM32G0B1RE, STM32F446RE).
+- **Version 3's updates, the watchdog running** (STM32H562RG, LSI 32341 Hz):
+  PVU and RVU stood 181 to 185 us after a store, 6 periods, with /4 in force
+  and with /1024. EWU stood 216 us at /4, and 7.2 ms with /1024 just set; WVU,
+  its store 80 ms after that, 14.9 ms. So the two fell 95 ms apart, three steps
+  of 1024 periods.
 - **On a stopped watchdog it never falls**: RVU standing after 626 ms
   (STM32G0B1RE) and 355 ms (STM32F446RE), IWDG_RLR still 0x0FFF after a write
   of 0x0ABC. On the STM32H562 the prescaler and the reload cross with the LSI
@@ -396,8 +421,8 @@ On ST's chips:
 - **`force_reset()`.** STM32F446RE: 679 us after the call, the same in 22 runs.
   STM32G0B1RE: 683 to 684 us on a stopped watchdog, 31394 to 31411 us on one
   running at /256, four steps, 12 runs each; without the start key first, a
-  stopped watchdog did nothing in two seconds. STM32H562: 514 us, every run,
-  by a sequence without the wait for the window's own reload.
+  stopped watchdog did nothing in two seconds. STM32H562RG: 882 us on a
+  stopped watchdog, 67.7 ms on one running at /1024, 3 runs each.
 - **The window, on the STM32G0B1RE.** /32, reload 999, window 499: three
   refreshes 700 ms apart taken; the running watchdog re-timed to /16 and a
   refresh 350 ms later taken, which the old timing would have made a reset;
@@ -471,20 +496,14 @@ Driver gaps, each with its reason:
 
 Implemented, not bench-verified:
 
-- **Everything, in this form.** The driver, the suite and the seven tables have
-  run on the models alone. On a chip the suite's own letters judge them.
+- **Versions 1 and 2, in this form.** Their chips' figures above are of the same
+  sequences; the driver and the suite have run for them on the model alone.
 - **32-bit accesses on a CH32.** The figures of WCH's chips were taken through
   16-bit ones. WCH's device headers declare the registers as 32 bits wide, and
   no manual forbids the access.
 - **The CH32X035 whole**: no figure on this page is its own. Its counter's clock
   runs from the main oscillator and not from the watchdog's start, so an update
   should cross on a stopped watchdog; letter `c` tells.
-- **Version 3's `force_reset()` waits longer than the one measured**: for any
-  update on its way first, and for the window's own reload before the closing
-  refresh, 205 us more at /4. The 514 us above are the shorter sequence's.
-  Letter `f` measures it, at /4 and at /1024.
-- **Version 3's wait after a change to a faster prescaler**, worked out from
-  RM0481 49.4.4 and never timed: letter `w` makes one, from /1024 to /4.
 - **The STM32G4 whole**: no figure on this page is its own. Letters `t`, `f`
   and `w` on the STM32G474CE would tell whether its block is the STM32G0's in
   time as it is in registers.
