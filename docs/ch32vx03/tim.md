@@ -1,142 +1,45 @@
 # The timers (CH32V203 and CH32V303)
 
-This document is for a programmer who needs a timer on a CH32V203 or a
-CH32V303: a PWM output, or a channel and its complement with a dead
-band between them; the period, the high time or the interval of a
-signal, measured by capture; one timer counting or gating another over
-an internal trigger, with no pad; a periodic tick; one pulse of a chosen
-width after a chosen delay; a quadrature encoder. The driver is the
-register block as functions, `Tim<n>` (n = 1..10 where the part has the
-timer), a pad handed to a timer signal, `TimPad<pad>`, and nine tasks
-over `Tim<n>`: `TimPwm`, `TimPairPwm`, `TimPeriodMeter`,
-`TimIntervalMeter`, `TimEventCounter`, `TimGatedCounter`,
-`TimPeriodicTick`, `TimOnePulse` and `TimEncoder` (a task, in brio, is
-a driver layer over a resource; here each one sets a timer up for one
-use and gives that use its verbs, and the meters are read from the
-program's capture handler). All of
-them are monostates (classes with only static members, never
-instantiated: one block, one set of state), and an active object is a
-component of a brio program with its own event queue, served one event
-at a time by the kernel
-([docs/learn/introduction.md](../learn/introduction.md)). Which timers
-a part has comes from the part table (`brio/ch32vx03/parts/`, the
-per-part facts `device::` exposes), and a timer the part has not got is
-a compile error.
+The timers of these parts are version 1 of ST's block, and their driver and
+their document are the version's: **read [../st/timer_v1.md](../st/timer_v1.md)
+first**, for what the silicon does, the functions, the tasks, the examples and
+what a CH32 does otherwise ("On a CH32"). This page holds what the CH32V203 and
+the CH32V303 decide around the block: which timers a part has and what each is,
+the clock they count, their pads, vectors, internal triggers and DMA requests,
+the capture of both edges that some CH32V303 have, and what was measured on each
+part.
 
-The smallest use, a PWM on TIM3's channel 1 at about 1 kHz, the first
-block of "How to use it" below:
+A program includes `ch32vx03/tim.hpp` and writes `Tim<n>` (n = 1..10 where the
+part has the timer; one it has not does not compile), `TimPad<pad>` and the
+tasks. The smallest use, a PWM on TIM3's channel 1 at about 1 kHz:
 
 ```cpp
 using Lamp = brio::TimPwm<brio::Tim<3>, 0, 1000>;
 constexpr brio::Pad pad = brio::tim_channel_pad(3, 0, 0);   // PA6 in column 0
-(void)brio::Tim<3>::init();
+brio::Tim<3>::init();
 (void)brio::Tim<3>::remap(0);
 brio::TimPad<pad>::claim();
 (void)Lamp::setup(143);          // 144 MHz / 144 / 1001 = about 1 kHz
 Lamp::duty(250);
 ```
 
-Line by line: `Lamp` names the task, a PWM on TIM3's channel 0 - the
-chapter's channel 1, the driver counting channels from 0 - with an
-auto-reload of 1000, which is also the full scale `max` its duty is
-given in (a `PwmChannel`,
-[util/pwm_channel.hpp](../../brio/util/pwm_channel.hpp)). `pad` is the
-pad that carries that channel in remap column 0, looked up at compile
-time in [afio.hpp](../../brio/ch32vx03/afio.hpp)'s tables: PA6 (a remap
-column is one value of the timer's AFIO field, which moves all of the
-timer's signals to one set of pads together, [pin.md](pin.md)).
-`init()` opens TIM3's clock gate and pulses its reset line; it answers
-nothing, and the `(void)` before it changes nothing. `remap(0)` writes
-that column into AFIO, and answers false, writing nothing, for a column
-this device class or this package has not got. `claim()` puts PA6 in
-alternate-function push-pull, the pin layer opening port A's clock.
-`setup(143)` writes the time base - a prescaler of 143, so the counter
-counts at 1 MHz from a 144 MHz clock, and a period of 1001 counts with
-the auto-reload preloaded - configures the channel in PWM mode 1 with a
-preloaded compare of zero, raises MOE on an advanced timer (the main
-output enable, the gate every output of an advanced timer passes
-through; TIM3 is not one) and starts the counter; its false would mean
-that `configure()` or `output_channel()` refused, which the arguments
-this task passes leave no case of. `duty(250)` stores 250 into the
-compare register: the pad high for 250 counts of every 1001. The lines
-are setup, in `main()` after the clock task (`SysClock::init()`,
-[clock.md](clock.md)); `duty()` is one store into the compare register,
-and a program changes the duty later from an active object's handler.
+Four facts of this page decide whether a program works:
 
-What decides correctness even there:
-
-- **The clock task first.** The counter counts TIMxCLK, which on this
-  family is HCLK on both buses at every rate the stratum makes (PB2's
-  timers, TIM1 and TIM8..TIM10, and PB1's, the others, alike: "The time
-  base" below), and a prescaler or a period is a count the program
-  works out from the rate the clock type claims - the excerpt's `143`
-  is 144 MHz's arithmetic written by hand, and `Tim<n>::clock_hz(clock)`
-  gives the same rate at compile time from the clock task's type - not
-  from the hardware. So a timer started while the chip still runs at its
-  8 MHz HSI reset rate runs eighteen times slowly until the clock task
-  has switched the tree, and at the rate asked once it has (derived from
-  the counting arithmetic, not measured), and nothing refuses it. The
-  one refusal is a type's: `clock_hz()` does not compile for a
-  `DynamicClock`, the timers taking a static clock only.
-- **The first period.** The compare is preloaded, so the 250 reaches
-  the counter at the first update event, and the first period, about a
-  millisecond, runs at the compare the shadow held after the reset,
-  zero (derived from "The preload has a trap at setup time" below,
-  which says what a program that wants its first period right does).
-- **For a use with an interrupt** (the tick, the meters, the vectors):
-  `interrupts(mask, true)` sets the timer's own enables
-  (`TimPeriodicTick::setup()` does it for the update), and no verb here
-  enables the PFIC line: the program does, with `Pfic::enable()`
-  ([pfic.hpp](../../brio/ch32vx03/pfic.hpp)), and binds the vector with
-  the one spelling of a binding, `BRIO_CH32_VECTOR(name) { body }` or
-  one of its two forms (`BRIO_CH32_VECTOR_FLOAT`, below, and
-  `BRIO_CH32_LEAF_VECTOR` for a body that calls nothing and touches no
-  floating-point register), under the crt's name for it (the crt is the startup code that runs
-  before `main()`,
-  [startup_ch32vx03.S](../../ch32vx03/src/glue/startup_ch32vx03.S),
-  whose names are `tim1_up_handler`, `tim1_cc_handler`, `tim2_handler`,
-  `tim3_handler` and so on). A vector left unbound runs the crt's weak
-  `default_handler`, a spin loop, with no fault and no message. An
-  advanced timer has four vectors, and each body hands `isr()` the
-  flags of its own line (`vector_flags()`), so that one line cannot
-  consume another's event. On the CH32V303, whose images are built with
-  the F extension, a body bound with `BRIO_CH32_VECTOR` does no
-  floating-point work - a capture turned into a float in the handler
-  included - and one that does binds with `BRIO_CH32_VECTOR_FLOAT`; the
-  macro also follows the project's `CH32VX03_HPE` option (a CMake
-  option of the `ch32vx03/` project, chosen at configure and on by
-  default, with which the core's hardware prologue saves the
-  caller-saved integer registers on an interrupt's entry):
-  [platform.md](platform.md) has the three bindings and the check that
-  holds them to their promises.
-- **A DMA request** is raised on a controller's fixed channel, which the
-  program arms ([dma.md](dma.md)), and while a DMA channel is enabled
-  the kernel does not sleep: in a sleep of any depth on this family no
-  bus master but the core gets a cycle (the count of active bus masters,
-  [bus_activity.hpp](../../brio/ch32vx03/bus_activity.hpp),
-  [sleep.md](sleep.md)).
-- **The dual-edge capture is a lot's, on the CH32V303**: no register
-  says whether a die has it, so `dual_edge_capture()` asks the die,
-  writing its bit and reading it back, and answers false having written
-  nothing else where the bit did not stay - as on the CH32V303VCT6 of
-  the bench.
-
-The rest of this page, in order: the documents of record; what the
-silicon does (what a part has, the time base, the channels, the pads,
-the slave controller and the triggers, the flags, the vectors and the
-break, the DMA requests); the types and verbs (the resource's constants
-and verbs by purpose, the configuration structs and free functions, the
-nine tasks); how to use it, in six uses; the bench findings, both parts
-at 144 MHz; and what is not covered.
-
-The blocks are the STM32F1's timers under WCH's register names, in the
-three kinds the reference manual describes: advanced-control timers (a
-sixteen-bit counter with two shadow registers, four capture/compare
-channels in two faces each, a slave controller that takes another
-timer's trigger as a clock, a master output that publishes one, a
-repetition counter, three complementary outputs and a break input),
-general-purpose ones (the same without the last four), and on the
-larger CH32V303 two basic ones (a time base and nothing else).
+- **The clock task first** (`SysClock::init()`, [clock.md](clock.md)): the 143
+  above is 144 MHz's arithmetic. `Tim<n>::clock_hz(clock)` gives the rate from
+  the clock's type, which must be a static one.
+- **The pads are columns**: `remap(code)` moves all of a timer's signals
+  together, and answers false for a column this device class or this package has
+  not got.
+- **No verb enables an interrupt line of the core.** `interrupts(mask, true)`
+  sets the timer's own enables; the program calls `Pfic::enable()`
+  ([pfic.hpp](../../brio/ch32vx03/pfic.hpp)) and binds the vector with
+  `BRIO_CH32_VECTOR(name) { ... }` under the startup code's name for it
+  (`tim1_up_handler`, `tim3_handler`), or with `BRIO_CH32_VECTOR_FLOAT` where
+  the body computes in floating point on a CH32V303 ([platform.md](platform.md)
+  has the bindings). A vector left unbound is a spin loop with no message.
+- **A DMA request is raised on a fixed channel** ([dma.md](dma.md)), and while a
+  DMA channel is enabled the kernel does not sleep ([sleep.md](sleep.md)).
 
 ## Documents of record
 
@@ -152,16 +55,17 @@ pin tables and 3.3's table 3-4). Ours are the CH32V20x_D6 device class
 for every part up to the CH32V203C8, CH32V20x_D8 for the CH32V203RB and
 CH32V30x_D8 for the four CH32V303 (a device class is the reference
 manual's name for the group of parts its per-class notes speak of; the
-part table states each part's). Driver:
-[brio/ch32vx03/tim.hpp](../../brio/ch32vx03/tim.hpp). Reference suite:
-`test_vx03_tim` (a suite's letter is one command key of its console and
-the group of verdicts it runs; `z` is the key that runs every letter
-the image carries, twelve on the CH32V203C8T6 and twenty-one on the
-CH32V303VCT6, where letters k to s are compiled).
+part table states each part's).
 
-## What the silicon does
+Code: [brio/ch32vx03/tim.hpp](../../brio/ch32vx03/tim.hpp), the family's table
+of facts and the names, over [afio.hpp](../../brio/ch32vx03/afio.hpp), which has
+the columns of pads. Family fixture: `test/family_ch32vx03/tim.cpp` and its
+siblings, and the units that must not compile, under `brio check ch32vx03`. Test
+suite: the version's, `test_st_timer_v1`, which no CH32 has run; the wires it
+wants are in the opening comment of
+`ch32vx03/src/apps/test_st_timer_v1.cpp`.
 
-### What a part has
+## The instances
 
 - **The datasheets' tables say which timers a part offers.** Every
   CH32V203 and the two 128 KB CH32V303 (CB, RB) have one advanced-control
@@ -173,25 +77,20 @@ CH32V303VCT6, where letters k to s are compiled).
   sixteen bits there, measured) and the two basic timers of chapter 16,
   TIM6 and TIM7, which no CH32V203 has. The driver folds those facts
   out of the part table's masks and no file but `parts/` names a part.
-- **The register file is the F1's under WCH's names**: CTLR1, CTLR2,
-  SMCFGR, DMAINTENR, INTFR, SWEVGR, CHCTLR1/2, CCER, CNT, PSC, ATRLR,
-  RPTCR, CH1CVR..CH4CVR, BDTR, DMACFGR, DMAADR - sixteen bits each on a
-  four-byte stride, with the counter, the auto-reload and the four
-  capture/compare registers declared thirty-two bits wide (which is what
-  they are on the CH32V203RB's TIM5; on the CH32V303VCT6's TIM5 a
-  written 0x12345 reads back 0x2345 in all three, measured). The
-  CH32V30x_D8 adds TIMx_AUX at 0x50 (below).
 - **A basic timer is a time base and nothing else** (16.2.2): no
   channel, no slave controller, no external trigger, no down-counting,
   no burst engine - CTLR1, CTLR2's MMS, UIE/UDE, UIF, UG, CNT, PSC and
   ATRLR are its whole register file (16.4). Its TRGO goes to the DAC
   and, on this family, to TIM9's ITR2 and ITR3 (table 14-2), which is
   how it is measured with no pad at all.
-- **What the sister family added to this block is not here.** The
-  CH32V00x's CTLR1 carries OE_MODE, CAPOV and CAPLVL above CKD and its
-  TIM2 has a dead-time register of its own; on this family CTLR1 ends at
-  CKD and TIM2 is an ordinary F1 timer. A program ported from there that
-  wrote bits 13..15 of CTLR1 would write nothing at all.
+- **An advanced or a general-purpose timer has the whole of version 1**: the
+  slave controller, the encoder modes, the external trigger, the DMA burst. Only
+  the break unit, the repetition counter and the three complementary outputs are
+  the advanced ones' alone. `TimerV1Features` in the header is the row.
+- **The manuals disagree on the encoder's modes 1 and 2**: this one's 14.4.3 gives
+  mode 1 the edges of TI2, while the driver's names give it TI1's, and no CH32 has
+  been measured ([../st/timer_v1.md](../st/timer_v1.md), "On a CH32"). Mode 3
+  counts both.
 - **The dual-edge capture register TIMx_AUX is the CH32V30x_D8's - and
   a lot's.** 14.3.11 and 15.3.9 give channels 2..4 of every advanced
   and general-purpose timer a mode that captures both edges of an input
@@ -201,84 +100,14 @@ CH32V303VCT6, where letters k to s are compiled).
   carry. On the CH32V303VCT6 of the bench TIMx_AUX keeps no bit written
   into it, on TIM1 and TIM2 alike, read over the debug port and from the
   program: this die's lot has no such register.
+  `Tim<n>::dual_edge_capture()` writes its bit, reads it back, and answers false
+  with nothing else written where the bit did not stay.
+- **The counters count HCLK**, at every rate this stratum makes. The rule is
+  "the bus clock when that bus's prescaler is 1, twice it otherwise" (3.3.1), and
+  the only divided bus is PB1, at two ([clock.md](clock.md)).
+  `clock_hz_now(hclk)` reads the same number back out of RCC as a witness.
 
-### The time base
-
-- **The prescaler and the auto-reload are shadowed** (14.2.3). PSC is
-  copied into the working register at the next update event and never
-  before; ATRLR is too when CTLR1.ARPE is set, and is taken at once when
-  it is clear. So `configure()` ends with a software update event and
-  clears the UIF it raises, and a caller that changes a period on a
-  running timer decides which of the two it wants. Both halves measured,
-  on both parts.
-- **A null auto-reload stops the counter** (14.4.12), which is a stopped
-  timer wearing the face of a running one: the driver refuses a period
-  of zero rather than letting it happen.
-- **The counter counts TIMxCLK, which on this family is HCLK** - at
-  every rate this stratum can produce. RM 3.3.1's rule is "the bus clock
-  when that bus's prescaler is 1, twice it otherwise", and the only
-  divided bus here is PB1 at exactly two (the stratum caps it at 72 MHz,
-  [clock.md](clock.md)), so both products are HCLK. The driver derives
-  the rate from the clock task's own `timclk1_hz`/`timclk2_hz` - it
-  folds at compile time - and `clock_hz_now(hclk)` reads the same number
-  back out of RCC as a witness.
-- **The timers take a static clock.** Every period, prescaler and
-  capture a timer holds is in TIMxCLK cycles, and a `DynamicClock` would
-  move all of them at once with no commit able to promise the same
-  periods; the driver's own static_assert says so, as on the two other
-  F1-lineage strata.
-
-### The channels
-
-- **CCyS is writable only with the channel off** (14.4.7). Both
-  configuring verbs therefore clear the channel's CCER bits before they
-  write CHCTLRx: without that a channel that is currently an input stays
-  one, the field being dropped in silence, and the timer goes on
-  capturing a pad the caller believes it is driving.
-- **A compare register is preloaded by default here**, which is a choice
-  and not the silicon's: OCyPE is clear out of reset (a write acts at
-  once and can produce a runt pulse), and every output channel this
-  driver configures sets it, because a `PwmChannel::duty()` that can
-  glitch is not one an actuator above can use.
-- **The preload has a trap at setup time.** A compare written into a
-  preloaded channel reaches the shadow register at the next update event
-  and not before, so a timer configured and started in one breath makes
-  its first period with whatever the shadow held - zero after a reset,
-  the previous value otherwise. Measured, twice: four duties captured
-  one case late, and a gated counter reading one period short of the
-  truth. What fixes it is one software update event after the channel is
-  configured, which is what `TimOnePulse::setup()` does for its own
-  pulse and what any program that wants its first period right must do
-  for itself.
-- **There is no both-edge code in CCER.** CCER carries CCyP for the
-  capture polarity and nothing else: CCyNP is the complementary
-  output's polarity on the advanced timers (14.4.9) and Reserved on the
-  general-purpose ones (15.4.9). The later STM32 families' "11 = both
-  edges" encoding does not exist, so a caller that wants both edges uses
-  two channels on one input - which is PWM input mode - or, on a
-  CH32V303 whose lot has it, the dual-edge register above, which is a
-  different register and not a CCER code.
-- **A forced level or a toggle waits for a running counter.** An output
-  channel's OCyREF is evaluated while the counter runs and held while it
-  is stopped: on TIM2 (the CH32V203C8T6) and TIM3 (the CH32V303VCT6), a
-  channel forced active on a running counter drives its pad high; the
-  counter stopped, the pad stays high, and forced inactive it still stays
-  high, until the counter runs again; a configure() with its update event,
-  the counter stopped, moves nothing either. A counter that never ran
-  holds its outputs low, forced active or not. So a program that forces a
-  level - the serial peer's waveform engine, which hands a pad to a
-  timer - starts the counter first and stops it only with the pad at the
-  level it is to keep ([usart.md](usart.md), "This part as the desk's instrument").
-- **The one pulse returns the line by itself**: OPM with PWM mode 1, a
-  144-count pulse low from the compare to the reload - the pad 144 to 160
-  cycles low on an 8-cycle sampler on both parts, CEN cleared by the
-  update and the pad high again with the counter stopped at zero.
-- **The input path of a channel is live whatever CCyS says**, so a
-  channel driving its own pad is captured by another channel of the same
-  timer through the indirect mapping. That is the wireless instrument of
-  this chapter, and the reference suite's own measurement of a PWM.
-
-### The pads
+## The pads
 
 - **A pad is a remap column, not a per-pin selector.** AFIO_PCFR1 and
   PCFR2 hold one field per timer and its value selects a whole column
@@ -293,33 +122,12 @@ CH32V303VCT6, where letters k to s are compiled).
   3-4 - a pad only the LQFP100 bonds), and TIM5 has no column at all:
   its channels are PA0..PA3 and its one field moves channel 4 to the
   LSI.
-- **An output channel wants the alternate-function nibble; a capture
-  wants a plain input.** On this family the peripheral's input is the
-  pad's own input buffer (10.2.4), which has a consequence the relatives
-  do not share:
-- **A pad in plain output mode reaches the timer's input.** Sixteen
-  edges written on a pad configured as a GPIO output, with no
-  alternate-function nibble at all, are sixteen captures - measured on
-  both parts. On the STM32F4 the same experiment gives zero, its
-  alternate-function input multiplexer being opened by the mode register
-  ([the F4's document](../stm32f4/tim.md)). So on this family the CPU
-  can stimulate a capture, an external clock or a break input by driving
-  the pad through the port, and that is what the reference suite does
-  where it needs a waveform of its own making.
-- **In an encoder mode a channel's output stage no longer reaches its
-  pad.** Measured with one variable: the same channel, the same pad, the
-  same forced output mode and the same CCER drives the pin while SMS is
-  zero and leaves it where it rests while SMS names an encoder mode. The
-  STM32F4's own wireless quadrature - the timer driving its two tracks
-  through its channels' output stages - is therefore not available here,
-  and the port drives them instead.
+- **An output wants the alternate function, an input a plain input**: the
+  timer's input is the pad's own buffer (10.2.4). `TimPad::claim()` and
+  `claim_input(pull)` write the one and the other.
 
-### The slave controller and the triggers
+## The triggers, the vectors and the DMA requests
 
-- **Every advanced and general-purpose timer has the whole slave
-  controller**: the three encoder modes, reset, gated, trigger and
-  external clock mode 1, the external trigger input with its own
-  polarity, prescaler and filter, and external clock mode 2.
 - **Which timer each ITRx is, is per instance** (tables 14-2 and 15-2):
   TIM1 listens to TIM5/2/3/4, TIM8 to TIM1/2/4/5, TIM9 to TIM10/5/6/7 -
   the one timer the two basic timers' TRGO reaches - TIM10 to
@@ -338,18 +146,6 @@ CH32V303VCT6, where letters k to s are compiled).
   there is. On the CH32V303VCT6 the field takes a write, and TIM2's ITR1
   counts TIM8's TRGO at either value of it, measured; what else its
   second value connects is not.
-- **A slave must be running before its master sends.** A slave whose
-  clock is not yet enabled does not see the trigger that arrives while
-  it is not, and a cascade configured the other way round counts one
-  event short.
-
-### The flags, the vectors and the break
-
-- **The flag register is rc_w0**: a flag of INTFR is cleared by writing
-  zero to it and a write of one has no effect (14.4.5), so clearing is
-  one plain store of the complement - no read-modify-write, and a flag
-  that arrives between a read and the store survives. Every other flag
-  register of this stratum is cleared by writing ones.
 - **An advanced timer has four vectors and none of them is shared.**
   Table 9-2 gives TIM1 the break, update, trigger/commutation and
   capture/compare lines at 40..43 on every class, and the CH32V30x_D8's
@@ -360,29 +156,6 @@ CH32V303VCT6, where letters k to s are compiled).
   and 71). `vector_flags(irq)` is what a
   handler passes the ISR body so that one line cannot consume another's
   event; measured on TIM1 on both parts and on TIM8, TIM9 and TIM10.
-- **DMAINTENR's DMA enables sit where INTFR's overcapture flags do**
-  (bits 9..12), so the ISR body masks the enable register to its
-  interrupt bits before it ANDs: a channel with a DMA request armed
-  would otherwise eat a CCyOF that belongs to whoever reads the capture.
-- **A break clears MOE asynchronously**, and with BDTR.AOE set the
-  outputs come back at the next update event - a break as a cycle rather
-  than a latch. Both measured, the break raised by software (SWEVGR.BG)
-  and by the pad the port drives - TIM1's BKIN on both parts, and
-  TIM8's on the CH32V303VCT6.
-- **A break input held at its active level raises BIF again as soon as
-  it is cleared.** 14.4.5 says only that the flag is "set by hardware
-  and cleared by software"; measured on the CH32V303VCT6's TIM8, a
-  break vector whose body clears BIF and returns while BKIN still
-  stands is taken again at once, and the core does nothing else until
-  the pad falls. A program whose break input can stand masks the break
-  interrupt in its own body until the input has returned; the suite's
-  break vector does exactly that, and BIF clears once the pad has
-  fallen.
-- **BKE and BKP need one bus period before they read back** (14.4.18's
-  own note).
-
-### The DMA requests
-
 - **Each timer's requests are a controller's fixed channels**, the
   channel being the request on this family ([dma.md](dma.md) drives
   the DMA1 ones, and the burst engine's registers). The CH32V303's own
@@ -397,155 +170,24 @@ CH32V303VCT6, where letters k to s are compiled).
   the enables (`*_dma`) are this driver's verbs and the channel is the
   DMA chapter's, which measures TIM5's, TIM6's and TIM7's updates on
   DMA2 ([dma.md](dma.md)).
-- **A compare request keeps up with edges 14 core cycles apart and not
-  12.** Sixty-four toggles a list, the next compare value streamed by
-  DMA1 at very_high into CHxCVR on each match (CCyDE, no preload), the
-  counter at 144 MHz with no prescaler and the core polling the channel's
-  flag: at 14 cycles apart and above every list completed on time, on
-  both channels and both parts; at 12 and below a toggle was missed and
-  the list completed a counter wrap late. A list whose edges come closer
-  than that is not one this path can play.
-
-## Types and verbs
-
-### The resource
-
-`Tim<n>` is one TIMx block, n = 1..10 where the part has it (a timer
-the part has not got is a compile error). What the instance is comes
-out as constants - `counter_bits`, `max_period`, `channels`,
-`complementary_channels`, `is_basic`, `has_break`, `has_repetition`,
-`has_slave_mode`, `has_encoder`, `has_master_mode`,
-`has_external_trigger`, `has_ti1_xor`, `has_dma`, `has_dma_burst`,
-`has_up_down`, `has_dual_edge_capture`, `has_remap`, `on_pb2`,
-`has_split_vectors` - and every verb that names a feature the instance
-has not got returns false and writes nothing, except a channel verb on
-a basic timer, which does not compile: the registers it would write are
-not there.
-
-- **The block**: `init()` (gate on, then the reset pulse), `release()`
-  (the counter stopped and the gate closed, no reset pulse, so a DMA
-  request the timer raised stays frozen until the next `init()` withdraws
-  it, [dma.md](dma.md)), `bus_clock()`, `reset()`, `regs()`.
-- **The pads**: `remap(code)` writes the column and `remap()` reads it
-  back; `channel_pad(code, ch)`, `complementary_pad(code, ch)`,
-  `etr_pad(code)` and `break_pad(code)` name the pads of a column, and
-  `TimPad<pad>` claims one - `claim()` for an output,
-  `claim_input(pull)` for a capture, `read()`, `release()`.
-- **The time base**: `configure(TimConfig)` and its compile-time
-  judgment `config_valid()`, `enable(bool)`, `count()`/`set_count()`,
-  `period()`/`set_period()`, `prescaler()`/`set_prescaler()`,
-  `repetition()`/`set_repetition()`, `direction()`,
-  `auto_reload_preload()`.
-- **The events by software**: `update()`, `capture_compare_event(ch)`,
-  `trigger_event()`, `commutation_event()`, `break_event()`.
-- **The channels**: `output_channel(ch, TimChannelConfig)`,
-  `capture_channel(ch, TimCaptureConfig)`, `output_mode(ch, mode)` for
-  the forced modes alone, `channel_enable`/`complementary_enable` and
-  their readers, `compare(ch)` (which acknowledges a capture by reading
-  it) and `set_compare(ch, v)`.
-- **The dual-edge capture**: `dual_edge_capture(ch, polarity, filter,
-  prescaler)`, which writes the channel's CAP_ED bit, reads it back and
-  answers false having written nothing else where the die keeps no
-  such bit; `dual_edge_capture_off(ch)` and `dual_edge(ch)`.
-- **The slave and the master**: `slave(TimSlaveConfig)`, `slave_mode()`,
-  `slave_trigger()`, `master(TimMasterMode)`, `ti1_xor(bool)`,
-  `preload_channels(on, on_trigger)`, `compare_dma_on_update(bool)`,
-  `external_trigger(TimEtrConfig)`, `external_clock_mode2()`.
-- **The break and dead time**: `break_dead_time(TimBreakDeadTime)`,
-  `main_output(bool)`, `dead_time_ticks()`.
-- **The flags and the interrupts**: the flag and enable constants
-  (`update_flag`, `trigger_flag`, `break_flag`, `commutation_flag`,
-  `compare_flag(ch)`, `overcapture_flag(ch)`, `interrupt_flags`,
-  `all_flags`, and the matching `*_interrupt` and `*_dma`),
-  `flags()`/`flag(mask)`/`clear_flags(mask)`, `interrupts(mask, on)`,
-  `vector_flags(irq)`, `irq()`/`cc_irq()`/`break_irq()`/`trigger_irq()`,
-  and `isr(mask)` - the body an application binds to a vector, which
-  serves only what is enabled and leaves a polled flag standing.
-- **The DMA burst engine**: `dma_burst(base, length)`, `burst_base()`,
-  `burst_length()`, `dma_burst_off()`, `dmaadr_address()` and
-  `chcvr_address(ch)` - the addresses a DMA channel is pointed at.
-
-The configuration structs are `TimConfig` (prescaler, period,
-direction, alignment, clock division, the two update controls, the
-auto-reload preload, one-pulse mode, the repetition count),
-`TimChannelConfig` (mode, compare, preload, fast, clear-on-ETRF, the two
-polarities, the two enables, the two idle levels), `TimCaptureConfig`
-(select, polarity, prescaler, filter, enable), `TimSlaveConfig`,
-`TimEtrConfig`, `TimBreakDeadTime` and `TimEncoderConfig`; the
-vocabulary enums are `TimDirection`, `TimAlignment`,
-`TimClockDivision`, `TimTrigger`, `TimSlaveMode`, `TimMasterMode`,
-`TimOutputMode`, `TimChannelSelect`, `TimCapturePolarity` (two values
-here), `TimCapturePrescaler` and `TimBurstBase`. Free functions: the
-part questions `tim_present(n)`, `tim_advanced(n)`, `tim_general(n)`,
-`tim_basic(n)`, `tim_counter_bits(n)` and their siblings;
-`tim_dead_time_ticks(dtg)` and `tim_dead_time_code(ticks)` (the four
-ranges of 14.4.18, the search rounding up);
-`tim_internal_trigger(n, itr)`, `tim_trigger_index_for(n, master)`; and
-the pad lookups `tim_channel_pad(n, code, ch)`,
-`tim_complementary_pad(n, code, ch)`, `tim_etr_pad(n, code)` and
-`tim_break_pad(n, code)`.
-
-### The tasks
-
-| task | what it is |
-|---|---|
-| `TimPwm<T, ch, top>` | one PWM output as a `PwmChannel` whose `max` is the period; the frequency is the timer's, the duty the channel's |
-| `TimPairPwm<T, ch, top>` | a channel and its complement with the silicon's dead time between them - an advanced timer's channels 1..3 alone |
-| `TimPeriodMeter<T>` | the period and the high time of a signal on TI1, in PWM input mode: two channels and a slave reset, what a capture body hands a `MeterLatch` |
-| `TimIntervalMeter<T, ch>` | the interval between consecutive edges on one channel of a free-running counter, by subtraction |
-| `TimEventCounter<T>` | a timer whose clock is another timer's trigger - a frequency counted with no pad |
-| `TimGatedCounter<T>` | a timer counting its own clock while the trigger is high - a duty cycle measured internally |
-| `TimPeriodicTick<T>` | an update event every period, and an interrupt on it - a basic timer's one task |
-| `TimOnePulse<T, ch>` | one pulse of a chosen width after a chosen delay, on a trigger |
-| `TimEncoder<T>` | the quadrature interface: two inputs, the counter following the shaft in both directions |
 
 ## How to use it
 
-A PWM output, and a duty that cannot glitch:
-
-```cpp
-using Lamp = brio::TimPwm<brio::Tim<3>, 0, 1000>;
-constexpr brio::Pad pad = brio::tim_channel_pad(3, 0, 0);   // PA6 in column 0
-(void)brio::Tim<3>::init();
-(void)brio::Tim<3>::remap(0);
-brio::TimPad<pad>::claim();
-(void)Lamp::setup(143);          // 144 MHz / 144 / 1001 = about 1 kHz
-Lamp::duty(250);
-```
-
-The complementary pair, whose dead time is asked for in tDTS ticks
-(tDTS is the timer clock divided by CKD, the third argument; the
-counter's prescaler does not divide it):
-
-```cpp
-using Pair = brio::TimPairPwm<brio::Tim<1>, 0, 2000>;
-brio::Tim<1>::init();
-(void)Pair::setup(0, brio::tim_dead_time_code(1000), brio::TimClockDivision::div4);
-Pair::duty(1000);                // half, less the dead band on each edge
-```
-
-A frequency measured with nothing attached - one timer clocking another
-over an internal trigger:
+A frequency measured with nothing attached - one timer clocking another over an
+internal trigger:
 
 ```cpp
 constexpr uint8_t itr = brio::tim_trigger_index_for(2, 3);   // TIM3 reaches TIM2 on ITR2
-(void)brio::TimEventCounter<brio::Tim<2>>::setup(static_cast<brio::TimTrigger>(itr));
+brio::Tim<2>::init();
+brio::Tim<3>::init();
+(void)brio::TimEventCounter<brio::Tim<2>>::setup(brio::tim_itr(itr));
+(void)brio::Tim<3>::configure({.prescaler = 143, .period = 99});   // 10 kHz
 (void)brio::Tim<3>::master(brio::TimMasterMode::update);     // the master, started after
 brio::Tim<3>::enable(true);
 ```
 
-A basic timer as a tick, and its TRGO counted by the one timer it
-reaches (the CH32V303RC and VC):
-
-```cpp
-using Tick = brio::TimPeriodicTick<brio::Tim<6>>;
-(void)Tick::setup(143, 99);                                  // 100 us
-(void)brio::Tim<6>::master(brio::TimMasterMode::update);
-constexpr uint8_t itr = brio::tim_trigger_index_for(9, 6);   // ITR2
-```
-
-A capture handed to a meter latch, which is where a reading crosses out
-of the interrupt:
+A capture handed to a meter latch, which is where a reading crosses out of the
+interrupt:
 
 ```cpp
 using Edge = brio::TimIntervalMeter<brio::Tim<3>, 1>;
@@ -558,12 +200,12 @@ BRIO_CH32_VECTOR(tim3_handler) {
 }
 ```
 
-An advanced timer's four vectors, each answering for its own flags -
-and a break vector that masks itself while its input stands:
+An advanced timer's four vectors, each answering for its own flags, and a break
+vector that masks itself while its input stands:
 
 ```cpp
 BRIO_CH32_VECTOR(tim1_cc_handler) {
-    const uint16_t hit = brio::Tim<1>::isr(
+    const uint32_t hit = brio::Tim<1>::isr(
         brio::Tim<1>::vector_flags(brio::Irq::tim1_cc));
     // ... hit carries the capture/compare flags alone
 }
@@ -578,17 +220,24 @@ BRIO_CH32_VECTOR(tim8_brk_handler) {
 
 ## Bench findings
 
-`test_vx03_tim` measures on both parts at 144 MHz. On the CH32V203C8T6
-the twelve letters that part has run with NOTHING WIRED: **37 pass, 0
-fail, 2 skipped**, ten runs alike. On the CH32V303CBT6, whose timers
-are TIM1 to TIM4, its thirteen letters the same way: **37 pass, 0 fail,
-3 skipped**, ten runs alike. Each skip is a letter's part that wants the
-PA6-PA1 jumper, absent on both boards, and says so on a SKIP line. The
-CH32V303VCT6 runs all twenty-one letters; it was not run with today's
-suite, and its findings below were measured with both of the suite's
-optional jumpers in place (PA6 to PA1, PC6 to PB8). The numbers below
-are the CH32V203C8T6's and the CH32V303CBT6's where one number is
-given, and named where they differ.
+Taken with the family's own driver, which the version's has replaced, at 144 MHz
+on the CH32V203C8T6, the CH32V303CBT6 and the CH32V303VCT6. The first two had
+nothing wired, the third two jumpers, PA6 to PA1 and PC6 to PB8. The numbers are
+the CH32V203C8T6's and the CH32V303CBT6's where one number is given, and named
+where they differ.
+
+**A forced level waits for a running counter.** On TIM2 (the CH32V203C8T6) and
+TIM3 (the CH32V303VCT6), a channel forced active on a running counter drives its
+pad high; the counter stopped, the pad stays high, and forced inactive it still
+stays high until the counter runs again; a `configure()` with its update, the
+counter stopped, moves nothing either. A counter that never ran holds its
+outputs low, forced active or not. The serial peer's waveform engine rests on it
+([usart.md](usart.md), "This part as the desk's instrument").
+
+**The one pulse returns the line by itself**: OPM with PWM mode 1, a 144-count
+pulse low from the compare to the reload - the pad 144 to 160 cycles low on an
+8-cycle sampler on both parts, CEN cleared by the update and the pad high again
+with the counter stopped at zero.
 
 **The time base against the core's counter.** A 1 MHz counter advanced
 34464 counts in 100 ms where 100000 modulo its sixteen bits is 34464 -
@@ -620,8 +269,7 @@ setup, those four readings came back one case late.
 (CH32V303VCT6): TIM2 read TIM3's wave as a period of **999 us** and a
 high time of **299 us** for 1000 and 300 asked.
 
-**The repetition counter: one update in RPTCR + 1 periods** (letter
-t, TIM1 on every part and TIM8 on the CH32V303VCT6). Edge-aligned at a
+**The repetition counter: one update in RPTCR + 1 periods** (TIM1 on every part and TIM8 on the CH32V303VCT6). Edge-aligned at a
 100 us period with RPTCR 0, 1, 4 and 255, and centre-aligned with
 ATRLR 100 (100 us between an overflow and the next underflow) at 0, 1
 and 3: every interval between update flags within **46 cycles** of
@@ -633,8 +281,7 @@ underflow each count: at RPTCR 0 the updates alternate direction, at 1
 and 3 every update lands at an UNDERFLOW (the counter reads up after
 each), with the counter started from zero by configure()'s update.
 
-**Centre-aligned counting, and when the compare flag rises** (letter u,
-TIM3 at 1 MHz, ATRLR 500, a compare of 200). Mode 1 raised CC1IF only
+**Centre-aligned counting, and when the compare flag rises** (TIM3 at 1 MHz, ATRLR 500, a compare of 200). Mode 1 raised CC1IF only
 counting down, mode 2 only counting up - seven rises of seven, 999 to
 1000 us apart - and mode 3 on both, the gaps alternating **600 and 400
 us** (599 to 600, 399 to 400), each the one its starting direction says,
@@ -691,13 +338,20 @@ the BKIN pad driven high by the port itself broke the outputs - which is
 the same finding as the capture's, the alternate-function input being
 the pad's own buffer.
 
+**A compare request keeps up with edges 14 core cycles apart and not 12.**
+Sixty-four toggles a list, the next compare value streamed by DMA1 at very_high into CHxCVR on each match (CCyDE, no preload), the
+counter at 144 MHz with no prescaler and the core polling the channel's
+flag: at 14 cycles apart and above every list completed on time, on
+both channels and both parts; at 12 and below a toggle was missed and
+the list completed a counter wrap late. A list whose edges come closer
+than that is not one this path can play.
+
 **The vectors.** Two milliseconds of a 100 us TIM1 delivered **20 update
 and 20 compare** calls on two different lines, the trigger vector ran
 once and the break vector once, and each body's mask carried only the
 flags its vector answers for (0x2 and 0x80). TIM3's single line ran 20
 times for ten periods of two events each. A flag whose interrupt is not
-enabled stands after `isr()`, which is what every polled measurement in
-the suite rests on.
+enabled stands after `isr()`.
 
 **A plain output pad reaches a capture input, and a forced output does
 not reach a pad in encoder mode.** Sixteen edges written on PA6 in
@@ -755,45 +409,24 @@ PB6 carries an external pull-up of its own.
 
 Driver gaps, each with its reason:
 
-- **A task of this chapter that owns a DMA channel.** The enables, the
-  burst engine's registers and the two addresses a controller is
-  pointed at are implemented, and the DMA chapter drives them on the
-  silicon - an update request pouring compares into a channel lap
-  after lap, another sampling a second timer's counter, and the burst
-  engine walking four registers per request
-  ([dma.md](dma.md)). What no task here does is OWN the channel: which
-  one to spend is the program's choice on a family where the channel
-  IS the request, so the arrangement stays the caller's - on the
-  CH32V303's second controller as on the first.
-- **A break vector's policy for a break that stands.** `isr()` clears
-  BIF and returns, which on a break input held at its active level is a
-  livelock (measured); masking the break interrupt until the input
-  returns, or disarming BKE, is the program's choice, and no verb here
-  makes it.
-- **A capture on a real signal from outside the chip.** Every
-  measurement above is of a waveform the chip made - by a channel, by
-  the port, or by another timer. What an encoder, a tachometer or a
-  motor's Hall sensors do to these tasks needs a wire and a source.
-- **Table 9-2's commutation event as a three-phase motor's own.**
-  `preload_channels()` and the commutation vector are implemented and
-  exercised, but the arrangement they exist for - six outputs switched
-  together on a Hall transition - needs three pads, a driver stage and a
-  motor.
-- **The pads of the CH32V303's extra advanced timers beyond their
-  default columns**: TIM8's second column, TIM9's and TIM10's upper
-  three, and every pad of the three but the ones the suite drives
-  (TIM8's CH1, CH1N and BKIN, TIM9's and TIM10's channel 3). They are
-  table data judged by the bonding; the board has no wire to their
-  other pads, and their complementary outputs but TIM8's first go to
-  pads nothing on it reads.
+- **A task that owns a DMA channel.** The requests, the burst and the addresses a
+  controller is pointed at are the driver's, and [dma.md](dma.md) drives them on
+  the silicon. Which channel to spend is the program's choice on a family where
+  the channel is the request.
+- **A break vector's policy for a break that stands.** `isr()` clears BIF and
+  returns, which on an input held at its active level is a livelock (measured);
+  masking the break interrupt until the input returns, or clearing BKE, is the
+  program's choice, and no verb here makes it.
 
 Implemented but not bench-verified:
 
+- **Everything, in this form**: no CH32 has run the version's driver. The figures
+  above are the family's earlier one's.
+- **Which input the encoder's modes 1 and 2 count**
+  ([../st/timer_v1.md](../st/timer_v1.md), "On a CH32"): mode 3 alone was run.
 - **The dual-edge capture on a die that has it.** The verb writes
   CAP_ED_CHy, reads it back and configures the channel only when the
-  bit stayed; on the CH32V303VCT6 it did not, and on the CH32V303CBT6's
-  board, which has not got the jumper, the letter skips. A CH32V303
-  from a lot whose penultimate sixth digit is not zero, measuring a
+  bit stayed; on the CH32V303VCT6 it did not. A CH32V303 from a lot whose penultimate sixth digit is not zero, measuring a
   pulse on TIM2's channel 2 over the PA6-PA1 jumper against the
   two-channel method, would measure it - and say which width the
   register holds.
@@ -801,17 +434,18 @@ Implemented but not bench-verified:
   which no board here carries; the family fixture instantiates every
   verb of it, and the CH32V303's sixteen-bit TIM5 measures the same
   block at the other width.
-- **The channels' input filters and prescalers** (ICyF, ICyPSC): both
-  fields are written and read back, and no measurement here needs a
-  filter - the waveforms are clean because the chip makes them. A noisy
-  input is what would prove the filter.
-- **The external trigger input on the CH32V203**: TIM3's is PD2, which
-  the LQFP48 does not bond, and TIM1's is PA12, which the USB owns on
-  that board; the CH32V303VCT6 measures the same block's input on PD2
-  above. A CH32V203 package that bonds PD2 would measure it there.
-- **The TI1 XOR as a Hall interface**: used here as a wireless path from
-  one channel's output to TI1, which is not what it is for. Three
-  sensors on three pads are.
+- **The channels' input filters and prescalers**, and **the external trigger on a
+  CH32V203**: TIM3's is PD2, which the LQFP48 does not bond, and TIM1's is PA12,
+  which the USB owns on that board. The version's suite judges all of them, on
+  TIM2 and TIM3.
+- **A signal from outside the chip**: every waveform above was made by a channel,
+  by the port or by another timer. What an encoder or a motor's Hall sensors do
+  to these tasks needs a wire and a source.
+- **The commutation of a three-phase bridge**: six outputs switched together on a
+  Hall transition need a driver stage and a motor.
+- **The pads of the CH32V303's extra advanced timers beyond their default
+  columns**: table data judged by the bonding, and most of them reach nothing on
+  a board here.
 - **The parts other than the CH32V203C8, the CH32V303CB and the
   CH32V303VC.** Which timers a part has, their width and their pads fold
   through its own table, and the whole stratum compiles for all thirteen

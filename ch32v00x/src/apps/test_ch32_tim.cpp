@@ -1,70 +1,35 @@
-// test_ch32_tim - the reference bench suite for the CH32V00x's timers:
-// ch32v00x/tim.hpp's Tim<1>, Tim<2> and Tim3 over RM ch. 11, 12 and 13,
-// most of it with NO WIRE - one timer clocking another, gating another,
-// the break staged from a pad's own pull - and one jumper for the
-// captures. TIM3 is the CH32V006's: letters e and x, and the TIM3
-// clauses of letter a, build where the part has it; the rest is the
-// same on both parts.
+// test_ch32_tim - the bench suite of what the CH32V00x's timers have and the
+// general timer has not (ch32v00x/tim.hpp): TIM3 (RM ch. 13), WCH's bits of
+// CTLR1, and the chip's table as the silicon shows it - the gates, the
+// addresses, the vectors and the two internal triggers. What TIM1 and TIM2
+// share with every timer of the version is the version's suite's
+// (test/st/timer_v1_suite.hpp), which wants more timers than these parts
+// have. NO WIRE.
 //
 // A test_<target>_<subject> suite is a menu of single-letter tests over
 // the console, judged by brio's "ALL: N pass, M fail" grammar
-// (util/testbench.hpp). It is a REFERENCE test.
-//
-// THE JUMPER, for letters f and g only:
-//
-//   PD2 (TIM1_CH1, the PWM out)  <->  PD4 (TIM2_CH1, the capture in)
-//
-// main() probes it (PD2 driven both ways as a GPIO, PD4 read) and the
-// two letters decline with the reason when it is missing. NOT ON THE
-// WEACT BOARD: there PD4 hangs from PD5, the console's transmit pad,
-// through the board's 1.5 kOhm USB resistor (board.hpp), so the probe
-// and letters f and g are not registered - and they have nowhere to move:
-// on the CH32V006's 20-pin package TIM2's channel-1 input (the period
-// meter's TI1) lands only on PD4, on PD3 (a USB stub and a pair wire) and on
-// PC0, PC1 and PC5 (the pair's wires), and TIM1's channel 1 only on PD2,
-// PC4 and PC6 - no remap column offers the two a free pad. Implemented, not
-// verified on that board. PC2
-// (TIM1_BKIN) stays unwired: letter i stages the break from the pad's
-// internal pull. On the WeAct board PC2 is the pair's I2C clock wire, its
-// 1.5 kOhm pull-up hung from the far board's PB3: letter i wants that pad
-// floating - the far board on an image that leaves PB3 alone - or the
-// resistor outweighs the internal pull. The LED is the board's
-// (board.hpp), never claimed here.
+// (util/testbench.hpp). The LED is the board's (board.hpp), never claimed
+// here.
 //
 // What is exercised, letter by letter:
-//   a  the blocks, WIRELESS: the reset values of the three, the facts
-//      as refusals (a pair on TIM1's channel 4, a repetition on TIM2,
-//      TIM3's DMA request off channel 1), the arithmetic
-//   b  THE TIME BASE against the STK: TIM2 at 1 MHz read against the
-//      cycle counter over 100 ms, and a TimPeriodicTick at 1 kHz
-//      counted for 200 ms
-//   c  THE PERIODS: edge-aligned ATRLR + 1 counts per update; centre-
-//      aligned measured (2 x ATRLR or 2 x (ATRLR + 1) - the chapter
-//      does not say); the repetition counter dividing TIM1's updates;
-//      configure() asked for UDIS still loading the prescaler, and a down
-//      counter's start - what a UG does to a stopped and a running one
-//   d  ONE TIMER MEASURING ANOTHER, no wire: TIM2 counting TIM1's
-//      update on ITR0 (TimEventCounter), TIM1 counting TIM2's on ITR1,
-//      and TIM2 GATED by TIM1's OC1REF measuring a 25% duty internally
+//   a  the blocks: the reset values of the three, what a part has not as
+//      refusals (a repetition on TIM2, a pair dead time on TIM1, TIM3's
+//      DMA request off channel 1), and CTLR1's top bits, which configure()
+//      keeps
+//   d  THE TABLE'S LINKS AND LINES: TIM2 counting TIM1's update on ITR0,
+//      TIM1 counting TIM2's on ITR1, each master's update counted by its
+//      own vector over the same window
 //   e  TIM3: clocked by TIM1's trigger (external clock mode 1), its
 //      count against TIM1's updates; its channel 3 match as a DMA
 //      request (table 8-2: DMA channel 1) - which serves ONCE
 //   x  (outside z) what re-arms TIM3's request, probed nine ways: only
 //      the RCC reset pulse does; the same request on TIM2 paces a
 //      channel every period, into its own compare register or a sink
-//   f  THE CAPTURES on the jumper: TimPeriodMeter reading TIM1's PWM
-//      period and width at three duties; TimIntervalMeter's edges
-//   g  ONE PULSE on the jumper: a TimOnePulse of a known width fired
-//      by software, its width captured
-//   i  THE BREAK, wireless: PC2 pulled up with BKP active-high drops
-//      MOE and raises BIF; pulled down, the outputs come back under AOE
+//
+// Letters e and x, and the TIM3 clauses of letter a, build where the part
+// has the block (the CH32V006).
 //
 // build: boards = v006k8,v006f8,v003f4
-// build: groups.v003f4 = abcd,efgix
-// (on the CH32V003 the suite whole comes within the 5 % of the 15 KB the
-// part leaves an image, so it builds as two images there: the blocks, the
-// time base, the periods and the cross-timer letter; the captures, the one
-// pulse, the break and the probe - letter e, TIM3's, is the CH32V006's)
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -97,19 +62,11 @@ constexpr Serial serial;
 
 using T1 = Tim<1>;
 using T2 = Tim<2>;
-using OutPad = TimPad<tim_default_pads::tim1_ch1>;   // PD2
-using InPad = TimPad<tim_default_pads::tim2_ch1_etr>;   // PD4
-using BreakPad = TimPad<tim_default_pads::tim1_bkin>;   // PC2
 
 TestBench<Serial> bench;
 
 volatile uint32_t t1_updates = 0;
 volatile uint32_t t2_updates = 0;
-volatile uint32_t t2_captures = 0;
-volatile uint16_t last_period = 0;
-volatile uint16_t last_width = 0;
-volatile uint32_t t1_breaks = 0;
-bool jumper_present = false;
 
 /// The suite's ruler (util/test_wait.hpp): the kernel ticker's own
 /// cycles(), the tick count and the counter's position composed right
@@ -129,37 +86,8 @@ struct Ruler {
 /// CH32V006's alone, is its one caller.
 [[maybe_unused]] bool console_drain() { return brio::console_drain<Ruler, Serial>(); }
 
-/// The sensor's pull is set AGAINST the driven level, so a floating pad
-/// echoing its neighbour is not taken for the wire (a wire beats a pull).
-bool probe_jumper() {
-    InPad::pin::input(PinPull::down);
-    OutPad::pin::output(true);
-    (void)delay_us(clock, 5);
-    const bool high = InPad::pin::read();
-    InPad::pin::input(PinPull::up);
-    OutPad::pin::clear();
-    (void)delay_us(clock, 5);
-    const bool low = !InPad::pin::read();
-    OutPad::pin::release();
-    InPad::pin::release();
-    return high && low;
-}
-
-bool need_jumper() {
-    if (jumper_present) {
-        return true;
-    }
-    jumper_present = probe_jumper();
-    if (!jumper_present) {
-        bench.skip("no jumper between PD2 (TIM1_CH1) and PD4 (TIM2_CH1)");
-    }
-    return jumper_present;
-}
-
 void all_off() {
     Pfic::disable(T1::update_irq());
-    Pfic::disable(T1::cc_irq());
-    Pfic::disable(T1::break_irq());
     Pfic::disable(T2::update_irq());
     Pfic::disable(Irq::dma1_channel1);
     T1::init();
@@ -168,255 +96,101 @@ void all_off() {
     Tim3::init();
 #endif
     DmaChannel<1>::stop();
-    OutPad::release();
-    InPad::release();
-    BreakPad::release();
     t1_updates = 0;
     t2_updates = 0;
-    t2_captures = 0;
-    t1_breaks = 0;
 }
 
 // ===========================================================================
-// a - the blocks, wireless
+// a - the blocks
 // ===========================================================================
 
 void ta_blocks() {
     all_off();
-    print(serial, "  TIM1: CTLR1=", hex(T1::regs().CTLR1), " ATRLR=", hex(T1::regs().ATRLR), " BDTR=",
-          hex(T1::regs().BDTR), "; TIM2: ATRLR=", hex(T2::regs().ATRLR), " DTCR=", hex(T2::regs().BDTR));
+    print(serial, "  TIM1: CTLR1=", hex(T1::regs().CR1), " ATRLR=", hex(T1::regs().ARR), " BDTR=",
+          hex(T1::regs().BDTR), "; TIM2: ATRLR=", hex(T2::regs().ARR), " DTCR=", hex(T2::regs().BDTR));
 #if BRIO_CH32_HAS_TIM3
     print(serial, "; TIM3: CTLR1=", hex(Tim3::regs().CTLR1), " ATRLR=", hex(Tim3::regs().ATRLR), crlf);
     bench.verdict("the reset values are the tables' (ATRLR 0xFFFF on all three, the rest zero)",
-                  T1::regs().CTLR1 == 0u && T1::regs().ATRLR == 0xFFFFu && T1::regs().BDTR == 0u &&
-                      T2::regs().ATRLR == 0xFFFFu && Tim3::regs().ATRLR == 0xFFFFu);
+                  T1::regs().CR1 == 0u && T1::regs().ARR == 0xFFFFu && T1::regs().BDTR == 0u &&
+                      T2::regs().ARR == 0xFFFFu && Tim3::regs().ATRLR == 0xFFFFu);
     bench.verdict("the facts as refusals: a repetition on TIM2, a break on TIM2, a pair dead time on "
                   "TIM1, TIM3's DMA request off channels 3 and 4",
                   !T2::configure({.period = 10, .repetition = 1}) && !T2::break_dead_time({}) &&
                       !T1::pair_dead_time(0, {.ticks = 2}) && !Tim3::dma_request(0, true) &&
                       Tim3::dma_request(2, true));
+    // 17 is one past DTCR's sixteen; 257 is 1 in eight bits.
+    bench.verdict("a dead time out of range is refused, TIM2's register as it was",
+                  !TimPairPwm<T2, 0, 1000>::setup(0, 17) && !TimPairPwm<T2, 0, 1000>::setup(0, 257) &&
+                      T2::regs().BDTR == 0u && T2::regs().ARR == 0xFFFFu);
 #else
     print(serial, " (this part has no TIM3, and no dead time on TIM2)", crlf);
     bench.verdict("the reset values are the tables' (ATRLR 0xFFFF on both, the rest zero)",
-                  T1::regs().CTLR1 == 0u && T1::regs().ATRLR == 0xFFFFu && T1::regs().BDTR == 0u &&
-                      T2::regs().ATRLR == 0xFFFFu);
+                  T1::regs().CR1 == 0u && T1::regs().ARR == 0xFFFFu && T1::regs().BDTR == 0u &&
+                      T2::regs().ARR == 0xFFFFu);
     bench.verdict("the facts as refusals: a repetition on TIM2, a break on TIM2, a pair dead time on "
                   "TIM1 and on TIM2",
                   !T2::configure({.period = 10, .repetition = 1}) && !T2::break_dead_time({}) &&
                       !T1::pair_dead_time(0, {.ticks = 2}) && !T2::pair_dead_time(0, {.ticks = 2}));
 #endif
-    bench.verdict("the refusals of the chapter: a period of zero, a gated mode on TI1's edge "
-                  "detector, an ITR nothing is wired to",
-                  !T1::configure({.period = 0}) &&
-                      !T1::slave({.mode = TimSlaveMode::gated, .trigger = TimTrigger::ti1_edge}) &&
-                      !T1::slave({.mode = TimSlaveMode::reset, .trigger = TimTrigger::itr0}) &&
-                      T1::slave({.mode = TimSlaveMode::reset, .trigger = TimTrigger::itr1}));
-    // A configuration reads back.
+    // CTLR1's top bits are WCH's own: a verb of theirs writes them, and the
+    // driver's configure() writes the fields it knows and keeps these. OE_MODE
+    // is the CH32V006's: Reserved on the CH32V003 (its RM 10.4.1), and left
+    // at its reset there.
+    T1::capture_extras(true, true);
+    T1::outputs_float_when_stopped(BRIO_CH32_HAS_TIM3 != 0);
+    constexpr uint32_t top_bits = tim_caplvl | tim_capov | (BRIO_CH32_HAS_TIM3 != 0 ? tim_oe_mode : 0u);
     (void)T1::configure({.prescaler = 47, .period = 999, .alignment = TimAlignment::center_up,
                          .clock_division = TimClockDivision::div2, .auto_reload_preload = true,
-                         .repetition = 3, .capture_level = true, .outputs_float_when_stopped = true});
-    print(serial, "  TIM1 configured: CTLR1=", hex(T1::regs().CTLR1), " PSC=", T1::prescaler(), " ATRLR=",
+                         .repetition = 3});
+    print(serial, "  TIM1 configured: CTLR1=", hex(T1::regs().CR1), " PSC=", T1::prescaler(), " ATRLR=",
           T1::period(), " RPTCR=", T1::repetition(), " CNT=", T1::count(), crlf);
-    bench.verdict("PSC, ATRLR, RPTCR and every CTLR1 field land as spelled, the counter zeroed, "
-                  "UIF cleared",
+    bench.verdict("CAPLVL, CAPOV and OE_MODE where it exists survive configure(), whose own fields land",
                   T1::prescaler() == 47u && T1::period() == 999u && T1::repetition() == 3u &&
-                      T1::regs().CTLR1 == (tim_arpe | (2u << 5) | (1u << 8) | tim_caplvl | tim_oe_mode) &&
-                      !T1::flag(T1::update_flag));
-    bench.verdict("the dead-time arithmetic: 130 ticks asks code 0x81 (129 -> 130), the top is 1008",
-                  tim_dead_time_code(130) == 0x81u && tim_dead_time_ticks(0xFF) == 1008u);
-    print(serial, board::pd4_free ? "  jumper PD2-PD4: " : "  jumper PD2-PD4: not on this board (PD4 is no free pad): ",
-          jumper_present ? "present" : "ABSENT", crlf);
+                      T1::regs().CR1 == (tim_arpe | (2u << 5) | (1u << 8) | top_bits));
     all_off();
 }
 
 // ===========================================================================
-// b - the time base against the STK
+// d - the table's links and lines
 // ===========================================================================
 
-void tb_timebase() {
+void td_cross() {
     all_off();
-    // TIM2 at 1 MHz (PSC 47), free-running to 0xFFFF: over 100 ms the
-    // count should advance 100000 modulo 65536, read against the STK.
-    (void)T2::configure({.prescaler = 47, .period = 0xFFFF});
-    T2::enable(true);
-    const uint16_t c0 = T2::count();
-    const uint32_t s0 = Ruler::now();
-    brio::spin_us<Ruler>(100'000);
-    const uint16_t c1 = T2::count();
-    const uint32_t s1 = Ruler::now();
-    T2::enable(false);
-    const uint32_t stk_us = (s1 - s0) / 48u;
-    const uint32_t tim_us = static_cast<uint16_t>(c1 - c0) + 65536UL;   // one wrap in 100 ms
-    print(serial, "  TIM2 at 1 MHz over ", stk_us, " us of STK: ", tim_us, " counts (one wrap folded in)", crlf);
-    bench.verdict("the counter runs at HCLK / (PSC + 1) against the STK within 0.1%",
-                  tim_us >= stk_us - stk_us / 1000u && tim_us <= stk_us + stk_us / 1000u);
-
-    // A 1 kHz tick from TIM1 (PSC 47, ATRLR 999), counted for 200 ms.
-    t1_updates = 0;
-    Pfic::enable(T1::update_irq());
-    (void)TimPeriodicTick<T1>::setup(47, 999);
-    brio::spin_us<Ruler>(200'000);
-    TimPeriodicTick<T1>::stop();
-    Pfic::disable(T1::update_irq());
-    print(serial, "  TIM1 ticking at 1 kHz for 200 ms: ", t1_updates, " update interrupts", crlf);
-    bench.verdict("a TimPeriodicTick at 1 kHz delivers 200 (+-1) updates in 200 ms",
-                  t1_updates >= 199u && t1_updates <= 201u);
-    all_off();
-}
-
-// ===========================================================================
-// c - the periods
-// ===========================================================================
-
-uint32_t updates_in_100ms(uint16_t prescaler, uint16_t period, TimAlignment alignment, uint8_t repetition) {
-    t1_updates = 0;
-    (void)T1::configure({.prescaler = prescaler, .period = period, .alignment = alignment,
-                         .repetition = repetition});
-    T1::clear_flags(T1::update_flag);
+    // TIM1 updates at 10 kHz (PSC 47, ATRLR 99) on TRGO; TIM2 counts them,
+    // and TIM1's own vector counts the same updates. The window is 100 ms on
+    // the core's counter: 1000 updates, one more or less for where the window
+    // cuts and one for the enable's and the stop's own instructions.
+    (void)T1::configure({.prescaler = 47, .period = 99});
+    (void)T1::master(TimMasterMode::update);
+    (void)TimEventCounter<T2>::setup(TimTrigger::itr0);
     T1::interrupts(T1::update_interrupt, true);
     Pfic::enable(T1::update_irq());
     T1::enable(true);
     brio::spin_us<Ruler>(100'000);
     T1::enable(false);
     Pfic::disable(T1::update_irq());
-    T1::interrupts(T1::update_interrupt, false);
-    return t1_updates;
-}
-
-void tc_periods() {
-    all_off();
-    // Edge-aligned: PSC 47 (1 MHz), ATRLR 99: 100 counts a period, 1000 updates in 100 ms.
-    const uint32_t edge = updates_in_100ms(47, 99, TimAlignment::edge, 0);
-    // Centre-aligned with the same ATRLR, an update at BOTH ends of the
-    // triangle: 2 x 99 = 198 counts a period gives 1010 updates in 100
-    // ms, 2 x 100 = 200 gives 1000.
-    const uint32_t center = updates_in_100ms(47, 99, TimAlignment::center_up, 0);
-    const uint32_t per_update_x10 = center != 0u ? (100'000UL * 10u) / center : 0u;   // counts x 10
-    print(serial, "  edge-aligned ATRLR 99: ", edge, " updates in 100 ms (1000 expected: ATRLR + 1 counts)",
-          crlf);
-    print(serial, "  centre-aligned ATRLR 99: ", center, " updates in 100 ms -> ", per_update_x10 / 10u, ".",
-          per_update_x10 % 10u, " counts an update, two updates a period (2 x ATRLR = 198 -> 1010, "
-          "2 x (ATRLR + 1) = 200 -> 1000)", crlf);
-    bench.verdict("an edge-aligned period is ATRLR + 1 counts (1000 +- 5 updates)", edge >= 995u && edge <= 1005u);
-    const bool two_arr = center >= 1008u && center <= 1012u;
-    const bool two_arr_plus = center >= 998u && center <= 1002u;
-    bench.verdict("a centre-aligned period was measured and is one of the two the arithmetic allows",
-                  two_arr || two_arr_plus);
-    print(serial, "  -> the centre-aligned period is ", two_arr ? "2 x ATRLR" : "2 x (ATRLR + 1)",
-          " counts on this silicon", crlf);
-    // The repetition counter: RPTCR 4 -> one update every 5 periods.
-    const uint32_t rep = updates_in_100ms(47, 99, TimAlignment::edge, 4);
-    print(serial, "  edge-aligned with RPTCR 4: ", rep, " updates (200 expected)", crlf);
-    bench.verdict("the repetition counter divides the updates by RPTCR + 1", rep >= 199u && rep <= 201u);
-
-    // configure() ASKED FOR UDIS still loads the prescaler: its UG goes
-    // before UDIS (11.4.1: with UDIS standing a UG loads no shadow). The
-    // rate is read over 4800 cycles with interrupts masked, good to one
-    // count of the hundred in the window (1 %); the period, 1000 counts,
-    // is longer than the window, so the count is taken modulo it.
-    all_off();
-    (void)T1::configure({.prescaler = 47, .period = 999, .update_disable = true});
-    T1::enable(true);
-    uint32_t window = 0;
-    uint32_t counts = 0;
-    {
-        InterruptGuard guard;
-        const uint16_t c0 = T1::count();
-        const uint32_t s0 = Ruler::now();
-        brio::spin_us<Ruler>(100);   // under the mask, under one tick period
-        const uint16_t c1 = T1::count();
-        window = Ruler::now() - s0;
-        counts = (c1 + 1000u - c0) % 1000u;
-    }
-    T1::enable(false);
-    const uint32_t per_count_x100 = counts != 0u ? 100u * window / counts : 0u;
-    print(serial, "  configure() with UDIS, PSC 47: ", per_count_x100, " hundredths of a cycle a count", crlf);
-    bench.verdict("configure() asked for UDIS loads the prescaler all the same: one count every 48 cycles, "
-                  "within one count of the window",
-                  per_count_x100 >= 4752u && per_count_x100 <= 4848u);
-
-    // THE DOWN COUNTER's start: a UG reloads a RUNNING down counter with
-    // ATRLR and leaves a STOPPED one where it is, so configure() writes
-    // ATRLR itself, and the first underflow comes a whole period - 48000
-    // cycles - after the enable, never one count (48) after it. The bound:
-    // no earlier than the period (the prescaler starts from zero at the
-    // UG), no later than the stamp's lateness - a turn of the poll and at
-    // most one tick's vector, both well under 1000 cycles on this core.
-    all_off();
-    (void)T1::configure({.prescaler = 47, .period = 999, .direction = TimDirection::down});
-    const uint16_t start = T1::count();
-    T1::clear_flags(T1::update_flag);
-    const uint32_t e0 = Ruler::now();
-    T1::enable(true);
-    // Two periods, 2 ms: the flag is due after one. A time-out reads as
-    // the budget, which the verdict's 49000 refuses.
-    const auto flagged = brio::cycles_until<Ruler>([] { return T1::flag(T1::update_flag); }, 2'000);
-    const uint32_t first = flagged ? Ruler::now() - e0 : 96'000u;
-    T1::set_count(500);
-    T1::update();
-    const uint16_t running_ug = T1::count();
-    T1::enable(false);
-    T1::set_count(500);
-    T1::update();
-    const uint16_t stopped_ug = T1::count();
-    print(serial, "  down-counting: configure() leaves ", start, "; a UG from 500 leaves ", stopped_ug,
-          " stopped, ", running_ug, " running; the first underflow ", first, " cycles after the enable", crlf);
-    bench.verdict("a UG reloads a running down counter with ATRLR and leaves a stopped one's count alone",
-                  stopped_ug == 500u && running_ug >= 990u && running_ug <= 999u);
-    bench.verdict("configure() starts a down counter at ATRLR: the first underflow a whole period after the enable",
-                  start == 999u && first >= 48'000u && first <= 49'000u);
-    all_off();
-}
-
-// ===========================================================================
-// d - one timer measuring another
-// ===========================================================================
-
-void td_cross() {
-    all_off();
-    // TIM1 updates at 10 kHz (PSC 47, ATRLR 99) on TRGO; TIM2 counts them.
-    (void)T1::configure({.prescaler = 47, .period = 99});
-    (void)T1::master(TimMasterMode::update);
-    (void)TimEventCounter<T2>::setup(TimTrigger::itr0);
-    T1::enable(true);
-    brio::spin_us<Ruler>(100'000);
-    const uint16_t counted = TimEventCounter<T2>::count();
-    T1::enable(false);
-    print(serial, "  TIM2 counting TIM1's update on ITR0: ", counted, " in 100 ms (1000 expected)", crlf);
-    bench.verdict("TIM2 counts TIM1's updates on ITR0 - a frequency measured with no wire and no CPU",
-                  counted >= 998u && counted <= 1002u);
+    const uint32_t counted = TimEventCounter<T2>::count();
+    print(serial, "  TIM1's updates in 100 ms: ", counted, " on TIM2's ITR0, ", t1_updates,
+          " in tim1_up_handler (1000 expected)", crlf);
+    bench.verdict("TIM2 counts TIM1's updates on ITR0", counted >= 998u && counted <= 1002u);
+    bench.verdict("and TIM1's update vector counts the same", t1_updates >= 998u && t1_updates <= 1002u);
 
     // The other way: TIM2 updates at 5 kHz, TIM1 counts on ITR1.
     all_off();
     (void)T2::configure({.prescaler = 47, .period = 199});
     (void)T2::master(TimMasterMode::update);
     (void)TimEventCounter<T1>::setup(TimTrigger::itr1);
+    T2::interrupts(T2::update_interrupt, true);
+    Pfic::enable(T2::update_irq());
     T2::enable(true);
     brio::spin_us<Ruler>(100'000);
-    const uint16_t counted2 = TimEventCounter<T1>::count();
     T2::enable(false);
-    print(serial, "  TIM1 counting TIM2's update on ITR1: ", counted2, " in 100 ms (500 expected)", crlf);
-    bench.verdict("and TIM1 counts TIM2's on ITR1 - table 11-2's two links both live",
-                  counted2 >= 498u && counted2 <= 502u);
-
-    // Gated: TIM1's OC1REF (a 25% PWM, no pad) gates TIM2's own clock.
-    all_off();
-    (void)T1::configure({.prescaler = 0, .period = 999});   // 48 kHz
-    (void)T1::output_channel(0, {.mode = TimOutputMode::pwm1, .compare = 250, .enable = false});
-    (void)T1::master(TimMasterMode::oc1ref);
-    (void)TimGatedCounter<T2>::setup(TimTrigger::itr0, 0);   // counts HCLK while gated open
-    T1::enable(true);
-    brio::spin_us<Ruler>(10'000);   // 10 ms
-    T1::enable(false);
-    T2::enable(false);
-    const uint16_t gated = TimGatedCounter<T2>::count();
-    // 10 ms at 48 MHz is 480000 cycles, a quarter of which is 120000: the
-    // 16-bit counter wraps, so the ratio is read from the count folded
-    // once per 65536 - 120000 mod 65536 = 54464.
-    print(serial, "  TIM2 gated by TIM1's OC1REF at 25% for 10 ms: count ", gated, " (120000 mod 65536 = 54464)",
-          crlf);
-    bench.verdict("a duty cycle measured INTERNALLY: the gated count is a quarter of the window within 1%",
-                  gated >= 54464u - 1200u && gated <= 54464u + 1200u);
+    Pfic::disable(T2::update_irq());
+    const uint32_t counted2 = TimEventCounter<T1>::count();
+    print(serial, "  TIM2's updates in 100 ms: ", counted2, " on TIM1's ITR1, ", t2_updates,
+          " in tim2_handler (500 expected)", crlf);
+    bench.verdict("TIM1 counts TIM2's updates on ITR1", counted2 >= 498u && counted2 <= 502u);
+    bench.verdict("and TIM2's vector counts the same", t2_updates >= 498u && t2_updates <= 502u);
     all_off();
 }
 
@@ -516,182 +290,6 @@ void te_tim3() {
 }
 
 #endif
-
-// ===========================================================================
-// f - the captures on the jumper
-// ===========================================================================
-
-using Meter = TimPeriodMeter<T2>;
-using Edges = TimIntervalMeter<T2, 0>;
-
-void tf_capture() {
-    if (!need_jumper()) {
-        return;
-    }
-    all_off();
-    // TIM1 CH1 on PD2: 10 kHz PWM (PSC 0, ATRLR 4799) at three duties.
-    OutPad::claim();
-    (void)T1::configure({.prescaler = 0, .period = 4799, .auto_reload_preload = true});
-    (void)T1::output_channel(0, {.mode = TimOutputMode::pwm1, .compare = 1200});
-    (void)T1::main_output(true);
-    T1::enable(true);
-    // TIM2 CH1 on PD4 measures it, at HCLK, both channels.
-    InPad::claim_input();
-    (void)Meter::setup(0, 0, false);
-    T2::interrupts(Meter::period_interrupt, true);
-    Pfic::enable(T2::cc_irq());
-    const uint16_t duties[] = {1200, 2400, 4320};
-    uint8_t exact = 0;
-    for (const uint16_t d : duties) {
-        (void)T1::set_compare(0, d);
-        brio::spin_us<Ruler>(20'000);
-        t2_captures = 0;
-        brio::spin_us<Ruler>(20'000);
-        const uint16_t period = last_period;
-        const uint16_t width = last_width;
-        const bool ok = period >= 4799u && period <= 4801u && width >= d - 2u && width <= d + 2u;
-        print(serial, "  duty ", d, "/4800: period ", period, " width ", width, " (", t2_captures,
-              " captures in 20 ms)", ok ? "  exact" : "  OFF", crlf);
-        if (ok) {
-            ++exact;
-        }
-    }
-    Pfic::disable(T2::cc_irq());
-    bench.verdict("TimPeriodMeter reads TIM1's period and high time to the count at three duties, "
-                  "through the jumper",
-                  exact == 3u);
-    bench.verdict("about 200 captures in 20 ms at 10 kHz", t2_captures >= 195u && t2_captures <= 205u);
-
-    // A CHCVR read clears the channel's flag (11.4.5): what lets a
-    // poller wait on the flag and take the value in one verb.
-    (void)Edges::setup(0, 0);
-    T2::clear_flags(Edges::capture_flag);
-    // An edge every 100 us at 10 kHz: ten periods, 1 ms, is the bound.
-    const auto edge_within_1ms = [] {
-        return brio::wait_until<Ruler>([] { return T2::flag(Edges::capture_flag); }, 1'000);
-    };
-    if (!edge_within_1ms()) {
-        bench.verdict("a capture comes within ten periods of the 10 kHz PWM", false);
-        all_off();
-        return;
-    }
-    (void)T2::compare(0);
-    const bool read_cleared = !T2::flag(Edges::capture_flag);
-    bench.verdict("reading CHCVR clears the channel's capture flag", read_cleared);
-    // The interval meter: rising edges 4800 apart, on the free-running
-    // counter Edges::setup's configure() re-established after the
-    // period meter's reset-on-TI1.
-    Edges::restart();
-    uint8_t good = 0;
-    uint16_t lo = 0xFFFFu;
-    uint16_t hi = 0;
-    for (uint8_t k = 0; k < 8u; ++k) {
-        if (!edge_within_1ms()) {
-            break;   // the missing intervals fail the verdict below
-        }
-        if (const auto d = Edges::interval()) {
-            if (*d >= 4799u && *d <= 4801u) {
-                ++good;
-            }
-            lo = *d < lo ? *d : lo;
-            hi = *d > hi ? *d : hi;
-        }
-    }
-    print(serial, "  TimIntervalMeter: ", good, " of 7 intervals at 4800 counts (", lo, "..", hi,
-          "; the first has no predecessor)", crlf);
-    bench.verdict("TimIntervalMeter reads the period between rising edges", good == 7u);
-    all_off();
-}
-
-// ===========================================================================
-// g - one pulse on the jumper
-// ===========================================================================
-
-void tg_one_pulse() {
-    if (!need_jumper()) {
-        return;
-    }
-    all_off();
-    OutPad::claim();
-    InPad::claim_input();
-    // A 100 us pulse after a 50 us delay, at 1 MHz (PSC 47).
-    (void)TimOnePulse<T1, 0>::setup(47, 50, 100);
-    // TIM2 CH1 captures the rising edge, CH2 the falling one (PWM input
-    // mode without the slave reset: the difference is the width).
-    (void)T2::configure({.prescaler = 47, .period = 0xFFFF});
-    (void)T2::capture_channel(0, {.select = TimChannelSelect::direct, .polarity = TimCapturePolarity::rising});
-    (void)T2::capture_channel(1, {.select = TimChannelSelect::indirect, .polarity = TimCapturePolarity::falling});
-    T2::clear_flags(T2::compare_flag(0) | T2::compare_flag(1));
-    T2::enable(true);
-    TimOnePulse<T1, 0>::fire();
-    brio::spin_us<Ruler>(5'000);
-    const bool rose = T2::flag(T2::compare_flag(0));
-    const bool fell = T2::flag(T2::compare_flag(1));
-    const uint16_t up = T2::compare(0);
-    const uint16_t down = T2::compare(1);
-    const uint16_t width = static_cast<uint16_t>(down - up);
-    print(serial, "  one pulse: rose ", rose ? "yes" : "no", " fell ", fell ? "yes" : "no", " width ", width,
-          " us (100 asked), the timer ", TimOnePulse<T1, 0>::busy() ? "STILL RUNNING" : "stopped itself", crlf);
-    bench.verdict("one pulse of 100 us fired by software, captured within a microsecond",
-                  rose && fell && width >= 99u && width <= 101u);
-    bench.verdict("and the counter stopped itself at the update (OPM)", !TimOnePulse<T1, 0>::busy());
-    all_off();
-}
-
-// ===========================================================================
-// i - the break, wireless
-// ===========================================================================
-
-void ti_break() {
-    all_off();
-    // A PWM on TIM1 with MOE, the break input on PC2 active HIGH, the pad
-    // pulled DOWN: no break.
-    BreakPad::claim_input(PinPull::down);
-    // The pad's quiet level is its own pull-down: a pad pulled up from
-    // outside (on the WeAct CH32V006 board PC2 is the pair's SCL, which
-    // the far board's 1.5 kOhm pull-up holds high while its pull-up
-    // source is driven) cannot be made quiet, and the letter declines.
-    brio::spin_us<Ruler>(20);
-    if (BreakPad::pin::read()) {
-        bench.skip("the break pad (PC2) reads high on its pull-down: something outside pulls it up");
-        all_off();
-        return;
-    }
-    (void)T1::configure({.prescaler = 47, .period = 999});
-    (void)T1::output_channel(0, {.mode = TimOutputMode::pwm1, .compare = 500, .enable = false});
-    (void)T1::break_dead_time({.main_output_enable = true, .automatic_output_enable = false, .break_enable = true,
-                               .break_active_high = true});
-    T1::clear_flags(T1::break_flag);
-    T1::interrupts(T1::break_interrupt, true);
-    Pfic::enable(T1::break_irq());
-    T1::enable(true);
-    brio::spin_us<Ruler>(5'000);
-    const bool moe_before = T1::main_output();
-    const uint32_t breaks_before = t1_breaks;
-    // Now pull the pad UP: the break input goes active.
-    BreakPad::claim_input(PinPull::up);
-    brio::spin_us<Ruler>(5'000);
-    const bool moe_after = T1::main_output();
-    const uint32_t breaks_after = t1_breaks;
-    print(serial, "  BKIN pulled down: MOE=", moe_before, " breaks=", breaks_before, "; pulled up: MOE=",
-          moe_after, " breaks=", breaks_after, crlf);
-    bench.verdict("with the pad low the outputs run (MOE set, no break)", moe_before && breaks_before == 0u);
-    bench.verdict("the pad's own pull-up is a break: MOE dropped by hardware and BIF raised (the "
-                  "handler silencing itself, since BIF cannot clear while the input stands)",
-                  !moe_after && breaks_after == 1u);
-    print(serial, "  BIF with the input still active: ", T1::flag(T1::break_flag) ? "STANDS (cannot be cleared)"
-                                                                                  : "cleared", crlf);
-    // Pulled down again with AOE: MOE comes back at the next update by
-    // itself.
-    Pfic::disable(T1::break_irq());
-    (void)T1::break_dead_time({.main_output_enable = false, .automatic_output_enable = true, .break_enable = true,
-                               .break_active_high = true});
-    BreakPad::claim_input(PinPull::down);
-    brio::spin_us<Ruler>(5'000);
-    print(serial, "  pulled down under AOE: MOE=", T1::main_output(), crlf);
-    bench.verdict("under AOE the outputs come back by themselves once the break clears", T1::main_output());
-    all_off();
-}
 
 // ===========================================================================
 // x - TIM3's DMA request, probed (outside z)
@@ -914,9 +512,6 @@ void tx_tim3_dma_probe() {
 
 void banner() {
     print(serial, crlf, "test_ch32_tim - ", device::part_name, " TIM1, TIM2 and TIM3 (RM ch. 11, 12, 13)", crlf);
-    print(serial, "  the jumper for f and g: PD2 (TIM1_CH1) <-> PD4 (TIM2_CH1); ", jumper_present ? "PRESENT"
-                                                                                                      : "ABSENT",
-          crlf);
     bench.menu();
 }
 
@@ -929,25 +524,9 @@ BRIO_CH32_VECTOR(tim1_up_handler) {
         t1_updates = t1_updates + 1u;
     }
 }
-// BIF cannot be cleared while the break input is still active (the
-// F1 lineage's rule), so a level held on the pad would re-enter this
-// handler for ever: it counts once and silences its own enable.
-BRIO_CH32_VECTOR(tim1_brk_handler) {
-    if ((T1::isr() & T1::break_flag) != 0u) {
-        t1_breaks = t1_breaks + 1u;
-        T1::interrupts(T1::break_interrupt, false);
-    }
-}
-
 BRIO_CH32_VECTOR(tim2_handler) {
-    const uint16_t f = T2::isr();
-    if ((f & T2::update_flag) != 0u) {
+    if ((T2::isr() & T2::update_flag) != 0u) {
         t2_updates = t2_updates + 1u;
-    }
-    if ((f & Meter::period_flag) != 0u) {
-        last_period = Meter::period_ticks();
-        last_width = Meter::width_ticks();
-        t2_captures = t2_captures + 1u;
     }
 }
 
@@ -956,23 +535,11 @@ int main() {
     const bool serial_ok = Serial::init(clock, 115200);
     const bool tick_ok = brio::Ticker::init(clock);
     brio::enable_interrupts();
-    if constexpr (board::pd4_free) {
-        jumper_present = probe_jumper();
-    }
-
-    bench.letter('a', "the blocks, wireless: reset values, the facts as refusals, the arithmetic", ta_blocks);
-    bench.letter('b', "the time base against the STK, and a 1 kHz tick counted", tb_timebase);
-    bench.letter('c', "the periods: edge, centre-aligned measured, the repetition counter", tc_periods);
-    bench.letter('d', "one timer measuring another with no wire: ITR both ways, gated duty", td_cross);
+    bench.letter('a', "the blocks: reset values, the facts as refusals, CTLR1's top bits", ta_blocks);
+    bench.letter('d', "the table's links and lines: ITR both ways, each update vector", td_cross);
 #if BRIO_CH32_HAS_TIM3
     bench.letter('e', "TIM3: clocked by TIM1, on CK_INT, its match pacing a DMA channel", te_tim3);
 #endif
-    // Not on a board whose PD4 is no free pad (the header).
-    if constexpr (board::pd4_free) {
-        bench.letter('f', "THE CAPTURES on the jumper: period meter at three duties, interval meter", tf_capture);
-        bench.letter('g', "ONE PULSE on the jumper, fired by software and captured", tg_one_pulse);
-    }
-    bench.letter('i', "the break, wireless: the pad's pull as BKIN, MOE dropped, AOE", ti_break);
 #if BRIO_CH32_HAS_TIM3
     bench.letter('x', "TIM3's DMA request probed five ways (no verdict)", tx_tim3_dma_probe, false);
 #endif

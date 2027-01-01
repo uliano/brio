@@ -16,6 +16,8 @@
 //                             TIM4 channel 2 and TIM1 channel 1N to TIM2's
 //                             ETR, TIM4 channel 1 and TIM1's break
 //
+// PB0, TIM3's third input, goes nowhere: letter r holds it low by a pull-down.
+//
 // Letters a, b, g, h, o, p, t and u need none; r needs the first two. The pads
 // are the data sheet's (DS10314, the alternate function table). On a board
 // whose pads reach another one, that one is held in reset while the suite
@@ -57,6 +59,7 @@ struct Desk : Stm32f4Desk {
     static constexpr PinSel source_1{'B', 6, PinFunction::af2};
     static constexpr PinSel meter_1{'B', 4, PinFunction::af2};
     static constexpr PinSel meter_2{'B', 5, PinFunction::af2};
+    static constexpr PinSel meter_3{'B', 0, PinFunction::af2};
     static constexpr PinSel counter_1{'A', 15, PinFunction::af1};
     static constexpr PinSel counter_2{'A', 1, PinFunction::af1};
     static constexpr PinSel counter_etr{'A', 5, PinFunction::af1};

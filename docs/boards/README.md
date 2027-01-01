@@ -134,7 +134,7 @@ skipped when the line carries one (below, "How a suite's letters wait
 and decline"); `brio console <board>` prints
 the device path and speed for a monitor of your own. On a board that
 splits a suite, `brio flash` takes the group image's name
-(`test_ch32_tim-2`) and refuses the bare name with the list of its
+(`test_ch32_adc-2`) and refuses the bare name with the list of its
 images, and `brio run` judges each image's own `ALL:` line. An image
 kept outside the tree - a reference build, a step of a bisection - goes
 in with `brio flash <board> --elf PATH`, no app name and no build,

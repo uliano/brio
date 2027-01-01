@@ -1,7 +1,7 @@
 # The general timer, versions 1, 2 and 3 of ST's block
 
-This page is for a programmer who needs a timer of an STM32 for something
-other than the kernel's time: a PWM output, a complementary pair with dead
+This page is for a programmer who needs a timer of an STM32, or of a CH32,
+for something other than the kernel's time: a PWM output, a complementary pair with dead
 time, a measured period or interval, an event counter, a periodic
 interrupt, a one-shot pulse, a quadrature encoder. The kernel's own time
 runs on each family's timebase, and the low-power timers are another block.
@@ -12,7 +12,7 @@ version is and how its description is proven):
 
 | Version | Families | What it has beyond the one before |
 |---|---|---|
-| 1 | STM32F4 | - |
+| 1 | STM32F4; WCH's CH32V003, V006, V203, V303 and X035 ("On a CH32" below) | - |
 | 3 | STM32G0 | output modes of four bits (retriggerable one-pulse, combined and asymmetric PWM), a combined reset and trigger mode, channels 5 and 6, a second break, break filters, the input and trigger multiplexers (TISEL, AF1), the update flag copied into the count |
 | 2 | STM32G4, STM32H5 | dithering, the encoder's further modes and its index, the pulse on compare and the direction output, a dead time for each edge, the slave mode's preload |
 
@@ -24,8 +24,10 @@ describe what they have in the same words.
 What a chip decides around the block - which timers it has, their addresses,
 clocks, vectors, DMA requests, what is behind an internal trigger or an input
 code - is on the family's page: [the STM32F4's](../stm32f4/tim.md), [the
-STM32G0's](../stm32g0/tim.md), [the STM32G4's](../stm32g4/tim.md) and [the
-STM32H5's](../stm32h5/tim.md).
+STM32G0's](../stm32g0/tim.md), [the STM32G4's](../stm32g4/tim.md), [the
+STM32H5's](../stm32h5/tim.md), [the CH32V203's and CH32V303's](../ch32vx03/tim.md),
+[the CH32V003's and CH32V006's](../ch32v00x/tim.md) and [the
+CH32X035's](../ch32x035/tim.md).
 
 A program includes its family's `tim.hpp` and writes the names that header
 gives: `Tim<n>` is one timer, one function per register fact; `TimPad<sel>`
@@ -97,7 +99,9 @@ one instead.
 **The prescaler and the period are shadowed.** PSC is taken at the next
 update event (43.3.3), and so is ARR with the preload on
 (`auto_reload_preload`); without it ARR acts at once. `configure()` ends with
-an update by software, which loads both, and clears the flag it raised.
+an update by software, which loads both, and clears the flag it raised. The
+update disable (`TimConfig::update_disable`, CR1.UDIS) is stored after that
+update, for with it set an update loads no shadow (43.6.1).
 
 **A compare value is preloaded, by choice.** The preload is off out of reset
 and a write to a compare register then acts at once and can cut a pulse
@@ -172,9 +176,15 @@ The headers' comments are the reference; this is the map.
 | version 2 alone | `index(TimIndexConfig)`, `pulse_generator()`, `TimConfig::dithering` |
 | the DMA's half | `dma_burst()`, `dma_burst_off()`, `dmar_address()`, `ccr_address(ch)` |
 
+A function that names something this timer has not got answers false and
+writes nothing. The functions that name a channel (`output_channel()`,
+`capture_channel()`, `compare()`...) do not compile on a timer that has none, a
+basic one, and neither does a task over it.
+
 Free functions: `tim_itr(k)` the trigger code of ITRk, `tim_itr_index()` its
 inverse, `tim_dead_time_ticks(code)` and `tim_dead_time_code(ticks)`, which
-finds the shortest dead time not under the one asked for.
+finds the shortest dead time not under the one asked for. `TimPairPwm::setup()`
+takes that code, and refuses a value past its eight bits.
 
 **Who calls what.** The configuring functions and every task's `setup()` are
 called from `main()` or an active object's handler, never from an interrupt:
@@ -277,7 +287,7 @@ on a board one command key of the console:
 | `b` | the time base: up, down, centre-aligned, the prescaler |
 | `c` | the shadows of the period, the prescaler and the compare; UDIS and URS |
 | `d` | PWM on a wire: period and high time, both modes, an active-low pad |
-| `e` | captures: edges, prescaler, filter, overcapture, the meters |
+| `e` | captures: edges, both of them or their refusal, prescaler, filter, overcapture, the meters |
 | `f` | one pulse, triggered, fired by hand and retriggerable |
 | `g` | the repetition counter, counting up and centre-aligned |
 | `h` | the slave controller: counting, gated, reset, trigger, the combined modes |
@@ -299,12 +309,14 @@ A letter a version or a desk has nothing for skips itself with its reason.
 
 **On a PC** the pads, the DMA and the interrupts are simulated too, and the
 model (`brio/host/sim_timer_v1.hpp`) is written from the manual. The suite
-runs on it for the three versions, at six core speeds, from a register access
-a cycle to one every two hundred, and the model lists each rule of the manual
-the driver breaks on the way: one is a failure. What this proves is the driver
-against the description, not the silicon. Of 134 changes made to the driver on
-purpose the suite tells 133, and the last, the count left to the software
-update that zeroes it anyway, makes no difference.
+runs on it for the three versions, and for version 1 with a CH32's habits, at
+six core speeds, from a register access a cycle to one every two hundred, once
+more with a pull-up on the first wire, and
+the model lists each rule of the manual the driver breaks on the way: one is a
+failure. What this proves is the driver
+against the description, not the silicon. Of 148 changes made to the driver on
+purpose the suite tells 147, and the last, the enable bit kept by
+`configure()` after the store that has just cleared it, makes no difference.
 
 ```bash
 (cd test && cmake --preset host && cmake --build --preset host --target test_st_timer_v1)
@@ -316,18 +328,115 @@ project, on three wires whose pads its opening comment lists. Letters `a`,
 `b`, `g`, `h`, `o`, `p`, `q`, `t` and `u` need none. `brio flash` writes it,
 and `brio run <board> z` runs every letter and counts the verdicts. The desks
 written are the STM32H562's (version 2), the STM32G474CE's (version 2), the
-STM32G0B1CB's (version 3) and the STM32F411CE's (version 1).
+STM32G0B1CB's (version 3), and version 1's the STM32F411CE's and the CH32V203's
+and CH32V303's.
+
+**A board's own jumpers and its wires to another board come off the suite's nets
+first.** The program's opening comment names them. On the CH32's two nets they
+are:
+
+| Board | What comes off |
+|---|---|
+| WeAct CH32V203C8 | PA8-PA6 and PA8-PA7, which join the two nets; PB0-PA3; the pair's wires on PB6, PB12, PB13 |
+| WeAct CH32V303CB | PA8-PA6 and PA8-PA7, which join the two nets; the pair's wires on PB6, PB12, PB13 |
+| CH32V303VC board | PA6-PA1, which joins the two nets; PC6-PB8, PB12-PA15, PB13-PB3, the KEY's jumper on PA0; the pair's wires on PB6, PB0 |
+
+On every desk the meter's third input, PB0, is left free: letter `r` holds it
+low, for the XOR takes it in.
 
 **What it leaves out**: the second trigger output, which goes to the
 converters alone; a bidirectional break driving its pad; the comparators and
 the oscillators behind a multiplexer; the system break; `OCxFE`; the errata.
+
+## On a CH32
+
+The timers of WCH's CH32V003, CH32V006, CH32V203, CH32V303 and CH32X035 are
+version 1: the registers, their places and their bits are the ones described
+above, under other names (CTLR1, CTLR2, SMCFGR, DMAINTENR, INTFR, SWEVGR,
+CHCTLR1 and 2, ATRLR, RPTCR, CHxCVR, DMACFGR and DMAADR for CR1, CR2, SMCR,
+DIER, SR, EGR, CCMR1 and 2, ARR, RCR, CCRx, DCR and DMAR). This page and the
+driver write ST's names. The description is held against WCH's device headers by
+`test/wch_registers/compare.py`, which reads them from the directory
+`$BRIO_WCH_HEADERS` names, for they may not be kept here, and is skipped without
+it. Two timers are of another design and are not this driver's: TIM3 of the
+CH32V006, which has a driver of its own ([its page](../ch32v00x/tim.md)), and
+TIM3 of the CH32X035, which has none.
+
+What a CH32 has not, its table says, and the driver asks while the program
+compiles: 32-bit counters, but for the CH32V203RB's TIM5; the option register;
+channel 4's complementary polarity (CC4NP); and a capture at both edges, for
+CCxNP is a complementary output's polarity there and nothing else, so
+`capture_channel()` refuses `TimCapturePolarity::both`. Two channels on one
+input give the two edges. The pads of a timer move together, by one field of the
+AFIO: `Tim<n>::remap(code)` of the family's header writes it, and a `TimPad` is
+claimed with no function number.
+
+### What it does otherwise
+
+Its manuals say little of what follows, or the contrary. Each was measured on
+the part named, with the driver the family had before this one.
+
+| | an STM32, by its manual | a CH32, measured |
+|---|---|---|
+| an output while the counter is stopped | follows a forced mode at once | holds: one that has run keeps the level it had, one that never ran since its reset stays low, and a mode written meanwhile waits for the counter (CH32V203C8, V303VC, V006K8, X035F8) |
+| `update()` on a stopped counter | sets the count to its start | loads the shadows and leaves the count (CH32V006K8, X035F8) |
+| `capture_compare_event()` on an output channel | raises its flag, its interrupt and its DMA request | nothing (CH32X035F8, where the manual says it does, 12.4.6) |
+| a channel's output while the timer is an encoder | - | does not reach the pad (CH32V203C8, V303CB, V303VC) |
+| a pad in plain output mode | does not reach the timer (the STM32F4: [its page](../stm32f4/tim.md)) | reaches it: the port can make the edges a capture, an external clock or a break sees (CH32V203C8, V303CB, V303VC) |
+| CR1 after a reset | 0 | 0x2000 on the CH32X035F8: bit 13, which its manual calls reserved |
+
+What follows from them for a program:
+
+- **A level is forced with the counter running**, and the pad is claimed after
+  `enable(true)`: claimed before, it is driven low until the counter runs. The
+  tasks start the counter in `setup()`.
+- **A down counter starts at its period** because `configure()` writes the count
+  itself and does not leave it to the update.
+- **`configure()` keeps the bits of CR1 that the description has not got**, the
+  CH32X035's bit 13 and the capture extras of the CH32V00x among them.
+- **A break that stands holds its flag.** BIF rises again as soon as it is
+  cleared while the input is at its active level (CH32V006K8, V303VC): a handler
+  that only clears it is entered again at once, for ever. It masks the break
+  interrupt until the input has returned.
+
+**The encoder's modes 1 and 2 may be the other way round.** Every one of WCH's
+manuals gives mode 1 the edges of TI2 and mode 2 those of TI1 (CH32V003 10.4.3,
+CH32V00X 11.4.3, CH32FV2x_V3x 14.4.3, CH32X035 12.4.3). Of ST's, RM0390 says that
+too, while RM0090, RM0383 and RM0481 say the contrary, which is what
+`TimSlaveMode` and the suite's letter `j` take. No measurement here tells which
+one a chip does. Mode 3, `TimEncoder`'s default, counts both inputs and is
+not touched; the first two count two a cycle on either reading, in the same
+direction, and differ only in which input's edges they count.
+
+### What is WCH's own
+
+| | where | the verb |
+|---|---|---|
+| dead time without a break unit | the CH32V006's TIM2 (DTCR, at BDTR's place) | `Tim<2>::pair_dead_time()`, and `TimPairPwm` over it |
+| the captured level in bit 16 of CCRx, and 0xFFFF for a capture after an overflow (CAPLVL, CAPOV) | the CH32V003, V006 and X035 | `capture_extras()`, `captured_level()` on the CH32V00x; none on the CH32X035 |
+| outputs that float while the counter is stopped (OE_MODE) | the CH32V006 | `outputs_float_when_stopped()` |
+| both edges of a pulse in one register (AUX, at OR's place) | the CH32V303, on some lots | `dual_edge_capture()`, which asks the die |
+| a comparator as a break input (CMP_BK), an alternate output (SPEC) | the CH32X035 | none |
+
+### What it costs
+
+`isr()` and a duty are what they are on an STM32: on the CH32V003 a tick's
+handler body is fifteen instructions, its counter and its return included, with
+one load of DIER, one of SR and one store of SR. The registers are read and
+written as words; WCH's own header describes most of them as halfwords at every
+fourth address, and the figures measured on these chips were taken through
+halfwords.
+
+**No CH32 has run this driver yet.** On a board the suite is
+`ch32vx03/src/apps/test_st_timer_v1.cpp`, for the CH32V203 and the CH32V303; the
+other two families keep a short suite of what is WCH's own.
 
 ## Bench findings
 
 What was measured belongs to the chip it was measured on and is on the
 family's page: PWM, dead time, breaks, encoder, meters and interrupts on
 [the STM32F4's](../stm32f4/tim.md), [the STM32G0's](../stm32g0/tim.md) and
-[the STM32H5's](../stm32h5/tim.md). Those figures were taken with each
+[the STM32H5's](../stm32h5/tim.md), and on the CH32's three. Those figures were taken with each
 family's own driver before this one replaced it: **this driver has run on no
 silicon.**
 
@@ -343,10 +452,13 @@ Driver gaps:
   here; the task is born with its first user.
 - **The debugger's freeze bits** (DBGMCU), which stop a counter while the core
   is halted: another block's register.
+- **What a CH32 has with no verb**: CMP_BK and SPEC of the CH32X035, and its
+  capture extras, each with its reason on [its page](../ch32x035/tim.md).
 - **`TIMx_OR1`** where a chip has one and its family's page names no function
   for it.
 
-Implemented, not bench-verified: everything on this page in its new form. Of
+Implemented, not bench-verified: everything on this page in its new form, and
+on a CH32 which input the encoder's modes 1 and 2 count. Of
 the parts no family's earlier driver ran either, the combined and asymmetric
 PWM modes, the pulse on compare, the retriggerable pulse, channels 5 and 6,
 the second break from its pad, the bidirectional breaks, the slave mode's

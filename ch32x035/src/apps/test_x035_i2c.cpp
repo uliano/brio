@@ -3416,15 +3416,15 @@ static_assert(DeadTx::compare_dma_channel(dead_tx_ch) == 6 && DeadRx::compare_dm
 template <class T>
 void hold_compare_request(uint8_t ch) {
     T::bus_clock(true);
-    TimRegs& r = T::regs();
+    auto& r = T::regs();
     r.PSC = 0;
-    r.ATRLR = 999;
-    r.CHCVR[ch] = 10;
+    r.ARR = 999;
+    r.CCR[ch] = 10;
     r.CNT = 0;
-    r.DMAINTENR = static_cast<uint16_t>(1u << (9u + ch));
-    r.CTLR1 = tim_cen;
+    r.DIER = T::compare_dma(ch);
+    r.CR1 = TimerV1Regs::Cr1::cen;
     (void)delay_us(clock, 50);
-    r.CTLR1 = 0;
+    r.CR1 = 0;
     T::bus_clock(false);
 }
 

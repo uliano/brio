@@ -16,6 +16,8 @@
 //   PA1 - PA0 - PB3 - PA9    TIM2 channel 2 and TIM15 channel 1N to TIM3's
 //                            ETR, TIM2 channel 1 and TIM15's break
 //
+// PB0, TIM3's third input, goes nowhere: letter r holds it low by a pull-down.
+//
 // Letters a, b, g, h, o, p, q, t and u need none; r needs the first two, for
 // its second half. The pads are the data sheet's (DS12288 table 13). The
 // console is the board's (boards/g474ce/board.hpp). On a board whose pads
@@ -57,6 +59,7 @@ struct Desk : Stm32g4Desk {
     static constexpr PinSel source_1{'A', 0, PinFunction::af1};
     static constexpr PinSel meter_1{'B', 4, PinFunction::af2};
     static constexpr PinSel meter_2{'B', 5, PinFunction::af2};
+    static constexpr PinSel meter_3{'B', 0, PinFunction::af2};
     static constexpr PinSel counter_1{'B', 4, PinFunction::af2};
     static constexpr PinSel counter_2{'B', 5, PinFunction::af2};
     static constexpr PinSel counter_etr{'B', 3, PinFunction::af10};

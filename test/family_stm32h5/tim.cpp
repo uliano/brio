@@ -58,7 +58,6 @@ void resource_verbs() {
     T::set_prescaler(2);
     (void)T::set_repetition(1);
     T::update();
-    (void)T::capture_compare_event(0);
     (void)T::trigger_event();
     (void)T::commutation_event();
     (void)T::break_event();
@@ -70,17 +69,20 @@ void resource_verbs() {
     (void)T::dma_burst(TimBurstBase::arr, 3, TimBurstSource::update);
     T::dma_burst_off();
     (void)T::dmar_address();
-    (void)T::ccr_address(0);
-    (void)T::compare(0);
-    (void)T::set_compare(0, 10);
-    (void)T::output_channel(0, {.mode = TimOutputMode::pwm1, .compare = 5, .complementary_enable = true});
-    (void)T::output_channel(5, {.mode = TimOutputMode::pwm2});
-    (void)T::output_mode(0, TimOutputMode::force_active);
-    (void)T::output_mode(2, TimOutputMode::pulse_on_compare);
-    (void)T::output_mode(0);
-    (void)T::capture_channel(1, {.select = TimChannelSelect::indirect, .filter = 3});
-    (void)T::channel_enable(0, true);
-    (void)T::channel_enabled(0);
+    if constexpr (T::channels > 0u) {
+        (void)T::capture_compare_event(0);
+        (void)T::ccr_address(0);
+        (void)T::compare(0);
+        (void)T::set_compare(0, 10);
+        (void)T::output_channel(0, {.mode = TimOutputMode::pwm1, .compare = 5, .complementary_enable = true});
+        (void)T::output_channel(5, {.mode = TimOutputMode::pwm2});
+        (void)T::output_mode(0, TimOutputMode::force_active);
+        (void)T::output_mode(2, TimOutputMode::pulse_on_compare);
+        (void)T::output_mode(0);
+        (void)T::capture_channel(1, {.select = TimChannelSelect::indirect, .filter = 3});
+        (void)T::channel_enable(0, true);
+        (void)T::channel_enabled(0);
+    }
     (void)T::complementary_enable(0, true);
     (void)T::group_with_channel5(5);
     (void)T::slave({.mode = TimSlaveMode::gated, .trigger = TimTrigger::itr1, .mode_preload = true});

@@ -10,7 +10,9 @@
  * ONE DRIVER FOR THE LINE. The three versions are one design that grew,
  * and each has its description:
  *
- *   version 1  STM32F4            brio/st/regs/timer_v1.hpp
+ *   version 1  STM32F4            brio/st/regs/timer_v1.hpp; the timers of
+ *                                 WCH's CH32 too, but for the ones of WCH's
+ *                                 own design (docs/st/timer_v1.md, "On a CH32")
  *   version 3  STM32G0            brio/st/regs/timer_v3.hpp: four-bit output
  *                                 and slave modes, channels 5 and 6, a
  *                                 second break, TISEL, AF1 and AF2
@@ -507,7 +509,8 @@ struct TimerV1Pad {
  * Channels are numbered from 0 in every verb (channel 0 is the chapter's
  * CH1; on a timer of six, channels 4 and 5 are CH5 and CH6, output only and
  * with no pad). Every verb that names a feature or channel this instance
- * has not got returns false and writes nothing.
+ * has not got returns false and writes nothing; on a timer with no channel
+ * at all the verbs of a channel do not compile.
  */
 template <typename C, uint8_t n>
     requires TimerV1Chip<C>
@@ -629,8 +632,13 @@ public:
      * written, when config_valid() refuses. The counter is stopped first
      * (DITHEN and the switch to centre-aligned counting are writable only
      * with CEN clear, 43.6.1), PSC, ARR and RCR written, CR1 assembled in
-     * one store, CNT zeroed, then EGR.UG loads the shadows and its UIF is
-     * cleared (fact 2).
+     * one store, CNT set where the count starts (the period, its whole
+     * counts alone under dithering, for an edge-aligned down counter, 0 for
+     * the others), then EGR.UG loads the shadows and
+     * its UIF is cleared (fact 2). UDIS goes in after that: with it set an
+     * update event loads no shadow (43.6.1), and the prescaler asked for
+     * here would wait. The bits of CR1 the description has not got keep
+     * their value, whether a chip gives them a meaning or none.
      */
     static bool configure(const TimConfig& c) {
         if (!config_valid(c)) {
@@ -653,7 +661,6 @@ public:
         }
         if (c.auto_reload_preload) cr1 |= Cr1::arpe;
         if (c.one_pulse) cr1 |= Cr1::opm;
-        if (c.update_disable) cr1 |= Cr1::udis;
         if (c.update_on_overflow_only) cr1 |= Cr1::urs;
         if constexpr (version_has_uif_remap) {
             if (c.uif_remap) cr1 |= Cr1::uifremap;
@@ -661,10 +668,16 @@ public:
         if constexpr (version_has_dithering) {
             if (c.dithering) cr1 |= Cr1::dithen;
         }
+        cr1 |= t.CR1 & ~Cr1::reg.defined();
         t.CR1 = cr1;
-        t.CNT = 0u;
+        const bool from_top = c.direction == TimDirection::down && c.alignment == TimAlignment::edge;
+        // The period's whole counts: CNT has no sixteenths.
+        t.CNT = from_top ? c.period >> (c.dithering ? 4u : 0u) : 0u;
         t.EGR = Egr::ug;
         clear_flags(update_flag);
+        if (c.update_disable) {
+            t.CR1 = cr1 | Cr1::udis;
+        }
         return true;
     }
 
@@ -732,6 +745,7 @@ public:
     /// EGR: an event by software (43.6.6).
     static void update() { regs().EGR = Egr::ug; }
     static bool capture_compare_event(uint8_t ch) {
+        static_assert(channels > 0u, "brio Tim: a basic timer has no capture/compare channel");
         if (ch >= capture_channels) {
             return false;
         }
@@ -942,7 +956,10 @@ public:
         }
     }
     /// Where a DMA channel writes a duty into or reads a capture from.
-    static volatile void* ccr_address(uint8_t ch) { return ch < channels ? &ccr_ref(ch) : nullptr; }
+    static volatile void* ccr_address(uint8_t ch) {
+        static_assert(channels > 0u, "brio Tim: a basic timer has no capture/compare channel");
+        return ch < channels ? &ccr_ref(ch) : nullptr;
+    }
     /// CR2.CCDS: the channels' DMA requests go out at the update event
     /// (true) or at their own match or capture.
     static bool compare_dma_on_update(bool on) {
@@ -961,6 +978,7 @@ public:
     /// CCRy. Reading a capture channel's register clears its CCyIF
     /// (43.6.5): this verb is the acknowledgement as well as the reading.
     static uint32_t compare(uint8_t ch) {
+        static_assert(channels > 0u, "brio Tim: a basic timer has no capture/compare channel");
         if (ch >= channels) {
             return 0;
         }
@@ -975,6 +993,7 @@ public:
     /// channel is preloaded). In sixteenths with dithering on. False for a
     /// channel this timer has not, or a value past the width.
     static bool set_compare(uint8_t ch, uint32_t v) {
+        static_assert(channels > 0u, "brio Tim: a basic timer has no capture/compare channel");
         if (ch >= channels || v > top_value()) {
             return false;
         }
@@ -986,6 +1005,7 @@ public:
     /// CCMR, CCR, CR2's idle levels and CCER in that order, so the enable
     /// is the last store.
     static bool output_channel(uint8_t ch, const TimChannelConfig& c) {
+        static_assert(channels > 0u, "brio Tim: a basic timer has no capture/compare channel");
         if (ch >= channels || c.compare > top_value()) return false;
         if (!output_mode_valid(ch, c.mode)) return false;
         if (c.complementary_enable && ch >= complementary_channels) return false;
@@ -1019,6 +1039,7 @@ public:
     /// levels put OCyREF under the CPU, through the timer's own output
     /// stage. Frozen by LOCK level 3 (43.6.20).
     static bool output_mode(uint8_t ch, TimOutputMode m) {
+        static_assert(channels > 0u, "brio Tim: a basic timer has no capture/compare channel");
         if (ch >= channels || !output_mode_valid(ch, m)) {
             return false;
         }
@@ -1032,6 +1053,7 @@ public:
         return true;
     }
     static TimOutputMode output_mode(uint8_t ch) {
+        static_assert(channels > 0u, "brio Tim: a basic timer has no capture/compare channel");
         if (ch >= channels) {
             return TimOutputMode::frozen;
         }
@@ -1044,13 +1066,18 @@ public:
     }
 
     /// Configure channel `ch` as an input. The channel is disabled first:
-    /// CCyS is writable only with CCyE clear (43.6.7's note).
+    /// CCyS is writable only with CCyE clear (43.6.7's note). Both edges are
+    /// refused where CCyNP is not an input's (the row's one_edge_captures).
     static bool capture_channel(uint8_t ch, const TimCaptureConfig& c) {
+        static_assert(channels > 0u, "brio Tim: a basic timer has no capture/compare channel");
         if (ch >= capture_channels || c.select == TimChannelSelect::output || c.filter > 15u) {
             return false;
         }
         if (c.select == TimChannelSelect::trc && !has_slave_mode) {
             return false;   // TRC is the slave controller's signal
+        }
+        if (features.one_edge_captures && c.polarity == TimCapturePolarity::both) {
+            return false;
         }
         using In = typename Regs::Ccmr1Input;
         write_ccer(ch, false, false, false, false);
@@ -1064,6 +1091,7 @@ public:
 
     /// CCER.CCyE / CCyNE alone, for a channel already configured.
     static bool channel_enable(uint8_t ch, bool on) {
+        static_assert(channels > 0u, "brio Tim: a basic timer has no capture/compare channel");
         if (ch >= channels) return false;
         auto& t = regs();
         const uint32_t bit = Ccer::cc1e << (4u * ch);
@@ -1071,6 +1099,7 @@ public:
         return true;
     }
     static bool channel_enabled(uint8_t ch) {
+        static_assert(channels > 0u, "brio Tim: a basic timer has no capture/compare channel");
         return ch < channels && (regs().CCER & (Ccer::cc1e << (4u * ch))) != 0u;
     }
     static bool complementary_enable(uint8_t ch, bool on) {
@@ -1686,13 +1715,17 @@ struct TimPairPwm {
     /// The pair up, MOE raised. `rising` is the DTG code of both edges, or
     /// of the rising edge alone when `falling` is given (tim_dead_time_code
     /// turns ticks into a code, rounding up). False when the timer refuses,
-    /// as one without DTR2 refuses `falling`. The second form is the first
-    /// with one dead time and a clock division.
-    static bool setup(uint16_t prescaler, uint8_t dead_time, TimClockDivision division) {
+    /// as one without DTR2 refuses `falling`, and for a code past the eight
+    /// bits of DTG, nothing written then. The second form is the first with
+    /// one dead time and a clock division.
+    static bool setup(uint16_t prescaler, uint16_t dead_time, TimClockDivision division) {
         return setup(prescaler, dead_time, std::nullopt, division);
     }
-    static bool setup(uint16_t prescaler = 0, uint8_t rising = 0, std::optional<uint8_t> falling = std::nullopt,
+    static bool setup(uint16_t prescaler = 0, uint16_t rising = 0, std::optional<uint16_t> falling = std::nullopt,
                       TimClockDivision division = TimClockDivision::div1) {
+        if (rising > 0xFFu || falling.value_or(0) > 0xFFu) {
+            return false;
+        }
         if (!T::configure({.prescaler = prescaler, .period = top, .clock_division = division,
                            .auto_reload_preload = true})) {
             return false;
@@ -1700,9 +1733,9 @@ struct TimPairPwm {
         if (!T::output_channel(ch, {.mode = TimOutputMode::pwm1, .compare = 0, .complementary_enable = true})) {
             return false;
         }
-        if (!T::break_dead_time({.dead_time = rising,
+        if (!T::break_dead_time({.dead_time = static_cast<uint8_t>(rising),
                                  .asymmetric = falling.has_value(),
-                                 .dead_time_falling = falling.value_or(0),
+                                 .dead_time_falling = static_cast<uint8_t>(falling.value_or(0)),
                                  .main_output_enable = true})) {
             return false;
         }

@@ -34,14 +34,15 @@ static_assert(T8::has_dual_edge_capture && T5::has_dual_edge_capture);
 // ---- their vectors: four lines each, and TIM5's one --------------------------
 static_assert(T8::irq() == Irq::tim8_up && T8::cc_irq() == Irq::tim8_cc &&
               T8::break_irq() == Irq::tim8_brk && T8::trigger_irq() == Irq::tim8_trg_com);
-static_assert(T9::irq() == Irq::tim9_up && T9::cc_irq() == Irq::tim9_cc);
+static_assert(T9::irq() == Irq::tim9_up && T9::cc_irq() == Irq::tim9_cc &&
+              T9::break_irq() == Irq::tim9_brk && T9::trigger_irq() == Irq::tim9_trg_com);
 static_assert(T10::break_irq() == Irq::tim10_brk && T10::trigger_irq() == Irq::tim10_trg_com);
 static_assert(static_cast<uint8_t>(Irq::tim8_brk) == 59 && static_cast<uint8_t>(Irq::tim9_brk) == 90 &&
               static_cast<uint8_t>(Irq::tim10_cc) == 97 && static_cast<uint8_t>(Irq::tim5) == 66);
 static_assert(T5::irq() == Irq::tim5 && T5::cc_irq() == Irq::tim5 && !T5::has_split_vectors);
-static_assert(T8::vector_flags(Irq::tim8_up) == tim_uif && T8::vector_flags(Irq::tim8_brk) == tim_bif);
+static_assert(T8::vector_flags(Irq::tim8_up) == T8::update_flag && T8::vector_flags(Irq::tim8_brk) == T8::break_flag);
 static_assert(T8::vector_flags(Irq::tim1_up) == 0u && T9::vector_flags(Irq::tim8_cc) == 0u);
-static_assert(T10::vector_flags(Irq::tim10_trg_com) == (tim_tif | tim_comif));
+static_assert(T10::vector_flags(Irq::tim10_trg_com) == (T8::trigger_flag | T8::commutation_flag));
 
 // ---- table 14-2 --------------------------------------------------------------
 static_assert(tim_internal_trigger(8, 0) == 1 && tim_internal_trigger(8, 1) == 2 &&
@@ -108,7 +109,7 @@ void exercise_advanced_trio() {
 
     T10::init();
     (void)T10::external_trigger({.prescaler = 1});
-    (void)T10::dma_burst(TimBurstBase::ch1cvr, 4);
+    (void)T10::dma_burst(TimBurstBase::ccr1, 4);
     (void)T10::dmaadr_address();
     T10::release();
 

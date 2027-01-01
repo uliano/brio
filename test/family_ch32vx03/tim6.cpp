@@ -25,8 +25,7 @@ static_assert(!T6::has_remap && !T6::on_pb2 && tim_gate(6) == rcc_pb1_tim6 && ti
 static_assert(T6::counter_bits == 16);
 static_assert(T6::irq() == Irq::tim6 && T7::irq() == Irq::tim7 && !T6::has_split_vectors);
 static_assert(static_cast<uint8_t>(Irq::tim6) == 70 && static_cast<uint8_t>(Irq::tim7) == 71);
-static_assert(T6::interrupt_flags == tim_uif && T6::all_flags == tim_uif);
-static_assert(T6::vector_flags(Irq::tim6) == tim_uif && T6::vector_flags(Irq::tim7) == 0u);
+static_assert((T6::vector_flags(Irq::tim6) & T6::update_flag) != 0u && T6::vector_flags(Irq::tim7) == 0u);
 // A basic timer listens to nobody and is heard by TIM9 alone.
 static_assert(tim_internal_trigger(6, 0) == 0 && tim_trigger_index_for(9, 6) == 2);
 static_assert(!tim_channel_pad(6, 0, 0).valid() && !tim_etr_pad(7, 0).valid());
@@ -67,7 +66,7 @@ void exercise_basic() {
     (void)T6::ti1_xor(true);                             // false
     (void)T6::external_trigger({});                      // false
     (void)T6::compare_dma_on_update(true);               // false: no channel
-    (void)T6::dma_burst(TimBurstBase::ctlr1, 1);         // false: no burst engine
+    (void)T6::dma_burst(TimBurstBase::cr1, 1);         // false: no burst engine
     (void)T6::burst_base();
     (void)T6::burst_length();
     T6::dma_burst_off();

@@ -46,11 +46,28 @@
  * may_write_reserved: whether letter a also writes ones where the description
  * has no bit, which a board may and the model reports. The pads are named for
  * the timer and the channel; break_drive is the pad of the gate wire a plain
- * output may drive. And three wires:
+ * output may drive. Three things a desk says only where it has them:
+ * `TimerPad<sel>`, the type a pad is claimed through, where a pad has no
+ * function number (the program has then chosen the columns of pads);
+ * `cr1_beyond`, bits of CR1 the description has not got and a reset sets;
+ * and `meter_3`, the pad of the meter's third input, which letter r holds
+ * low by a pull-down, for the XOR takes that input in: a pad nothing on the
+ * board holds.
+ * And three wires:
  *
  *   wave     source channel `wave`                      -> meter TI1, counter TI1
  *   wave2    source channel `wave ^ 1`, pair channel 1  -> meter TI2, counter TI2
  *   gate     source channel `gate`, pair channel 1N     -> counter ETR, source TI1, pair BKIN
+ *
+ * Where the counter has TI1 and ETR on one pad, `wave` and `gate` are one
+ * channel and the first wire and the third one net: no letter for a version
+ * without the encoder's index drives both.
+ *
+ * A LEVEL IS FORCED WITH THE COUNTER RUNNING. ST's manuals let a forced mode
+ * reach the pad at any time; on WCH's build a channel's output moves only
+ * while its timer counts (docs/st/timer_v1.md, "On a CH32"). So a letter that
+ * reads a level at a pad starts the counter first, which is right for both,
+ * and takes a compare event it needs from a match and not from EGR.
  */
 
 #pragma once
@@ -88,6 +105,22 @@ class TimerV1Suite : SuiteTools<Desk> {
     using P = T<Desk::pair>;
     using R = T<Desk::advanced>;
     using B = T<Desk::basic>;
+
+    template <PinSel sel, typename D = Desk>
+    struct PadChoice {
+        using Type = TimerV1Pad<Chip, sel>;
+    };
+    template <PinSel sel, typename D>
+        requires requires { typename D::template TimerPad<sel>; }
+    struct PadChoice<sel, D> {
+        using Type = typename D::template TimerPad<sel>;
+    };
+    template <PinSel sel>
+    using PadOf = typename PadChoice<sel>::Type;
+
+    static constexpr uint32_t cr1_beyond = [] {
+        if constexpr (requires { Desk::cr1_beyond; }) return uint32_t{Desk::cr1_beyond}; else return uint32_t{0};
+    }();
 
     static constexpr uint8_t wave = Desk::wave;
     static constexpr uint8_t wave2 = Desk::wave ^ 1u;
@@ -167,11 +200,11 @@ private:
 
     template <PinSel sel>
     static void drive() {
-        TimerV1Pad<Chip, sel>::claim(Desk::speed);
+        PadOf<sel>::claim(Desk::speed);
     }
     template <PinSel sel>
     static void listen() {
-        TimerV1Pad<Chip, sel>::claim_input();
+        PadOf<sel>::claim_input();
     }
     template <PinSel sel>
     static bool level() {
@@ -197,18 +230,18 @@ private:
         off<P>();
         off<R>();
         off<B>();
-        TimerV1Pad<Chip, Desk::source_wave>::release();
-        TimerV1Pad<Chip, Desk::source_wave2>::release();
-        TimerV1Pad<Chip, Desk::source_gate>::release();
-        TimerV1Pad<Chip, Desk::source_1>::release();
-        TimerV1Pad<Chip, Desk::meter_1>::release();
-        TimerV1Pad<Chip, Desk::meter_2>::release();
-        TimerV1Pad<Chip, Desk::counter_1>::release();
-        TimerV1Pad<Chip, Desk::counter_2>::release();
-        TimerV1Pad<Chip, Desk::counter_etr>::release();
-        TimerV1Pad<Chip, Desk::pair_out>::release();
-        TimerV1Pad<Chip, Desk::pair_out_n>::release();
-        TimerV1Pad<Chip, Desk::pair_break>::release();
+        PadOf<Desk::source_wave>::release();
+        PadOf<Desk::source_wave2>::release();
+        PadOf<Desk::source_gate>::release();
+        PadOf<Desk::source_1>::release();
+        PadOf<Desk::meter_1>::release();
+        PadOf<Desk::meter_2>::release();
+        PadOf<Desk::counter_1>::release();
+        PadOf<Desk::counter_2>::release();
+        PadOf<Desk::counter_etr>::release();
+        PadOf<Desk::pair_out>::release();
+        PadOf<Desk::pair_out_n>::release();
+        PadOf<Desk::pair_break>::release();
     }
     /// What ends a letter, whichever way it leaves.
     struct AtRest {
@@ -362,7 +395,7 @@ private:
                 Word& word = block[offset / 4u];
                 Timer::reset();
                 const uint32_t first = word;
-                const uint32_t expected = r.reset & has;
+                const uint32_t expected = (r.reset & has) | (at == Regs::Cr1::reg.offset ? cr1_beyond : 0u);
                 if ((first & (value ? Timer::max_period : ~uint32_t{0})) != expected) {
                     if (wrong_reset++ == 0u) complain(n, " after a reset reads ", r, first, expected);
                 }
@@ -436,6 +469,9 @@ private:
         S::init();
         bench().verdict("a counter that runs down starts at its period",
                         S::configure({.period = 1234, .direction = TimDirection::down}) && S::count() == 1234u);
+        bench().verdict("  a centre-aligned one from 0, whatever way it was asked",
+                        S::configure({.period = 1234, .direction = TimDirection::down,
+                                      .alignment = TimAlignment::center_both}) && S::count() == 0u);
         bench().verdict("one that runs up at 0", S::configure({.period = 1234}) && S::count() == 0u);
         S::set_count(1000);
         bench().equals("a stopped counter keeps the count written", S::count(), 1000u);
@@ -519,21 +555,35 @@ private:
         pause(us(50));
         S::update();
         bench().verdict("UDIS: none at all", !S::flag(S::update_flag));
+        // The prescaler asked for in the same call is in force all the same:
+        // beside a counter with none, started after it, a hundredth.
+        M::init();
+        (void)M::configure({.period = M::max_period});
+        (void)S::configure({.prescaler = 99, .period = 0xFFFF, .update_disable = true});
+        S::enable(true);
+        M::enable(true);
+        (void)wait([] { return M::count() > 20'000u; }, long_wait);
+        const uint32_t slow = S::count();
+        M::enable(false);
+        bench().verdict("  and the prescaler it came with counts", slow != 0u && slow < 20'000u / 4u);
+        S::enable(false);
 
-        // The compare's shadow, on a counter that stands at 0: PWM mode 1 is
-        // active while the count is below the compare value.
+        // The compare's shadow: PWM mode 1 is active while the count is below
+        // the compare value, and a period of 960'000 clocks is not over
+        // before the levels are read.
         drive<Desk::source_wave>();
         listen<Desk::meter_1>();
         S::init();
-        (void)S::configure({.period = 1000});
+        (void)S::configure({.prescaler = 15, .period = 59'999});
         (void)S::output_channel(wave, {.mode = TimOutputMode::pwm1, .compare = 0});
         S::update();
-        (void)S::set_compare(wave, 500);
+        S::enable(true);
+        (void)S::set_compare(wave, 50'000);
         bench().verdict("a preloaded compare waits", !level<Desk::meter_1>());
         S::update();
         bench().verdict("  for the update", level<Desk::meter_1>());
         (void)S::output_channel(wave, {.mode = TimOutputMode::pwm1, .compare = 0, .preload = false});
-        (void)S::set_compare(wave, 500);
+        (void)S::set_compare(wave, 50'000);
         const bool high = level<Desk::meter_1>();
         (void)S::set_compare(wave, 0);
         bench().verdict("one that is not acts at once", high && !level<Desk::meter_1>());
@@ -621,10 +671,17 @@ private:
         near("falls apart", read(TimCapturePolarity::falling, TimCapturePrescaler::every), p, grid);
         near("two rises", read(TimCapturePolarity::rising, TimCapturePrescaler::every2), 2u * p, grid);
         near("four", read(TimCapturePolarity::rising, TimCapturePrescaler::every4), 4u * p, grid);
-        const uint32_t either = read(TimCapturePolarity::both, TimCapturePrescaler::every);
-        bench().verdict("both edges: the high time or the low one",
-                        (either + skew >= p / 4u && either <= p / 4u + skew) ||
-                            (either + skew >= p - p / 4u && either <= p - p / 4u + skew));
+        if constexpr (M::features.one_edge_captures) {
+            M::init();
+            bench().verdict("both edges are refused, the channel left as it was",
+                            !M::capture_channel(0, {.polarity = TimCapturePolarity::both}) && M::regs().CCMR1 == 0u &&
+                                M::regs().CCER == 0u);
+        } else {
+            const uint32_t either = read(TimCapturePolarity::both, TimCapturePrescaler::every);
+            bench().verdict("both edges: the high time or the low one",
+                            (either + skew >= p / 4u && either <= p / 4u + skew) ||
+                                (either + skew >= p - p / 4u && either <= p - p / 4u + skew));
+        }
 
         // Overcapture: two edges with no reading between them.
         (void)watch_wire<M>(0);
@@ -694,9 +751,12 @@ private:
 
         (void)S::slave({});
         M::enable(true);
-        M::clear_flags(M::all_flags);
         // Sixteen clocks a count, so that one count too many is no skew.
         (void)Shot::setup(15, 100, 200);
+        // The setup switches the channel off for a moment, and a wire with a
+        // pull-up rises and falls then: an edge of no pulse, dropped here.
+        pause(us(2));
+        M::clear_flags(M::all_flags);
         Shot::fire();
         bench().verdict("fired by hand", wait([] { return M::flag(M::compare_flag(1)); }, long_wait));
         near("  its width, 200 counts", (M::compare(1) - M::compare(0)) & M::max_period,
@@ -877,12 +937,14 @@ private:
 
     // ---- i: ETR ---------------------------------------------------------------------------------------------
 
-    /// The source's channel on a wire, a level the program sets.
+    /// The source's channel on a wire, a level the program sets. The source
+    /// has its period; it runs from here on.
     template <uint8_t ch, PinSel sel>
     static void hold_wire() {
         drive<sel>();
         (void)S::output_channel(ch, {.mode = TimOutputMode::force_inactive});
         (void)S::main_output(true);
+        S::enable(true);
     }
     static void wire(uint8_t ch, bool high) {
         (void)S::output_mode(ch, high ? TimOutputMode::force_active : TimOutputMode::force_inactive);
@@ -939,13 +1001,15 @@ private:
 
         if constexpr (E::features.ocref_clear) {
             // A reference that is always active gates another timer's count
-            // until ETR clears it; the next update gives it back.
+            // until ETR clears it; the next update gives it back. The
+            // counter's own would come after 800'000 clocks.
             using Watcher = T<Desk::watcher>;
             E::init();
             Watcher::init();
-            (void)E::configure({.period = 50'000});
+            (void)E::configure({.prescaler = 15, .period = 49'999});
             (void)E::output_channel(2, {.mode = TimOutputMode::pwm1, .compare = 60'000, .clear_on_ocref_clr = true});
             E::update();
+            E::enable(true);
             (void)E::ocref_clear_from_etr(true);
             (void)E::master(TimMasterMode::oc3ref);
             bench().verdict("a watcher on the reference",
@@ -1259,6 +1323,11 @@ private:
             judge(tim_dead_time_ticks(tim_dead_time_code(60)), tim_dead_time_ticks(tim_dead_time_code(300)));
         }
         P::init();
+        bench().verdict("a dead time past its eight bits is refused, nothing written",
+                        !Pair::setup(0, 0x100) && !Pair::setup(0, 300, TimClockDivision::div4) &&
+                            !Pair::setup(0, 0, 0x100) && P::period() == P::max_period && P::dead_time_code() == 0u);
+        bench().verdict("  the last of them is taken", Pair::setup(0, 0xFF) && Pair::dead_time_ticks() == 1008u);
+        P::init();
         (void)Pair::setup(0, 100);
         (void)P::output_channel(0, {.mode = TimOutputMode::pwm1, .compare = duty, .complementary_active_low = true,
                                     .complementary_enable = true});
@@ -1333,7 +1402,7 @@ private:
         // on a wire a pull holds high: released it stays there, held it goes
         // to its low level. Channel 1 is off by the main output, or by
         // itself beside a complement that is on.
-        TimerV1Pad<Chip, Desk::meter_2>::claim_input(Chip::PinPull::up);
+        PadOf<Desk::meter_2>::claim_input(Chip::PinPull::up);
         const auto stays_high = [](bool main, bool run, bool idle) {
             P::init();
             (void)P::configure({.period = 999});
@@ -1430,6 +1499,7 @@ private:
         listen<Desk::meter_1>();
         S::init();
         (void)S::configure({.period = period - 1u});
+        S::enable(true);
         const auto with = [](TimOutputMode m, uint32_t compare) {
             const bool ok = S::output_channel(wave, {.mode = m, .compare = compare});
             S::update();
@@ -1438,6 +1508,7 @@ private:
         bench().verdict("forced active", with(TimOutputMode::force_active, 0) && level<Desk::meter_1>());
         bench().verdict("frozen keeps the level", S::output_mode(wave, TimOutputMode::frozen) && level<Desk::meter_1>());
         bench().verdict("forced inactive", with(TimOutputMode::force_inactive, 0) && !level<Desk::meter_1>());
+        S::enable(false);
         (void)with(TimOutputMode::active_on_match, 100);
         const bool waits = !level<Desk::meter_1>();
         S::clear_flags(S::all_flags);
@@ -1544,14 +1615,17 @@ private:
         bench().equals("each an update", hits_[Desk::basic], B::update_flag);
         armed_[Desk::basic] = false;
 
-        // isr() takes what is enabled and in its mask, and leaves the rest.
+        // isr() takes what is enabled and in its mask, and leaves the rest:
+        // an update, and a match of two channels, one of them enabled.
         R::init();
-        (void)R::configure({.period = 999});
-        (void)R::output_channel(0, {.compare = 500});
+        (void)R::configure({.period = R::max_period});
+        (void)R::output_channel(0, {.compare = 500, .preload = false});
+        (void)R::output_channel(1, {.compare = 700, .preload = false});
         R::interrupts(R::update_interrupt | R::compare_interrupt(0), true);
         R::update();
-        (void)R::capture_compare_event(0);
-        (void)R::capture_compare_event(1);
+        R::enable(true);
+        (void)wait([] { return R::flag(R::compare_flag(1)); }, long_wait);
+        R::enable(false);
         bench().equals("the update's own flags", R::isr(R::update_flag), R::update_flag);
         bench().verdict("  the compare's stands", R::flag(R::compare_flag(0)) && !R::flag(R::update_flag));
         bench().equals("the rest of the enabled", R::isr(), R::compare_flag(0));
@@ -1567,10 +1641,12 @@ private:
         R::update();
         bench().verdict("an update on its line",
                         wait([] { return hits_[Desk::advanced] == R::update_flag; }, us(100)));
-        (void)R::capture_compare_event(1);
+        R::set_count(600);
+        R::enable(true);
         bench().verdict("a compare on its own", wait([] {
                             return hits_[Desk::advanced] == (R::update_flag | R::compare_flag(1));
                         }, us(100)));
+        R::enable(false);
         bench().equals("two entries for the two", static_cast<uint32_t>(entries_[Desk::advanced]), 2u);
         R::interrupts(~uint32_t{0} & R::interrupts(), false);
 
@@ -1700,6 +1776,12 @@ private:
             near("sixteen periods", first + second, ticks<Desk::source>(16u * whole + part), grid);
             bench().verdict("  spread over both halves", first != 8u * whole && second != 8u * whole &&
                                                              (first > second ? first - second : second - first) <= 1u + grid);
+            // CNT is in whole counts, so a down counter starts at the period's.
+            // 5000 of them in sixteenths are more than sixteen bits hold.
+            M::init();
+            bench().verdict("counting down from the whole counts",
+                            M::configure({.period = 5000u * 16u, .direction = TimDirection::down,
+                                          .dithering = true}) && M::count() == 5000u);
             bench().verdict("a value past the end is refused", !S::set_period(S::max_dithered + 1u) &&
                                                                    S::set_period(0x8'0000u) && S::period() == 0x8'0000u);
         }
@@ -1732,7 +1814,7 @@ private:
             (void)watch_inside<Reader>();
             judge_wave<Reader>("  its period", 0, ticks<Desk::source, Desk::inner_reader>(period),
                                ticks<Desk::source, Desk::inner_reader>(period / 4u));
-            TimerV1Pad<Chip, Desk::inner_pad>::release();
+            PadOf<Desk::inner_pad>::release();
             Reader::init();
             Reader::release();
         } else {
@@ -1740,7 +1822,11 @@ private:
         }
 
         // TI1 the XOR of the first three inputs (43.3.29): with the third
-        // low, it is high where the two waves differ.
+        // low, it is high where the two waves differ. Its level is nobody's
+        // on a pad left alone, so the desk's pad is held low meanwhile.
+        if constexpr (requires { Desk::meter_3; }) {
+            PadOf<Desk::meter_3>::claim_input(Chip::PinPull::down);
+        }
         S::init();
         (void)S::configure({.period = period - 1u});
         drive<Desk::source_wave>();
@@ -1757,6 +1843,9 @@ private:
         (void)gap<M>(0, skipped);
         judge_wave<M>("  its period", 0, ticks<Desk::source>(period), ticks<Desk::source>(3000));
         bench().verdict("  and off", M::input_xor(false) && !M::input_xor());
+        if constexpr (requires { Desk::meter_3; }) {
+            PadOf<Desk::meter_3>::release();
+        }
     }
     /// watch_wire() on a timer whose multiplexer is already set.
     template <class Reader>
@@ -1778,6 +1867,7 @@ private:
         (void)P::configure({.period = 999});
         (void)P::output_channel(0, {.mode = TimOutputMode::force_inactive, .preload = false});
         (void)P::main_output(true);
+        P::enable(true);
         const bool low = !level<Desk::meter_2>();
         bench().verdict("the controls preloaded", low && P::preload_control(true));
         (void)P::output_mode(0, TimOutputMode::force_active);
@@ -1848,8 +1938,8 @@ private:
                         !R::break_dead_time({.break2_enable = true}));
         if constexpr (B::channels == 0u) {
             B::init();
-            bench().verdict("a basic timer: no channel, no slave, no centre",
-                            !B::output_channel(0, {}) && !B::slave({}) &&
+            bench().verdict("a basic timer: no slave, no centre",
+                            !B::slave({}) &&
                                 !B::configure({.alignment = TimAlignment::center_both}) &&
                                 !B::master(TimMasterMode::oc1ref) && B::master(TimMasterMode::update));
         } else {
@@ -1980,7 +2070,7 @@ private:
         M::enable(true);
         bench().verdict("a running timer set up again",
                         M::configure({.period = 500, .alignment = TimAlignment::center_both}) &&
-                            m.CR1 == Cr1::cms.of(3) && M::period() == 500u && M::count() == 0u);
+                            m.CR1 == (Cr1::cms.of(3) | cr1_beyond) && M::period() == 500u && M::count() == 0u);
 
         // The break unit.
         R::init();

@@ -228,7 +228,7 @@ void tb_circular() {
     const bool circular_read_back = Ch::configuration().circular;
     Ch::enable(true);
 
-    Pacer::interrupts(tim_ude, true);
+    Pacer::interrupts(Pacer::update_dma, true);
     Pacer::enable(true);
 
     // Four laps: the half and complete flags alternate, one of each a
@@ -315,7 +315,7 @@ void te_request() {
                    .memory_width = DmaWidth::half,
                    .priority = DmaPriority::high},
     });
-    Pacer::interrupts(tim_ude, true);
+    Pacer::interrupts(Pacer::update_dma, true);
     Pacer::enable(true);
     const bool sampled = wait_complete<Ch>();
     Pacer::enable(false);
@@ -351,9 +351,9 @@ void te_request() {
     work[1] = 222;
     work[2] = 333;
     work[3] = 444;
-    const bool window = Pacer::dma_burst(TimBurstBase::ch1cvr, 4);
+    const bool window = Pacer::dma_burst(TimBurstBase::ccr1, 4);
     const bool window_read_back =
-        Pacer::burst_base() == TimBurstBase::ch1cvr && Pacer::burst_length() == 4u;
+        Pacer::burst_base() == TimBurstBase::ccr1 && Pacer::burst_length() == 4u;
 
     Ch::stop();
     const bool burst_armed = Ch::load(DmaTransfer{
@@ -369,7 +369,7 @@ void te_request() {
                    .memory_width = DmaWidth::half,
                    .priority = DmaPriority::high},
     });
-    Pacer::interrupts(tim_ude, true);
+    Pacer::interrupts(Pacer::update_dma, true);
     Pacer::enable(true);
     const bool burst_done = wait_complete<Ch>();
     Pacer::enable(false);
@@ -555,7 +555,7 @@ void to_ring() {
     // step between neighbours the pace's, nothing skipped and nothing torn.
     // A count that ran ahead of a store would hand out a slot still holding
     // the previous lap's sample - a step off by a whole lap's worth.
-    Pacer::interrupts(tim_ude, true);
+    Pacer::interrupts(Pacer::update_dma, true);
     Pacer::enable(true);
     const Drink a = drink(1UL << 17, slow);
     // Where the producer is by laps() and the count, read the moment the
@@ -687,7 +687,7 @@ void to_ring() {
     }
     const uint32_t held_overruns = RingView::overruns();
     Pacer::enable(false);
-    Pacer::interrupts(tim_ude, false);
+    Pacer::interrupts(Pacer::update_dma, false);
     print(serial, "  four runs held across a lap and a half: ", refused,
           " refused at their release, overruns ", held_overruns, crlf);
     bench.verdict("a run the producer laps while it is held is refused at its release - "
@@ -818,7 +818,7 @@ void tw_ledger() {
             (void)Pacer::configure(TimConfig{.prescaler = 0,
                                              .period = static_cast<uint16_t>(sweep_update - 1u),
                                              .one_pulse = true});
-            Pacer::interrupts(tim_ude, true);
+            Pacer::interrupts(Pacer::update_dma, true);
             const uint32_t ends0 = oneshot_ends;
             if (RingRx::start(&swept_cell, 1)) {
                 ++started;
@@ -929,7 +929,7 @@ void tu_cgif_window() {
             (void)Datum::configure(TimConfig{.prescaler = 0, .period = 0xFFFF});
             Pacer::init();
             (void)Pacer::configure(TimConfig{.prescaler = 0, .period = static_cast<uint16_t>(period - 1u)});
-            Pacer::interrupts(tim_ude, true);
+            Pacer::interrupts(Pacer::update_dma, true);
             const uint32_t ends0 = oneshot_ends;
             (void)RingRx::start(cgif_cells, 2);
             Datum::enable(true);
@@ -1087,7 +1087,7 @@ void dma2_staircase(const char* verdict) {
                        .memory_width = DmaWidth::half,
                        .priority = DmaPriority::high},
         });
-        Clocker::interrupts(tim_ude, true);
+        Clocker::interrupts(Clocker::update_dma, true);
         Clocker::enable(true);
         // Sixteen updates 500 us apart: 8 ms, the budget 200 ms.
         const bool sampled =
@@ -1162,7 +1162,7 @@ void tl_dma2_engines() {
         S::role = Dma2Role::player;
         Player::arm(Paced::chcvr_address(0), DmaPriority::high);
         const bool playing = Player::start(work, 8);
-        Paced::interrupts(tim_ude, true);
+        Paced::interrupts(Paced::update_dma, true);
         Paced::enable(true);
         Stopwatch<Ruler> w;
         w.start();
@@ -1206,7 +1206,7 @@ void tl_dma2_engines() {
         S::role = Dma2Role::source;
         Source::arm(Datum::cnt_address(), DmaPriority::high);
         const bool streaming = Source::start(S::blocks) == DmaStreamStart::started;
-        SourcePaced::interrupts(tim_ude, true);
+        SourcePaced::interrupts(SourcePaced::update_dma, true);
         SourcePaced::enable(true);
         uint16_t blocks = 0;
         uint16_t first[8] = {};

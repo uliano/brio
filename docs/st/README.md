@@ -93,6 +93,7 @@ over tables in `brio/ch32v00x/`, `brio/ch32vx03/` and `brio/ch32x035/`:
 | CRC v1 | CH32V203, CH32V303 | [crc_v1.md](crc_v1.md) |
 | IWDG v1 | all | [iwdg_v1.md](iwdg_v1.md) |
 | RNG v1 | CH32V303RC, CH32V303VC | [rng_v1.md](rng_v1.md) |
+| timer v1 | all, but for TIM3 of the CH32V006 and of the CH32X035 | [timer_v1.md](timer_v1.md), "On a CH32" |
 | WWDG v1 | all | [wwdg_v1.md](wwdg_v1.md) |
 
 RCC, PWR, FLASH, SYSCFG, DBGMCU and EXTI are not in the table: they

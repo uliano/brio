@@ -40,6 +40,8 @@ static_assert(tim_has_dma_burst(3) && tim_has_up_down(2));
 static_assert(tim_has_dual_edge_capture(2) == (device::device_class == DeviceClass::v30x_d8));
 static_assert(tim_bus(1) == Bus::pb2 && tim_bus(2) == Bus::pb1);
 static_assert(tim_gate(1) == rcc_pb2_tim1 && tim_gate(4) == rcc_pb1_tim4);
+static_assert(tim_base_for(1) == 0x40012C00 && tim_base_for(4) == 0x40000800);
+static_assert(Tim<1>::repetition_bits == 8 && Tim<3>::repetition_bits == 0);
 
 // ---- the internal trigger table (14-2, 15-2) -------------------------------
 // TIM1's ITR0 and TIM3's ITR2 are TIM5's, TIM2's ITR1 and TIM4's ITR3
@@ -92,23 +94,23 @@ static_assert(Tim<1>::has_split_vectors);
 static_assert(Tim<2>::irq() == Irq::tim2 && Tim<2>::cc_irq() == Irq::tim2);
 static_assert(Tim<3>::irq() == Irq::tim3 && Tim<4>::irq() == Irq::tim4);
 static_assert(!Tim<3>::has_split_vectors);
-static_assert(Tim<1>::vector_flags(Irq::tim1_up) == tim_uif);
-static_assert(Tim<1>::vector_flags(Irq::tim1_brk) == tim_bif);
+static_assert(Tim<1>::vector_flags(Irq::tim1_up) == Tim<1>::update_flag);
+static_assert(Tim<1>::vector_flags(Irq::tim1_brk) == Tim<1>::break_flag);
 static_assert(Tim<1>::vector_flags(Irq::tim2) == 0u);
 static_assert(Tim<3>::vector_flags(Irq::tim3) == Tim<3>::interrupt_flags);
 static_assert(Tim<3>::vector_flags(Irq::tim1_up) == 0u);
-// The general-purpose timers have no break and no commutation, so
-// neither flag is one their vector answers for.
-static_assert((Tim<3>::interrupt_flags & (tim_bif | tim_comif)) == 0u);
-static_assert((Tim<1>::interrupt_flags & (tim_bif | tim_comif)) == (tim_bif | tim_comif));
-static_assert((Tim<1>::all_flags & tim_cc1of) != 0u);
-static_assert((Tim<1>::interrupt_flags & tim_cc1of) == 0u);
+static_assert((Tim<1>::all_flags & Tim<1>::overcapture_flag(0)) != 0u);
+static_assert((Tim<1>::interrupt_flags & Tim<1>::overcapture_flag(0)) == 0u);
 
-// ---- the flag and enable bits share their positions -------------------------
-static_assert(Tim<1>::compare_flag(0) == tim_cc1if && Tim<1>::compare_flag(3) == (tim_cc1if << 3));
-static_assert(Tim<1>::compare_interrupt(2) == (tim_cc1ie << 2));
-static_assert(Tim<1>::overcapture_flag(1) == (tim_cc1of << 1));
-static_assert(Tim<1>::compare_dma(0) == tim_cc1de);
+// ---- the flag and enable bits (14.4.4, 14.4.5) -----------------------------
+static_assert(Tim<1>::compare_flag(3) == 1u << 4 && Tim<1>::compare_interrupt(2) == 1u << 3);
+static_assert(Tim<1>::overcapture_flag(1) == 1u << 10 && Tim<1>::compare_dma(0) == 1u << 9);
+static_assert(Tim<1>::update_dma == 1u << 8);
+
+// ---- no capture at both edges (14.4.9, 15.4.9): CCyNP is the output's ------
+static_assert(Tim<1>::features.one_edge_captures && Tim<3>::features.one_edge_captures);
+static_assert((timer_v1_bits<TimerV1Regs>(Tim<3>::features, offsetof(TimerV1Regs::Block<Ch32vx03Timer::Word>, CCER)) &
+               TimerV1Regs::Ccer::cc1np) == 0u);
 
 // ---- the pads --------------------------------------------------------------
 // Column 0 of TIM3 is PA6/PA7/PB0/PB1, TIM2's is PA0..PA3 and TIM1's
@@ -155,9 +157,9 @@ using Pulse = TimOnePulse<Tim<3>, 1>;
 using Knob = TimEncoder<Tim<4>>;
 
 static_assert(Wave::max == 1000 && Pair::max == 2000);
-static_assert(Period::period_flag == tim_cc1if && Period::width_flag == (tim_cc1if << 1));
-static_assert(Interval::capture_flag == (tim_cc1if << 1));
-static_assert(Tick::flag == tim_uif);
+static_assert(Period::period_flag == Tim<2>::compare_flag(0) && Period::width_flag == Tim<2>::compare_flag(1));
+static_assert(Interval::capture_flag == Tim<4>::compare_flag(1));
+static_assert(Tick::flag == Tim<2>::update_flag);
 
 void exercise_resource() {
     using T = Tim<3>;
@@ -211,7 +213,7 @@ void exercise_resource() {
                                 .compare = 25,
                                 .preload = false,
                                 .fast = true,
-                                .clear_on_etrf = true,
+                                .clear_on_ocref_clr = true,
                                 .active_low = true});
     (void)T::capture_channel(1, {.select = TimChannelSelect::indirect,
                                  .polarity = TimCapturePolarity::falling,
@@ -241,10 +243,12 @@ void exercise_resource() {
     (void)T::dead_time_ticks();
     (void)T::external_trigger({.inverted = true, .prescaler = 2, .filter = 5, .clock_mode2 = true});
     (void)T::external_clock_mode2();
-    (void)T::dma_burst(TimBurstBase::ch1cvr, 3);
+    (void)T::dma_burst(TimBurstBase::ccr1, 3);
     (void)T::burst_base();
     (void)T::burst_length();
     T::dma_burst_off();
+    (void)T::dmar_address();
+    (void)T::ccr_address(2);
     (void)T::dmaadr_address();
     (void)T::chcvr_address(2);
     (void)T::cnt_address();
@@ -332,7 +336,7 @@ using WidthLatch = MeterLatch<uint32_t, Ch32vx03Platform<>, 1>;
 static_assert(MeterSource<Latch> && MeterSource<WidthLatch>);
 
 BRIO_CH32_VECTOR(tim2_handler) {
-    const uint16_t hit = Tim<2>::isr();
+    const uint32_t hit = Tim<2>::isr();
     if ((hit & Period::period_flag) != 0u) {
         Latch::store(Period::period_ticks());
     }

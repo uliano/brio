@@ -40,6 +40,11 @@
  * And where it leaves a behaviour open: an index acts on a transition of the
  * encoder alone, as the STM32H562 was measured to do (docs/stm32h5/tim.md),
  * and the gated and reset mode's reset is an update event like the others.
+ *
+ * THE CH32'S HABITS. WCH's build of version 1 has the same registers and was
+ * measured to behave otherwise in four places its manuals do not tell
+ * (docs/st/timer_v1.md, "On a CH32"). SimTimerHabits names them, all off for
+ * ST's; SimTimers<TimerV1Regs, true> is a chip that has them all.
  */
 
 #pragma once
@@ -60,6 +65,14 @@
 #include "st/timer_v1.hpp"
 
 namespace brio {
+
+/// Where a build of the block departs from ST's manual.
+struct SimTimerHabits {
+    bool outputs_wait = false;        ///< an output's reference moves only while the counter runs, low until it first has
+    bool stopped_count_stays = false; ///< EGR.UG loads the shadows of a stopped timer and leaves its count
+    bool compare_by_match = false;    ///< EGR.CCxG does nothing to a channel that is an output
+    uint32_t cr1_kept = 0;            ///< bits of CR1 the description has not got: set by a reset, written and kept
+};
 
 template <typename Regs>
 class SimTimerV1 {
@@ -110,8 +123,9 @@ public:
     // ---- the chip around it ---------------------------------------------------
 
     /// Out of nothing: the row given, no link, the gate closed.
-    void power_on(const TimerV1Features& row) {
+    void power_on(const TimerV1Features& row, const SimTimerHabits& habits = {}) {
         row_ = row;
+        habits_ = habits;
         gate_ = false;
         slaves_.clear();
         watchers_.clear();
@@ -148,6 +162,7 @@ public:
                 regs_.put(*r, r->reset & timer_v1_bits<Regs>(row_, r->offset));
             }
         }
+        cr1_beyond_ = habits_.cr1_kept;
         cnt_ = 0;
         down_ = false;
         phase_ = 0;
@@ -160,6 +175,7 @@ public:
         ccer_ = 0;
         mode_ = {};
         ref_ = {};
+        shown_ = {};
         held_low_ = {};
         fired_ = false;
         pulse_until_ = {};
@@ -358,7 +374,9 @@ private:
                 if (!break_active(1)) regs_.set(Bdtr::reg, Bdtr::bk2dsrm, 0);
             }
         }
-        const uint32_t v = offset == Bdtr::reg.offset ? bdtr_read() : regs_.software_read(offset);
+        const uint32_t v = offset == Bdtr::reg.offset ? bdtr_read()
+                           : offset == Cr1::reg.offset ? regs_.software_read(offset) | cr1_beyond_
+                                                       : regs_.software_read(offset);
         const uint8_t c = ccr_channel(offset);
         if (c < 4u && is_input(c)) {
             regs_.put(Sr::reg, regs_.get(Sr::reg) & ~(Sr::cc1if << c));
@@ -375,6 +393,10 @@ private:
                 if (break_active(1)) raise(Sr::b2if);
             }
             return;
+        }
+        if (offset == Cr1::reg.offset) {
+            cr1_beyond_ = value & habits_.cr1_kept;
+            value &= ~habits_.cr1_kept;
         }
         const uint32_t has = timer_v1_bits<Regs>(row_, offset);
         if ((value & ~has) != 0u) {
@@ -502,7 +524,7 @@ private:
             if ((value & (Egr::cc1g << c)) != 0u) {
                 if (is_input(c)) {
                     capture(c);
-                } else {
+                } else if (!habits_.compare_by_match) {
                     flag_channel(c);
                 }
             }
@@ -787,7 +809,7 @@ private:
                 match(c, was_down);
             }
         }
-        references();
+        references(true);
     }
 
     /// The update event (43.3.4, 43.3.5): the shadows, and by a count the
@@ -843,7 +865,9 @@ private:
             down_ = false;
         }
         update_event(false);
-        cnt_ = down_ && !encoding() ? reload() : 0u;
+        if (enabled() || !habits_.stopped_count_stays) {
+            cnt_ = down_ && !encoding() ? reload() : 0u;
+        }
         dither_ = 0;
         show_direction();
         if (master_mode() == 0u) {
@@ -923,8 +947,14 @@ private:
     }
 
     /// OCxREF of every output channel as the counter stands (43.6.8), then
-    /// what hangs on them.
-    void references() {
+    /// what hangs on them. `counted` is said by a count, the last one of a
+    /// single pulse too, which has just stopped the counter.
+    void references(bool counted = false) {
+        if (habits_.outputs_wait && !counted && !enabled()) {
+            outputs();
+            publish();
+            return;
+        }
         std::array<bool, 6> plain{};
         for (uint8_t c = 0; c < row_.channels; ++c) {
             plain[c] = plain_reference(c) && !held_low_[c];
@@ -1633,6 +1663,8 @@ private:
 
     SimRegisters regs_;
     TimerV1Features row_{};
+    SimTimerHabits habits_{};
+    uint32_t cr1_beyond_ = 0;    ///< CR1's bits the description has not got, as they stand
     bool gate_ = false;
 
     // the counter
@@ -1706,8 +1738,11 @@ private:
  * and these links: internal trigger k of timers 1, 2, 3, 8, 12 and 15 is the
  * k-th of 1, 2, 3, 8 (none of itself), and k = 4, where the version has five,
  * is channel 1 of timer 14.
+ *
+ * With `ch32`, a chip of WCH's: timers 1, 2, 3, 6 and 8 of version 1, every
+ * counter 16 bits, a capture at one edge only, and the habits.
  */
-template <typename R>
+template <typename R, bool ch32 = false>
 struct SimTimers : SimChip {
     using Regs = R;
     using PinPull = SimPull;
@@ -1715,6 +1750,13 @@ struct SimTimers : SimChip {
     static constexpr bool version1 = !requires { typename R::Ccmr3; };
     static constexpr bool version2 = requires { typename R::Ecr; };
     static constexpr bool ocref_clear_in_combined_modes = true;
+    static_assert(!ch32 || version1);
+
+    /// The habits of the CH32 (bit 13 of CR1 is the CH32X035's).
+    static constexpr SimTimerHabits habits =
+        ch32 ? SimTimerHabits{.outputs_wait = true, .stopped_count_stays = true, .compare_by_match = true,
+                              .cr1_kept = 1u << 13}
+             : SimTimerHabits{};
 
     static constexpr std::array<uint8_t, 8> instances{1, 2, 3, 6, 8, 12, 14, 15};
 
@@ -1725,7 +1767,7 @@ struct SimTimers : SimChip {
             .channels = 4, .capture_channels = 4, .dma_channels = 4, .slave = true, .master = true,
             .direction = true, .encoder = true, .external_trigger = true, .input_select = !version1,
             .input_xor = true, .clock_division = true, .dma = true, .dma_burst = true, .burst_source = version2,
-            .index_blanking = version2, .ocref_clear = true, .ocref_select = !version1};
+            .index_blanking = version2, .ocref_clear = true, .ocref_select = !version1, .one_edge_captures = ch32};
         TimerV1Features f{};
         switch (n) {
             case 1:
@@ -1738,15 +1780,18 @@ struct SimTimers : SimChip {
                 f.break2 = f.trgo2 = !version1;
                 f.falling_dead_time = version2;
                 return f;
-            case 2: f = general; f.counter_bits = 32; return f;
+            case 2: f = general; f.counter_bits = ch32 ? 16 : 32; return f;
             case 3: return general;
             case 6: f.master = f.dma = true; return f;
             case 12:
+                if (ch32) {
+                    return timer_v1_absent;
+                }
                 f = one;
                 f.channels = f.capture_channels = 2;
                 f.slave = true;
                 return f;
-            case 14: return one;
+            case 14: return ch32 ? timer_v1_absent : one;
             case 15:
                 if (version1) {
                     return timer_v1_absent;
@@ -1819,7 +1864,7 @@ struct SimTimers : SimChip {
         SimChip::reset(pace, dma);
         each([]<uint8_t n>() {
             SimTimerV1<R>& m = model<n>();
-            m.power_on(features(n));
+            m.power_on(features(n), habits);
             SimBus::attach(m, &m.block, sizeof m.block);
             wire<n, TimerV1Line::update>();
             if (irq<n>(TimerV1Line::update) != irq<n>(TimerV1Line::compare)) {
@@ -1850,7 +1895,7 @@ private:
     static void each(F f) {
         [&f]<size_t... i>(std::index_sequence<i...>) {
             (f.template operator()<instances[i]>(), ...);
-        }(std::make_index_sequence<instances.size() - (version1 ? 1u : 0u)>{});
+        }(std::make_index_sequence<instances.size() - (ch32 ? 3u : version1 ? 1u : 0u)>{});
     }
     /// The flags each line answers for, as the vector table shares them out.
     template <uint8_t n, TimerV1Line line>
@@ -1876,5 +1921,6 @@ private:
 static_assert(TimerV1Chip<SimTimers<TimerV1Regs>>);
 static_assert(TimerV1Chip<SimTimers<TimerV2Regs>>);
 static_assert(TimerV1Chip<SimTimers<TimerV3Regs>>);
+static_assert(TimerV1Chip<SimTimers<TimerV1Regs, true>>);
 
 } // namespace brio

@@ -1063,7 +1063,7 @@ uint32_t* const paced_table = reinterpret_cast<uint32_t*>(buffer_a);
 void pacer_start() {
     Pacer::init();
     (void)Pacer::configure(TimConfig{.prescaler = 0, .period = paced_period - 1u});
-    Pacer::interrupts(tim_ude, true);
+    Pacer::interrupts(Pacer::update_dma, true);
     Pacer::enable(true);
 }
 /// The pacer released, not only stopped: its gate closed, and

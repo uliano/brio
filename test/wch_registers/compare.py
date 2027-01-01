@@ -47,6 +47,9 @@ class Header:
         text = open(path, encoding="utf-8", errors="replace").read()
         self.macros = dict(re.findall(r"^[ \t]*#define[ \t]+(\w+)(?:[ \t]+(\S[^\n]*?))?[ \t]*(?:/\*.*)?$", text, re.M))
         self.structs = {}
+        # An anonymous union is its first member: the others are the same words under another name.
+        text = re.sub(r"\bstruct\s*\{[^{}]*\}\s*;", "", text)
+        text = re.sub(r"\bunion\s*\{([^{};]*;)[^{}]*\}\s*;", r"\1", text)
         for body, name in re.findall(r"typedef struct\s*\{([^{}]*)\}\s*(\w+)\s*;", text):
             at, members = 0, {}
             for width, member, dim in re.findall(r"uint(8|16|32)_t\s+(\w+)\s*(?:\[\s*(\w+)\s*\])?\s*;", body):
@@ -173,8 +176,54 @@ def rng_v1(h):
                  ("DR", "DR", {}))
 
 
+TIMER = {
+    "CR1": ("CTLR1", "CEN UDIS URS OPM DIR CMS ARPE CKD=CTLR1_CKD CMP_BK CAPOV CAPLVL"),
+    "CR2": ("CTLR2", "CCPC CCUS CCDS MMS TI1S OIS1 OIS1N OIS2 OIS2N OIS3 OIS3N OIS4"),
+    "SMCR": ("SMCFGR", "SMS TS MSM ETF ETPS ECE ETP"),
+    "DIER": ("DMAINTENR", "UIE CC1IE CC2IE CC3IE CC4IE COMIE TIE BIE UDE CC1DE CC2DE CC3DE CC4DE COMDE TDE"),
+    "SR": ("INTFR", "UIF CC1IF CC2IF CC3IF CC4IF COMIF TIF BIF CC1OF CC2OF CC3OF CC4OF"),
+    "EGR": ("SWEVGR", "UG CC1G CC2G CC3G CC4G COMG TG BG"),
+    "CCMR1": ("CHCTLR1", "CC1S OC1FE OC1PE OC1M OC1CE CC2S OC2FE OC2PE OC2M OC2CE IC1PSC IC1F IC2PSC IC2F"),
+    "CCMR2": ("CHCTLR2", "CC3S OC3FE OC3PE OC3M OC3CE CC4S OC4FE OC4PE OC4M OC4CE IC3PSC IC3F IC4PSC IC4F"),
+    "CCER": ("CCER", "CC1E CC1P CC1NE CC1NP CC2E CC2P CC2NE CC2NP CC3E CC3P CC3NE CC3NP CC4E CC4P CC4NP"),
+    "CNT": ("CNT", "CNT"), "PSC": ("PSC", "PSC"), "ARR": ("ATRLR", "ARR"), "RCR": ("RPTCR", "REP"),
+    "CCR1": ("CH1CVR", "CCR=CCR1 LEVEL=LEVEL1"), "CCR2": ("CH2CVR", "CCR=CCR2 LEVEL=LEVEL2"),
+    "CCR3": ("CH3CVR", "CCR=CCR3 LEVEL=LEVEL3"), "CCR4": ("CH4CVR", "CCR=CCR4 LEVEL=LEVEL4"),
+    "BDTR": ("BDTR", "DTG LOCK OSSI OSSR BKE BKP AOE MOE"), "DCR": ("DMACFGR", "DBA DBL"),
+    "DMAR": ("DMAADR", "DMAB=DMAR_DMAB"),
+    "AUX": ("AUX", "CAPCH2_ED=AUX_CAPCH2_ED CAPCH3_ED=AUX_CAPCH3_ED CAPCH4_ED=AUX_CAPCH4_ED"),
+    "SPEC": ("SPEC", "PWM_OC1=SPEC_PWM_OC1 PWM_OC2=SPEC_PWM_OC2 PWM_OC3=SPEC_PWM_OC3 PWM_OC4=SPEC_PWM_OC4 "
+                     "TOGGLE=SPEC_TOGGLE"),
+    "DTCR": ("TIM2_DTCR", "OC1N_EN OC2N_EN DT1_P DT1N_P DT2_P DT2N_P DT1 DT2"),
+}
+WCH_OWN = ("AUX", "SPEC", "DTCR", "CMP_BK", "CAPOV", "CAPLVL", "LEVEL")
+
+
+def timer_v1(h):
+    """The timers' one struct. A field macro carries no register's name, so
+    TIMER says which register has which; one it does not name is a register of
+    no description, and fails. A register or a field that is WCH's alone
+    (WCH_OWN) is asked for only of a header that has it."""
+    members = h.structs.get("TIM_TypeDef")
+    if members is None:
+        return
+    named_here = set()
+    for ours, (member, spelled) in TIMER.items():
+        pairs = [(f.partition("=")[0], "TIM_" + (f.partition("=")[2] or f)) for f in spelled.split()]
+        named_here.update(m for _, m in pairs)
+        fields = {f: h.value(m) for f, m in pairs if m in h.macros or not (ours in WCH_OWN or f in WCH_OWN)}
+        if fields:
+            at = next((members[m] for m in (member, f"{member}_R32", f"{member}__R32") if m in members), None)
+            yield Place(ours, at, fields)
+    for m in h.macros:
+        # Not a field: a single bit of one (TIM_CKD_0) and an argument of WCH's library (TIM_OCMode_PWM1).
+        if re.fullmatch(r"TIM_[A-Z0-9]+(_[A-Z0-9]+)*", m) and not re.search(r"_\d+$", m) and m not in named_here \
+                and h.value(m) is not None:
+            yield Place(m, None, {})
+
+
 VERSIONS = {"bdma_v1": bdma_v1, "bdma_v1_extend": bdma_v1_extend, "iwdg_v1": iwdg_v1, "wwdg_v1": wwdg_v1,
-            "crc_v1": crc_v1, "rng_v1": rng_v1}
+            "crc_v1": crc_v1, "rng_v1": rng_v1, "timer_v1": timer_v1}
 
 
 MISSING = "described, and no macro in the header"
@@ -182,7 +231,7 @@ MISSING = "described, and no macro in the header"
 
 class Known:
     """A disagreement the manual settles: the version, a register, a field and
-    what is said there (these two as fnmatch patterns), and a macro only the
+    what is said there (these three as fnmatch patterns), and a macro only the
     headers it applies to have."""
 
     def __init__(self, version, register, field, said, needs, why):
@@ -204,6 +253,24 @@ KNOWN = [
     Known("bdma_v1_extend", "IFCR", "*9", MISSING, "DMA_CGIF8", "the same"),
     Known("rng_v1", "CR", "CED", MISSING, "RNG_CR_RNGEN",
           "no bit to turn the clock check off: CH32FV2x_V3xRM 29.3.1 reserves bits 31 to 4"),
+    *[Known("timer_v1", "CCER", "CC4NP", MISSING, header,
+            "bits 14 and 15 are reserved: CH32V003RM 10.4.9, CH32V00XRM 11.4.9, CH32X035RM 12.4.9 and CH32FV2x_V3xRM "
+            "14.4.9, against which the CH32V203's header names the bit")
+      for header in ("__CH32V00x_H", "__CH32V00X_H", "__CH32X035_H", "__CH32V30x_H")],
+    *[Known("timer_v1", register, "*", "the header's mask 0xffff, described at 0, 32 bits", "TIM_CEN",
+            "the description has the width of ST's 32-bit timers; these count 16 bits, and the row of features says so")
+      for register in ("CNT", "ARR", "CCR1", "CCR2", "CCR3", "CCR4", "DMAR")],
+    Known("timer_v1", "CR1", "CAP*", "*not described", "TIM_CAPLVL",
+          "capture extras of the CH32V00x and the CH32X035, bits 14 and 15 of CTLR1: ch32v00x/tim.hpp"),
+    Known("timer_v1", "CCR?", "LEVEL", "*not described", "TIM_CAPLVL", "the captured level those extras put at bit 16"),
+    Known("timer_v1", "CR1", "CMP_BK", "*not described", "TIM_CMP_BK",
+          "the CH32X035's comparator as a break input, CH32X035RM 12.4.1: docs/ch32x035/tim.md, its gap list"),
+    Known("timer_v1", "SPEC", "", "*", "TIM_SPEC_TOGGLE",
+          "the CH32X035's alternate output, CH32X035RM 12.4.21, where ST's description has OR: the same gap list"),
+    Known("timer_v1", "AUX", "", "*", "TIM_AUX_CAPCH2_ED",
+          "the CH32V303's captures of both edges, CH32FV2x_V3xRM 14.4.21, at the same place: ch32vx03/tim.hpp"),
+    Known("timer_v1", "DTCR", "", "*", "TIM_DT1",
+          "the CH32V006's dead time on TIM2, CH32V00XRM 12.4.17, at the place of BDTR: ch32v00x/tim.hpp"),
 ]
 
 
@@ -218,15 +285,18 @@ def span(mask):
 
 def compare(regs, places):
     """What a header says otherwise: (register, field, text) for each."""
-    described = {r.name: r for r in regs}
+    described = {}
+    for r in regs:          # a register described in two views (an output's, an input's) has the fields of both
+        described.setdefault(r.name, []).append(r)
     for p in places:
-        r = described.get(p.register)
-        if r is None:
+        views = described.get(p.register)
+        if views is None:
             yield p.register, "", "the header has it, the description has not"
             continue
+        r = views[0]
         if p.at is not None and p.at != r.offset:
             yield r.name, "", f"at 0x{p.at:02x}, described at 0x{r.offset:02x}"
-        ours = {f.name: (f.pos, f.width) for f in r.fields}
+        ours = {f.name: (f.pos, f.width) for view in views for f in view.fields}
         for name, mask in p.fields.items():
             if mask is None:
                 yield r.name, name, MISSING
@@ -261,7 +331,7 @@ def main():
                 continue
             sources.append(h)
             for register, field, said in dict.fromkeys(compare(descriptions[version], places)):
-                hits = [k for k in known if k.register == register and k.needs in h.macros
+                hits = [k for k in known if fnmatch.fnmatchcase(register, k.register) and k.needs in h.macros
                         and fnmatch.fnmatchcase(field, k.field) and fnmatch.fnmatchcase(said, k.said)]
                 seen.update((id(k), h.name) for k in hits)
                 if not hits:

@@ -56,6 +56,7 @@ struct TimerV1Features {
     bool index_blanking = false;          ///< ECR.IBLK
     bool ocref_clear = false;             ///< CCMRx.OCxCE: an output cleared by OCREF_CLR
     bool ocref_select = false;            ///< AF2.OCRSEL or OR1.OCREF_CLR: OCREF_CLR's source
+    bool one_edge_captures = false;       ///< CCER.CCxNP is a complementary output's alone: no capture at both edges
 
     constexpr bool present() const { return counter_bits != 0u; }
 };
@@ -164,7 +165,8 @@ constexpr uint32_t timer_v1_bits(const TimerV1Features& f, uint32_t offset) {
     } else if (offset == Regs::Ccer::reg.offset) {
         using R = typename Regs::Ccer;
         for (uint8_t ch = 0; ch < 4u; ++ch) {
-            add(channel(ch), (R::cc1e | R::cc1p | R::cc1np) << (4u * ch));
+            add(channel(ch), (R::cc1e | R::cc1p) << (4u * ch));
+            add(channel(ch) && (paired(ch) || !f.one_edge_captures), R::cc1np << (4u * ch));
             add(paired(ch), R::cc1ne << (4u * ch));
         }
         if constexpr (requires { R::cc5e; }) {

@@ -33,15 +33,15 @@ namespace held {
 template <class T, typename Clk>
 void hold_compare_request(uint8_t ch, Clk clock) {
     T::bus_clock(true);
-    brio::TimRegs& r = T::regs();
+    auto& r = T::regs();
     r.PSC = 0;
-    r.ATRLR = 999;
-    r.CHCVR[ch] = 10;
+    r.ARR = 999;
+    r.CCR[ch] = 10;
     r.CNT = 0;
-    r.DMAINTENR = static_cast<uint16_t>(1u << (9u + ch));
-    r.CTLR1 = brio::tim_cen;
+    r.DIER = T::compare_dma(ch);
+    r.CR1 = brio::tim_cen;
     (void)brio::delay_us(clock, 50);
-    r.CTLR1 = 0;
+    r.CR1 = 0;
     T::bus_clock(false);
 }
 

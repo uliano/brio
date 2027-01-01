@@ -24,10 +24,12 @@ using namespace brio;
 namespace {
 
 /// One chip of a version, its timers in their roles and the three wires. Where
-/// `shared`, the counter is the meter, as on a chip with fewer timers.
-template <typename Regs, bool shared>
+/// `shared`, the counter is the meter, as on a chip with fewer timers. `ch32`
+/// is a chip of WCH's, whose counter has TI1 and ETR on one pad, so that the
+/// first wire and the third are one.
+template <typename Regs, bool shared, bool ch32>
 struct SimDesk {
-    using Chip = SimTimers<Regs>;
+    using Chip = SimTimers<Regs, ch32>;
     using Clock = SimClock<64'000'000>;
     static constexpr Clock clock{};
     using Af = SimPinFunction;
@@ -38,19 +40,21 @@ struct SimDesk {
     static constexpr uint8_t pair = Chip::version1 ? 1 : 15;
     static constexpr uint8_t advanced = 1;
     static constexpr uint8_t basic = 6;
-    static constexpr uint8_t twin_a = 6;
-    static constexpr uint8_t twin_b = 14;
+    static constexpr uint8_t twin_a = ch32 ? 0 : 6;
+    static constexpr uint8_t twin_b = ch32 ? 0 : 14;
+    static constexpr uint32_t cr1_beyond = Chip::habits.cr1_kept;
     static constexpr uint8_t watcher = shared ? 1 : 3;
     static constexpr uint8_t ruler = 0;
 
     static constexpr uint8_t wave = 3;
-    static constexpr uint8_t gate = 1;
+    static constexpr uint8_t gate = ch32 ? wave : 1;
     static constexpr SimPinSel source_wave{'A', 3, Af::af1};
     static constexpr SimPinSel source_wave2{'A', 2, Af::af1};
-    static constexpr SimPinSel source_gate{'A', 1, Af::af1};
+    static constexpr SimPinSel source_gate = ch32 ? source_wave : SimPinSel{'A', 1, Af::af1};
     static constexpr SimPinSel source_1{'A', 0, Af::af1};
     static constexpr SimPinSel meter_1{'C', 6, Af::af2};
     static constexpr SimPinSel meter_2{'C', 7, Af::af2};
+    static constexpr SimPinSel meter_3{'C', 8, Af::af2};
     static constexpr SimPinSel counter_1{'C', 6, shared ? Af::af2 : Af::af3};
     static constexpr SimPinSel counter_2{'C', 7, shared ? Af::af2 : Af::af3};
     static constexpr SimPinSel counter_etr{'A', 0, Af::af3};
@@ -82,6 +86,9 @@ struct SimDesk {
     static uint32_t cycles() { return static_cast<uint32_t>(SimBus::now()); }
     static void idle() { SimBus::idle(); }
 
+    /// The first wire has a resistor to the supply, as one shared with an I2C.
+    static inline bool pulled_up = false;
+
     using Console = SimConsole;
     static inline SimBench bench{};
 
@@ -95,10 +102,16 @@ struct SimDesk {
         auto& p = Chip::template model<pair>();
         route(source_wave, s.ch[wave]);
         route(source_wave2, s.ch[wave ^ 1u]);
-        route(source_gate, s.ch[gate]);
+        if constexpr (!ch32) {
+            route(source_gate, s.ch[gate]);
+        }
         route(source_1, s.ch[0]);
         route(meter_1, m.ch[0]);
         route(meter_2, m.ch[1]);
+        // No manual says what an input reads with no pad held for it: high
+        // here, which only a letter that relies on it would notice.
+        route(meter_3, m.ch[2]);
+        m.ch[2].seen = true;
         if constexpr (!shared) {
             route(counter_1, c.ch[0]);
             route(counter_2, c.ch[1]);
@@ -110,6 +123,12 @@ struct SimDesk {
         SimPads::join({'A', 3}, {'C', 6});
         SimPads::join({'A', 2}, {'C', 7});
         SimPads::join({'A', 1}, {'A', 0});
+        if constexpr (ch32) {
+            SimPads::join({'A', 3}, {'A', 0});
+        }
+        if (pulled_up) {
+            SimPads::lean(source_wave.name(), SimPull::up);
+        }
         if constexpr (inner_reader != 0u) {
             s.feeds(inner_source, Chip::template model<inner_reader>(), 0, inner_code);
         }
@@ -148,9 +167,10 @@ std::string joined(const std::vector<std::string>& lines) {
     return all;
 }
 
-template <typename Regs, bool shared = false>
-void run_suite(std::span<const Core> on = cores) {
-    using Desk = SimDesk<Regs, shared>;
+template <typename Regs, bool shared = false, bool ch32 = false>
+void run_suite(std::span<const Core> on = cores, bool pulled_up = false) {
+    using Desk = SimDesk<Regs, shared, ch32>;
+    Desk::pulled_up = pulled_up;
     if (Desk::bench.letters().empty()) {
         Desk::Suite::letters();
     }
@@ -176,6 +196,13 @@ void run_suite(std::span<const Core> on = cores) {
 TEST_CASE("the suite of the timer, version 1, on the model") { run_suite<TimerV1Regs>(); }
 TEST_CASE("the suite of the timer, version 2, on the model") { run_suite<TimerV2Regs>(); }
 TEST_CASE("the suite of the timer, version 3, on the model") { run_suite<TimerV3Regs>(); }
+TEST_CASE("the suite of the timer, version 1, on the model of a CH32's") { run_suite<TimerV1Regs, false, true>(); }
+TEST_CASE("the same, version 1 of a CH32's, a pull-up on the first wire") {
+    run_suite<TimerV1Regs, false, true>(cores, true);
+}
+TEST_CASE("the same, version 1, a pull-up on the first wire") {
+    run_suite<TimerV1Regs>(std::span{cores}.subspan(1, 1), true);
+}
 TEST_CASE("the same, version 1, where the counter is the meter") {
     run_suite<TimerV1Regs, true>(std::span{cores}.subspan(1, 1));
 }

@@ -337,7 +337,6 @@ void tim_block_verbs() {
     (void)T::set_repetition(2);
 
     T::update();
-    (void)T::capture_compare_event(0);
     (void)T::trigger_event();
     (void)T::commutation_event();
     (void)T::break_event();
@@ -356,29 +355,33 @@ void tim_block_verbs() {
     (void)T::isr();
     (void)T::isr(T::vector_flags(T::irq()));
 
-    (void)T::compare(0);
-    (void)T::set_compare(0, 10);
-    (void)T::output_channel(0, {.mode = TimOutputMode::pwm1, .compare = 5});
-    (void)T::output_channel(0, {.mode = TimOutputMode::toggle,
-                                .preload = false,
-                                .fast = true,
-                                .clear_on_ocref_clr = true,
-                                .active_low = true,
-                                .complementary_active_low = true,
-                                .complementary_enable = true,
-                                .idle_high = true,
-                                .complementary_idle_high = true});
-    (void)T::capture_channel(0, {.select = TimChannelSelect::direct,
-                                 .polarity = TimCapturePolarity::both,
-                                 .prescaler = TimCapturePrescaler::every4,
-                                 .filter = 3});
-    (void)T::capture_channel(0, {.select = TimChannelSelect::trc});
-    (void)T::capture_channel(0, {.select = TimChannelSelect::output});   // refused
-    (void)T::output_mode(0, TimOutputMode::force_active);
-    (void)T::output_mode(0);
-    (void)T::output_mode(3, TimOutputMode::frozen);   // refused where there is no channel 4
-    (void)T::channel_enable(0, true);
-    (void)T::channel_enabled(0);
+    if constexpr (T::channels > 0u) {
+        (void)T::capture_compare_event(0);
+        (void)T::ccr_address(0);
+        (void)T::compare(0);
+        (void)T::set_compare(0, 10);
+        (void)T::output_channel(0, {.mode = TimOutputMode::pwm1, .compare = 5});
+        (void)T::output_channel(0, {.mode = TimOutputMode::toggle,
+                                    .preload = false,
+                                    .fast = true,
+                                    .clear_on_ocref_clr = true,
+                                    .active_low = true,
+                                    .complementary_active_low = true,
+                                    .complementary_enable = true,
+                                    .idle_high = true,
+                                    .complementary_idle_high = true});
+        (void)T::capture_channel(0, {.select = TimChannelSelect::direct,
+                                     .polarity = TimCapturePolarity::both,
+                                     .prescaler = TimCapturePrescaler::every4,
+                                     .filter = 3});
+        (void)T::capture_channel(0, {.select = TimChannelSelect::trc});
+        (void)T::capture_channel(0, {.select = TimChannelSelect::output});   // refused
+        (void)T::output_mode(0, TimOutputMode::force_active);
+        (void)T::output_mode(0);
+        (void)T::output_mode(3, TimOutputMode::frozen);   // refused where there is no channel 4
+        (void)T::channel_enable(0, true);
+        (void)T::channel_enabled(0);
+    }
     (void)T::complementary_enable(0, true);
     (void)T::complementary_enabled(0);
 
@@ -419,7 +422,6 @@ void tim_block_verbs() {
     (void)T::burst_length();
     T::dma_burst_off();
     (void)T::dmar_address();
-    (void)T::ccr_address(0);
 
     T::release();
 }

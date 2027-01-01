@@ -311,8 +311,7 @@ void td_bracket() {
 /// poll, TIM1 read at the first and the last edge: each read is late by
 /// the tick's own vector and up to one turn of the poll, the same at both
 /// ends to within that turn - a tick read and the ruler's composed read,
-/// about 110 cycles at 48 MHz (test_x035_tim's letter f measures the same
-/// turn over a timer's flag) and fewer at a lower rate, where the flash
+/// about 110 cycles at 48 MHz and fewer at a lower rate, where the flash
 /// has no wait states. The bound, 200 counts, holds a period error of one
 /// cycle a tick (200 counts) out at 48 MHz and four times over at the
 /// slower rungs. Zero when an edge did not come, which the bound refuses.

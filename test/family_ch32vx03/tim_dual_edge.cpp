@@ -11,8 +11,7 @@ using namespace brio;
 
 static_assert(Tim<1>::has_dual_edge_capture && Tim<2>::has_dual_edge_capture &&
               Tim<4>::has_dual_edge_capture);
-static_assert(tim_cap_ed_ch2 == 1u && tim_cap_ed_mask == 7u);
-static_assert(offsetof(TimRegs, AUX) == 0x50);
+static_assert(tim_cap_ed_ch2 == 1u && offsetof(TimerV1Regs::Block<Ch32vx03Timer::Word>, OR) == 0x50);   // TIMx_AUX's place
 
 void exercise_dual_edge() {
     using T = Tim<2>;

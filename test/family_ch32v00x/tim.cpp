@@ -24,6 +24,19 @@ static_assert(!Tim<1>::has_dead_time_pairs && Tim<2>::has_dead_time_pairs == dev
 static_assert(Tim<1>::update_irq() == Irq::tim1_up && Tim<2>::update_irq() == Irq::tim2 &&
               Tim<2>::cc_irq() == Irq::tim2);
 
+// TIM2's pairs are DTCR's, so the version's own row gives it no complement.
+static_assert(Tim<2>::features.complementary_channels == 0 &&
+              Tim<2>::complementary_channels == (device::tim2_has_dead_time ? 2 : 0));
+// What TIM2 lacks beside TIM1, what both have, and TIM1's four lines.
+static_assert(Tim<1>::features.complementary_channels == 3 && Tim<1>::repetition_bits == 8 && Tim<2>::repetition_bits == 0);
+static_assert(Tim<1>::features.master && Tim<1>::features.encoder && Tim<1>::features.external_trigger &&
+              Tim<1>::features.dma_burst && Tim<1>::features.one_edge_captures);
+static_assert(Tim<2>::features.master && Tim<2>::features.encoder && Tim<2>::features.external_trigger &&
+              Tim<2>::features.dma_burst && Tim<2>::features.one_edge_captures);
+static_assert(Tim<1>::cc_irq() == Irq::tim1_cc && Tim<1>::trigger_irq() == Irq::tim1_trg_com &&
+              Tim<1>::break_irq() == Irq::tim1_brk);
+static_assert(tim_internal_trigger(1, 1) == 2 && tim_internal_trigger(2, 0) == 1 && tim_internal_trigger(1, 0) == 0);
+
 static_assert(PwmChannel<TimPwm<Tim<1>, 0, 1000>> && PwmChannel<TimPwm<Tim<2>, 3, 255>>);
 static_assert(PwmChannel<TimPairPwm<Tim<1>, 2, 1000>>);
 #if BRIO_CH32_PART_V006
@@ -40,8 +53,9 @@ void resource_verbs() {
     (void)T::bus_clock();
     (void)T::configure({.prescaler = 47, .period = 999, .direction = TimDirection::down,
                         .alignment = TimAlignment::center_both, .clock_division = TimClockDivision::div4,
-                        .auto_reload_preload = true, .one_pulse = true, .update_on_overflow_only = true,
-                        .capture_level = true, .capture_overflow = true, .outputs_float_when_stopped = true});
+                        .auto_reload_preload = true, .one_pulse = true, .update_on_overflow_only = true});
+    T::capture_extras(true, true); T::outputs_float_when_stopped(true);
+    (void)T::remap(0); (void)T::remap();
     T::enable(true); (void)T::enabled();
     (void)T::count(); T::set_count(5);
     (void)T::prescaler(); T::set_prescaler(1);
@@ -59,7 +73,7 @@ void resource_verbs() {
     (void)T::compare(0); (void)T::capture_raw(1); (void)T::captured_level(1);
     (void)T::set_compare(3, 10);
     (void)T::output_channel(0, {.mode = TimOutputMode::pwm1, .compare = 100, .preload = true, .fast = true,
-                                .clear_on_etrf = true, .active_low = true, .complementary_active_low = true,
+                                .clear_on_ocref_clr = true, .active_low = true, .complementary_active_low = true,
                                 .enable = true, .complementary_enable = true, .idle_high = true,
                                 .complementary_idle_high = true});
     (void)T::capture_channel(1, {.select = TimChannelSelect::indirect, .polarity = TimCapturePolarity::falling,

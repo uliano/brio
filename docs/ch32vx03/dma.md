@@ -178,7 +178,7 @@ static_assert(brio::dma_claim<brio::DmaSlotId<Row::controller, Row::channel>,
                               brio::DmaOwner<brio::DmaPeriph::tim, 4, brio::DmaSignal::update>>);
 (void)Paced::arm(&cell, brio::DmaPriority::high);
 (void)Paced::start(std::span<const uint32_t>(table, 256));
-brio::Tim<4>::interrupts(brio::tim_ude, true);   // the request, then the count
+brio::Tim<4>::interrupts(brio::Tim<4>::update_dma, true);   // the request, then the count
 brio::Tim<4>::enable(true);
 // dma1_channel7_handler: Paced::service(), and complete() on its flag
 ```
@@ -202,7 +202,7 @@ BRIO_CH32_VECTOR(dma1_channel2_handler) {
 (void)Sampler::arm(brio::Tim<3>::cnt_address(), samples, brio::DmaPriority::high);
 Samples::clear();
 (void)Sampler::start();
-brio::Tim<2>::interrupts(brio::tim_ude, true);
+brio::Tim<2>::interrupts(brio::Tim<2>::update_dma, true);
 brio::Tim<2>::enable(true);
 // the consumer, more than once a lap:
 const std::span<const uint16_t> run = Samples::read_span();

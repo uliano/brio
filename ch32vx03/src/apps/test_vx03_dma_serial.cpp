@@ -1062,7 +1062,7 @@ Paced paced_block() {
                                                  .enable = false});
         T::interrupts(T::compare_dma(static_cast<uint8_t>(cc)), true);
     } else {
-        T::interrupts(tim_ude, true);
+        T::interrupts(T::update_dma, true);
     }
     for (uint16_t i = 0; i < sample_count; ++i) {
         work[i] = 0;
@@ -1168,20 +1168,21 @@ void ts_same_owner() {
     }
 
     // TIM1'S UPDATE REQUEST LEFT STANDING: UDE set and the counter run
-    // through a few updates with channel 5 disabled, then release(), UDE
-    // left set and the gate closed over the request; then the same owner's
-    // paced block, whose init() starts from the timer's reset.
+    // through a few updates with channel 5 disabled, then release(), which
+    // clears UDE and closes the gate; neither withdraws a request already
+    // raised (docs/ch32vx03/dma.md). Then the same owner's paced block, whose
+    // init() starts from the timer's reset, which does.
     HeldPacer::init();
     (void)HeldPacer::configure(TimConfig{
         .prescaler = static_cast<uint16_t>(HeldPacer::clock_hz(clock) / 1'000'000u - 1u), .period = 99});
-    HeldPacer::interrupts(tim_ude, true);
+    HeldPacer::interrupts(HeldPacer::update_dma, true);
     HeldPacer::enable(true);
     spin_us<Ruler>(500);
     HeldPacer::release();
     const Paced p = paced_block<HeldRow::controller, HeldRow::channel, 1, -1>();
     const bool clean = paced_line("TIM1's update left standing under UDE, released, then its own paced block", p);
-    bench.verdict("THE SAME OWNER OVER ITS OWN HELD REQUEST, TIM1's update: released with the request raised and "
-                  "UDE set, its next paced block - init()'s reset first - moves nothing before the pace and "
+    bench.verdict("THE SAME OWNER OVER ITS OWN HELD REQUEST, TIM1's update: released with the request raised, "
+                  "its next paced block - init()'s reset first - moves nothing before the pace and "
                   "sixteen samples a period apart",
                   clean);
     all_off();

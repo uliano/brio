@@ -4,8 +4,6 @@
 // of the subset on both instances - instantiation only, no main(), no
 // hardware. A pad a package does not bond is formed only inside an
 // `if constexpr` that asks first, so this TU compiles on all seven parts.
-#include <stddef.h>
-
 #include "ch32x035/clock.hpp"
 #include "ch32x035/dma.hpp"
 #include "ch32x035/platform.hpp"
@@ -18,21 +16,19 @@ using SysClock = Clock<ClockSource::internal, 48'000'000>;
 
 // ---- the map (table 12-3) ---------------------------------------------------
 static_assert(tim_base_for(1) == 0x40012C00 && tim_base_for(2) == 0x40000000 && tim_base_for(3) == 0);
-static_assert(offsetof(TimRegs, CTLR2) == 0x04 && offsetof(TimRegs, SMCFGR) == 0x08 &&
-              offsetof(TimRegs, DMAINTENR) == 0x0c && offsetof(TimRegs, INTFR) == 0x10 &&
-              offsetof(TimRegs, SWEVGR) == 0x14 && offsetof(TimRegs, CHCTLR1) == 0x18 &&
-              offsetof(TimRegs, CHCTLR2) == 0x1c && offsetof(TimRegs, CCER) == 0x20 &&
-              offsetof(TimRegs, CNT) == 0x24 && offsetof(TimRegs, PSC) == 0x28 &&
-              offsetof(TimRegs, ATRLR) == 0x2c && offsetof(TimRegs, RPTCR) == 0x30 &&
-              offsetof(TimRegs, CHCVR) == 0x34 && offsetof(TimRegs, BDTR) == 0x44 &&
-              offsetof(TimRegs, DMACFGR) == 0x48 && offsetof(TimRegs, DMAADR) == 0x4c &&
-              offsetof(TimRegs, SPEC) == 0x50 && sizeof(TimRegs) == 0x54);
 static_assert(tim_clock_hz(SysClock{}) == 48'000'000UL);
 
 // ---- the facts and the vectors (table 7-1) ----------------------------------
 static_assert(Tim<1>::channels == 4 && Tim<1>::complementary_channels == 3 && Tim<2>::complementary_channels == 3);
+static_assert(Tim<1>::has_break && Tim<2>::has_break && Tim<2>::repetition_bits == 8);
+static_assert(tim_internal_trigger(1, 1) == 2 && tim_internal_trigger(2, 0) == 1 && tim_internal_trigger(2, 1) == 0);
+static_assert(tim_trigger_index_for(1, 2) == 1 && tim_trigger_index_for(2, 1) == 0 && tim_trigger_index_for(1, 1) == 0xFF);
+static_assert(Tim<1>::vector_flags(Irq::tim1_cc) == 0x1Eu && Tim<2>::vector_flags(Irq::tim2_brk) == Tim<2>::break_flag);
 static_assert(static_cast<uint8_t>(Tim<1>::update_irq()) == 35 && static_cast<uint8_t>(Tim<1>::cc_irq()) == 37 &&
               static_cast<uint8_t>(Tim<2>::update_irq()) == 38 && static_cast<uint8_t>(Tim<2>::cc_irq()) == 51);
+
+static_assert(Tim<1>::features.one_edge_captures && Tim<2>::features.one_edge_captures);
+static_assert(Tim<1>::gate == rcc_pb2_tim1 && Tim<2>::gate == rcc_pb1_tim2);
 
 // ---- the DMA requests (figure 9-1) ------------------------------------------
 static_assert(Tim<1>::compare_dma_channel(0) == 2 && Tim<1>::compare_dma_channel(1) == 3 &&
@@ -84,7 +80,23 @@ void resource_verbs() {
     (void)T::channel_enable(2, true); (void)T::channel_enabled(2);
     (void)T::complementary_enable(1, true); (void)T::complementary_enabled(1);
     T::main_output(true); (void)T::main_output();
+    (void)T::capture_channel(0, {.select = TimChannelSelect::direct, .filter = 3});
+    (void)T::slave({.mode = TimSlaveMode::external_clock1, .trigger = n == 1 ? TimTrigger::itr1 : TimTrigger::itr0});
+    (void)T::master(TimMasterMode::update);
+    (void)T::external_trigger({.prescaler = 1});
+    (void)T::break_dead_time({.dead_time = tim_dead_time_code(130), .break_enable = true});
+    (void)T::dma_burst(TimBurstBase::ccr1, 4);
     T::release();
+
+    (void)TimPwm<T, 3, 999>::setup(47);
+    TimPwm<T, 3, 999>::duty(250);
+    (void)TimPairPwm<T, 1, 999>::setup(0, 10);
+    (void)TimPeriodMeter<T>::setup();
+    (void)TimIntervalMeter<T, 1>::setup();
+    (void)TimEventCounter<T>::setup(n == 1 ? TimTrigger::itr1 : TimTrigger::itr0);
+    (void)TimPeriodicTick<T>::setup(47, 999);
+    (void)TimOnePulse<T, 0>::setup(47, 10, 20);
+    (void)TimEncoder<T>::setup();
 }
 
 template void resource_verbs<1>();
@@ -94,7 +106,7 @@ template void resource_verbs<2>();
 template <Pad pad>
 bool claim_where_bonded() {
     if constexpr (pad_can_drive(pad)) {
-        return TimPad<pad>::claim();
+        return TimPad<pad>::claim_input(PinPull::up) && TimPad<pad>::claim();
     } else {
         return false;
     }
