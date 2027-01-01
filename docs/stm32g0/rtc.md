@@ -78,13 +78,17 @@ backup register - and is clear after every system reset.
 
 **RTCSEL is one-way until the domain is reset.** 5.4.23: "Once the RTC
 clock source is selected, it cannot be changed anymore unless the RTC
-domain is reset". `RtcDomain::select()` therefore returns a bool and
+domain is reset, or unless a failure is detected on LSE (LSECSSD is set)".
+`RtcDomain::select()` therefore returns a bool and
 answers false rather than writing a field the silicon ignores, and
 `RtcDomain::reset()` - RCC_BDCR.BDRST - is a separately spelled verb
 because of what it costs: the calendar, the prescalers, both alarms, the
 wake-up timer, the calibration and THE FIVE BACKUP REGISTERS. Its
 sequence is ES0548 2.2.11's own (write 0x0001_0000, read it back so the
-pulse is long enough, write 0).
+pulse is long enough, write 0). After a failure that the LSE's clock-security
+system detected, the calendar can go on without the crystal (5.2.10):
+`lse_css(false)`, `lse_enable(false)`, `select(RtcClockSource::lsi)`. The LSE
+itself is held until a domain reset, and `select()` refuses it.
 
 **The interrupt is one vector and the EXTI is already open.** Table 61
 gives RTC and TAMP one line; table 65 makes EXTI 19 (RTC) and 21 (TAMP)
@@ -113,10 +117,12 @@ this type for a running LSE rather than start one behind its back.
   costs), `lse_enable`/`lse_ready`/`lse_wait_ready`, `lse_drive` (a
   setter that REFUSES a raise under a running crystal, 5.2.5),
   `lse_bypass` (refused unless the oscillator is stopped), `lse_css`
-  (one-way, with the chapter's own preconditions enforced),
-  `lse_css_failed`, `select`/`selected` (one-way), `enable`/`enabled`
-  (RTCEN), `lsco`, and `open(source, wipe)` - 4.1.2's whole sequence in
-  one call. Publishes `css_exti_line` (31) and `lse_tim16_ti1_code` (2).
+  (one-way, with the chapter's own preconditions enforced: the LSE and the
+  LSI on and ready, RTCSEL chosen), `lse_css_failed`, `select`/`selected`
+  (one-way, but after that failure), `enable`/`enabled` (RTCEN), `lsco`, and
+  `open(source, wipe)` - 4.1.2's whole sequence in one call; with `wipe` true
+  it resets the domain where another source stands and cannot be left, and a
+  domain with no source yet is not reset. Publishes `css_exti_line` (31) and `lse_tim16_ti1_code` (2).
 - `RtcClockSource` {none, lse, lsi, hse_div32}, `LseDrive` {low,
   medium_low, medium_high, high}.
 - `Rtc`, `RtcFlag`, `Tamp`, `TampFlag`: the version's

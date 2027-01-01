@@ -43,7 +43,6 @@ struct Desk : Stm32h5Desk {
     static bool open() {
         RtcDomain::unlock(true);
         RtcDomain::apb_clock(true);
-        Rcc::ahb1_clock(RCC_AHB1ENR_RAMCFGEN, true);   // for erasing()
         const RtcClockSource now = RtcDomain::selected();
         if (now != RtcClockSource::lse && now != RtcClockSource::none && !RtcDomain::reset()) {
             return false;

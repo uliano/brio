@@ -341,7 +341,7 @@ struct TimConfig {
     bool one_pulse = false;                ///< CR1.OPM
     bool update_disable = false;           ///< CR1.UDIS
     bool update_on_overflow_only = false;  ///< CR1.URS
-    bool uif_remap = false;                ///< CR1.UIFREMAP: UIF copied into CNT bit 31 (not on version 1)
+    bool uif_remap = false;                ///< CR1.UIFREMAP: UIF copied into CNT bit 31 (16-bit counters, not on version 1)
     bool dithering = false;                ///< CR1.DITHEN (version 2)
     uint16_t repetition = 0;               ///< RCR: as wide as the instance's row says
 };
@@ -376,8 +376,8 @@ struct TimSlaveConfig {
     TimSlaveMode mode = TimSlaveMode::disabled;
     TimTrigger trigger = TimTrigger::itr0;
     bool master_slave = false;             ///< SMCR.MSM
-    bool mode_preload = false;             ///< SMCR.SMSPE: SMS taken at the next update or index (version 2)
-    bool preload_on_index = false;         ///< SMCR.SMSPS: that transfer on the index, not the update
+    bool mode_preload = false;             ///< SMCR.SMSPE: SMS taken at the next update or index (version 2, not TIM12)
+    bool preload_on_index = false;         ///< SMCR.SMSPS: that transfer on the index, not the update (encoder timers)
 };
 
 /// SMCR's external-trigger half and the ETR's input selection (43.6.3).
@@ -625,7 +625,8 @@ public:
     // ---- the time base (43.6.1, 43.6.13 .. 43.6.15) ----------------------------
 
     static constexpr bool config_valid(const TimConfig& c) {
-        if (c.uif_remap && !version_has_uif_remap) return false;
+        // A 32-bit counter would lose its bit 31 to the copy (44.5.13).
+        if (c.uif_remap && (!version_has_uif_remap || counter_bits == 32u)) return false;
         if (c.dithering && !version_has_dithering) return false;
         const uint32_t top = c.dithering ? max_dithered : max_period;
         if (c.period == 0u || c.period > top) return false;
@@ -640,25 +641,34 @@ public:
      * Write the time base and leave the counter stopped; false, nothing
      * written, when config_valid() refuses. The counter is stopped first
      * (DITHEN and the switch to centre-aligned counting are writable only
-     * with CEN clear, 43.6.1), PSC, ARR and RCR written, CR1 assembled in
-     * one store, CNT set where the count starts (the period, its whole
+     * with CEN clear, 43.6.1), CR1 assembled in one store, PSC, ARR and RCR
+     * written after it (the STM32G4 shifts ARR by itself when DITHEN moves,
+     * RM0440 29.3.13), CNT set where the count starts (the period, its whole
      * counts alone under dithering, for an edge-aligned down counter, 0 for
      * the others), then EGR.UG loads the shadows and, that done,
      * its UIF is cleared (fact 2). UDIS goes in after that: with it set an
      * update event loads no shadow (43.6.1), and the prescaler asked for
-     * here would wait. The bits of CR1 the description has not got keep
-     * their value, whether a chip gives them a meaning or none.
+     * here would wait. A timer that dithered and is not to any more is taken
+     * out of it first, in the order of 43.3.13: ARPE and ARR's fraction
+     * cleared, then DITHEN, and the compare flags with UIF at the end. The
+     * compare values are for the caller to write again after a change of
+     * dithering. The bits of CR1 the description has not got keep their
+     * value, whether a chip gives them a meaning or none.
      */
     static bool configure(const TimConfig& c) {
         if (!config_valid(c)) {
             return false;
         }
         auto& t = regs();
-        t.CR1 = t.CR1 & ~Cr1::cen;
-        t.PSC = c.prescaler;
-        t.ARR = c.period;
-        if constexpr (has_repetition) {
-            t.RCR = c.repetition;
+        const uint32_t was = t.CR1;
+        t.CR1 = was & ~(Cr1::cen | Cr1::arpe);
+        uint32_t stale = update_flag;
+        if constexpr (version_has_dithering) {
+            if (!c.dithering && (was & Cr1::dithen) != 0u) {
+                t.ARR = t.ARR & ~0xFu;
+                t.CR1 = was & ~(Cr1::cen | Cr1::arpe | Cr1::dithen);
+                stale |= line_flags(TimerV1Line::compare) | compare_flag(4) | compare_flag(5);
+            }
         }
         uint32_t cr1 = 0;
         if constexpr (has_direction) {
@@ -677,13 +687,18 @@ public:
         if constexpr (version_has_dithering) {
             if (c.dithering) cr1 |= Cr1::dithen;
         }
-        cr1 |= t.CR1 & ~Cr1::reg.defined();
+        cr1 |= was & ~Cr1::reg.defined();
         t.CR1 = cr1;
+        t.PSC = c.prescaler;
+        t.ARR = c.period;
+        if constexpr (has_repetition) {
+            t.RCR = c.repetition;
+        }
         const bool from_top = c.direction == TimDirection::down && c.alignment == TimAlignment::edge;
         // The period's whole counts: CNT has no sixteenths.
         t.CNT = from_top ? c.period >> (c.dithering ? 4u : 0u) : 0u;
         software_event(Egr::ug);
-        clear_flags(update_flag);
+        clear_flags(stale);
         if (c.update_disable) {
             t.CR1 = cr1 | Cr1::udis;
         }
@@ -705,7 +720,8 @@ public:
     }
     static bool auto_reload_preload() { return (regs().CR1 & Cr1::arpe) != 0u; }
 
-    /// The counter, masked so a UIFREMAP copy in bit 31 never reads as count.
+    /// The counter, masked so a UIFREMAP copy in bit 31 never reads as count
+    /// (configure() refuses the copy to a 32-bit counter).
     static uint32_t count() {
         const uint32_t v = regs().CNT;
         return counter_bits == 32u ? v : (v & 0xFFFFu);
@@ -825,8 +841,9 @@ public:
     static constexpr uint32_t compare_flag(uint8_t ch) {
         return ch < 4u ? (Sr::cc1if << ch) : (0x1'0000u << (ch - 4u));
     }
-    /// CCyOF: a capture arrived while the previous one was unread.
-    static constexpr uint32_t overcapture_flag(uint8_t ch) { return Sr::cc1of << ch; }
+    /// CCyOF: a capture arrived while the previous one was unread. 0 for
+    /// channels 4 and 5, which do not capture.
+    static constexpr uint32_t overcapture_flag(uint8_t ch) { return ch < 4u ? Sr::cc1of << ch : 0u; }
 
     static uint32_t flags() { return regs().SR; }
     static bool flag(uint32_t mask) { return (regs().SR & mask) != 0u; }
@@ -851,11 +868,14 @@ public:
     static constexpr uint32_t direction_interrupt = direction_flag;
     static constexpr uint32_t index_error_interrupt = index_error_flag;
     static constexpr uint32_t transition_error_interrupt = transition_error_flag;
-    static constexpr uint32_t compare_interrupt(uint8_t ch) { return Dier::cc1ie << ch; }
+    /// CCyIE; 0 for channels 4 and 5 (CH5, CH6), whose flags have no enable:
+    /// poll compare_flag().
+    static constexpr uint32_t compare_interrupt(uint8_t ch) { return ch < 4u ? Dier::cc1ie << ch : 0u; }
     static constexpr uint32_t update_dma = Dier::ude;
     static constexpr uint32_t trigger_dma = Dier::tde;
     static constexpr uint32_t commutation_dma = Dier::comde;
-    static constexpr uint32_t compare_dma(uint8_t ch) { return Dier::cc1de << ch; }
+    /// CCyDE; 0 for channels 4 and 5, which have no request.
+    static constexpr uint32_t compare_dma(uint8_t ch) { return ch < 4u ? Dier::cc1de << ch : 0u; }
 
 private:
     /// The flags with an enable at their own position.
@@ -1165,9 +1185,8 @@ public:
                 c.trigger == TimTrigger::ti1_edge) {
                 return false;
             }
-            if ((c.mode_preload || c.preload_on_index) && !(version_has_encoder_register && has_encoder)) {
-                return false;
-            }
+            if (c.mode_preload && !(version_has_encoder_register && features.mode_preload())) return false;
+            if (c.preload_on_index && !(version_has_encoder_register && has_encoder)) return false;
             auto& t = regs();
             const uint32_t was = t.SMCR;
             uint32_t v = (was & ~(sms_mask | ts_mask | Smcr::msm)) | Smcr::sms.of(sms) | Smcr::ts.of(ts);
@@ -1271,7 +1290,8 @@ public:
     /// encoder stands still in that state counts too: at once if it was
     /// reached counting up, at the step out if counting down. The index
     /// flag (IDXF) and, for an index that comes where it should not, IERRF
-    /// follow (43.3.25). Version 2.
+    /// follow (43.3.25). With `first_only` a second call arms the circuit for
+    /// another first index. Version 2.
     static bool index(const TimIndexConfig& c) {
         if constexpr (!(version_has_encoder_register && has_encoder)) {
             (void)c;
@@ -1287,8 +1307,10 @@ public:
             if (c.enable) v |= Ecr::ie;
             v |= Ecr::idir.of(static_cast<uint32_t>(c.direction)) | Ecr::iblk.of(static_cast<uint32_t>(c.blank)) |
                  Ecr::ipos.of(c.position);
-            if (c.first_only) v |= Ecr::fidx;
             t.ECR = v;
+            if (c.first_only) {
+                t.ECR = v | Ecr::fidx;   // armed by going from 0 to 1 (43.3.25)
+            }
             return true;
         }
     }
@@ -1946,7 +1968,9 @@ struct TimPeriodicTick {
  * preloaded here: configure()'s EGR.UG comes before the channel is
  * written, and a preloaded compare would run its first pulse on a shadow
  * of 0. A one-pulse compare is written once, counter stopped, so the
- * runt pulse fact 3 guards against cannot happen.
+ * runt pulse fact 3 guards against cannot happen. A delay of 0 is refused:
+ * PWM mode 2 is active from the compare value on (43.6.8), so the output
+ * would be active at rest, before the pulse and after it.
  */
 template <class T, uint8_t ch = 0>
 struct TimOnePulse {
@@ -1954,7 +1978,7 @@ struct TimOnePulse {
     static_assert(ch < T::channels, "brio TimOnePulse: this timer has no such capture/compare channel");
 
     static bool setup(uint16_t prescaler, uint32_t delay, uint32_t width, bool active_low = false) {
-        if (width == 0u) {
+        if (delay == 0u || width == 0u) {
             return false;
         }
         if (!T::configure({.prescaler = prescaler, .period = delay + width - 1u, .one_pulse = true})) {

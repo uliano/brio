@@ -372,13 +372,17 @@ void ta_domain() {
         (void)Rcc::lsi_wait_ready();
     }
     const RtcClockSource source = lse ? RtcClockSource::lse : RtcClockSource::lsi;
-    const bool opened = RtcDomain::open(source);
+    // With `wipe`, which a domain that has no source yet has no use for: the
+    // oscillator started above has to outlive it.
+    const bool opened = RtcDomain::open(source, true);
     print(serial, "  this session runs the RTC on ",
           lse ? "LSE (the crystal started)" : "LSI (no LSE on this board)",
           crlf);
     bench.verdict("the domain opens on the chosen source with RTCEN set",
                   opened && RtcDomain::selected() == source &&
                       RtcDomain::enabled());
+    bench.verdict("and was not wiped for it: LSEON stands as it was",
+                  RtcDomain::lse_enabled() == lse);
 }
 
 // =============================================================================

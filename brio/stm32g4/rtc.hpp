@@ -29,7 +29,8 @@
  *    clear after a system reset.
  *
  * 2. RTCSEL is one-way (7.4.27: "it cannot be changed anymore unless the RTC
- *    domain is reset"), so select() answers false when another source
+ *    domain is reset, or unless a failure is detected on LSE", a detection
+ *    that no verb here arms), so select() answers false when another source
  *    stands, and reset() - BDRST - is a separately spelled verb: it wipes
  *    the calendar, the alarms, the prescalers, the backup registers, the
  *    clock choice, and stops the LSE.

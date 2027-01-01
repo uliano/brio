@@ -122,7 +122,25 @@ short. Every output `output_channel()` configures has it on, so a duty is
 taken at the next update; `TimChannelConfig::preload = false` gives the
 register without it. `TimOnePulse` uses that: a one-pulse timer sees no
 update between its configuration and its trigger, and a preloaded compare
-would make the pulse from the old value.
+would make the pulse from the old value. It refuses a delay of 0: its output
+is active from the compare value on (43.6.8), which would then be the count at
+rest.
+
+**The dithering is left in an order** (43.3.13): the preload of ARR off and
+the four low bits of ARR at 0, then DITHEN, then the compare flags cleared.
+`configure()` does it when it finds the timer dithering and is asked for a
+plain period. While a timer dithers ARR and the compare registers hold
+sixteenths of a count, and the STM32G4 shifts them by itself when DITHEN moves
+(RM0440 29.3.13), so a program writes its compare values again after a
+`configure()` that changes the dithering.
+
+**The copy of the update flag takes a bit of the count.**
+`TimConfig::uif_remap` shows UIF in bit 31 of CNT. In a counter of 32 bits
+that is the count's own top bit (44.5.13), and `configure()` refuses it there.
+
+**Channels 5 and 6 have a flag and nothing more.** No interrupt and no DMA
+request: `compare_interrupt()` and `compare_dma()` are 0 for them, and a
+program polls `compare_flag()`.
 
 **A timer with a break unit shows nothing until its main output is on.**
 `BDTR.MOE` is clear out of reset. The tasks raise it; a program that calls
@@ -166,6 +184,8 @@ index that comes and goes while the encoder stands still counts only in that
 state (STM32H562): reached counting up, the counter goes to 0 at once; reached
 counting down, the index is kept and the counter goes to the period at the step
 out. In the three other states it does nothing, and nothing remembers it.
+With `TimIndexConfig::first_only` one index acts and the rest do not; the same
+`index()` called again waits for the next first one.
 
 **An internal trigger needs its slave ready.** A master's trigger output
 reaches a slave on ITRx; the slave's clock is on before the master sends
@@ -188,7 +208,7 @@ The headers' comments are the reference; this is the map.
 | timers together | `slave(TimSlaveConfig)`, `master(TimMasterMode)`, `master2()`, `external_trigger(TimEtrConfig)`, `external_trigger_select()`, `ocref_clear_from_etr()` |
 | inputs | `input_select(ch, code)`, `input_xor()` |
 | break and dead time | `break_dead_time(TimBreakDeadTime)`, `break_inputs(TimBreakInputs)`, `main_output()`, `disarm_break()`, `lock_level()`, `dead_time_ticks()`, `preload_control()` |
-| version 2 alone | `index(TimIndexConfig)`, `pulse_generator()`, `TimConfig::dithering` |
+| version 2 alone | `index(TimIndexConfig)`, `pulse_generator()`, `TimConfig::dithering`, `TimSlaveConfig::mode_preload` (the timers with an encoder and TIM15, which takes the new mode at the update alone) |
 | the DMA's half | `dma_burst()`, `dma_burst_off()`, `dmar_address()`, `ccr_address(ch)` |
 
 A function that names something this timer has not got answers false and
@@ -303,18 +323,18 @@ on a board one command key of the console:
 | `c` | the shadows of the period, the prescaler and the compare; UDIS and URS |
 | `d` | PWM on a wire: period and high time, both modes, an active-low pad |
 | `e` | captures: edges, both of them or their refusal, prescaler, filter, overcapture, the meters |
-| `f` | one pulse, triggered, fired by hand and retriggerable |
+| `f` | one pulse, triggered, fired by hand and retriggerable, a delay of 0 refused |
 | `g` | the repetition counter, counting up and centre-aligned |
 | `h` | the slave controller: counting, gated, reset, trigger, the combined modes |
 | `i` | ETR as a clock, and an output cleared by OCREF_CLR |
 | `j` | the encoder in each mode, both ways, inverted, filtered, at speed |
-| `k` | the encoder's index: at a step, at rest, in each direction, at the state asked, the first alone |
+| `k` | the encoder's index: at a step, at rest, in each direction, at the state asked, the first alone and the first again |
 | `l` | the complementary pair, seven dead times and one for each edge |
 | `m` | the break from a pad and by software, the idle level, AOE, OSSI and OSSR against a pull, what each LOCK level freezes and lets move, the second break |
 | `n` | the other output modes |
 | `o` | interrupts: a tick, the mask of `isr()`, the lines of an advanced timer, each flag on its own, two timers on one line |
 | `p` | the DMA burst at the update |
-| `q` | dithering |
+| `q` | dithering, and the way out of it |
 | `r` | an input taken from inside the chip, the XOR of the inputs |
 | `s` | the commutation event |
 | `t` | `release()`, and what a timer refuses |
@@ -330,9 +350,8 @@ more with a pull-up on the first wire, and once with the letters in a row on a
 console as slow as a board's, and
 the model lists each rule of the manual the driver breaks on the way: one is a
 failure. What this proves is the driver
-against the description, not the silicon. Of 148 changes made to the driver on
-purpose the suite tells 147, and the last, the enable bit kept by
-`configure()` after the store that has just cleared it, makes no difference.
+against the description, not the silicon. The suite itself is held
+against changes made to the driver on purpose, which it has to tell.
 
 ```bash
 (cd test && cmake --preset host && cmake --build --preset host --target test_st_timer_v1)

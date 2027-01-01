@@ -200,6 +200,19 @@ void run_from_every_phase() {
 
 // ---- what no board can stage ------------------------------------------------
 
+/// A source of one interrupt at the instant a test names.
+struct OneShot {
+    uint64_t at = SimBus::never;
+    bool up = false;
+    uint32_t read(uint32_t, uint8_t) { return 0; }
+    void write(uint32_t, uint32_t, uint8_t) {}
+    uint64_t next() const { return at; }
+    void run() {
+        at = SimBus::never;
+        up = true;
+    }
+};
+
 /// The machine at its start, the domain open, a calendar running.
 template <typename Machine>
 void staged() {
@@ -266,6 +279,49 @@ void staged() {
             CHECK(last >= 0);
         }
         CHECK(wrong == 0u);
+    }
+    SUBCASE("a handler that reads the calendar between the loads of the program's reading") {
+        // Its load of DR gives back the hold that the program's load of SSR
+        // took (30.3.9): a copy between the two readings' ends, and midnight
+        // in it, would be a day too many. Every phase of that edge, and every
+        // place of the interrupt among the loads. The sub-seconds are not
+        // judged: two readings closer than one RTCCLK can differ there.
+        if constexpr (Machine::rtc_shadow_sound) {
+            static OneShot shot;
+            static RtcReading inner;
+            static uint32_t wrong;
+            constexpr uint8_t line = 100;
+            static constexpr auto whole = [](const RtcReading& r) {
+                const bool before = r.time.hour == 23u && r.time.second == 59u && r.time.day == 17u;
+                const bool after = r.time.hour == 0u && r.time.second == 0u && r.time.day == 18u;
+                return before || after;
+            };
+            shot = {};
+            wrong = 0;
+            SimBus::attach(shot);
+            SimBus::wire(line, [](const void* s) { return static_cast<const OneShot*>(s)->up; }, &shot);
+            SimBus::handler(line, [] {
+                shot.up = false;
+                wrong += Rtc::read(inner) && whole(inner) ? 0u : 1u;
+            });
+            SimBus::enable(line);
+            Rtc::bypass_shadow(false);
+            for (uint32_t phase = 0; phase < rtcclk; ++phase) {
+                for (uint32_t place = 0; place < 5u; ++place) {
+                    REQUIRE(Rtc::init(RtcPrescalers{0, 63}, {.hour = 23, .minute = 59, .second = 59, .day = 17, .month = 6, .year = 26, .weekday = 3}));
+                    while (Rtc::subsecond() != 0u) {
+                    }
+                    SimBus::advance(phase);
+                    shot.at = SimBus::now() + 4u + place * 8u;
+                    RtcReading r{};
+                    wrong += Rtc::read(r) && whole(r) ? 0u : 1u;
+                    SimBus::idle();
+                }
+            }
+            CHECK(wrong == 0u);
+            CHECK(SimBus::masked_most() <= 3u * 8u);   // the three loads and no more
+            SimBus::disable(line);
+        }
     }
     SUBCASE("the sub-seconds alone, at every phase of an edge") {
         Rtc::bypass_shadow(true);

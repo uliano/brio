@@ -71,7 +71,8 @@ without it, and nothing can read it. `RtcDomain::open()` does the four steps:
 DBP, the bus clock, the source, RTCEN.
 
 **The source is chosen once.** RTCSEL takes the LSE, the LSI or the HSE
-divided by 32, and cannot be changed until a domain reset (7.4.27).
+divided by 32, and cannot be changed until a domain reset, or until a failure
+of the LSE is detected (7.4.27), a detection that no verb arms here.
 `select()` answers false when another source stands. `reset()` is the way
 back, at the price of the calendar, the alarms, the backup registers and the
 LSE, which starts again from nothing. On the LSE or the LSI the RTC runs on

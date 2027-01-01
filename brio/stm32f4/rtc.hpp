@@ -365,13 +365,14 @@ struct RtcDomain {
      *
      * Does NOT start LSE or LSI: which oscillator to run and how long to
      * wait for it is the application's, and the enable/wait pairs are
-     * right there.
+     * right there. A domain with no source chosen is not reset; after a
+     * wipe that was made LSE is off and must be started again.
      */
     static bool open(RtcClockSource s, bool wipe = false) {
         if (!unlock(true)) {
             return false;
         }
-        if (wipe && selected() != s) {
+        if (wipe && selected() != s && selected() != RtcClockSource::none) {
             reset();
         }
         if (!select(s)) {

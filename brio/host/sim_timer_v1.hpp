@@ -54,7 +54,10 @@
  * THE CH32'S HABITS. WCH's build of version 1 has the same registers and was
  * measured to behave otherwise in four places its manuals do not tell
  * (docs/st/timer_v1.md, "On a CH32"). SimTimerHabits names them, all off for
- * ST's; SimTimers<TimerV1Regs, true> is a chip that has them all.
+ * ST's; SimTimers<TimerV1Regs, true> is a chip that has them all. One more
+ * is the STM32G4's: RM0440 29.3.13 says that ARR and CCRx are "updated
+ * automatically if the DITHEN bit is set / reset", which RM0481 does not say
+ * and the STM32H562 does not do.
  */
 
 #pragma once
@@ -82,6 +85,7 @@ struct SimTimerHabits {
     bool stopped_count_stays = false; ///< EGR.UG loads the shadows of a stopped timer and leaves its count
     bool compare_by_match = false;    ///< EGR.CCxG does nothing to a channel that is an output
     uint32_t cr1_kept = 0;            ///< bits of CR1 the description has not got: set by a reset, written and kept
+    bool dithering_converts = false;  ///< DITHEN set or reset shifts ARR and CCR1 to CCR4 by the four bits of the fraction
 };
 
 template <typename Regs>
@@ -495,6 +499,19 @@ private:
             if (was_on && ((value ^ held) & Cr1::dithen) != 0u) {
                 regs_.breach("DITHEN changed with the counter enabled");
             }
+            // The order the manual gives for leaving it (43.3.13; RM0440
+            // 29.3.13 has the fraction's line besides).
+            if ((held & ~value & Cr1::dithen) != 0u) {
+                if (((held | value) & Cr1::arpe) != 0u) {
+                    regs_.breach("DITHEN reset with ARPE set");
+                }
+                if ((regs_.get(Regs::Arr::reg) & 15u) != 0u) {
+                    regs_.breach("DITHEN reset with a fraction left in ARR");
+                }
+            }
+            if (habits_.dithering_converts && ((value ^ held) & Cr1::dithen) != 0u) {
+                convert((value & Cr1::dithen) != 0u);
+            }
         }
         if ((value & Cr1::ckd) == Cr1::ckd) {
             regs_.breach("CKD given its reserved code");
@@ -509,6 +526,18 @@ private:
         }
         if (!was_on && (value & Cr1::cen) != 0u) {
             start();
+        }
+    }
+
+    /// ARR and the compare values turned into sixteenths, or back.
+    void convert(bool finer) {
+        const auto turn = [this, finer](const Register& r, uint8_t copy) {
+            const uint32_t v = regs_.get(r, copy);
+            regs_.put(r, finer ? v << 4u : v >> 4u, copy);
+        };
+        turn(Regs::Arr::reg, 0);
+        for (uint8_t c = 0; c < 4u && c < row_.channels; ++c) {
+            turn(Regs::Ccr::reg, c);
         }
     }
 

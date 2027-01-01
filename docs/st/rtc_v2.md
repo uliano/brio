@@ -120,8 +120,12 @@ SSR, TR and DR are copies taken together, RSF says that one was taken, and
 the read of SSR or TR holds the others until DR is read, so a reading ends in
 DR always. With BYPSHAD set the counters are read as they run, and an RTCCLK
 edge can fall between two of them, so a reading is made twice and compared.
-`read()` does what the mode in force asks. Three limits:
+`read()` does what the mode in force asks. Four limits:
 
+- two readings of the copies closer than one RTCCLK cycle, a handler's and the
+  program's among them, can differ in the sub-seconds by up to a second: the
+  second of them may take new sub-seconds beside the old time. `wait_sync()`
+  between them, or BYPSHAD set, answers it;
 - the copies want a bus clock at least seven times RTCCLK, which
   `rtc_shadow_read_allowed()` prices;
 - they stand still in Stop and in Standby: after one of them `wait_sync()`
@@ -183,7 +187,8 @@ program clears it, and **while it stands the backup registers read 0 and take
 nothing**. On the STM32H5 they do so too while the erase itself runs, which
 takes SRAM2 with it, one AHB clock a word (RM0481 table 569 and 6.3.4): a
 program that stores a word after a confirmed tamper or after `Tamp::erase()`
-first waits for `RtcDomain::sram2_erasing()` to be false.
+first waits for `RtcDomain::sram2_erasing()` to be false. That verb opens the
+bus clock that the flag wants, and is not for an interrupt handler.
 
 On the STM32G0 and the STM32G4 the internal ones come armed out of a domain
 reset (31.6.1: CR1 resets to 0xFFFF0000). `Tamp::erase_source_armed()` asks
@@ -283,7 +288,9 @@ brackets, with a `false` otherwise.
 **Which context.** The configuring verbs are read-modify-writes and some wait,
 so they are for setup or an active object's handler. An interrupt handler may
 call the handler bodies, `flag()`, `clear_flags()`, `read()`, `subsecond()`,
-`timestamp()` and `backup()`. Nothing here masks interrupts.
+`timestamp()` and `backup()`. Interrupts are masked in one place, over the
+three loads that `read()` makes of the copies: a handler's reading among them
+would end their hold, and a time of before midnight could meet a date of after.
 
 ## How to use it
 
@@ -371,7 +378,8 @@ const uint32_t ticks = from - brio::Rtc::subsecond();     // it counts down
 ## What it costs
 
 A reading is one load of CR, one of the status and the three of SSR, TR and DR
-through the copies; live, one of CR and six at least. `subsecond()` is two or
+through the copies, these three under the interrupt mask; live, one of CR and
+six at least. `subsecond()` is two or
 three. A handler body on a direct line is a load of the masked status, a store
 of the clear register and the loads until the flag reads clear. On a line that
 latches it is a store to the EXTI and two looks at least, each a load on the
@@ -380,8 +388,8 @@ measured are on the families' pages.
 
 `init()` takes some eight RTCCLK cycles, 250 us at 32768 Hz, with interrupts
 on; `set_alarm()` and `set_wakeup()` about two, where they wait. A calibration
-over one that is still being taken can wait a good part of a second's worth of
-ck_apre, so it is no verb for a loop.
+over one that is still being taken waits up to three ck_apre (30.3.13), 12 ms
+with PREDIV_A 127, so it is no verb for a loop.
 
 ## The suite
 

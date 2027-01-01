@@ -239,6 +239,26 @@ TEST_CASE("the same, version 3, where the counter is the meter") {
 TEST_CASE("version 1, the meter of 32 bits, the waves from channel 1") { run_suite<TimerV1Regs, true, false, true>(); }
 TEST_CASE("version 2, the meter of 32 bits, the waves from channel 1") { run_suite<TimerV2Regs, true, false, true>(); }
 TEST_CASE("version 3, the meter of 32 bits, the waves from channel 1") { run_suite<TimerV3Regs, true, false, true>(); }
+// What no desk has in a role.
+TEST_CASE("an STM32G4 turns ARR into sixteenths by itself, and the period is the one asked for") {
+    using Chip = SimTimers<TimerV2Regs>;
+    using T3 = TimerV1<Chip, 3>;
+    Chip::reset();
+    Chip::model<3>().power_on(Chip::features(3), {.dithering_converts = true});
+    T3::init();
+    CHECK(T3::configure({.period = 999u * 16u + 5u, .dithering = true}));
+    CHECK(T3::period() == 999u * 16u + 5u);
+    CHECK(T3::configure({.period = 500, .auto_reload_preload = true}));
+    CHECK(T3::period() == 500u);
+    CHECK(SimBus::take_breaches().empty());
+}
+TEST_CASE("a slave mode is preloaded where SMSPE is: not on TIM12") {
+    using Chip = SimTimers<TimerV2Regs>;
+    Chip::reset();
+    TimerV1<Chip, 12>::init();
+    CHECK(!TimerV1<Chip, 12>::slave({.mode = TimSlaveMode::gated, .trigger = TimTrigger::ti1, .mode_preload = true}));
+    CHECK(TimerV1<Chip, 12>::regs().SMCR == 0u);
+}
 TEST_CASE("the roles of that desk: words in the burst, and letter n's skip on version 2 alone") {
     const auto text_of_n = []<typename Regs>(std::type_identity<Regs>) {
         using Desk = SimDesk<Regs, true, false, true>;

@@ -36,7 +36,8 @@
  *
  * 2. RTCSEL is one-way, and the way back is a domain reset. 5.4.23: "Once
  *    the RTC clock source is selected, it cannot be changed anymore unless
- *    the RTC domain is reset". select() answers false rather than
+ *    the RTC domain is reset, or unless a failure is detected on LSE
+ *    (LSECSSD is set)". select() answers false rather than
  *    pretending, and reset() - BDRST - is a separately spelled verb: it
  *    stops the RTC and wipes the calendar, the alarms, the prescalers, the
  *    backup registers and the clock choice. A board may need it: measured
@@ -87,6 +88,7 @@
 #include "st/rtc_v2.hpp"
 #include "st/tamp_g0.hpp"
 #include "stm32g0/chip.hpp"
+#include "stm32g0/clock.hpp"
 #include "stm32g0/device_tables.hpp"
 #include "stm32g0/exti.hpp"
 #include "stm32g0/nvic.hpp"
@@ -276,8 +278,12 @@ struct RtcDomain {
      * The clock security system on LSE. One-way: 5.4.23 says it "cannot
      * be disabled, except after a LSE failure detection", and its
      * detection flag holds the oscillator under reset until a domain
-     * reset. Its own preconditions are the chapter's and are enforced:
-     * LSE on, LSE ready, RTCSEL already chosen.
+     * reset. Its own preconditions are the chapter's (5.2.10) and are
+     * enforced: LSE on and ready, LSI on and ready (Rcc::lsi_enable()),
+     * RTCSEL already chosen.
+     *
+     * After a failure the calendar can go on without the crystal (5.2.10):
+     * lse_css(false), lse_enable(false), select(RtcClockSource::lsi).
      */
     static bool lse_css(bool on) {
         if (!on) {
@@ -287,7 +293,8 @@ struct RtcDomain {
             RCC->BDCR = RCC->BDCR & ~RCC_BDCR_LSECSSON;
             return true;
         }
-        if (!lse_enabled() || !lse_ready() || selected() == RtcClockSource::none) {
+        if (!lse_enabled() || !lse_ready() || !Rcc::lsi_enabled() || !Rcc::lsi_ready() ||
+            selected() == RtcClockSource::none) {
             return false;
         }
         RCC->BDCR = RCC->BDCR | RCC_BDCR_LSECSSON;
@@ -321,14 +328,16 @@ struct RtcDomain {
      * Choose RTCCLK. One-way (5.4.23): false when a different source is
      * already selected - the caller's way out is reset(), and saying so
      * is the whole reason this returns a bool. Re-selecting what is
-     * already in force is a no-op and true.
+     * already in force is a no-op and true. After a failure of the LSE
+     * (lse_css_failed()) any other source is taken, the calendar kept;
+     * the LSE itself, held until a domain reset, is not.
      */
     static bool select(RtcClockSource s) {
         const RtcClockSource now = selected();
         if (now == s) {
             return true;
         }
-        if (now != RtcClockSource::none) {
+        if (!selectable(s)) {
             return false;
         }
         RCC->BDCR = (RCC->BDCR & ~RCC_BDCR_RTCSEL_Msk) |
@@ -376,7 +385,8 @@ struct RtcDomain {
      *
      * Does not start LSE: which oscillator to run and how long to wait
      * for it is the application's, and lse_enable()/lse_wait_ready() are
-     * right there.
+     * right there. A domain with no source chosen is not reset; after a
+     * wipe that was made the LSE is off and must be started again.
      */
     static bool open(RtcClockSource s, bool wipe = false) {
         pwr_bus_clock(true);
@@ -385,7 +395,7 @@ struct RtcDomain {
             return false;
         }
         apb_clock(true);
-        if (wipe && selected() != s) {
+        if (wipe && !selectable(s)) {
             reset();
         }
         if (!select(s)) {
@@ -393,6 +403,13 @@ struct RtcDomain {
         }
         enable(true);
         return enabled();
+    }
+
+private:
+    /// Whether RTCSEL stands at `s` or would take it (5.4.23).
+    static bool selectable(RtcClockSource s) {
+        const RtcClockSource now = selected();
+        return now == s || now == RtcClockSource::none || (s != RtcClockSource::lse && lse_css_failed());
     }
 };
 

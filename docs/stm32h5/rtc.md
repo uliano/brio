@@ -122,7 +122,9 @@ domain's own oscillator and keeps running through a system reset (the
 bench boards' crystal is on PC14/PC15); its drive (LSEDRV) and its mode
 (crystal, or an external clock on OSC32_IN) are written only while it
 is off. The LSE's clock-security system (LSECSSON) is one-way: it stops
-the LSE's clock to the RTC on a failure and raises internal tamper 3.
+the LSE's clock to the RTC on a failure and raises internal tamper 3. A
+failure frees RTCSEL too, and the calendar can go on from the LSI (11.4.10):
+`lse_css(false)`, `Rcc::lse_disable()`, `select(RtcClockSource::lsi)`.
 
 **What a tamper erases here** (52.4.10, table 569). An event in the
 CONFIRMED mode erases the backup registers, SRAM2, the instruction cache's
@@ -132,8 +134,8 @@ registers and SRAM2 until its flag is cleared and leaves their erase to
 software (BKERASE); the instruction cache's content and the cryptographic
 state are erased even then. While an erase runs - SRAM2's takes one AHB clock
 a word (6.3.4) - the backup registers are blocked too (table 569), by the
-manual's words and not measured: `RtcDomain::sram2_erasing()`, with RAMCFG's
-bus clock on, says when a word can be stored again. RM0481 52.4.10 and table
+manual's words and not measured: `RtcDomain::sram2_erasing()` says when a word can be
+stored again. RM0481 52.4.10 and table
 570 put the backup SRAM under BKBLOCK too once RPCFG0 makes it a secret; on the STM32H562VGT6
 (revision X) it stayed readable, in either order (bench findings), and this
 page reports the measurement against the manual. TAMP_CR1 resets to zero on
@@ -211,8 +213,9 @@ ES0565, each with what it means here:
 - **The domain reset** (`RtcDomain::reset()`): the pulse and the wait
   for SRAM2's erase, one AHB clock a word (6.3.4): 16526..16538 cycles
   at 250 MHz measured (66 us), 0.5 ms at the reset clock's 32 MHz.
-- **Nothing in the driver masks interrupts.** The wait for
-  BRRDY polls with interrupts on, bounded, like the clock's own.
+- **Interrupts are masked over three loads**, those of `Rtc::read()` through
+  the copies, and nowhere else. The wait for BRRDY polls with interrupts on,
+  bounded, like the clock's own.
 
 ## Types and verbs
 
@@ -223,12 +226,13 @@ ES0565, each with what it means here:
   ran out), `reset_raw()` (ES0565 2.2.20's literal sequence, the
   boot-time recovery of a missed domain reset: it also clears RCC_BDCR's
   bits 27:24, which a missed reset can leave set and `reset()` keeps),
-  `sram2_erasing()` (SRAMBUSY), `lse_wait_ready`/`lsi_wait_ready`
+  `sram2_erasing()` (SRAMBUSY, RAMCFG's bus clock opened for the look and put
+  back), `lse_wait_ready`/`lsi_wait_ready`
   (bounded), `lse_css` (one-way, the chapter's preconditions enforced),
-  `lse_css_failed`, `select`/`selected` (one-way; the HSE refused before
-  RTCPRE), `enable`/`enabled` (RTCEN), `lsco`, `open(source, wipe)` -
+  `lse_css_failed`, `select`/`selected` (one-way, but after a failure of the
+  LSE, when any other source is taken; the HSE refused before RTCPRE), `enable`/`enabled` (RTCEN), `lsco`, `open(source, wipe)` -
   11.4.13's sequence in one call; with `wipe` true it calls `reset()`
-  itself when another source stands, so `open(lse, true)` replaces the
+  itself when another source stands and cannot be left, so `open(lse, true)` replaces the
   smallest use's explicit reset. `RtcClockSource` {none, lse, lsi, hse}.
 - In `stm32h5/clock.hpp`'s `Rcc`: `lse_enable(drive)`,
   `lse_enable_bypass()`, `lse_disable`, `lse_ready`, `lse_enabled`,

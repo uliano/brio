@@ -39,7 +39,8 @@
  *    reset.
  *
  * 2. RTCSEL is one-way, and the way back is a domain reset (11.8.45:
- *    "These bits can be written only one time"). select() answers false
+ *    "These bits can be written only one time", but after a failure
+ *    detected on the LSE, which frees them). select() answers false
  *    rather than pretending, and RtcDomain::reset() - VSWRST - is a
  *    separately spelled verb: it stops the RTC and the LSE and wipes the
  *    calendar, the alarms, the prescalers, the 32 backup registers, the
@@ -265,8 +266,13 @@ struct RtcDomain {
     static constexpr uint32_t sram2_erase_spins = static_cast<uint32_t>(SRAM2_SIZE / 2u);
 
     /// RAMCFG_M2ISR.SRAMBUSY: an erase of SRAM2 is running (RM0481 6.3.4).
-    /// Reads zero while the RAMCFG bus clock is closed.
-    static bool sram2_erasing() { return (RAMCFG_SRAM2->ISR & RAMCFG_ISR_SRAMBUSY) != 0u; }
+    /// The flag reads zero while the RAMCFG bus clock is closed, so the
+    /// clock is opened for the look and put back: a read-modify-write of
+    /// RCC_AHB1ENR, like every verb here not for an interrupt handler.
+    static bool sram2_erasing() {
+        const Sram2Gate gate;
+        return sram2_busy();
+    }
 
     /// Bounded waits for the LSE and the LSI to report ready, polling with
     /// interrupts on (the oscillators are started by Rcc::lse_enable() and
@@ -307,7 +313,9 @@ struct RtcDomain {
      * chapter's preconditions are enforced - the LSE on and ready and RTCSEL
      * already chosen. A failure stops the LSE's clock to the RTC and raises
      * internal tamper 3 (Tamp::internal_tamper(3, ...)), which erases the
-     * backup registers unless that tamper is in potential mode.
+     * backup registers unless that tamper is in potential mode. The calendar
+     * can then go on without the crystal (11.4.10): lse_css(false),
+     * Rcc::lse_disable(), select(RtcClockSource::lsi).
      */
     static bool lse_css(bool on) {
         if (!on) {
@@ -335,16 +343,18 @@ struct RtcDomain {
     /**
      * Choose RTCCLK. One-way (11.8.45): false when another source is
      * already selected - the way out is reset(). Re-selecting what is in
-     * force is a no-op and true. The HSE is refused while RTCPRE is still
-     * "no clock" (11.8.5: RTCPRE is written before RTCSEL). Needs DBP; the
-     * answer is the register read back.
+     * force is a no-op and true. After a failure of the LSE
+     * (lse_css_failed()) any source but the LSE is taken, the calendar kept.
+     * The HSE is refused while RTCPRE is still "no clock" (11.8.5: RTCPRE is
+     * written before RTCSEL). Needs DBP; the answer is the register read
+     * back.
      */
     static bool select(RtcClockSource s) {
         const RtcClockSource now = selected();
         if (now == s) {
             return true;
         }
-        if (now != RtcClockSource::none) {
+        if (!selectable(s)) {
             return false;
         }
         if (s == RtcClockSource::hse && Rcc::rtc_hse_divider() < 2u) {
@@ -395,7 +405,7 @@ struct RtcDomain {
             return false;
         }
         apb_clock(true);
-        if (wipe && selected() != s && selected() != RtcClockSource::none && !reset()) {
+        if (wipe && !selectable(s) && !reset()) {
             return false;
         }
         if (!select(s)) {
@@ -406,6 +416,12 @@ struct RtcDomain {
     }
 
 private:
+    /// Whether RTCSEL stands at `s` or would take it (11.8.45).
+    static bool selectable(RtcClockSource s) {
+        const RtcClockSource now = selected();
+        return now == s || now == RtcClockSource::none || (s != RtcClockSource::lse && lse_css_failed());
+    }
+
     /// RCC_AHB1ENR.RAMCFGEN opened for a scope and put back as it was.
     struct Sram2Gate {
         bool was = Rcc::ahb1_clock(RCC_AHB1ENR_RAMCFGEN);
@@ -419,13 +435,15 @@ private:
         Sram2Gate& operator=(const Sram2Gate&) = delete;
     };
 
+    /// SRAMBUSY itself, under a Sram2Gate that the caller holds.
+    static bool sram2_busy() { return (RAMCFG_SRAM2->ISR & RAMCFG_ISR_SRAMBUSY) != 0u; }
     static bool sram2_erase_wait() {
         for (uint32_t i = 0; i < sram2_erase_spins; ++i) {
-            if (!sram2_erasing()) {
+            if (!sram2_busy()) {
                 return true;
             }
         }
-        return !sram2_erasing();
+        return !sram2_busy();
     }
 };
 

@@ -730,6 +730,9 @@ private:
         drive<Desk::source_wave>();
         listen<Desk::meter_1>();
         S::init();
+        // PWM mode 2 is active from the compare value on (43.6.8): with 0 there
+        // the output would be active at rest, before the pulse and after it.
+        bench().verdict("a pulse with no delay is refused", !Shot::setup(0, 0, 100));
         bench().verdict("set up, a width of 0 refused", !Shot::setup(0, 100, 0) && Shot::setup(0, 2000, 3000));
         // The meter starts the pulse: its enable is the trigger output, and
         // so its count is the time since the trigger.
@@ -1295,6 +1298,9 @@ private:
             (void)up({.first_only = true});
             const bool first = turn_into_index() == 0u;
             bench().verdict("the first alone", first && turn_into_index() == 4u);
+            bench().verdict("  and the first again, asked again",
+                            TimEncoder<E>::index({.first_only = true}) && turn_into_index() == 0u &&
+                                turn_into_index() == 4u);
         }
     }
 
@@ -1811,6 +1817,16 @@ private:
             bench().verdict("counting down from the whole counts",
                             M::configure({.period = 5000u * 16u, .direction = TimDirection::down,
                                           .dithering = true}) && M::count() == 5000u);
+            // Left for a plain period: "the CCIF flags must be cleared" when
+            // DITHEN is reset (43.3.13). The model knows the rest of the order.
+            S::enable(false);
+            (void)S::configure({.period = 999u * 16u + part, .auto_reload_preload = true, .dithering = true});
+            S::enable(true);
+            const bool matched = wait([] { return S::flag(S::compare_flag(0)); }, long_wait);
+            bench().verdict("left for a plain period, no compare flag stays",
+                            matched && S::configure({.period = 999}) && !S::dithering() && S::period() == 999u &&
+                                !S::flag(S::compare_flag(0)));
+            (void)S::configure({.period = 999u * 16u, .dithering = true});
             bench().verdict("a value past the end is refused", !S::set_period(S::max_dithered + 1u) &&
                                                                    S::set_period(0x8'0000u) && S::period() == 0x8'0000u);
         }
@@ -1942,6 +1958,13 @@ private:
         bench().verdict("gated by TI1's edges",
                         !M::slave({.mode = TimSlaveMode::gated, .trigger = TimTrigger::ti1_edge}));
         bench().verdict("a filter past its field", !M::capture_channel(0, {.filter = 16}));
+        // The copy is read at bit 31, which is a 32-bit counter's own (44.5.13).
+        using Long = std::conditional_t<S::counter_bits == 32u, S, M>;
+        if constexpr (Long::counter_bits == 32u) {
+            Long::init();
+            bench().verdict("a copy of the update flag over the top bit of the count",
+                            !Long::configure({.uif_remap = true}));
+        }
         bench().verdict("a period past its width",
                         M::counter_bits == 32u || (!M::configure({.period = 0x1'0000u}) && !M::set_period(0x1'0000u)));
         bench().verdict("the pulse on compare but on channels 3 and 4",
@@ -2058,6 +2081,14 @@ private:
             bench().verdict("  blanked by an input, where the chip can",
                             blanked == E::features.index_blanking &&
                                 e.ECR == (blanked ? pulse | Ecr::iblk.of(2) : pulse | on));
+            if constexpr (P::has_slave_mode && !P::has_encoder) {
+                // TIM15 has SMSPE and no SMSPS (47.7.3).
+                P::init();
+                bench().verdict("a mode preloaded without an encoder, for the update alone",
+                                P::slave({.mode = TimSlaveMode::gated, .trigger = TimTrigger::ti1, .mode_preload = true}) &&
+                                    P::regs().SMCR == (Smcr::sms.of(5) | Smcr::ts.of(5) | Smcr::smspe) &&
+                                    !P::slave({.mode_preload = true, .preload_on_index = true}));
+            }
         }
 
         // CR2, shared by four verbs.
@@ -2150,6 +2181,11 @@ private:
             bench().verdict("channel 5 and its group", R::group_with_channel5(5) && R::set_compare(4, 0x1234) &&
                                 R::compare(4) == 0x1234u && r.CCR5 == (0x1234u | (5u << Regs::Ccr5::gc5c1.pos)));
         }
+        // DIER has nothing for channels 5 and 6 (43.6.4): the next bits are
+        // the commutation's.
+        bench().verdict("no interrupt and no request past channel 4",
+                        R::compare_interrupt(3) != 0u && R::compare_interrupt(4) == 0u && R::compare_dma(3) != 0u &&
+                            R::compare_dma(4) == 0u && R::overcapture_flag(3) != 0u && R::overcapture_flag(4) == 0u);
         const auto burst = [](uint8_t length) {
             if constexpr (R::features.burst_source) {
                 return R::dma_burst(TimBurstBase::cr1, length, TimBurstSource::update);

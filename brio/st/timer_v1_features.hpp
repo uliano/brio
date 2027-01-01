@@ -59,6 +59,9 @@ struct TimerV1Features {
     bool one_edge_captures = false;       ///< CCER.CCxNP is a complementary output's alone: no capture at both edges
 
     constexpr bool present() const { return counter_bits != 0u; }
+    /// SMCR.SMSPE, the slave mode preloaded, on a version that has it: the
+    /// encoder timers' and TIM15's (47.7.3), not TIM12's (46.7.3).
+    constexpr bool mode_preload() const { return encoder || (slave && break_unit); }
 };
 
 /// The row of an instance a chip has not got.
@@ -112,7 +115,10 @@ constexpr uint32_t timer_v1_bits(const TimerV1Features& f, uint32_t offset) {
             add(f.slave, R::sms_3 | R::ts_3);
             add(f.external_trigger, R::occs);
         }
-        if constexpr (requires { R::smspe; }) add(f.encoder, R::smspe | R::smsps);
+        if constexpr (requires { R::smspe; }) {
+            add(f.mode_preload(), R::smspe);
+            add(f.encoder, R::smsps);
+        }
     } else if (offset == Regs::Dier::reg.offset) {
         using R = typename Regs::Dier;
         add(true, R::uie);

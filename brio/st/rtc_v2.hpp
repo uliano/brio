@@ -42,8 +42,9 @@
  * it never came: a stopped RTCCLK is a false, never a hang. They are for
  * setup or an active object's handler. An interrupt handler may call the
  * handler bodies, flag(), clear_flags(), read(), subsecond() and
- * timestamp(): a few accesses each, no wait. Nothing here masks interrupts
- * and nothing keeps a buffer.
+ * timestamp(): a few accesses each, no wait. Nothing keeps a buffer, and
+ * interrupts are masked in one place alone, over read()'s three loads of the
+ * copies.
  *
  * Six facts of the block shape what follows; the sections are RM0444's
  * (STM32G0), the same text in RM0383 chapter 17, RM0440 chapter 37 and
@@ -695,9 +696,12 @@ struct RtcV2 {
     static constexpr bool one_vector =
         C::rtc_alarm_irq == C::rtc_wakeup_irq && C::rtc_alarm_irq == C::rtc_stamp_irq;
 
-    /// The bound of every wait for the block. The longest it has to cover is
-    /// four RTCCLK cycles, 122 us at 32768 Hz, and it is some milliseconds at
-    /// any core's speed; calibrate() alone waits longer things out.
+    /// The bound of every wait for the block. Most are of four RTCCLK cycles
+    /// at most, 122 us at 32768 Hz. The longest are of some ck_apre, 4 ms
+    /// each with PREDIV_A 127: calibrate()'s three, and on the STM32H5 the
+    /// wake-up timer's one and the initialization's two under a low-power
+    /// calibration (RM0481 51.3.11). A poll is a load over the APB and a
+    /// loop, so the bound is some tens of milliseconds at 250 MHz.
     static constexpr uint32_t sync_spins = 1'000'000u;
 
     static constexpr uint32_t key_unlock1 = 0xCAu;
@@ -962,9 +966,13 @@ struct RtcV2 {
      * readings in a row, which takes an RTCCLK the bus clock is not fast
      * enough for. Through the copies, two readings closer than one RTCCLK
      * cycle (31 us at 32768 Hz) can disagree: the copy that fell while the
-     * first held the time and the date is taken for the sub-seconds alone.
-     * A program that reads so often calls wait_sync() in between, as 30.3.9
-     * asks, or sets BYPSHAD.
+     * first held the time and the date is taken for the sub-seconds alone,
+     * which are then up to a second out. A handler's reading and the
+     * program's are two such. A program that reads so often calls
+     * wait_sync() in between, as 30.3.9 asks, or sets BYPSHAD. The time and
+     * the date are always of one instant: the three loads are made under the
+     * interrupt mask, because a handler's own reading among them would end
+     * the hold, and a date of after midnight follow a time of before.
      */
     static bool read(RtcReading& out) {
         uint32_t ss = 0;
@@ -974,9 +982,12 @@ struct RtcV2 {
             if (!C::rtc_shadow_sound || !synchronized()) {
                 return false;
             }
-            ss = regs().SSR;
-            tr = regs().TR;
-            dr = regs().DR;
+            {
+                const typename C::Guard guard;
+                ss = regs().SSR;
+                tr = regs().TR;
+                dr = regs().DR;
+            }
             return deliver(out, ss, tr, dr);
         }
         ss = regs().SSR;
@@ -1130,8 +1141,8 @@ struct RtcV2 {
 
     /**
      * The smooth calibration. Waits while the block is still taking the last
-     * one (RECALPF: some ck_apre, up to a second's worth), so a program does
-     * not call it in a loop. False when that never ended, when the store did
+     * one (RECALPF: three ck_apre at most, 12 ms with PREDIV_A 127), so a
+     * program does not call it in a loop. False when that never ended, when the store did
      * not land, for `plus` with PREDIV_A under 3, where the bit cannot be
      * set (30.3.13), and beside version 2's coarse calibration.
      */
