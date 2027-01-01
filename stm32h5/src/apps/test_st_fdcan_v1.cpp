@@ -7,8 +7,9 @@
 // console are the family's desk (test/st/desk_stm32h5.hpp).
 //
 // NO WIRE. The node is FDCAN1, its receive pad PB8 and its transmit pad PB7,
-// both AF9. Nothing may be connected to PB8: its pull is the bus of the
-// letters that need one. The far end of a wire on PB7 must drive nothing.
+// both AF9. PB8 is bare by the board's table (test/st/nets_stm32h5.hpp): its
+// pull is the bus of the letters that need one. PB7 is the near end of the net
+// `sda`, whose other pads are released and whose pull-up does no harm.
 // The STM32H562 has this instance alone, so the letters of two nodes are not
 // there, and the letter of what the instances share skips the part that
 // needs a second one; the STM32H523 has it.
@@ -26,6 +27,7 @@
 
 #include "../../../test/st/desk_stm32h5.hpp"
 #include "../../../test/st/fdcan_v1_suite.hpp"
+#include "../../../test/st/nets_stm32h5.hpp"
 #include "stm32h5/fdcan.hpp"
 
 namespace {
@@ -36,8 +38,8 @@ struct Desk : Stm32h5Desk {
     using Chip = Stm32h5Fdcan;
 
     static constexpr uint8_t node = 1;
-    static constexpr PinSel rx{'B', 8, PinFunction::af9};
-    static constexpr PinSel tx{'B', 7, PinFunction::af9};
+    static constexpr PinSel rx = Nets::bare('B', 8, PinFunction::af9);
+    static constexpr PinSel tx = Nets::near(Net::sda, PinFunction::af9);
     static constexpr FdcanClock kernel = FdcanClock::hse;
     static constexpr uint32_t kernel_hz = fdcan_kernel_hz<Clock>(kernel);
 
@@ -60,6 +62,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_fdcan_v1 - ST's FDCAN, version 1, on an STM32H5");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

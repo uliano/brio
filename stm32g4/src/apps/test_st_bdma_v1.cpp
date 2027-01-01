@@ -8,7 +8,8 @@
 // console are the family's desk (test/st/desk_stm32g4.hpp).
 //
 // NO WIRE. The requester is USART3 in single-wire mode on PB10 (DS12288 table
-// 13, AF7), which must reach nothing. The console is the board's
+// 13, AF7), the near end of the net `tx_rx` (test/st/nets_stm32g4.hpp), whose
+// other pads are released: nothing else may drive it. The console is the board's
 // (boards/g474ce/board.hpp). The address nobody owns, 0x30000000, is between
 // the SRAM and the peripherals (RM0440 2.2.2).
 //
@@ -17,8 +18,9 @@
 
 #include <stdint.h>
 
-#include "../../../test/st/desk_stm32g4.hpp"
 #include "../../../test/st/bdma_v1_suite.hpp"
+#include "../../../test/st/desk_stm32g4.hpp"
+#include "../../../test/st/nets_stm32g4.hpp"
 #include "../../../test/st/port_usart.hpp"
 #include "stm32g4/dma.hpp"
 
@@ -28,7 +30,7 @@ using namespace brio;
 
 struct Desk : Stm32g4Desk {
     using Chip = Stm32g4Dma;
-    using Port = UsartPort<Usart<3>, Pin<'B', 10>, PinFunction::af7>;
+    using Port = UsartPort<Usart<3>, Nets::PinOf<Nets::near(Net::tx_rx)>, PinFunction::af7>;
     static volatile void* reserved() { return reinterpret_cast<volatile void*>(0x3000'0000u); }
 };
 using Suite = BdmaV1Suite<Desk>;
@@ -56,6 +58,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_bdma_v1 - ST's basic DMA, version 1, on an STM32G4");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

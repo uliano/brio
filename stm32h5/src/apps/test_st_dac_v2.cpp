@@ -10,11 +10,10 @@
 //
 // NOTHING TO WIRE, AND TWO PADS TO LEAVE FREE: the converter drives PA4 and
 // PA5, and ADC1 and ADC2 read them back on their channel 18 and 19 (letter
-// v). On a board whose PA4 and PA5 reach another one, that one is unpowered
-// off them, held in reset or has the two pads at their reset state (analog):
-// a level on the wire is a wrong verdict in v and two outputs against each
-// other. Every other letter reads the block's registers and passes with
-// anything on the pads.
+// v). Both are bare by the board's table (test/st/nets_stm32h5.hpp). A level
+// on one of them is a wrong verdict in v and two outputs against each other;
+// every other letter reads the block's registers and passes with anything on
+// the pads.
 //
 // The trigger input of EXTI line 9 is not fired: the LQFP48 bonds no pad of
 // that line but PA9, the console, and the LQFP64 only PC9 beside it, which
@@ -28,6 +27,7 @@
 #include <span>
 
 #include "../../../test/st/desk_stm32h5.hpp"
+#include "../../../test/st/nets_stm32h5.hpp"
 #include "stm32h5/adc.hpp"
 #include "stm32h5/dac.hpp"
 #include "stm32h5/dma.hpp"
@@ -129,7 +129,9 @@ struct Desk : Stm32h5Desk {
     // converters; the longest sampling, for the 16 kOhm of an output without
     // its buffer.
     static constexpr bool reads_pads = true;
-    static uint32_t level(uint8_t ch) { return ch == 0u ? read<Adc<1>, Pin<'A', 4>>() : read<Adc<2>, Pin<'A', 5>>(); }
+    static uint32_t level(uint8_t ch) {
+        return ch == 0u ? read<Adc<1>, Nets::PinOf<Nets::bare('A', 4)>>() : read<Adc<2>, Nets::PinOf<Nets::bare('A', 5)>>();
+    }
     template <typename Converter, typename Pad>
     static uint32_t read() {
         static bool ready = false;
@@ -170,6 +172,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 int main() {
     Desk::begin("test_st_dac_v2 - ST's DAC, version 6, on an STM32H5\r\n"
                 "PA4 and PA5 are driven: nothing else may drive them, take their wires out");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

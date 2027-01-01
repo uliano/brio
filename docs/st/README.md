@@ -115,6 +115,7 @@ For the version `<name>`, `spi_v3` for example:
 | the model | `brio/host/sim_<name>.hpp` | the block made of RAM, written from the manual, that a PC runs the driver against |
 | the suite | `test/st/<name>_suite.hpp`, over `test/st/suite_tools.hpp` | one set of tests for every chip and for the model |
 | the desk | `test/test_st_<name>/main.cpp` and `<family>/src/apps/test_st_<name>.cpp`, over `test/st/desk_<family>.hpp` | what the suite runs on: the model on a PC, or a board with its clock, its console, the block's pads and its vectors |
+| the wires | `test/st/nets_<family>.hpp`, over `test/st/harness.hpp` | which pads of each STM32 board are on which of the ten nets, which are kept free, and which the board has taken; the desk of an STM32 names a net and not a pad |
 | the page | `docs/st/<name>.md` | how it is used, what the silicon does, what it costs, what is missing |
 
 The chip's table has two layers. `brio/<family>/chip.hpp` is the same for
@@ -218,6 +219,57 @@ One board at a time is enough. A suite's link has two instances of the
 same chip at its two ends, joined by short jumpers, so no suite asks for a
 second board, and a board is connected for the versions that no other
 board has proven yet.
+
+## The wires of a board
+
+Every suite that needs a wire on an STM32 board finds it among ten nets with the
+same names on every board, those of the harness
+([../boards/harness.md](../boards/harness.md), "The ten nets"). Which pads a net
+joins is the board's table, `test/st/nets_<family>.hpp`; the compiler refuses a
+table in which two lines of one suite are one wire, or a net is on a pad the
+table says the board uses itself. Where a suite cannot do with the nets, the
+table names a jumper for that suite alone.
+
+**Run `test_st_harness` first.** It walks every wire from each of its pads and
+names, by the board's pads, a jumper that is missing, two wires that touch and a
+pad that something holds. No other suite is worth running before it passes. It
+has run on the model of the pads alone.
+
+A chain of pads is one wire: n pads, n - 1 jumpers. A dash is a net the board has
+no use for.
+
+| Net | STM32H562 | STM32H523CE | STM32G0B1 | STM32G071RB | STM32G474CE | STM32F446RE | STM32F411CE | STM32F469 |
+|---|---|---|---|---|---|---|---|---|
+| `sck` | PB3-PB13 | PB3-PB13 | PB3-PB13 | PB3-PB13 | PC10-PB13 | PB3-PB13 | PB3-PB13 | - |
+| `miso` | PB4-PB14 | PB4-PB14 | PB4-PB14-PC7 | PB4-PB14 | PC11-PA10 | PB4-PB14 | PB4-PB14-PA5 | - |
+| `mosi` | PB5-PB15 | PB5-PB15 | PB5-PB15 | PB5-PB15 | PB5-PB15-PA1 | PB5-PB15 | PB5-PB15-PA8-PA1 | - |
+| `nss` | PA15-PB12 | PA15-PB12 | PA4-PB12-PA1 | PA4-PB12-PA1 | PA4-PB12 | PA15-PB9 | PA4-PB12 | - |
+| `rdy` | PA8-PC0 | - | - | - | - | - | - | - |
+| `scl` | PB6-PB10 | PB6-PB10 | PB8-PA9 | PB8-PB10 | PA15-PC4 | PB6-PB10-PC6 | PB6-PB10 | PB8-PA8 |
+| `sda` | PB7-PB12 | PB7-PB12 | PB9-PA10 | PB9-PB11 | PB9-PA8 | PB7-PC12-PC7 | PB7-PB9 | PB9-PC9 |
+| `tx_rx` | PA2-PC7 | - | PB10-PB7-PA7-PA8 | - | PB10-PB7-PB4-PA0 | PA9-PC11 | PA2 | - |
+| `rx_tx` | PA3-PC6 | - | PB11-PB6 | - | PB11-PB6 | PA10-PC10 | PA3 | - |
+| `cts_rts` | PA0-PA1 | - | PA6-PD2-PA0 | - | PB13-PB14 | PA11-PA12 | PB1-PA7-PA6-PA15 | - |
+| beside them | - | - | - | - | PA6-PA5, the timers | PA4-PC0, the ADC | - | - |
+| jumpers in place | 10 | 6 | 14 | 7 | 13 | 12 | 12 | 2 |
+
+Some rows share a pad and are one wire: `nss` and `sda` on the STM32H562 and the
+STM32H523CE, by PB12, and `sck` and `cts_rts` on the STM32G474CE, by PB13.
+
+These jumpers are for one suite alone. They join two nets, or take a pad the
+board uses itself, so they go in for that suite and come out after it:
+
+| Board | Suite | Jumpers |
+|---|---|---|
+| STM32G474CE | the ADC; last in a session | PA4-PA0, PA5-PA1 |
+| STM32G474CE | the comparator's letter `w`; last in a session | PA4-PA1 |
+| STM32F411CE | the USART, with the USB cable out | PA2-PA12, PA3-PA11, PA0-PA1 |
+| STM32F411CE, STM32F446RE | the SMBus alert of the I2C's letter `n` | PB5-PB12 |
+| STM32F446RE | the two nodes of the bxCAN | PB8-PB9-PB12-PB13 |
+| STM32F429I-DISC1 | the I2C | PB8-PB10, PB9-PB11 |
+| STM32F429I-DISC1 | the USART | PD5-PG9, PD6-PG14, PD3-PD4 |
+
+On the STM32F429I-DISC1 none of the ten nets stands.
 
 ## Adding a chip to a version
 

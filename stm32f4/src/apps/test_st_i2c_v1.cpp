@@ -6,15 +6,18 @@
 // pads, the two DMA streams and the vectors; the clock, the counter and the
 // console are the family's desk (test/st/desk_stm32f4.hpp).
 //
-// THE WIRES, two jumpers that join two instances of the chip, and a third for
-// the SMBus alert where the board leaves its pads free:
+// THE WIRES are the nets `scl` and `sda` of the board's table
+// (test/st/nets_stm32f4.hpp), which join two instances of the chip. The SMBus
+// alert has one of its own, `alert`, put in for this suite alone, for it joins
+// two nets: without it the letter that wants it skips. On the STM32F429ZI
+// the first two are put in for the suite too.
 //
 //   board          signal   the host's pad    the client's pad
-//   STM32F446RE    SCL      PB8  (I2C1)       PB10 (I2C2)
-//                  SDA      PB9               PC12
+//   STM32F446RE    SCL      PB6  (I2C1)       PB10 (I2C2)
+//                  SDA      PB7               PC12
 //                  SMBA     PB5               PB12
-//   STM32F411CE    SCL      PB8  (I2C1)       PB10 (I2C2)
-//                  SDA      PB9               PB3
+//   STM32F411CE    SCL      PB6  (I2C1)       PB10 (I2C2)
+//                  SDA      PB7               PB9
 //                  SMBA     PB5               PB12
 //   STM32F429ZI    SCL      PB8  (I2C1)       PB10 (I2C2)
 //                  SDA      PB9               PB11
@@ -43,6 +46,7 @@
 
 #include "../../../test/st/desk_stm32f4.hpp"
 #include "../../../test/st/i2c_v1_suite.hpp"
+#include "../../../test/st/nets_stm32f4.hpp"
 #include "stm32f4/dma.hpp"
 #include "stm32f4/i2c.hpp"
 
@@ -98,23 +102,35 @@ struct Desk : Stm32f4Desk {
 #if defined(STM32F446xx)
     static constexpr uint8_t client = 2;
     static constexpr I2cPins host_pins{
-        .scl = {'B', 8, PinFunction::af4}, .sda = {'B', 9, PinFunction::af4}, .smba = {'B', 5, PinFunction::af4}};
+        .scl = Nets::near(Net::scl, PinFunction::af4),
+        .sda = Nets::near(Net::sda, PinFunction::af4),
+        .smba = Nets::own("alert", WireEnd::near, PinFunction::af4)};
     static constexpr I2cPins client_pins{
-        .scl = {'B', 10, PinFunction::af4}, .sda = {'C', 12, PinFunction::af4}, .smba = {'B', 12, PinFunction::af4}};
+        .scl = Nets::far(Net::scl, PinFunction::af4),
+        .sda = Nets::far(Net::sda, PinFunction::af4),
+        .smba = Nets::own("alert", WireEnd::far, PinFunction::af4)};
 #elif defined(STM32F411xE)
     static constexpr uint8_t client = 2;
     static constexpr I2cPins host_pins{
-        .scl = {'B', 8, PinFunction::af4}, .sda = {'B', 9, PinFunction::af4}, .smba = {'B', 5, PinFunction::af4}};
+        .scl = Nets::near(Net::scl, PinFunction::af4),
+        .sda = Nets::near(Net::sda, PinFunction::af4),
+        .smba = Nets::own("alert", WireEnd::near, PinFunction::af4)};
     static constexpr I2cPins client_pins{
-        .scl = {'B', 10, PinFunction::af4}, .sda = {'B', 3, PinFunction::af9}, .smba = {'B', 12, PinFunction::af4}};
+        .scl = Nets::far(Net::scl, PinFunction::af4),
+        .sda = Nets::far(Net::sda, PinFunction::af9),
+        .smba = Nets::own("alert", WireEnd::far, PinFunction::af4)};
 #elif defined(STM32F429xx)
     static constexpr uint8_t client = 2;
-    static constexpr I2cPins host_pins{.scl = {'B', 8, PinFunction::af4}, .sda = {'B', 9, PinFunction::af4}};
-    static constexpr I2cPins client_pins{.scl = {'B', 10, PinFunction::af4}, .sda = {'B', 11, PinFunction::af4}};
+    static constexpr I2cPins host_pins{.scl = Nets::own("clock", WireEnd::near, PinFunction::af4),
+                                       .sda = Nets::own("data", WireEnd::near, PinFunction::af4)};
+    static constexpr I2cPins client_pins{.scl = Nets::own("clock", WireEnd::far, PinFunction::af4),
+                                         .sda = Nets::own("data", WireEnd::far, PinFunction::af4)};
 #else
     static constexpr uint8_t client = 3;
-    static constexpr I2cPins host_pins{.scl = {'B', 8, PinFunction::af4}, .sda = {'B', 9, PinFunction::af4}};
-    static constexpr I2cPins client_pins{.scl = {'A', 8, PinFunction::af4}, .sda = {'C', 9, PinFunction::af4}};
+    static constexpr I2cPins host_pins{.scl = Nets::near(Net::scl, PinFunction::af4),
+                                       .sda = Nets::near(Net::sda, PinFunction::af4)};
+    static constexpr I2cPins client_pins{.scl = Nets::far(Net::scl, PinFunction::af4),
+                                         .sda = Nets::far(Net::sda, PinFunction::af4)};
     /// The panel's touch controller.
     static bool foreign(uint8_t a) { return a == 0x38u; }
 #endif
@@ -163,6 +179,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_i2c_v1 - ST's I2C, version 1, on an STM32F4");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

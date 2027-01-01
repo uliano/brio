@@ -14,7 +14,9 @@
 //   PA4 (DAC1_OUT1) - PA0 (ADC1 and ADC2, channel 1)
 //   PA5 (DAC1_OUT2) - PA1 (channel 2, and channel 1's negative input)
 //
-// Nothing else is on the four pads. Without the jumpers most letters fail, for
+// They are this suite's alone, `own` in the board's table
+// (test/st/nets_stm32g4.hpp): each joins two nets, whose other pads are
+// released here, so they go in beside the ten and come out after. Without the jumpers most letters fail, for
 // the two pads are half of what a sequence walks over, beside ADC1's internal
 // reference and temperature sensor; and so do the three that judge the source
 // itself, d's pads, m and n's data. With `source` false they skip and the rest
@@ -38,6 +40,7 @@
 
 #include "../../../test/st/adc_v3_suite.hpp"
 #include "../../../test/st/desk_stm32g4.hpp"
+#include "../../../test/st/nets_stm32g4.hpp"
 #include "stm32g4/adc.hpp"
 #include "stm32g4/dac.hpp"
 #include "stm32g4/dma.hpp"
@@ -74,8 +77,8 @@ struct Desk : Stm32g4Desk {
     // ---- the source: DAC1, over the two jumpers -----------------------------------------
 
     static constexpr bool source = true;
-    static constexpr PinSel pad_a{'A', 0};
-    static constexpr PinSel pad_b{'A', 1};
+    static constexpr PinSel pad_a = Nets::own("first output", WireEnd::far);
+    static constexpr PinSel pad_b = Nets::own("second output", WireEnd::far);
     using Source = Dac<1>;
     static bool source_on() {
         Source::release();
@@ -149,7 +152,8 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_adc_v3 - ST's ADC, version 3, on an STM32G4\r\n"
-                "two jumpers, PA4 to PA0 and PA5 to PA1, and nothing else on the four pads");
+                "two jumpers of its own, PA4 to PA0 and PA5 to PA1: out again for the next suite");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

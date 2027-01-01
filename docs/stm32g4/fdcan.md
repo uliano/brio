@@ -124,5 +124,6 @@ The driver's own gaps are on the version's page
 - **Everything**: every verb is compiled on the thirteen device headers and
   the STM32G474's eight packages (`test/family_stm32g4/fdcan.cpp`), and none
   has run. The version's suite, `test_st_fdcan_v1`, judges it on one board
-  with no wire: it takes FDCAN2 on PB12 and PB13, and wants PB12 left free.
+  with no wire: it takes FDCAN3 on PB3 and PB4, and wants PB3 left free, which the
+  board's table of wires keeps so (`test/st/nets_stm32g4.hpp`).
 - **The errata**: ES0430's items have not been read for this block.

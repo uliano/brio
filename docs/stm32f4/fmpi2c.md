@@ -651,7 +651,8 @@ The driver's own gaps are on the version's page
 Implemented, not bench-verified:
 
 - **the version's suite, on any STM32F4.** It has run on the block's model alone.
-  Two jumpers, PC6 to PC8 and PC7 to PC9, would run it: the chip has one
+  Two jumpers, PC6 to PB6 and PC7 to PB7, would run it, on the nets `scl` and
+  `sda` of the board's table (`test/st/nets_stm32f4.hpp`): the chip has one
   instance, so the far end is the suite's own two pads, and the letters that need
   a target that answers skip.
 - `unstick()` with SysTick stopped: `test_stm32f4_wait` letter d on the

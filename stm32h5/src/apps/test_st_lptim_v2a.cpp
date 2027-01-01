@@ -14,8 +14,9 @@
 //   PA1 LPTIM1_IN1 (AF5)   PA2 LPTIM1_IN2 (AF5)   PB4 LPTIM1_CH2 (AF4)
 //   PC4 LPTIM2_ETR (AF3), on the packages of 64 pins and more
 //
-// A jumper from PB4 to PB14, from PA0 to PA1 or from PA2 to PC7 may stay:
-// the far pad is left released. The 32.768 kHz crystal must be fitted. The
+// Of the board's table (test/st/nets_stm32h5.hpp) PC4 is bare; the others are
+// each on a net of its own where the board has it, `cts_rts`, `tx_rx` and
+// `miso`, whose other pad is released. The 32.768 kHz crystal must be fitted. The
 // console is USART1 on PA9 (TX) and PA10 (RX), 115200 baud.
 //
 // build: boards = h562rg,h562vg,h523ce
@@ -27,6 +28,7 @@
 
 #include "../../../test/st/desk_stm32h5.hpp"
 #include "../../../test/st/lptim_v2a_suite.hpp"
+#include "../../../test/st/nets_stm32h5.hpp"
 #include "stm32h5/exti.hpp"
 #include "stm32h5/lptim.hpp"
 #include "stm32h5/tim.hpp"
@@ -45,12 +47,12 @@ struct Desk : Stm32h5Desk {
     using Instances = std::conditional_t<lptim_present(6), std::integer_sequence<uint8_t, 1, 2, 3, 4, 5, 6>,
                                          std::integer_sequence<uint8_t, 1, 2>>;
 
-    static constexpr PinSel in1{'A', 1, PinFunction::af5};
-    static constexpr PinSel in2{'A', 2, PinFunction::af5};
+    static constexpr PinSel in1 = Nets::alone('A', 1, PinFunction::af5);
+    static constexpr PinSel in2 = Nets::alone('A', 2, PinFunction::af5);
     static constexpr uint8_t out_channel = 1;
-    static constexpr PinSel out{'B', 4, PinFunction::af4};
+    static constexpr PinSel out = Nets::near(Net::miso, PinFunction::af4);
     static constexpr uint8_t etr_timer = 2;
-    static constexpr PinSel etr{'C', 4, PinFunction::af3};
+    static constexpr PinSel etr = Nets::bare_or_none('C', 4, PinFunction::af3);
     static constexpr bool has_etr = etr.valid();
     static constexpr PinPull pull_up = PinPull::up;
     static constexpr PinPull pull_down = PinPull::down;
@@ -129,6 +131,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_lptim_v2a - ST's low-power timer, version 2a, on an STM32H5");
+    Nets::rest();
     Suite::letters();
     Desk::bench.letter('t', "the chip's table: EXTI line 49, the HSI captured", &table);
     Desk::serve();

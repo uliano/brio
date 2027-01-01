@@ -12,9 +12,11 @@
 // its channels 4 and 5 (letter v). What the boards have on them is stated in
 // load(): the NUCLEO-F446RE its LED on PA5, the STM32F429I-DISC1 its
 // display's VSYNC on PA4; the level of a loaded pad is not judged. On the
-// NUCLEO-F446RE the program drives PC9, free on its headers, for the trigger
-// input of EXTI line 9; the discovery boards have a use of their own for that
-// pad and the row is not there.
+// NUCLEO-F446RE the wire of the ADC's suite (`first output` in
+// test/st/nets_stm32f4.hpp) stays on PA4, its other end released, and the
+// program drives PC9, which that table keeps bare, for the trigger input of
+// EXTI line 9; the discovery boards have a use of their own for that pad and
+// the row is not there.
 //
 // The STM32F411 has no DAC, so the black pill is not in the list.
 //
@@ -26,6 +28,7 @@
 #include <span>
 
 #include "../../../test/st/desk_stm32f4.hpp"
+#include "../../../test/st/nets_stm32f4.hpp"
 #include "stm32f4/adc.hpp"
 #include "stm32f4/dac.hpp"
 #include "stm32f4/dma.hpp"
@@ -45,7 +48,7 @@ struct Desk : Stm32f4Desk {
 
     static constexpr DacTrigger absent = static_cast<DacTrigger>(8);
 #if defined(STM32F446xx)
-    using Line9 = Pin<'C', 9>;
+    using Line9 = Nets::PinOf<Nets::bare('C', 9)>;
 #endif
     static constexpr DacEdge<DacTrigger> edges[] = {
         dac_timer_edge<Tim<6>>("TIM6's TRGO", DacTrigger::tim6_trgo),
@@ -165,6 +168,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 int main() {
     Desk::begin("test_st_dac_v2 - ST's DAC, version 2, on an STM32F4\r\n"
                 "PA4 and PA5 are driven: nothing else may drive them, take their wires out");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

@@ -81,6 +81,9 @@ input while it runs. No two-board test (a test
 of a bench suite that needs a peer board on the wires) runs on this
 stratum yet.
 
+The pair's wires come off before the jumpers of the board's table of wires
+(`test/st/nets_stm32g4.hpp`) go in.
+
 ## Not covered yet
 
 Driver gaps:

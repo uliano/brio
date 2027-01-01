@@ -6,11 +6,10 @@
 // two pads, the kernel clock and the vectors; the clock, the counter and the
 // console are the family's desk (test/st/desk_stm32g0.hpp).
 //
-// NO WIRE. The node is FDCAN1, its receive pad PC4 and its transmit pad PC5,
-// or PD0 and PD1 on the LQFP48, which does not bond the first two; all AF3
-// (DS13560 tables 17 and 18). Nothing may be connected to the receive pad:
-// its pull is the bus of the letters that need one. The far end of a wire on
-// the transmit pad must drive nothing.
+// NO WIRE. The node is FDCAN1, its receive pad PD0 and its transmit pad PD1,
+// both AF3 and bonded by both packages. Both are bare by the board's table
+// (test/st/nets_stm32g0.hpp): the pull of the first is the bus of the letters
+// that need one.
 //
 // THE KERNEL CLOCK is PCLK, 64 MHz.
 //
@@ -23,6 +22,7 @@
 
 #include "../../../test/st/desk_stm32g0.hpp"
 #include "../../../test/st/fdcan_v1_suite.hpp"
+#include "../../../test/st/nets_stm32g0.hpp"
 #include "stm32g0/fdcan.hpp"
 
 namespace {
@@ -33,10 +33,8 @@ struct Desk : Stm32g0Desk {
     using Chip = Stm32g0Fdcan;
 
     static constexpr uint8_t node = 1;
-    /// The LQFP48 does not bond PC4 and PC5.
-    static constexpr bool on_port_d = package == Package::lqfp48;
-    static constexpr PinSel rx = on_port_d ? PinSel{'D', 0, PinFunction::af3} : PinSel{'C', 4, PinFunction::af3};
-    static constexpr PinSel tx = on_port_d ? PinSel{'D', 1, PinFunction::af3} : PinSel{'C', 5, PinFunction::af3};
+    static constexpr PinSel rx = Nets::bare('D', 0, PinFunction::af3);
+    static constexpr PinSel tx = Nets::bare('D', 1, PinFunction::af3);
     static constexpr FdcanClock kernel = FdcanClock::pclk;
     static constexpr uint32_t kernel_hz = Clock::pclk_hz;
 
@@ -59,6 +57,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_fdcan_v1 - ST's FDCAN, version 1, on an STM32G0");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

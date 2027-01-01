@@ -106,7 +106,9 @@ where five software events moved nothing
 ## On the bench boards
 
 **STM32G0B1RE.** The versions' pages are measured here unless they name another
-chip. The suites' USART is USART1 on PB6, which must reach nothing.
+chip. The suites' USART is USART1 on PB6, which nothing may hold: it is on the net
+`rx_tx` of the board's table (`test/st/nets_stm32g0.hpp`), whose other pad the
+suites release.
 
 **STM32G071RB.** One controller of seven channels. The engines, the block
 streams, the player, the receive ring and the generators gave the STM32G0B1RE's

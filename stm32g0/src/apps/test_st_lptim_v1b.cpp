@@ -15,8 +15,9 @@
 //   PB5 LPTIM1_IN1   PB7 LPTIM1_IN2   PB6 LPTIM1_ETR   PB0 LPTIM1_OUT, AF5
 //   PA1 COMP1's plus input (letter t)
 //
-// On a board whose PB5 reaches another one, that one is held in reset while
-// the suite runs. The 32.768 kHz crystal must be fitted. The console is
+// Of the board's table (test/st/nets_stm32g0.hpp) PB0 is bare; each of the
+// others is bare too, or on a net of its own whose other pads are released.
+// The 32.768 kHz crystal must be fitted. The console is
 // USART2 on PA2 (TX) and PA3 (RX), 115200 baud.
 //
 // build: boards = g0b1cb,g0b1re,g071rb
@@ -28,6 +29,7 @@
 
 #include "../../../test/st/desk_stm32g0.hpp"
 #include "../../../test/st/lptim_v1b_suite.hpp"
+#include "../../../test/st/nets_stm32g0.hpp"
 #include "stm32g0/comp.hpp"
 #include "stm32g0/dma.hpp"
 #include "stm32g0/lptim.hpp"
@@ -44,10 +46,10 @@ struct Desk : Stm32g0Desk {
     static constexpr uint8_t other = 2;
     using Instances = std::integer_sequence<uint8_t, 1, 2>;
 
-    static constexpr PinSel in1{'B', 5, PinFunction::af5};
-    static constexpr PinSel in2{'B', 7, PinFunction::af5};
-    static constexpr PinSel etr{'B', 6, PinFunction::af5};
-    static constexpr PinSel out{'B', 0, PinFunction::af5};
+    static constexpr PinSel in1 = Nets::near(Net::mosi, PinFunction::af5);
+    static constexpr PinSel in2 = Nets::alone('B', 7, PinFunction::af5);
+    static constexpr PinSel etr = Nets::alone('B', 6, PinFunction::af5);
+    static constexpr PinSel out = Nets::bare('B', 0, PinFunction::af5);
     static constexpr bool has_etr = true;
     static constexpr uint8_t etr_timer = 1;
     static constexpr PinPull pull_up = PinPull::up;
@@ -141,8 +143,8 @@ void output_to_the_dma() {
 
 /// COMP1's plus input charged to a rail through its own pad, then left to the
 /// comparator, whose minus input is half the reference.
+using Plus = Nets::PinOf<Nets::third(Net::nss)>;   // PA1
 void comparator(bool high) {
-    using Plus = Pin<'A', 1>;
     Plus::output(high);
     (void)delay_us(Desk::clock, 300);
     Plus::analog();
@@ -185,7 +187,7 @@ void table() {
                   up && ok && waits && L1::count_raw() != 0u && (L1::status() & LptimFlag::exttrig) != 0u);
     L1::release();
     (void)C1::release();
-    Pin<'A', 1>::analog();
+    Plus::analog();
 }
 
 } // namespace
@@ -196,6 +198,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_lptim_v1b - ST's low-power timer, version 1b, on an STM32G0");
+    Nets::rest();
     Suite::letters();
     Desk::bench.letter('t', "the chip's connections: the output to the DMA, a comparator in", &table);
     Desk::serve();

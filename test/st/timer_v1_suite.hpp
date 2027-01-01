@@ -39,7 +39,8 @@
  * link(slave, master), the trigger by which one reaches the other: the meter
  * from the source and from `advanced`, `advanced` from the source, the source
  * from the meter, the watcher from the counter. timer_hz(n), a timer's clock.
- * `Burst`, a DMA engine that writes half-words, or the family's empty slot,
+ * `Burst`, a DMA engine that writes half-words, or words where the meter
+ * counts 32 bits, or the family's empty slot,
  * and `burst_request`, the meter's update on it. inner_reader, a timer whose
  * TI1 can read, by TISEL's `inner_code`, channel `inner_source` of the source
  * inside the chip, which has its pad at `inner_pad`; 0 for none.
@@ -76,6 +77,7 @@
 
 #include <array>
 #include <span>
+#include <type_traits>
 #include <utility>
 
 #include "st/timer_v1.hpp"
@@ -1560,6 +1562,8 @@ private:
             (void)S::pulse_generator(3, 50);
             S::enable(true);
             judge("a pulse of 50 times 8 clocks at the match, its period", TimOutputMode::pulse_on_compare, 100, p, 400);
+        } else if constexpr (version2 && S::has_encoder) {
+            bench().skip("the direction and the pulse at the match: channels 3 and 4 alone have them, and the wave leaves another");
         }
         bench().verdict("a channel switched off", S::channel_enable(wave, false) && !S::channel_enabled(wave));
     }
@@ -1713,7 +1717,9 @@ private:
             // Two compare values an update. The low four bits are 0: a
             // half-word is repeated on the 32 bits of the bus, and bits 19:16
             // of a CCR are the dithering's.
-            static constexpr std::array<uint16_t, 6> rows{0x1230, 0x0450, 0x0670, 0x0890, 0x0AB0, 0x0CD0};
+            // A meter of 32 bits takes them as words.
+            using Item = std::conditional_t<M::counter_bits == 32u, uint32_t, uint16_t>;
+            static constexpr std::array<Item, 6> rows{0x1230, 0x0450, 0x0670, 0x0890, 0x0AB0, 0x0CD0};
             M::init();
             (void)M::configure({.period = 0xFFFF});
             (void)M::output_channel(0, {.mode = TimOutputMode::pwm1, .preload = false});
@@ -1728,7 +1734,7 @@ private:
             burst_flags_ = 0;
             Chip::template arm_engine<Burst>(M::dmar_address(), Desk::burst_request, Chip::dma_level_waits,
                                              Chip::dma_irq_end);
-            const bool started = Burst::start(std::span<const uint16_t>(rows));
+            const bool started = Burst::start(std::span<const Item>(rows));
             M::interrupts(M::update_dma, true);
             for (uint8_t i = 0; i < 3u; ++i) {
                 M::update();

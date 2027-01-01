@@ -97,7 +97,8 @@ The driver's own gaps are on the version's page
 **Implemented but not bench-verified:**
 
 - **the version's suite, on any STM32G0**: it has run on the block's model
-  alone. It needs no wire, only PC4 left free, or PD0 on the LQFP48.
+  alone. It needs no wire, only its receive pad left free, which the board's table of
+  wires keeps so (`test/st/nets_stm32g0.hpp`: PD0, its transmit pad PD1).
 - **the pads but PC4, PC5, PB8 and PB9**: compile only.
 - **the two vectors shared with a running TIM16 or TIM17**, with this form of
   the driver.

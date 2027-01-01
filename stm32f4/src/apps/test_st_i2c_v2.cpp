@@ -7,14 +7,16 @@
 // console are the family's desk (test/st/desk_stm32f4.hpp).
 //
 // The chip has one instance of the block, the FMPI2C1, so the other end of the
-// bus is a hand: two free pads the suite drives as open-drain outputs. The
-// letters that need two blocks say that they are skipped.
+// bus is a hand: two pads the suite drives as open-drain outputs. The letters
+// that need two blocks say that they are skipped.
 //
-// THE WIRES, two jumpers:
+// THE WIRES are the nets `scl` and `sda` of the board's table
+// (test/st/nets_stm32f4.hpp). Each has a third pad, the far end of the suite
+// of the I2C version 1, released here:
 //
-//   signal   FMPI2C1   the hand
-//   SCL      PC6       PC8
-//   SDA      PC7       PC9
+//   signal   FMPI2C1   the hand   released
+//   SCL      PC6       PB6        PB10
+//   SDA      PC7       PB7        PC12
 //
 // The pads' own pull-ups, some 40 kOhm at each end, are enough, and slow: an
 // edge of a wire of 60 pF rises in a microsecond, one of 130 pF in two and a
@@ -32,6 +34,7 @@
 
 #include "../../../test/st/desk_stm32f4.hpp"
 #include "../../../test/st/i2c_v2_suite.hpp"
+#include "../../../test/st/nets_stm32f4.hpp"
 #include "stm32f4/dma.hpp"
 #include "stm32f4/fmpi2c.hpp"
 
@@ -44,9 +47,10 @@ struct Desk : Stm32f4Desk {
 
     static constexpr uint8_t host = 1;
     static constexpr uint8_t client = 1;
-    static constexpr FmpI2cPins host_pins{.scl = {'C', 6, PinFunction::af4}, .sda = {'C', 7, PinFunction::af4}};
+    static constexpr FmpI2cPins host_pins{.scl = Nets::third(Net::scl, PinFunction::af4),
+                                          .sda = Nets::third(Net::sda, PinFunction::af4)};
     static constexpr FmpI2cPins client_pins = host_pins;
-    static constexpr FmpI2cPins hand{.scl = {'C', 8}, .sda = {'C', 9}};
+    static constexpr FmpI2cPins hand{.scl = Nets::near(Net::scl), .sda = Nets::near(Net::sda)};
     static constexpr StI2cSetup<Chip> setup{.kernel = FmpI2cClock::hsi,
                                             .internal_pull_up = true,
                                             .bus = StI2cBusTiming{3000, 300, 250, 0}};
@@ -76,6 +80,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_i2c_v2 - ST's I2C, version 2, on an STM32F446");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

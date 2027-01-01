@@ -7,21 +7,19 @@
 // and the vectors; the clock, the counter and the console are the family's desk
 // (test/st/desk_stm32f4.hpp).
 //
-// THE WIRE AND THE FREE PADS, by board. The wire is one jumper with nothing
-// else on it; the free pads have nothing connected.
+// THE WIRE AND THE FREE PADS, by board, from its table of wires
+// (test/st/nets_stm32f4.hpp). The wire is one jumper, a net of two pads; the
+// others are bare, or on a net whose other pads are released.
 //
 //                                   STM32F411CE     STM32F446RE
 //                                   black pill      Nucleo-64
-//   the jumper                      PB5 - PB7       PC10 - PC12
-//   the set                         PB0, PB1        PC0 to PC3
-//   a pin of 0 to 7, one of 8 to 15 PA1, PB10       PC4, PC8
-//   the one letter k freezes        PB6             PC5
+//   the jumper                      PA4 - PB12      PA10 - PC10
+//   the set                         PA2, PA3        PC1 to PC3
+//   a pin of 0 to 7, one of 8 to 15 PB0, PB8        PC4, PC8
+//   the one letter k freezes        PA7             PC5
 //
-// The black pill's are none of the pads with a wire to the board it is paired
-// with: PA2, PA3, PA8, PB8, PB9 and PB12 to PB15. PA0 is its key.
-//
-// The two discovery boards are not here: their free pads are to be read off
-// their schematics first. The console is the family's desk's.
+// The two discovery boards are not here: no net of theirs is free of the
+// board's own resistors. The console is the family's desk's.
 //
 // Letter a judges what the registers held when the program started, so the
 // board is reset, not only restarted by a debugger, before it. Letter k
@@ -35,6 +33,7 @@
 
 #include "../../../test/st/desk_stm32f4.hpp"
 #include "../../../test/st/gpio_v2_suite.hpp"
+#include "../../../test/st/nets_stm32f4.hpp"
 
 namespace {
 
@@ -44,17 +43,17 @@ struct Desk : Stm32f4Desk {
     using Chip = Stm32f4Gpio;
     using Sel = PinSel;
 #if defined(STM32F411xE)
-    static constexpr Sel near{'B', 5}, far{'B', 7};
-    static constexpr Sel low{'A', 1}, high{'B', 10};
-    static constexpr char group_port = 'B';
-    static constexpr uint16_t group = 0x0003;
-    static constexpr Sel lock{'B', 6};
+    static constexpr Sel near = Nets::near(Net::nss), far = Nets::far(Net::nss);
+    static constexpr Sel low = Nets::bare('B', 0), high = Nets::bare('B', 8);
+    static constexpr char group_port = 'A';
+    static constexpr uint16_t group = (1u << Nets::near(Net::tx_rx).pin) | (1u << Nets::near(Net::rx_tx).pin);
+    static constexpr Sel lock = Nets::far(Net::cts_rts);
 #else
-    static constexpr Sel near{'C', 10}, far{'C', 12};
-    static constexpr Sel low{'C', 4}, high{'C', 8};
+    static constexpr Sel near = Nets::near(Net::rx_tx), far = Nets::far(Net::rx_tx);
+    static constexpr Sel low = Nets::bare('C', 4), high = Nets::bare('C', 8);
     static constexpr char group_port = 'C';
-    static constexpr uint16_t group = 0x000F;
-    static constexpr Sel lock{'C', 5};
+    static constexpr uint16_t group = Nets::bare_set('C', 1, 2, 3);
+    static constexpr Sel lock = Nets::bare('C', 5);
 #endif
 };
 
@@ -72,6 +71,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 int main() {
     Suite::note_reset();
     Desk::begin("test_st_gpio_v2 - ST's GPIO, version 2, on an STM32F4");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

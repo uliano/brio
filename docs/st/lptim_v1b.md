@@ -253,8 +253,8 @@ One suite judges the driver for every chip that carries the block:
 `test/st/lptim_v1b_suite.hpp`, over the letters it shares with version 2a
 (`test/st/lptim_suite_parts.hpp`). **No board has run it: it has run on the
 block's model only.** It needs no wire. Every input is walked by its own
-pad's pull and the output is read back on its own pad, so those pads must
-be free. Most letters time the counter on the crystal, in whole periods,
+pad's pull and the output is read back on its own pad, so nothing may hold
+those pads. Most letters time the counter on the crystal, in whole periods,
 against the desk's cycle counter.
 
 | Letter | What it judges |

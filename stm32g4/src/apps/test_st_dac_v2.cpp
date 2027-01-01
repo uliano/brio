@@ -11,12 +11,11 @@
 // letter, in lower case. DAC3, which reaches no pad and has no buffer, has in
 // upper case the letters its own table decides.
 //
-// NOTHING TO WIRE, AND TWO PADS TO LEAVE FREE: DAC1 drives PA4 and PA5, and
-// ADC2 reads them back on its channels 17 and 13 (letter v). On a board whose
-// PA4 and PA5 reach another one, those two wires are out, or the other board
-// has its two pads in their reset state: a level on the wire is a wrong
-// verdict in v and two outputs against each other. The console says so at the
-// start. Every other letter reads the block's registers and passes with
+// NOTHING TO WIRE: DAC1 drives PA4 and PA5, and ADC2 reads them back on its
+// channels 17 and 13 (letter v). By the board's table
+// (test/st/nets_stm32g4.hpp) they are on the net `nss` and on the timers' wire,
+// whose other pads are released: a level on either is a wrong verdict in v and
+// two outputs against each other. Every other letter reads the block's registers and passes with
 // anything on the pads.
 //
 // The trigger inputs of EXTI line 9 and of the high-resolution timer are not
@@ -30,6 +29,7 @@
 #include <array>
 
 #include "../../../test/st/desk_stm32g4.hpp"
+#include "../../../test/st/nets_stm32g4.hpp"
 #include "stm32g4/adc.hpp"
 #include "stm32g4/dac.hpp"
 #include "stm32g4/dma.hpp"
@@ -106,8 +106,8 @@ struct Desk : Stm32g4Desk {
     static constexpr bool reads_pads = n == 1u;
     static uint32_t level(uint8_t ch) {
         using Reader = Adc<2>;
-        using First = AnalogIn<Pin<'A', 4>>;
-        using Second = AnalogIn<Pin<'A', 5>>;
+        using First = AnalogIn<Nets::PinOf<Nets::near(Net::nss)>>;
+        using Second = AnalogIn<Nets::PinOf<Nets::own("wave", WireEnd::far)>>;
         static bool ready = false;
         if (!ready) {
             ready = Reader::init(clock, AdcConfig{.sample = AdcSampleTime::c640_5});
@@ -158,7 +158,8 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Stm32g4Desk::begin("test_st_dac_v2 - ST's DAC, version 7, on an STM32G4\r\n"
-                       "PA4 and PA5 are driven: nothing else may drive them, take their wires out");
+                       "PA4 and PA5 are driven: nothing else may drive them");
+    Nets::rest();
     Slow::letters();
     Fast::second_letters();
     Stm32g4Desk::serve();

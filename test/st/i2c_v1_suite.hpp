@@ -26,7 +26,7 @@
  *         static constexpr Clock clock{};    // one object of it
  *         static constexpr uint8_t host = 1, client = 2;    // the two instances
  *         static constexpr I2cV1PinsOf<Chip> host_pins{...}, client_pins{...};
- *                                            // `smba` where a third wire joins the two pads
+ *                                            // `smba` where a third wire may join the two pads
  *         static constexpr bool internal_pull_up = ...;     // no resistors on the wires
  *         static constexpr I2cV1Speed fastest = ...;        // what the wires' pull-ups carry
  *         using HostTx = ..., HostRx = ...;  // DMA engines of bytes, or Chip::NoEngine
@@ -1876,6 +1876,20 @@ private:
     // n - SMBus
     // =============================================================================
 
+    /// Whether the third wire is in, asked of the two pads as plain ones: the
+    /// client's pulls low, the host's follows it or its own pull-up.
+    static bool alert_wired() {
+        using Near = typename C::template Pad<Desk::host_pins.smba>;
+        using Far = typename C::template Pad<Desk::client_pins.smba>;
+        Near::input(C::PinPull::up);
+        Far::output(false, {.open_drain = true});
+        settle();
+        const bool wired = !Near::read();
+        Far::release();
+        Near::release();
+        return wired;
+    }
+
     static void smbus() {
         auto& bench = Desk::bench;
         quiet();
@@ -1942,6 +1956,11 @@ private:
         HostHand::let_go();
 
         if constexpr (Desk::host_pins.smba.valid() && Desk::client_pins.smba.valid()) {
+            if (!alert_wired()) {
+                bench.skip("the jumper of the alert is not in");
+                quiet();
+                return;
+            }
             // The device's ALERT on the wire of the host's.
             H::smbus({.enabled = true, .host = true});
             Host::claim_smba_pad(true);

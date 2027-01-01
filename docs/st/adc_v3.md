@@ -630,7 +630,9 @@ build-cmake/host/test_st_adc_v3
 project, and its source names the pads and what drives them. On an STM32H5
 nothing is wired: the DAC's two outputs are on pads of the converters. On an
 STM32G4 two jumpers bring them to pads both converters have, PA4 to PA0 and
-PA5 to PA1.
+PA5 to PA1. They would join two of the nets the other suites use, so they are
+put in for this suite and taken out after it (`first output` and `second
+output` in `test/st/nets_stm32g4.hpp`).
 `brio flash` writes it, and `brio run <board> z` runs every letter and counts
 the verdicts.
 

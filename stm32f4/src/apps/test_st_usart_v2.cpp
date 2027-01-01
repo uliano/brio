@@ -9,7 +9,11 @@
 //
 // THE WIRES. Two instances of the chip, one on each APB bus, crossed; the near
 // one's flow control is joined to itself: three jumpers. The near one's CK is
-// read back by the program and stays unconnected.
+// read back by the program, with nothing that drives it. On the NUCLEO-F446RE
+// they are the nets `tx_rx`, `rx_tx` and `cts_rts` of the board's table
+// (test/st/nets_stm32f4.hpp). The other two boards have taken pads the suite
+// cannot do without, so there the three are put in for it alone: `near to
+// far`, `far to near` and `flow control` in the table.
 //
 //   board     near TX - far RX   near RX - far TX   near CTS - near RTS   near CK
 //   f446re    PA9     - PC11     PA10    - PC10     PA11     - PA12       PA8
@@ -19,15 +23,15 @@
 //   f446re: USART1 and USART3 (DS10693 table 11).
 //   f411ce: USART2 and USART6 (DS10314 table 9). PA11 and PA12 are the USB-C
 //           connector's data lines too: the cable stays out. PA0 is the
-//           board's button: nobody presses it.
+//           board's button: nobody presses it. PA1 is on the net `mosi` and
+//           PA4 on `nss`, both released.
 //   f429zi: USART2 and USART6 (DocID024030 table 12). PG14 lights the red LED,
 //           which holds that wire low where only a pull-up would raise it:
 //           one verdict of p and one of u say so and are not judged. PD3 and
 //           PD6 are inputs of the display too, which no letter wakes.
 //
 // Letters a, b and c need no wire, nor do the first and the last verdict of n;
-// j, o and q need all three, the others the two of the link. On a board whose
-// pads reach another one, that one is held in reset while the suite runs.
+// j, o and q need all three, the others the two of the link.
 //
 // build: boards = f446re,f411ce,f429zi
 // build: monitor_speed = 115200
@@ -35,6 +39,7 @@
 #include <stdint.h>
 
 #include "../../../test/st/desk_stm32f4.hpp"
+#include "../../../test/st/nets_stm32f4.hpp"
 #include "../../../test/st/usart_v2_suite.hpp"
 #include "stm32f4/dma.hpp"
 #include "stm32f4/nvic.hpp"
@@ -50,11 +55,13 @@ struct Desk : Stm32f4Desk {
 #if defined(STM32F446xx)
     static constexpr uint8_t near = 1;
     static constexpr uint8_t far = 3;
-    static constexpr UartPins near_pins{.tx = {'A', 9, PinFunction::af7}, .rx = {'A', 10, PinFunction::af7}};
-    static constexpr UartPins far_pins{.tx = {'C', 10, PinFunction::af7}, .rx = {'C', 11, PinFunction::af7}};
-    static constexpr PinSel near_cts{'A', 11, PinFunction::af7};
-    static constexpr PinSel near_rts{'A', 12, PinFunction::af7};
-    static constexpr PinSel near_ck{'A', 8, PinFunction::af7};
+    static constexpr UartPins near_pins{.tx = Nets::near(Net::tx_rx, PinFunction::af7),
+                                        .rx = Nets::near(Net::rx_tx, PinFunction::af7)};
+    static constexpr UartPins far_pins{.tx = Nets::far(Net::rx_tx, PinFunction::af7),
+                                       .rx = Nets::far(Net::tx_rx, PinFunction::af7)};
+    static constexpr PinSel near_cts = Nets::near(Net::cts_rts, PinFunction::af7);
+    static constexpr PinSel near_rts = Nets::far(Net::cts_rts, PinFunction::af7);
+    static constexpr PinSel near_ck = Nets::bare('A', 8, PinFunction::af7);
     using NearTx = DmaTxEngine<2, 7, 4>;
     using NearRx = DmaRxEngine<2, 5, 4>;
     using FarTx = DmaTxEngine<1, 3, 4>;
@@ -63,21 +70,17 @@ struct Desk : Stm32f4Desk {
 #else
     static constexpr uint8_t near = 2;
     static constexpr uint8_t far = 6;
+    static constexpr UartPins near_pins{.tx = Nets::own("near to far", WireEnd::near, PinFunction::af7),
+                                        .rx = Nets::own("far to near", WireEnd::near, PinFunction::af7)};
+    static constexpr UartPins far_pins{.tx = Nets::own("far to near", WireEnd::far, PinFunction::af8),
+                                       .rx = Nets::own("near to far", WireEnd::far, PinFunction::af8)};
+    static constexpr PinSel near_cts = Nets::own("flow control", WireEnd::near, PinFunction::af7);
+    static constexpr PinSel near_rts = Nets::own("flow control", WireEnd::far, PinFunction::af7);
 #if defined(STM32F411xE)
-    static constexpr UartPins near_pins{.tx = {'A', 2, PinFunction::af7}, .rx = {'A', 3, PinFunction::af7}};
-    static constexpr UartPins far_pins{.tx = {'A', 11, PinFunction::af8}, .rx = {'A', 12, PinFunction::af8}};
-    static constexpr PinSel near_cts{'A', 0, PinFunction::af7};
-    static constexpr PinSel near_rts{'A', 1, PinFunction::af7};
-    static constexpr PinSel near_ck{'A', 4, PinFunction::af7};
-#elif defined(STM32F429xx)
-    static constexpr UartPins near_pins{.tx = {'D', 5, PinFunction::af7}, .rx = {'D', 6, PinFunction::af7}};
-    static constexpr UartPins far_pins{.tx = {'G', 14, PinFunction::af8}, .rx = {'G', 9, PinFunction::af8}};
-    static constexpr PinSel near_cts{'D', 3, PinFunction::af7};
-    static constexpr PinSel near_rts{'D', 4, PinFunction::af7};
-    static constexpr PinSel near_ck{'D', 7, PinFunction::af7};
-    static constexpr bool far_tx_loaded = true;
+    static constexpr PinSel near_ck = Nets::near(Net::nss, PinFunction::af7);
 #else
-#error "this board's pads are not stated"
+    static constexpr PinSel near_ck = Nets::bare('D', 7, PinFunction::af7);
+    static constexpr bool far_tx_loaded = true;
 #endif
     using NearTx = DmaTxEngine<1, 6, 4>;
     using NearRx = DmaRxEngine<1, 5, 4>;
@@ -128,6 +131,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_usart_v2 - ST's USART, version 2, on an STM32F4");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

@@ -15,9 +15,9 @@
 //   PB5 LPTIM1_IN1 (AF11)   PB7 LPTIM1_IN2 (AF11)   PB6 LPTIM1_ETR (AF11)
 //   PB2 LPTIM1_OUT (AF1)
 //
-// PB7 is also an I2C line: its external pull-up, stronger than the pad's own
-// pull-down, must be off the pad, or the encoder's letters fail. The
-// 32.768 kHz crystal must be fitted. The console is the board's
+// By the board's table (test/st/nets_stm32g4.hpp) PB2 is bare and the others
+// are on three nets, `mosi`, `tx_rx` and `rx_tx`, which have no pull-up and
+// whose other pads are released. The 32.768 kHz crystal must be fitted. The console is the board's
 // (boards/g474ce/board.hpp).
 //
 // build: boards = g474ce
@@ -29,6 +29,7 @@
 
 #include "../../../test/st/desk_stm32g4.hpp"
 #include "../../../test/st/lptim_v1b_suite.hpp"
+#include "../../../test/st/nets_stm32g4.hpp"
 #include "stm32g4/lptim.hpp"
 
 namespace {
@@ -42,10 +43,10 @@ struct Desk : Stm32g4Desk {
     static constexpr uint8_t other = 0;
     using Instances = std::integer_sequence<uint8_t, 1>;
 
-    static constexpr PinSel in1{'B', 5, PinFunction::af11};
-    static constexpr PinSel in2{'B', 7, PinFunction::af11};
-    static constexpr PinSel etr{'B', 6, PinFunction::af11};
-    static constexpr PinSel out{'B', 2, PinFunction::af1};
+    static constexpr PinSel in1 = Nets::near(Net::mosi, PinFunction::af11);
+    static constexpr PinSel in2 = Nets::far(Net::tx_rx, PinFunction::af11);
+    static constexpr PinSel etr = Nets::far(Net::rx_tx, PinFunction::af11);
+    static constexpr PinSel out = Nets::bare('B', 2, PinFunction::af1);
     static constexpr bool has_etr = true;
     static constexpr uint8_t etr_timer = 1;
     static constexpr PinPull pull_up = PinPull::up;
@@ -93,6 +94,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_lptim_v1b - ST's low-power timer, version 1b, on an STM32G4");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

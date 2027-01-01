@@ -8,12 +8,12 @@
 // console are the family's desk (test/st/desk_stm32f4.hpp).
 //
 // NO WIRE. The requester is a USART in single-wire mode on one pad, its
-// pull-up on, which nothing may drive and nothing may hold low:
+// pull-up on, which nothing may drive and nothing may hold low. Two of the pads
+// are on a net of the board's table (test/st/nets_stm32f4.hpp), whose other
+// pads are released; a pull-up on the wire does it no harm:
 //
-//   STM32F446RE   USART6 on PC6
-//   STM32F411CE   USART2 on PA2: on the board's breadboard pair it reaches
-//                 the other board's PA10, which must stay an input, as a reset
-//                 leaves it (docs/boards/blackpill-f411ce.md)
+//   STM32F446RE   USART6 on PC6, of the net `scl`
+//   STM32F411CE   USART2 on PA2, of the net `tx_rx`
 //   STM32F429ZI   USART2 on PD5
 //   STM32F469NI   USART6 on PG14, the Arduino header's D1: that connector empty
 //
@@ -29,6 +29,7 @@
 
 #include "../../../test/st/desk_stm32f4.hpp"
 #include "../../../test/st/dma_v2_suite.hpp"
+#include "../../../test/st/nets_stm32f4.hpp"
 #include "stm32f4/dma.hpp"
 
 namespace {
@@ -46,10 +47,10 @@ consteval DmaV2Cell cell() {
 /// A USART as the suite's requester: single-wire mode joins its receiver to
 /// its transmitter inside the chip (RM0090 30.3.10), and the pad, released
 /// between two blocks, is held high by its pull.
-template <uint8_t usart, char port, uint8_t bit_of_port, PinFunction function>
+template <uint8_t usart, PinSel pad>
 struct StreamPort {
     using U = Usart<usart>;
-    using Pad = Pin<port, bit_of_port>;
+    using Pad = Nets::PinOf<pad>;
 
     static constexpr DmaV2Cell tx_cell = cell<usart, true>();
     static constexpr DmaV2Cell rx_cell = cell<usart, false>();
@@ -61,7 +62,7 @@ struct StreamPort {
     static bool open(uint32_t bit) {
         U::bus_clock(true);
         U::reset();
-        Pad::function(function, {.pull = PinPull::up, .speed = PinSpeed::high});
+        Pad::function(pad.function, {.pull = PinPull::up, .speed = PinSpeed::high});
         const uint32_t brr = (bit + ratio - 1u) / ratio;
         const bool ok = brr <= 0xFFFFu && U::configure(UartFormat{}, static_cast<uint16_t>(brr)) && U::half_duplex(true);
         U::transmitter(true);
@@ -103,13 +104,13 @@ private:
 struct Desk : Stm32f4Desk {
     using Chip = Stm32f4Dma;
 #if defined(STM32F446xx)
-    using Port = StreamPort<6, 'C', 6, PinFunction::af8>;
+    using Port = StreamPort<6, Nets::third(Net::scl, PinFunction::af8)>;
 #elif defined(STM32F411xE)
-    using Port = StreamPort<2, 'A', 2, PinFunction::af7>;
+    using Port = StreamPort<2, Nets::near(Net::tx_rx, PinFunction::af7)>;
 #elif defined(STM32F469xx)
-    using Port = StreamPort<6, 'G', 14, PinFunction::af8>;
+    using Port = StreamPort<6, Nets::bare('G', 14, PinFunction::af8)>;
 #else
-    using Port = StreamPort<2, 'D', 5, PinFunction::af7>;
+    using Port = StreamPort<2, Nets::bare('D', 5, PinFunction::af7)>;
 #endif
     static volatile void* reserved() { return reinterpret_cast<volatile void*>(0x1000'0000u); }
 };
@@ -144,6 +145,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_dma_v2 - ST's DMA, version 2, on an STM32F4");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

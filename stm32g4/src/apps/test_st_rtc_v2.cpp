@@ -24,6 +24,7 @@
 #include <stdint.h>
 
 #include "../../../test/st/desk_stm32g4.hpp"
+#include "../../../test/st/nets_stm32g4.hpp"
 #include "../../../test/st/rtc_v2_suite.hpp"
 #include "stm32g4/rtc.hpp"
 
@@ -62,7 +63,7 @@ struct Desk : Stm32g4Desk {
     static constexpr PinPull pull_up = PinPull::up;
 
     /// RTC_OUT2 on PB2, AF0, whose level the pad's own input shows.
-    using Out = Pin<'B', 2>;
+    using Out = Nets::PinOf<Nets::bare('B', 2)>;
     static void out_route(bool on) {
         if (on) {
             Out::function(PinFunction::af0);

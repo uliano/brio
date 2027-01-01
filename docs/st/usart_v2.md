@@ -486,8 +486,12 @@ build-cmake/host/test_st_usart_v2
 **On a board** the suite is the application `test_st_usart_v2` of the family's
 project. It wants three jumpers - the first instance's TX to the second's RX,
 its RX to the second's TX, its CTS to its own RTS - and leaves the first
-instance's CK unconnected, read back by the program. The application's source
-names the pads. `brio flash` writes it, and `brio run <board> z` runs every
+instance's CK to itself, read back by the program. On the STM32F446RE they are
+the nets `tx_rx`, `rx_tx` and `cts_rts` of the board's table of wires
+(`test/st/nets_stm32f4.hpp`). On the STM32F411CE and the STM32F429I-DISC1 the
+suite needs pads the board uses itself - the USB connector's and the key's, an
+LED's and the display's - so the three jumpers are put in for it and taken out
+after it; the same table names them. `brio flash` writes it, and `brio run <board> z` runs every
 letter and counts the verdicts. With no wire at all letters `a`, `b` and `c`
 pass, and in `n` the instance hears itself.
 

@@ -6,7 +6,8 @@
 // pads, the two DMA channels and the vectors; the clock, the counter and the
 // console are the family's desk (test/st/desk_stm32h5.hpp).
 //
-// THE WIRES. I2C1 is the host and I2C2 the client, on two jumpers:
+// THE WIRES are the nets `scl` and `sda` of the board's table
+// (test/st/nets_stm32h5.hpp). I2C1 is the host and I2C2 the client:
 //
 //   signal   I2C1   I2C2
 //   SCL      PB6    PB10
@@ -19,9 +20,9 @@
 // setup states a rise of 3 us (`bus`), where the standard's own limit is 1 us.
 // On a bus with resistors of its own `fastest` may name a faster speed, and
 // `bus` goes.
-// The console is the board's (boards/<type>/board.hpp). PB12 may also carry a
-// jumper of another suite, to PA15 as that one's select: nothing here drives
-// the pad, and its capacitance is the wire's.
+// The console is the board's (boards/<type>/board.hpp). PB12 is also the far
+// end of the net `nss`: PA15 is released here, and its capacitance is the
+// wire's.
 //
 // THE COPIES of letter r run on the fourteen channels the host leaves, at the
 // level that is served before every other (RM0481 16.4.11); the host's two are
@@ -34,6 +35,7 @@
 
 #include "../../../test/st/desk_stm32h5.hpp"
 #include "../../../test/st/i2c_v2_suite.hpp"
+#include "../../../test/st/nets_stm32h5.hpp"
 #include "copy_load_h5.hpp"
 #include "stm32h5/dma.hpp"
 #include "stm32h5/i2c.hpp"
@@ -56,8 +58,10 @@ struct Desk : Stm32h5Desk {
 
     static constexpr uint8_t host = 1;
     static constexpr uint8_t client = 2;
-    static constexpr I2cPins host_pins{.scl = {'B', 6, PinFunction::af4}, .sda = {'B', 7, PinFunction::af4}};
-    static constexpr I2cPins client_pins{.scl = {'B', 10, PinFunction::af4}, .sda = {'B', 12, PinFunction::af4}};
+    static constexpr I2cPins host_pins{.scl = Nets::near(Net::scl, PinFunction::af4),
+                                       .sda = Nets::near(Net::sda, PinFunction::af4)};
+    static constexpr I2cPins client_pins{.scl = Nets::far(Net::scl, PinFunction::af4),
+                                         .sda = Nets::far(Net::sda, PinFunction::af4)};
     static constexpr I2cSetup setup{.kernel = I2cClock::hsi,
                                     .internal_pull_up = true,
                                     .bus = StI2cBusTiming{3000, 300, 250, 0}};
@@ -102,6 +106,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_i2c_v2 - ST's I2C, version 3, on an STM32H5");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

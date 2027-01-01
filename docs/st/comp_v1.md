@@ -224,7 +224,10 @@ found first, and its comparator skipped.
 
 **Letter `w` wants one wire, PA4 to PA1**, the DAC's first output to the first
 comparator's input. It looks for the wire and skips without it. The wire may
-stay in for every other letter.
+stay in for every other letter. On the STM32G0 the two pads are on one net of
+the board's table of wires (`nss` in `test/st/nets_stm32g0.hpp`). On the
+STM32G474CE they are on two, so the jumper, `plus input` in
+`test/st/nets_stm32g4.hpp`, is put in for this suite and taken out after it.
 
 Printed and not judged: WINOUT; VALUE of an inverted comparator on version 2,
 whose inverted output letter `e` judges on the pad; and in `g` what VALUE says

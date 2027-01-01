@@ -92,8 +92,9 @@ it unless it is told the bus's own. The HSI16 stands still, makes 100 and
 ## The pads
 
 The alternate function numbers are the data sheet's; nothing in the code checks
-them. The version's suite takes I2C1 on PA15 and PB7, I2C2 on PC4 and PA8, all
-AF4, on the WeAct STM32G474CE ([../boards/weact-g474ce.md](../boards/weact-g474ce.md)).
+them. The version's suite takes I2C1 and I2C2, all AF4, on the nets `scl` and `sda`
+of the table of the WeAct STM32G474CE (`test/st/nets_stm32g4.hpp`;
+[../boards/weact-g474ce.md](../boards/weact-g474ce.md)).
 A pad the package does not bond does not compile. The analog filter's delay is 50 to
 90 ns (DS12288 table 88). The **20 mA drive** is SYSCFG_CFGR1's (10.2.2), one
 bit for an instance's pads, whichever they are.
@@ -108,5 +109,5 @@ The driver's own gaps are on the version's page
 Implemented, not bench-verified:
 
 - **All of it.** The version's suite, `test_st_i2c_v2`, builds for the
-  STM32G474CE and wants two jumpers, PA15 to PC4 and PB7 to PA8. Its host's
+  STM32G474CE and wants those two nets. Its host's
   engines are DMA1's channels 1 and 2.

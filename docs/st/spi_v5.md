@@ -606,9 +606,10 @@ both have one bonded, and one pad left free, which the host drives as its D/C
 line and the suite reads back; letter `a` needs no wire. With the fifth wire a
 third instance times letter `q`'s sleep, no pad of it used. A resistor on one of
 the wires changes no verdict: letters `q` and `t` skip the level it does not let
-a pad's pull reach. The application's
-source names the pads, the engines and the fastest rate its wires and pads are
-asked for. `brio flash` writes it, and `brio run <board> z` runs every letter
+a pad's pull reach. The jumpers are the nets `sck`, `miso`, `mosi`, `nss` and
+`rdy` of the board's table of wires (`test/st/nets_stm32h5.hpp`), which has
+their pads; the application names the engines and the fastest rate its wires and
+pads are asked for. `brio flash` writes it, and `brio run <board> z` runs every letter
 and counts the verdicts.
 
 **What it leaves out**: the costs the core pays; a second chip at the far end;

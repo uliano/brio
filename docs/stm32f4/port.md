@@ -108,8 +108,9 @@ Driver gaps:
 Implemented but not bench-verified:
 
 - The version's suite, on any STM32F4. One jumper runs it on the black pill
-  (PB5 to PB7) and on the Nucleo-F446RE (PC10 to PC12); the free pads of the
-  two discovery boards are not chosen.
+  (PA4 to PB12, the net `nss`) and on the Nucleo-F446RE (PA10 to PC10, the net
+  `rx_tx`), both in the boards' tables of wires (`test/st/nets_stm32f4.hpp`); the
+  two discovery boards have no net it could use.
 - `PinSpeed` above `low` - the SPI's and the USART's pads run at `high` and
   `very_high` on the desk's link ([spi.md](spi.md)), and what a class changes is
   the edge's slope, which nothing here can see (a scope on a pad would).

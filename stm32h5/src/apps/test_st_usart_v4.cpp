@@ -9,16 +9,17 @@
 // are the family's desk (test/st/desk_stm32h5.hpp).
 //
 // THE WIRES. USART2 is the near end and USART6 the far one, crossed, and
-// USART2's flow control is joined to itself: three jumpers.
+// USART2's flow control is joined to itself: the nets `tx_rx`, `rx_tx` and
+// `cts_rts` of the board's table (test/st/nets_stm32h5.hpp).
 //
 //   USART2 TX  PA2   -  PC7  USART6 RX
 //   USART2 RX  PA3   -  PC6  USART6 TX
 //   USART2 CTS PA0   -  PA1  USART2 RTS
 //
 // The pads of USART2 are on alternate function 7 (DS14258 table 15), as those
-// of USART6 are. PA4 is USART2's CK, read back by the program: it stays
-// unconnected. LPUART1 needs PB6 (AF8) and nothing on it that drives: a wire
-// to another released pad, or a bus's pull-up, does no harm. The console is
+// of USART6 are. PA4 is USART2's CK, read back by the program, and bare. LPUART1
+// needs PB6 (AF8) and nothing on it that drives: it is the near end of the net
+// `scl`, whose other pad is released and whose pull-up does no harm. The console is
 // the board's (boards/<type>/board.hpp).
 //
 // build: boards = h562rg,h562vg
@@ -28,6 +29,7 @@
 
 #include "../../../test/st/desk_stm32h5.hpp"
 #include "../../../test/st/lpuart_v4_suite.hpp"
+#include "../../../test/st/nets_stm32h5.hpp"
 #include "../../../test/st/usart_v4_suite.hpp"
 #include "stm32h5/dma.hpp"
 #include "stm32h5/usart.hpp"
@@ -41,11 +43,13 @@ struct Desk : Stm32h5Desk {
 
     static constexpr uint8_t near = 2;
     static constexpr uint8_t far = 6;
-    static constexpr UartPins near_pins{.tx = {'A', 2, PinFunction::af7}, .rx = {'A', 3, PinFunction::af7}};
-    static constexpr UartPins far_pins{.tx = {'C', 6, PinFunction::af7}, .rx = {'C', 7, PinFunction::af7}};
-    static constexpr PinSel near_cts{'A', 0, PinFunction::af7};
-    static constexpr PinSel near_rts{'A', 1, PinFunction::af7};
-    static constexpr PinSel near_ck{'A', 4, PinFunction::af7};
+    static constexpr UartPins near_pins{.tx = Nets::near(Net::tx_rx, PinFunction::af7),
+                                        .rx = Nets::near(Net::rx_tx, PinFunction::af7)};
+    static constexpr UartPins far_pins{.tx = Nets::far(Net::rx_tx, PinFunction::af7),
+                                       .rx = Nets::far(Net::tx_rx, PinFunction::af7)};
+    static constexpr PinSel near_cts = Nets::near(Net::cts_rts, PinFunction::af7);
+    static constexpr PinSel near_rts = Nets::far(Net::cts_rts, PinFunction::af7);
+    static constexpr PinSel near_ck = Nets::bare('A', 4, PinFunction::af7);
     /// The quickest line of the suite is a pulse of an IrDA frame, 16 us long,
     /// and a frame at 512 cycles a bit, 488 kbaud: the slowest class carries both.
     static constexpr PinSpeed speed = PinSpeed::low;
@@ -59,7 +63,7 @@ struct Desk : Stm32h5Desk {
 
     using LowPower = Stm32h5Lpuart;
     static constexpr uint8_t low_power = 1;
-    static constexpr PinSel low_power_wire{'B', 6, PinFunction::af8};
+    static constexpr PinSel low_power_wire = Nets::near(Net::scl, PinFunction::af8);
     using LowPowerTx = DmaTxEngine<1, 4>;
     using LowPowerRx = DmaRxEngine<1, 5>;
 };
@@ -83,6 +87,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_usart_v4 - ST's USART and LPUART, version 4, on an STM32H5");
+    Nets::rest();
     Rcc::hsi_enable(true);
     (void)Rcc::hsi_wait_ready();
     Suite::letters();

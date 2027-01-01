@@ -324,16 +324,17 @@ build-cmake/host/test_st_timer_v1
 ```
 
 **On a board** the suite is the application `test_st_timer_v1` of the family's
-project, on three wires whose pads its opening comment lists. Letters `a`,
+project, on three wires whose pads its opening comment lists. On an STM32 they
+are nets of the board's table of wires (`test/st/nets_<family>.hpp`), the same
+jumpers the other suites use, and one more on the STM32G474CE. Letters `a`,
 `b`, `g`, `h`, `o`, `p`, `q`, `t` and `u` need none. `brio flash` writes it,
 and `brio run <board> z` runs every letter and counts the verdicts. The desks
 written are the STM32H562's (version 2), the STM32G474CE's (version 2), the
 STM32G0B1CB's (version 3), and version 1's the STM32F411CE's and the CH32V203's
 and CH32V303's.
 
-**A board's own jumpers and its wires to another board come off the suite's nets
-first.** The program's opening comment names them. On the CH32's two nets they
-are:
+**On a CH32 the board's own jumpers and its wires to another board come off the
+suite's nets first.** The program's opening comment names them:
 
 | Board | What comes off |
 |---|---|
@@ -341,8 +342,14 @@ are:
 | WeAct CH32V303CB | PA8-PA6 and PA8-PA7, which join the two nets; the pair's wires on PB6, PB12, PB13 |
 | CH32V303VC board | PA6-PA1, which joins the two nets; PC6-PB8, PB12-PA15, PB13-PB3, the KEY's jumper on PA0; the pair's wires on PB6, PB0 |
 
-On every desk the meter's third input, PB0, is left free: letter `r` holds it
-low, for the XOR takes it in.
+On every desk nothing drives the meter's third input: letter `r` holds it low by
+a pull-down, for the XOR takes it in. It is PB0, and on the STM32G474CE PA9 and
+on the STM32F411CE PA2.
+
+On the STM32G474CE the waves leave the first two channels of the source: the
+jumpers the suites of that board share bring out no others. The direction output and the pulse at the match exist on channels 3 and 4 alone,
+so there four verdicts of letter `n` are skipped; the STM32H562's desk judges
+them.
 
 **What it leaves out**: the second trigger output, which goes to the
 converters alone; a bidirectional break driving its pad; the comparators and

@@ -10,7 +10,8 @@
 // letter that asks for one skips itself.
 //
 // NO WIRE. The requester is USART3 in single-wire mode on PB10 (DS12288 table
-// 13, AF7), which must reach nothing. The console is the board's
+// 13, AF7), the near end of the net `tx_rx` (test/st/nets_stm32g4.hpp), whose
+// other pads are released: nothing else may drive it. The console is the board's
 // (boards/g474ce/board.hpp).
 //
 // IF `d`, `e` AND `f` ALONE FAIL, the first suspect is the edge they give a
@@ -25,6 +26,7 @@
 
 #include "../../../test/st/desk_stm32g4.hpp"
 #include "../../../test/st/dmamux_v1_suite.hpp"
+#include "../../../test/st/nets_stm32g4.hpp"
 #include "../../../test/st/port_usart.hpp"
 #include "stm32g4/dma.hpp"
 
@@ -34,7 +36,7 @@ using namespace brio;
 
 struct Desk : Stm32g4Desk {
     using Chip = Stm32g4Dma;
-    using Port = UsartPort<Usart<3>, Pin<'B', 10>, PinFunction::af7>;
+    using Port = UsartPort<Usart<3>, Nets::PinOf<Nets::near(Net::tx_rx)>, PinFunction::af7>;
     template <uint8_t n, uint8_t ch>
     static constexpr uint8_t mux_channel = DmaChannel<n, ch>::mux_channel;
     static constexpr IRQn_Type overrun_line = dmamux_irq();
@@ -50,6 +52,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_dmamux_v1 - ST's DMA multiplexer, version 1, on an STM32G4");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

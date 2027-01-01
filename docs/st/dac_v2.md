@@ -359,8 +359,8 @@ Printed and not judged, for no manual decides them:
   ones; and in `e`, where the noise's sum stops at the top of the scale.
 
 **No wire is needed.** The converters drive PA4 and PA5, which nothing else may
-drive meanwhile: the program's header says which boards have a wire there, and
-its console repeats it. Only letter `v` reads the pads.
+drive meanwhile. Where a board has a net on one of them, the net's other pads are
+released. Only letter `v` reads the pads.
 
 ```bash
 (cd test && cmake --preset host && cmake --build --preset host --target test_st_dac_v2)

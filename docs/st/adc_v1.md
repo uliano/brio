@@ -568,7 +568,9 @@ build-cmake/host/test_st_adc_v1
 **On a board** the suite is the application `test_st_adc_v1` of the `stm32f4`
 project, and its source names the pads and what drives them: the DAC's two
 outputs, which are pads of the converters, on the boards whose chip has a DAC.
-On the STM32F446 one jumper gives the third converter the first one's voltage.
+On the STM32F446 one jumper, `first output` in the board's table of wires
+(`test/st/nets_stm32f4.hpp`), gives the third converter the first one's
+voltage.
 `brio flash` writes it, and `brio run <board> z` runs every letter and counts
 the verdicts.
 

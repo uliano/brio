@@ -328,7 +328,8 @@ console:
 **No wire is needed for `a` to `p`.** In internal loop-back a node hears its
 own frames inside the chip. The errors of letter `m` need a line that answers
 nothing, and the receive pad's own pull is one: up, it is recessive for ever;
-down, it is stuck dominant. So nothing may be connected to that pad.
+down, it is stuck dominant. So nothing may be connected to that pad, which every
+board's table of wires (`test/st/nets_<family>.hpp`) keeps bare.
 
 **The letters `q` and `r` need two modules on one wire**: their four pads
 joined by jumpers, the transmit pads open drain and a pull-up on the wire,

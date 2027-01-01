@@ -161,7 +161,8 @@ Implemented but not bench-verified:
 - **Everything**: every verb is compiled on the thirteen device headers
   and the STM32G474's eight packages
   (`test/family_stm32g4/spi.cpp`), and none has run. The version's suite,
-  `test_st_spi_v3`, would judge it on one board: it wants SPI1 wired to SPI2,
+  `test_st_spi_v3`, would judge it on one board: it wants SPI3 wired to SPI2,
   signal to signal, and a pad left free ([../st/spi_v3.md](../st/spi_v3.md),
-  "The suite"). SPI1 on PA4 to PA7 and SPI2 on PB12 to PB15 are bonded for it;
-  the bench board's wires to the STM32F411CE use PA4 to PA7 too.
+  "The suite"): the nets `sck`, `miso`, `mosi` and `nss` of the board's table
+  (`test/st/nets_stm32g4.hpp`). The bench board's wires to the STM32F411CE reach
+  some of those pads and come off first.

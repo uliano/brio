@@ -10,8 +10,9 @@
 //
 // NO WIRE. The peripheral is USART3 in single-wire half duplex on PB10 (AF7,
 // driven push-pull), which hears what it sends: ten megabaud, no FIFO, so it
-// holds one byte in its data register and one in its shift register. Nothing
-// else may drive PB10; a wire from it to a pin left as an input does no harm.
+// holds one byte in its data register and one in its shift register. PB10 is
+// the far end of the net `scl` (test/st/nets_stm32h5.hpp), and nothing else
+// drives that net here: its other pad is released.
 // "The TX pin is always released when no data is transmitted" (RM0481
 // 56.5.16), and the receiver listens all the while: what holds the line
 // between frames is the pad's own PULL-UP, without which a level the wire
@@ -29,6 +30,7 @@
 
 #include "../../../test/st/desk_stm32h5.hpp"
 #include "../../../test/st/gpdma_v1_suite.hpp"
+#include "../../../test/st/nets_stm32h5.hpp"
 #include "stm32h5/dma.hpp"
 
 extern "C" uint8_t __bss_end;
@@ -86,7 +88,7 @@ struct Desk : Stm32h5Desk {
         static bool overrun() { return (USART3->ISR & USART_ISR_ORE) != 0u; }
 
     private:
-        using Pad = Pin<'B', 10>;
+        using Pad = Nets::PinOf<Nets::far(Net::scl)>;
         static constexpr UsartBusClock clock_gate = usart_bus_clock(3);
         static_assert(clock_gate.bus == UsartBus::apb1l);
     };
@@ -122,6 +124,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_gpdma_v1 - ST's GPDMA, version 1, on an STM32H5");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

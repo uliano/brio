@@ -9,7 +9,8 @@
 //
 // NOTHING TO WIRE. The inputs are the converter's internal ones and the pads
 // PA4 and PA5, which the DAC drives and which are the converter's channels 4 and
-// 5: leave both free. On a part with no DAC the letters that ask for a known
+// 5. By the board's table (test/st/nets_stm32g0.hpp) PA5 is bare and PA4 is the
+// near end of the net `nss`, whose other pads are released. On a part with no DAC the letters that ask for a known
 // voltage skip themselves and the rest runs on the internal inputs.
 //
 // build: boards = g0b1cb
@@ -17,8 +18,9 @@
 
 #include <stdint.h>
 
-#include "../../../test/st/desk_stm32g0.hpp"
 #include "../../../test/st/adc_v2_suite.hpp"
+#include "../../../test/st/desk_stm32g0.hpp"
+#include "../../../test/st/nets_stm32g0.hpp"
 #include "stm32g0/adc.hpp"
 #include "stm32g0/dac.hpp"
 #include "stm32g0/dma.hpp"
@@ -41,8 +43,8 @@ template <>
 struct Source<true> {
     static bool on() {
         Dac::init();
-        Dac::claim_pad<Pin<'A', 4>>();
-        Dac::claim_pad<Pin<'A', 5>>();
+        Dac::claim_pad<Nets::PinOf<Nets::near(Net::nss)>>();
+        Dac::claim_pad<Nets::PinOf<Nets::bare('A', 5)>>();
         return Dac::configure(0, {}) && Dac::configure(1, {}) && Dac::enable(0, true) && Dac::enable(1, true);
     }
     /// The buffered output settles in microseconds (DS13560
@@ -85,8 +87,8 @@ struct Desk : Stm32g0Desk {
 
     static constexpr bool source = dac_present();
     using Volts = Source<source>;
-    static constexpr PinSel pad_a{'A', 4, PinFunction::af0};
-    static constexpr PinSel pad_b{'A', 5, PinFunction::af0};
+    static constexpr PinSel pad_a = Nets::near(Net::nss);
+    static constexpr PinSel pad_b = Nets::bare('A', 5);
     static constexpr uint8_t channel_a = 4;
     static constexpr uint8_t channel_b = 5;
     static bool source_on() { return Volts::on(); }
@@ -147,6 +149,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_adc_v2 - ST's ADC, version 2, on an STM32G0");
+    Nets::rest();
     Dma<1>::bus_clock(true);
     Suite::letters();
     Desk::serve();

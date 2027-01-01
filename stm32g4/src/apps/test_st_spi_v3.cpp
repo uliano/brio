@@ -9,17 +9,17 @@
 // (test/st/desk_stm32g4.hpp).
 //
 // THE WIRES. SPI3 is the host and SPI2 the client, the two instances that are
-// also an I2S (RM0440 table 390), on four short jumpers:
+// also an I2S (RM0440 table 390), on four nets of the board's table
+// (test/st/nets_stm32g4.hpp):
 //
 //   signal   SPI3   SPI2   as an I2S
-//   SCK      PB3    PB13   CK
-//   MISO     PB4    PB14   -
+//   SCK      PC10   PB13   CK
+//   MISO     PC11   PA10   -
 //   MOSI     PB5    PB15   SD
 //   NSS      PA4    PB12   WS
 //
-// PB0 is the host's D/C line and stays unconnected. The console is the
-// board's (boards/g474ce/board.hpp). On a board whose PA4 reaches another
-// one, that one is held in reset while the suite runs.
+// PB0 is the host's D/C line, and bare. The console is the board's
+// (boards/g474ce/board.hpp).
 //
 // build: boards = g474ce
 // build: monitor_speed = 115200
@@ -27,6 +27,7 @@
 #include <stdint.h>
 
 #include "../../../test/st/desk_stm32g4.hpp"
+#include "../../../test/st/nets_stm32g4.hpp"
 #include "../../../test/st/spi_v3_i2s_suite.hpp"
 #include "../../../test/st/spi_v3_suite.hpp"
 #include "stm32g4/dma.hpp"
@@ -41,15 +42,15 @@ struct Desk : Stm32g4Desk {
 
     static constexpr uint8_t host = 3;
     static constexpr uint8_t client = 2;
-    static constexpr SpiPins host_pins{.sck = {'B', 3, PinFunction::af6},
-                                       .miso = {'B', 4, PinFunction::af6},
-                                       .mosi = {'B', 5, PinFunction::af6},
-                                       .nss = {'A', 4, PinFunction::af6}};
-    static constexpr SpiPins client_pins{.sck = {'B', 13, PinFunction::af5},
-                                         .miso = {'B', 14, PinFunction::af5},
-                                         .mosi = {'B', 15, PinFunction::af5},
-                                         .nss = {'B', 12, PinFunction::af5}};
-    static constexpr PinSel dc{'B', 0};
+    static constexpr SpiPins host_pins{.sck = Nets::near(Net::sck, PinFunction::af6),
+                                       .miso = Nets::near(Net::miso, PinFunction::af6),
+                                       .mosi = Nets::near(Net::mosi, PinFunction::af6),
+                                       .nss = Nets::near(Net::nss, PinFunction::af6)};
+    static constexpr SpiPins client_pins{.sck = Nets::far(Net::sck, PinFunction::af5),
+                                         .miso = Nets::far(Net::miso, PinFunction::af5),
+                                         .mosi = Nets::far(Net::mosi, PinFunction::af5),
+                                         .nss = Nets::far(Net::nss, PinFunction::af5)};
+    static constexpr PinSel dc = Nets::bare('B', 0);
     static constexpr PinPull pull_up = PinPull::up;
     static constexpr PinPull pull_down = PinPull::down;
     static constexpr PinSpeed speed = PinSpeed::very_high;
@@ -92,6 +93,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_spi_v3 - ST's SPI / I2S, version 3, on an STM32G4");
+    Nets::rest();
     Suite::letters();
     I2sSuite::letters();
     Desk::serve();

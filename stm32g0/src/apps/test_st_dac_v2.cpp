@@ -8,10 +8,10 @@
 // and the vectors; the clock, the counter and the console are the family's
 // desk (test/st/desk_stm32g0.hpp).
 //
-// NOTHING TO WIRE, AND TWO PADS TO LEAVE FREE: the converter drives PA4 and
-// PA5, and the ADC reads them back on its channels 4 and 5 (letter v). A
-// board whose PA4 and PA5 reach another one has that one's two pads in their
-// reset state (analog), or its wires out: a level on them is a wrong verdict
+// NOTHING TO WIRE: the converter drives PA4 and PA5, and the ADC reads them
+// back on its channels 4 and 5 (letter v). By the board's table
+// (test/st/nets_stm32g0.hpp) PA5 is bare and PA4 is the near end of the net
+// `nss`, whose other pads are released: a level on either is a wrong verdict
 // in v and two outputs against each other. The NUCLEO-G0B1RE's LED on PA5
 // does not load the output. Every other letter reads the block's registers
 // and passes with anything on the pads.
@@ -28,6 +28,7 @@
 #include <array>
 
 #include "../../../test/st/desk_stm32g0.hpp"
+#include "../../../test/st/nets_stm32g0.hpp"
 #include "stm32g0/adc.hpp"
 #include "stm32g0/dac.hpp"
 #include "stm32g0/dma.hpp"
@@ -193,7 +194,8 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_dac_v2 - ST's DAC, version 4, on an STM32G0\r\n"
-                "PA4 and PA5 are driven: nothing else may drive them, take their wires out");
+                "PA4 and PA5 are driven: nothing else may drive them");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

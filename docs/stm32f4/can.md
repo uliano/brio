@@ -92,6 +92,6 @@ The driver's own gaps are on the version's page
 **Implemented but not bench-verified:**
 
 - **The driver in this form, on any part.** The version's suite is
-  `test_st_bxcan`; it is built for the NUCLEO-F446RE, on PA11, PA12, PB5 and
-  PB6, and for the STM32F469 Discovery, on PD0 and PB5.
+  `test_st_bxcan`; it is built for the NUCLEO-F446RE and for the STM32F469
+  Discovery, on pads their tables of wires name (`test/st/nets_stm32f4.hpp`).
 - **`Can<3>`** in every respect.

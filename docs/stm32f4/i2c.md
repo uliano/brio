@@ -63,17 +63,18 @@ the table's does not compile, nor one on a part class whose manual was not read
 ## The pads
 
 AF4 is the I2C's on most pads and AF9 on a few, by the part's data sheet. These
-are the pads the bench uses, a working set to start from:
+are the pads the version's suite uses, a working set to start from, from the
+boards' tables of wires (`test/st/nets_stm32f4.hpp`):
 
 | Board | the host, I2C1 | the client | SMBA, host and client |
 |---|---|---|---|
-| Nucleo-F446RE | PB8, PB9 (AF4) | I2C2: PB10, PC12 (AF4) | PB5, PB12 (AF4) |
-| STM32F411CE | PB8, PB9 (AF4) | I2C2: PB10 (AF4), PB3 (AF9) | PB5, PB12 (AF4) |
+| Nucleo-F446RE | PB6, PB7 (AF4) | I2C2: PB10, PC12 (AF4) | PB5, PB12 (AF4) |
+| STM32F411CE | PB6, PB7 (AF4) | I2C2: PB10 (AF4), PB9 (AF9) | PB5, PB12 (AF4) |
 | STM32F429I-DISC1 | PB8, PB9 (AF4) | I2C2: PB10, PB11 (AF4) | - |
 | 32F469IDISCOVERY | PB8, PB9 (AF4) | I2C3: PA8, PC9 (AF4) | - |
 
-They are the version's suite's, SCL first, a jumper from each host pad to the
-client's. On the STM32F429I-DISC1 the four pads also reach the LCD's data
+SCL comes first, with a jumper from each host pad to the client's; SMBA's is put
+in for this suite alone. On the STM32F429I-DISC1 the four pads also reach the LCD's data
 inputs, whose controller stays off; its touch controller, an STMPE811, is on
 I2C3, PA8 and PC9. On the 32F469IDISCOVERY PB8 and PB9 are the bus of the
 display board's touch controller, at 0x38, with 1.5 kOhm pull-ups, and PC9 is

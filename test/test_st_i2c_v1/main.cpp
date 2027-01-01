@@ -150,13 +150,15 @@ void turned(Turn turn) {
 
 /// The machine at time zero, its wires, and the vectors of `Desk` bound.
 template <typename Desk>
-void power(const SimPace& pace, const SimDmaPace& dma) {
+void power(const SimPace& pace, const SimDmaPace& dma, bool alert_wired = true) {
     using Suite = I2cV1Suite<Desk>;
     using Chip = typename Desk::Chip;
     Chip::reset(pace, dma);
     SimPads::join({'B', 6}, {'B', 10});
     SimPads::join({'B', 7}, {'B', 12});
-    SimPads::join({'B', 5}, {'B', 11});
+    if (alert_wired) {
+        SimPads::join({'B', 5}, {'B', 11});
+    }
     if constexpr (requires { Desk::rise(); }) {
         SimPads::slow({'B', 6}, Desk::rise());
         SimPads::slow({'B', 7}, Desk::rise());
@@ -253,6 +255,25 @@ TEST_CASE("the suite on a chip without filters, the bus clock the core's") { who
 TEST_CASE("the suite with no engine and no third wire") { whole_suite<Plain>("no DMA", 1, 1); }
 TEST_CASE("the suite on wires the pads' pull-ups raise") { whole_suite<SlowWires<Slow>>("slow wires", 0, 3); }
 TEST_CASE("the same without filters") { whole_suite<SlowWires<Even>>("slow wires, no FLTR", 1, 2); }
+TEST_CASE("the jumper of the alert: judged where it is in, skipped where it is not") {
+    for (const bool in : {true, false}) {
+        CAPTURE(in);
+        for (const SimLetter& l : letters<Slow>()) {
+            if (l.key != 'n') {
+                continue;
+            }
+            power<Slow>(cores[1].pace, cores[1].dma, in);
+            const SimScore s = Slow::bench.run(l);
+            INFO(s.text);
+            CHECK(s.fail == 0u);
+            CHECK((s.text.find("raises SMBALERT at the host") != std::string::npos) == in);
+            CHECK((s.text.find("the jumper of the alert is not in") != std::string::npos) == !in);
+            CHECK(SimBus::take_breaches().empty());
+            CHECK(SimPads::mode({'B', 5}) == SimPadMode::analog);
+            CHECK(SimPads::mode({'B', 11}) == SimPadMode::analog);
+        }
+    }
+}
 TEST_CASE("the letters one after another, forwards twice and backwards") {
     SUBCASE("fast wires") { in_a_row<Slow>(cores[1]); }
     SUBCASE("slow wires") { in_a_row<SlowWires<Slow>>(cores[2]); }

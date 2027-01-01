@@ -10,9 +10,7 @@
 // NOTHING TO WIRE. DAC1_OUT1 and DAC1_OUT2 are on PA4 and PA5, which are
 // channels 18 and 19 of ADC1 and of ADC2 (DS14258's pinout), and channel 18
 // against PA5 is a differential input: the DAC drives a pad and a converter
-// reads it. Both pads stay unconnected. On a board whose PA4 and PA5 reach
-// another one, that one is held in reset while the suite runs, its pads
-// analog.
+// reads it. Both are bare by the board's table (test/st/nets_stm32h5.hpp).
 //
 // The letters that use the source: d's pads, m, n's data. Without it they
 // would skip; every other letter runs on the internal reference and the
@@ -35,6 +33,7 @@
 
 #include "../../../test/st/adc_v3_suite.hpp"
 #include "../../../test/st/desk_stm32h5.hpp"
+#include "../../../test/st/nets_stm32h5.hpp"
 #include "stm32h5/adc.hpp"
 #include "stm32h5/dac.hpp"
 #include "stm32h5/dma.hpp"
@@ -79,8 +78,8 @@ struct Desk : Stm32h5Desk {
     // ---- the source: the DAC ----------------------------------------------------------
 
     static constexpr bool source = true;
-    static constexpr PinSel pad_a{'A', 4};
-    static constexpr PinSel pad_b{'A', 5};
+    static constexpr PinSel pad_a = Nets::bare('A', 4);
+    static constexpr PinSel pad_b = Nets::bare('A', 5);
     static bool source_on() {
         Dac::release();
         Chip::kernel_select(first, AdcKernelClock::hclk);   // the selector is the DAC's too (ES0565 2.2.31)
@@ -155,6 +154,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_adc_v3 - ST's ADC, version 3, on an STM32H5");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

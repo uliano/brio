@@ -35,11 +35,14 @@ measured with its SPI, I2C and USART1 wired to a Nucleo-G0B1RE.
 
 ## What a program meets on this board
 
-PA11, PA12, PB5 and PB6 are free and serve the CAN suite as CAN1_RX,
-CAN1_TX, CAN2_RX and CAN2_TX. The two receive pads are inputs pulled up,
-because a loopback node still wants eleven recessive bits on its receive
-pad: nothing may be connected to them, except the jumpers that join all
-four into one wire, a bus of two nodes with no transceiver.
+PB8, PB9, PB12 and PB13 serve the CAN suite as CAN1_RX, CAN1_TX, CAN2_RX
+and CAN2_TX. The two receive pads are inputs pulled up, because a loopback
+node still wants eleven recessive bits on its receive pad: nothing may be
+connected to them, except the jumpers that join all four into one wire, a
+bus of two nodes with no transceiver.
+
+The jumpers the suites of ST's peripherals want are in the board's table of
+wires, `test/st/nets_stm32f4.hpp`.
 
 ## Flashing
 

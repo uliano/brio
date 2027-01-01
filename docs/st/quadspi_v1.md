@@ -297,8 +297,8 @@ letter p of the suite prints them for the chip it runs on.
 `test/st/quadspi_v1_suite.hpp` runs on the block's model on a PC
 (`ctest -R test_st_quadspi_v1`; `brio/host/sim_quadspi_v1.hpp`, with a
 flash made of RAM behind it, `brio/host/sim_serial_nor.hpp`) and on a board
-(`test_st_quadspi_v1` of the family). It needs the six pads and nothing on
-them: the line received on is held by a pull, so what is counted is bytes,
+(`test_st_quadspi_v1` of the family). It needs the six pads and nothing that
+holds one of them: the line received on is held by a pull, so what is counted is bytes,
 flags and cycles of CLK, and the bits sent are read back from the pads by
 the program itself at the slowest CLK. With a flash on the pads it keeps it
 deselected for all that, and talks to it in the last four letters.

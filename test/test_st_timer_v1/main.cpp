@@ -13,6 +13,7 @@
 
 #include <span>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 #include "host/sim_timer_v1.hpp"
@@ -26,17 +27,20 @@ namespace {
 /// One chip of a version, its timers in their roles and the three wires. Where
 /// `shared`, the counter is the meter, as on a chip with fewer timers. `ch32`
 /// is a chip of WCH's, whose counter has TI1 and ETR on one pad, so that the
-/// first wire and the third are one.
-template <typename Regs, bool shared, bool ch32>
+/// first wire and the third are one. `wide`, with `shared`, is the desk of the
+/// STM32F411CE and the STM32G474CE: a meter of 32 bits, so a burst of words,
+/// the waves on the source's first two channels and the gate on its fourth.
+template <typename Regs, bool shared, bool ch32, bool wide = false>
 struct SimDesk {
+    static_assert(!wide || shared);
     using Chip = SimTimers<Regs, ch32>;
     using Clock = SimClock<64'000'000>;
     static constexpr Clock clock{};
     using Af = SimPinFunction;
 
-    static constexpr uint8_t source = 2;
-    static constexpr uint8_t meter = 3;
-    static constexpr uint8_t counter = shared ? 3 : 8;
+    static constexpr uint8_t source = wide ? 3 : 2;
+    static constexpr uint8_t meter = wide ? 2 : 3;
+    static constexpr uint8_t counter = shared ? meter : 8;
     static constexpr uint8_t pair = Chip::version1 ? 1 : 15;
     static constexpr uint8_t advanced = 1;
     static constexpr uint8_t basic = 6;
@@ -46,8 +50,8 @@ struct SimDesk {
     static constexpr uint8_t watcher = shared ? 1 : 3;
     static constexpr uint8_t ruler = 0;
 
-    static constexpr uint8_t wave = 3;
-    static constexpr uint8_t gate = ch32 ? wave : 1;
+    static constexpr uint8_t wave = wide ? 0 : 3;
+    static constexpr uint8_t gate = wide ? 3 : ch32 ? wave : 1;
     static constexpr SimPinSel source_wave{'A', 3, Af::af1};
     static constexpr SimPinSel source_wave2{'A', 2, Af::af1};
     static constexpr SimPinSel source_gate = ch32 ? source_wave : SimPinSel{'A', 1, Af::af1};
@@ -69,7 +73,7 @@ struct SimDesk {
     static constexpr uint8_t inner_source = 0;
     static constexpr SimPinSel inner_pad = source_1;
 
-    using Burst = SimDmaTx<1, uint16_t>;
+    using Burst = SimDmaTx<1, std::conditional_t<wide, uint32_t, uint16_t>>;
     static constexpr uint8_t burst_request = Chip::template dma_request<meter>(SimTimerV1<Regs>::update_request);
     static constexpr bool may_write_reserved = false;
 
@@ -167,9 +171,9 @@ std::string joined(const std::vector<std::string>& lines) {
     return all;
 }
 
-template <typename Regs, bool shared = false, bool ch32 = false>
+template <typename Regs, bool shared = false, bool ch32 = false, bool wide = false>
 void run_suite(std::span<const Core> on = cores, bool pulled_up = false) {
-    using Desk = SimDesk<Regs, shared, ch32>;
+    using Desk = SimDesk<Regs, shared, ch32, wide>;
     Desk::pulled_up = pulled_up;
     if (Desk::bench.letters().empty()) {
         Desk::Suite::letters();
@@ -211,4 +215,28 @@ TEST_CASE("the same, version 2, where the counter is the meter") {
 }
 TEST_CASE("the same, version 3, where the counter is the meter") {
     run_suite<TimerV3Regs, true>(std::span{cores}.subspan(1, 1));
+}
+// Version 2 has the output modes of channels 3 and 4 alone, and here the waves
+// are on 1 and 2: letter n says so, and skips those and no others.
+TEST_CASE("version 1, the meter of 32 bits, the waves from channel 1") { run_suite<TimerV1Regs, true, false, true>(); }
+TEST_CASE("version 2, the meter of 32 bits, the waves from channel 1") { run_suite<TimerV2Regs, true, false, true>(); }
+TEST_CASE("version 3, the meter of 32 bits, the waves from channel 1") { run_suite<TimerV3Regs, true, false, true>(); }
+TEST_CASE("the roles of that desk: words in the burst, and letter n's skip on version 2 alone") {
+    const auto text_of_n = []<typename Regs>(std::type_identity<Regs>) {
+        using Desk = SimDesk<Regs, true, false, true>;
+        static_assert(TimerV1<typename Desk::Chip, Desk::meter>::counter_bits == 32u);
+        if (Desk::bench.letters().empty()) {
+            Desk::Suite::letters();
+        }
+        Desk::power(cores[1].pace, cores[1].dma);
+        for (const SimLetter& l : Desk::bench.letters()) {
+            if (l.key == 'n') {
+                return Desk::bench.run(l);
+            }
+        }
+        return SimScore{};
+    };
+    CHECK(text_of_n(std::type_identity<TimerV1Regs>{}).skipped == 0u);
+    CHECK(text_of_n(std::type_identity<TimerV2Regs>{}).skipped == 1u);
+    CHECK(text_of_n(std::type_identity<TimerV3Regs>{}).skipped == 0u);
 }

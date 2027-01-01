@@ -48,6 +48,9 @@ two-board letter runs on them yet: the STM32G4 stratum has no SPI and no
 I2C driver and no peer program, and this stratum's two-board sets build
 for the Nucleo-F446RE alone.
 
+The pair's wires come off before the jumpers of the board's table of wires
+(`test/st/nets_stm32f4.hpp`) go in.
+
 ## Flashing
 
 `brio flash <board> <app>` writes the board through OpenOCD and the

@@ -584,9 +584,11 @@ build-cmake/host/test_st_i2c_v2
 
 **On a board** the suite is the application `test_st_i2c_v2` of the family's
 project. It wants two jumpers, SCL to SCL and SDA to SDA between two instances
-(on the STM32F4, between the one instance and two free pads), and no resistor:
+(on the STM32F4, between the one instance and two pads the suite drives by
+hand), and no resistor:
 the pads' own pull-ups carry standard mode, and the letters say that they skip
-the faster speeds. The application's source names the pads, and states the
+the faster speeds. The application names the nets `scl` and `sda` of the board's
+table of wires (`test/st/nets_<family>.hpp`), which has their pads, and states the
 edges those pull-ups make, a rise of 3 us, which the timing is solved for:
 resistors on the wires make them faster and every verdict stands. `brio flash`
 writes it, and `brio run <board> z` runs every letter and counts the verdicts.

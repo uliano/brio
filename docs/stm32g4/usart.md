@@ -59,8 +59,9 @@ Code: `stm32g4/usart.hpp`, the family's two tables of facts and the names, over
 header. Family fixture: `test/family_stm32g4/usart.cpp` and the units that must
 not compile, under `brio check stm32g4`. Test suite: the version's,
 `test_st_usart_v4`, which no board has run
-([../st/usart_v4.md](../st/usart_v4.md), "The suite"); it joins USART3 (PB10,
-PB11, with PB13 and PB14) to USART1 (PA9, PA10).
+([../st/usart_v4.md](../st/usart_v4.md), "The suite"); it joins USART3 to
+USART1, on the nets `tx_rx`, `rx_tx` and `cts_rts` of the board's table
+(`test/st/nets_stm32g4.hpp`).
 
 ## What the silicon does
 

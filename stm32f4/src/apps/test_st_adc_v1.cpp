@@ -14,13 +14,12 @@
 // them out. It has one converter too, so m judges the refusals alone and n
 // and q skip.
 //
-// ONE WIRE, on the STM32F446 Nucleo alone: PA4 - PC0 (A2 and A5 of its Arduino connector), which gives the third
-// converter the first one's voltage (PC0 is its channel 10). Letters n and q
-// need it and no other does. On the other two boards with three converters
-// the third converts PA0, whatever is on it, and its datum is not judged.
-//
-// PA4, PA5 and PC0 reach no other board while the suite runs, or that board is
-// held in reset with its pads analog.
+// ONE WIRE, on the STM32F446 Nucleo alone: PA4 - PC0 (A2 and A5 of its
+// Arduino connector), `first output` in the board's table of wires
+// (test/st/nets_stm32f4.hpp), which gives the third converter the first one's
+// voltage (PC0 is its channel 10). Letters n and q need it and no other does.
+// On the other two boards with three converters the third converts PA0,
+// whatever is on it, and its datum is not judged.
 //
 // THE BOUNDS OF THE SOURCE, in counts of 4096, with VREF+ on VDDA for both
 // blocks (DS10693). A pad with nothing on it: the DAC's offset, gain error and
@@ -40,6 +39,7 @@
 
 #include "../../../test/st/adc_v1_suite.hpp"
 #include "../../../test/st/desk_stm32f4.hpp"
+#include "../../../test/st/nets_stm32f4.hpp"
 #include "stm32f4/adc.hpp"
 #include "stm32f4/dma.hpp"
 #include "stm32f4/tim.hpp"
@@ -50,11 +50,16 @@
 namespace {
 struct Source {
     static constexpr bool present = true;
+#if defined(STM32F446xx)
+    static constexpr brio::PinSel first_output = brio::Nets::own("first output", brio::WireEnd::near);
+#else
+    static constexpr brio::PinSel first_output = brio::Nets::bare('A', 4);
+#endif
     static bool on() {
         using namespace brio;
         Dac::init();
-        Dac::claim_pad<Pin<'A', 4>>();
-        Dac::claim_pad<Pin<'A', 5>>();
+        Dac::claim_pad<Nets::PinOf<first_output>>();
+        Dac::claim_pad<Nets::PinOf<Nets::bare('A', 5)>>();
         return Dac::configure(0, {}) && Dac::configure(1, {}) && Dac::enable(0, true) && Dac::enable(1, true);
     }
     static void set(uint8_t which, uint16_t code) { (void)brio::Dac::write(which, code); }
@@ -94,10 +99,14 @@ struct Desk : Stm32f4Desk {
     static constexpr AdcV1Limits battery{};
 
     static constexpr bool source = Source::present;
-    static constexpr PinSel pad_a{'A', 4};
-    static constexpr PinSel pad_b{'A', 5};
 #if defined(STM32F446xx)
-    static constexpr PinSel pad_third{'C', 0};
+    static constexpr PinSel pad_a = Nets::own("first output", WireEnd::near);
+    static constexpr PinSel pad_third = Nets::own("first output", WireEnd::far);
+#else
+    static constexpr PinSel pad_a = Nets::alone('A', 4);
+#endif
+    static constexpr PinSel pad_b = Nets::alone('A', 5);
+#if defined(STM32F446xx)
     static constexpr uint32_t source_error = 200;   // the LED on PA5
 #elif defined(STM32F429xx)
     static constexpr PinSel pad_third{};
@@ -176,6 +185,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_adc_v1 - ST's ADC, version 1, on an STM32F4");
+    Nets::rest();
     brio::Dma<2>::init();
     Suite::letters();
     Desk::serve();

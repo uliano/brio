@@ -8,7 +8,9 @@
 // family's desk (test/st/desk_stm32g0.hpp).
 //
 // NO WIRE. The requester is USART1 in single-wire mode on PB6 (DS13560 table
-// 14, AF0), which must reach nothing. The console is USART2 on PA2 (TX) and
+// 14, AF0). Nothing else drives it: where the board's table
+// (test/st/nets_stm32g0.hpp) has it on a net, the net's other pad is released.
+// The console is USART2 on PA2 (TX) and
 // PA3 (RX), 115200 baud. The address nobody owns, 0x30000000, is between the
 // SRAM and the peripherals (RM0444 2.2.2).
 //
@@ -17,8 +19,9 @@
 
 #include <stdint.h>
 
-#include "../../../test/st/desk_stm32g0.hpp"
 #include "../../../test/st/bdma_v1_suite.hpp"
+#include "../../../test/st/desk_stm32g0.hpp"
+#include "../../../test/st/nets_stm32g0.hpp"
 #include "../../../test/st/port_usart.hpp"
 #include "stm32g0/dma.hpp"
 
@@ -28,7 +31,7 @@ using namespace brio;
 
 struct Desk : Stm32g0Desk {
     using Chip = Stm32g0Dma;
-    using Port = UsartPort<Usart<1>, Pin<'B', 6>, PinFunction::af0>;
+    using Port = UsartPort<Usart<1>, Nets::PinOf<Nets::alone('B', 6)>, PinFunction::af0>;
     static volatile void* reserved() { return reinterpret_cast<volatile void*>(0x3000'0000u); }
 };
 using Suite = BdmaV1Suite<Desk>;
@@ -43,6 +46,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_bdma_v1 - ST's basic DMA, version 1, on an STM32G0");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

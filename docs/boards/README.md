@@ -306,6 +306,11 @@ carries the same brio build and the same bench tool; nothing
 distinguishes the board under test from the instrument but the
 application it runs.
 
+The jumpers the suites of ST's peripherals want on each STM32 board are in
+`test/st/nets_<family>.hpp`, one table a board, and the program
+`test_st_harness` checks that they are in place
+([../st/README.md](../st/README.md), "The wires of a board").
+
 ## The apps
 
 Every application under a project's `src/apps/` is one `main()` and one

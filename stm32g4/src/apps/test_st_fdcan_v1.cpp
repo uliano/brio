@@ -6,11 +6,12 @@
 // two pads, the kernel clock and the vectors; the clock, the counter and the
 // console are the family's desk (test/st/desk_stm32g4.hpp).
 //
-// NO WIRE. The node is FDCAN2, its receive pad PB12 and its transmit pad
-// PB13, both AF9 (DS12288 table 13): the pads of FDCAN1 are the USB
-// connector's and the boot key's on this board. Nothing may be connected to
-// PB12: its pull is the bus of the letters that need one. The far end of a
-// wire on PB13 must drive nothing.
+// NO WIRE. The node is FDCAN3, its receive pad PB3 and its transmit pad PB4,
+// both AF11 (DS12288 table 13): the pads of FDCAN1 are the USB connector's and
+// the boot key's on this board, and PB12, where FDCAN2 receives, is on a net.
+// PB3 is bare by the board's table (test/st/nets_stm32g4.hpp): its pull is the
+// bus of the letters that need one. PB4 is on the net `tx_rx`, whose other pads
+// are released.
 //
 // THE KERNEL CLOCK is PCLK1, 170 MHz.
 //
@@ -23,6 +24,7 @@
 
 #include "../../../test/st/desk_stm32g4.hpp"
 #include "../../../test/st/fdcan_v1_suite.hpp"
+#include "../../../test/st/nets_stm32g4.hpp"
 #include "stm32g4/fdcan.hpp"
 
 namespace {
@@ -32,9 +34,9 @@ using namespace brio;
 struct Desk : Stm32g4Desk {
     using Chip = Stm32g4Fdcan;
 
-    static constexpr uint8_t node = 2;
-    static constexpr PinSel rx{'B', 12, PinFunction::af9};
-    static constexpr PinSel tx{'B', 13, PinFunction::af9};
+    static constexpr uint8_t node = 3;
+    static constexpr PinSel rx = Nets::bare('B', 3, PinFunction::af11);
+    static constexpr PinSel tx = Nets::third(Net::tx_rx, PinFunction::af11);
     static constexpr FdcanClock kernel = FdcanClock::pclk;
     static constexpr uint32_t kernel_hz = Clock::pclk1_hz;
 
@@ -50,13 +52,14 @@ using Suite = FdcanV1Suite<Desk>;
 
 } // namespace
 
-extern "C" void FDCAN2_IT0_IRQHandler() { Suite::isr(0); }
-extern "C" void FDCAN2_IT1_IRQHandler() { Suite::isr(1); }
+extern "C" void FDCAN3_IT0_IRQHandler() { Suite::isr(0); }
+extern "C" void FDCAN3_IT1_IRQHandler() { Suite::isr(1); }
 extern "C" void USART2_IRQHandler() { (void)Desk::Console::isr(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_fdcan_v1 - ST's FDCAN, version 1, on an STM32G4");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

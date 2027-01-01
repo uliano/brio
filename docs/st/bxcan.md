@@ -331,7 +331,10 @@ dominant. So nothing may be connected to the receive pads.
 joined by jumpers, the transmit pads open drain and the pads' pull-ups on the
 wire, which is a bus with no transceiver at a rate the pull-ups can carry. The
 letters look for the jumpers in the second receive pad and are skipped without
-them; the jumpers may stay for the other letters.
+them; the jumpers may stay for the other letters. On the STM32F446RE the four
+pads are PB8, PB9, PB12 and PB13 (`bus` in `test/st/nets_stm32f4.hpp`): two of
+them are on the nets of the SPI, so the jumpers come out before another suite
+runs.
 
 **On a PC** the model of the block (`brio/host/sim_bxcan.hpp`) is a node that
 puts real frames on a simulated wire bit by bit, stuffed and with their

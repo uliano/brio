@@ -75,10 +75,13 @@ pads the bench uses, a working set to start from:
 
 | Instance | SCL | SDA | Where |
 |---|---|---|---|
-| I2C1 | PB8 AF6 | PB9 AF6 | the measurements below, on every board |
-| I2C1 | PB6 AF6 | PB7 AF6 | the version's suite |
+| I2C1 | PB8 AF6 | PB9 AF6 | the measurements below, on every board, and the version's suite |
 | I2C2 | PA11 AF6 | PA12 AF6 | the self-link below |
-| I2C2 | PB13 AF6 | PB14 AF6 | the version's suite |
+| I2C2 | PA9 AF8 | PA10 AF8 | the version's suite on the STM32G0B1 |
+| I2C2 | PB10 AF6 | PB11 AF6 | the version's suite on the STM32G071 |
+
+The suite's are the nets `scl` and `sda` of the board's table
+(`test/st/nets_stm32g0.hpp`).
 
 The analog filter's delay is 50 to 260 ns (DS13560 table 75). The **20 mA
 drive** is SYSCFG_CFGR1's (8.1.1): one bit for an instance's pads, whichever
@@ -1014,7 +1017,7 @@ ES0548 2.10.2's spurious BERR counted 0 over the runs above.
 WeAct's board ([../boards/weact-g0b1cb.md](../boards/weact-g0b1cb.md)): the die
 is the G0B1RE's and the LQFP48 bonds the pads of both wirings above (DS13560
 table 12). I2C2's PA11 and PA12 go on that board to the USB-C connector's data
-lines and to no header pin, so the version's suite takes I2C2 on PB13 and PB14
+lines and to no header pin, so the version's suite takes I2C2 on PA9 and PA10
 instead. The measurements here are over I2C1's PB8/PB9, the pair's wires.
 
 The partner is an STM32H523CE running the STM32H5's `twi_peer` on its I2C1 (PB6

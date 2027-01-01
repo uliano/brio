@@ -8,14 +8,15 @@
 // audio PLL and the vectors; the clock, the counter and the console are the
 // family's desk (test/st/desk_stm32f4.hpp).
 //
-// THE WIRES, short jumpers. SPI3 is the host and SPI2 the client. On the
-// STM32F446RE (a Nucleo-64):
+// THE WIRES are the nets `sck`, `miso`, `mosi` and `nss` of the board's table
+// (test/st/nets_stm32f4.hpp), short jumpers. SPI3 is the host and SPI2 the
+// client. On the STM32F446RE (a Nucleo-64):
 //
 //   signal   SPI3   SPI2   as an I2S
 //   SCK      PB3    PB13   CK
 //   MISO     PB4    PB14   -
 //   MOSI     PB5    PB15   SD
-//   NSS      PA15   PB12   WS
+//   NSS      PA15   PB9    WS
 //
 // PB3 is also the SWO line of the board's ST-LINK, an input there. PA5, whose
 // LED would load a clock, is not used.
@@ -23,22 +24,16 @@
 // On the STM32F411CE (a WeAct board):
 //
 //   signal   SPI3   SPI2   as an I2S
-//   SCK      PB3    PB10   CK
+//   SCK      PB3    PB13   CK
 //   MISO     PB4    PB14   the way back of letter y
 //   MOSI     PB5    PB15   SD
 //   NSS      PA4    PB12   WS
 //
-// The jumpers of the timers' suite on this board (test_st_timer_v1.cpp) may
-// stand beside these: three nets then join, and the pads the other suite left
-// there are inputs that drive nothing. PA15 is one of them, on the MISO wire,
-// and comes out of reset with a pull-up (the debug port's TDI): this program
-// takes the pull off. The jumper of the pads' suite (PB5 to PB7) may stand
-// beside these alone, not beside both: it would join MOSI to the select.
+// MISO and MOSI there have pads more, which the timers' suite uses and this
+// program releases.
 //
 // Letter y needs the extension blocks of the I2S, which the STM32F446 has not:
-// the console says so. PB0 is the host's D/C line and stays unconnected. A
-// board joined to another one by these pads is parted from it, or the other is
-// held in reset, while the suite runs.
+// the console says so. PB0 is the host's D/C line and stays unconnected.
 //
 // WHY SPI3. It sits on APB1, 45 MHz on the STM32F446 and 50 on the STM32F411,
 // where the errata promise a host its last received bit with the pads of
@@ -57,6 +52,7 @@
 #include <stdint.h>
 
 #include "../../../test/st/desk_stm32f4.hpp"
+#include "../../../test/st/nets_stm32f4.hpp"
 #include "../../../test/st/spi_v2_i2s_suite.hpp"
 #include "../../../test/st/spi_v2_suite.hpp"
 #include "stm32f4/dma.hpp"
@@ -126,30 +122,22 @@ struct Desk : Stm32f4Desk {
     using ClientTx = DmaTxEngine<1, 4, 0, uint16_t>;
     using ClientRx = DmaRxEngine<1, 3, 0, uint16_t>;
 #if defined(STM32F411xE)
-    static constexpr SpiPins host_pins{.sck = {'B', 3, PinFunction::af6},
-                                       .miso = {'B', 4, PinFunction::af6},
-                                       .mosi = {'B', 5, PinFunction::af6},
-                                       .nss = {'A', 4, PinFunction::af6}};
-    static constexpr SpiPins client_pins{.sck = {'B', 10, PinFunction::af5},
-                                         .miso = {'B', 14, PinFunction::af5},
-                                         .mosi = {'B', 15, PinFunction::af5},
-                                         .nss = {'B', 12, PinFunction::af5}};
     static constexpr PinFunction host_ext_function = PinFunction::af7;     // I2S3ext_SD
     static constexpr PinFunction client_ext_function = PinFunction::af6;   // I2S2ext_SD
     static constexpr uint32_t oscillator_hz = 25'000'000;
 #else
-    static constexpr SpiPins host_pins{.sck = {'B', 3, PinFunction::af6},
-                                       .miso = {'B', 4, PinFunction::af6},
-                                       .mosi = {'B', 5, PinFunction::af6},
-                                       .nss = {'A', 15, PinFunction::af6}};
-    static constexpr SpiPins client_pins{.sck = {'B', 13, PinFunction::af5},
-                                         .miso = {'B', 14, PinFunction::af5},
-                                         .mosi = {'B', 15, PinFunction::af5},
-                                         .nss = {'B', 12, PinFunction::af5}};
     static constexpr uint32_t oscillator_hz = 8'000'000;
 #endif
 
-    static constexpr PinSel dc{'B', 0};
+    static constexpr SpiPins host_pins{.sck = Nets::near(Net::sck, PinFunction::af6),
+                                       .miso = Nets::near(Net::miso, PinFunction::af6),
+                                       .mosi = Nets::near(Net::mosi, PinFunction::af6),
+                                       .nss = Nets::near(Net::nss, PinFunction::af6)};
+    static constexpr SpiPins client_pins{.sck = Nets::far(Net::sck, PinFunction::af5),
+                                         .miso = Nets::far(Net::miso, PinFunction::af5),
+                                         .mosi = Nets::far(Net::mosi, PinFunction::af5),
+                                         .nss = Nets::far(Net::nss, PinFunction::af5)};
+    static constexpr PinSel dc = Nets::bare('B', 0);
     static constexpr PinPull pull_up = PinPull::up;
     static constexpr PinPull pull_down = PinPull::down;
     /// `medium` carries 25 MHz into 50 pF (DS10693 table 58), above every rate
@@ -248,10 +236,8 @@ extern "C" void USART2_IRQHandler() { (void)Desk::Console::isr(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
-#if defined(STM32F411xE)
-    brio::Pin<'A', 15>::analog();
-#endif
     Desk::begin("test_st_spi_v2 - ST's SPI / I2S, version 2, on an STM32F4");
+    Nets::rest();
     Suite::letters();
     I2sSuite::letters();
     Desk::serve();

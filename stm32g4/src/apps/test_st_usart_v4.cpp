@@ -9,17 +9,18 @@
 // are the family's desk (test/st/desk_stm32g4.hpp).
 //
 // THE WIRES. USART3 is the near end and USART1 the far one, crossed, and
-// USART3's flow control is joined to itself: three jumpers.
+// USART3's flow control is joined to itself: the nets `tx_rx`, `rx_tx` and
+// `cts_rts` of the board's table (test/st/nets_stm32g4.hpp).
 //
-//   USART3 TX  PB10  -  PA10  USART1 RX
-//   USART3 RX  PB11  -  PA9   USART1 TX
+//   USART3 TX  PB10  -  PB7   USART1 RX
+//   USART3 RX  PB11  -  PB6   USART1 TX
 //   USART3 CTS PB13  -  PB14  USART3 RTS
 //
 // The pads of both are on alternate function 7 (DS12288 table 13). PB12 is
-// USART3's CK, read back by the program: it stays unconnected. LPUART1 uses
-// PB11 (AF8), a pad of the wires above, in letters of its own. The console is
-// the board's (boards/g474ce/board.hpp). On a board whose pads reach another
-// one, that one is held in reset while the suite runs.
+// USART3's CK, read back by the program: nothing else drives it, for the other
+// pad of its net, `nss`, is released. LPUART1 uses PB11 (AF8), a pad of the
+// wires above, in letters of its own. The console is the board's
+// (boards/g474ce/board.hpp).
 //
 // build: boards = g474ce
 // build: monitor_speed = 115200
@@ -28,6 +29,7 @@
 
 #include "../../../test/st/desk_stm32g4.hpp"
 #include "../../../test/st/lpuart_v4_suite.hpp"
+#include "../../../test/st/nets_stm32g4.hpp"
 #include "../../../test/st/usart_v4_suite.hpp"
 #include "stm32g4/dma.hpp"
 #include "stm32g4/usart.hpp"
@@ -41,11 +43,13 @@ struct Desk : Stm32g4Desk {
 
     static constexpr uint8_t near = 3;
     static constexpr uint8_t far = 1;
-    static constexpr UartPins near_pins{.tx = {'B', 10, PinFunction::af7}, .rx = {'B', 11, PinFunction::af7}};
-    static constexpr UartPins far_pins{.tx = {'A', 9, PinFunction::af7}, .rx = {'A', 10, PinFunction::af7}};
-    static constexpr PinSel near_cts{'B', 13, PinFunction::af7};
-    static constexpr PinSel near_rts{'B', 14, PinFunction::af7};
-    static constexpr PinSel near_ck{'B', 12, PinFunction::af7};
+    static constexpr UartPins near_pins{.tx = Nets::near(Net::tx_rx, PinFunction::af7),
+                                        .rx = Nets::near(Net::rx_tx, PinFunction::af7)};
+    static constexpr UartPins far_pins{.tx = Nets::far(Net::rx_tx, PinFunction::af7),
+                                       .rx = Nets::far(Net::tx_rx, PinFunction::af7)};
+    static constexpr PinSel near_cts = Nets::near(Net::cts_rts, PinFunction::af7);
+    static constexpr PinSel near_rts = Nets::far(Net::cts_rts, PinFunction::af7);
+    static constexpr PinSel near_ck = Nets::far(Net::nss, PinFunction::af7);
     /// A frame at 512 cycles a bit, the quickest the wires carry, is 332 kbaud.
     static constexpr PinSpeed speed = PinSpeed::low;
     /// Started by main(): under a PLL fed by the crystal nothing else needs it.
@@ -66,7 +70,7 @@ struct Desk : Stm32g4Desk {
 
     using LowPower = Stm32g4Lpuart;
     static constexpr uint8_t low_power = 1;
-    static constexpr PinSel low_power_wire{'B', 11, PinFunction::af8};
+    static constexpr PinSel low_power_wire = Nets::near(Net::rx_tx, PinFunction::af8);
     using LowPowerTx = DmaTxEngine<1, 5>;
     using LowPowerRx = DmaRxEngine<1, 6>;
 };
@@ -90,6 +94,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_usart_v4 - ST's USART and LPUART, version 4, on an STM32G4");
+    Nets::rest();
     Rcc::hsi_enable();
     (void)Desk::wait_for_hsi();
     Suite::letters();

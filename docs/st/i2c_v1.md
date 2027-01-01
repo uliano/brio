@@ -576,9 +576,13 @@ build-cmake/host/test_st_i2c_v1
 **On a board** the suite is the application `test_st_i2c_v1` of the family's
 project. It wants two jumpers, SCL to SCL and SDA to SDA between two instances,
 and no resistor: the pads' own pull-ups carry standard mode, and the letters
-say that they skip fast mode. SDA's jumper must not be the longer one: where
-SCL was held, the block lets it go one set-up time behind SDA. The
-application's source names the pads. `brio flash` writes it, and
+say that they skip fast mode. They are the nets `scl` and `sda` of the board's
+table of wires (`test/st/nets_stm32f4.hpp`), and on the STM32F429I-DISC1 two
+jumpers put in for this suite. SDA's jumper must not be the longer one: where
+SCL was held, the block lets it go one set-up time behind SDA. A third jumper,
+`alert` in the table, carries the SMBus alert; it joins two other nets, so it is
+put in for this suite alone, and without it the last verdict of `n` is
+skipped. `brio flash` writes it, and
 `brio run <board> z` runs every letter and counts the verdicts.
 
 **What it leaves out**: the costs; a second chip at the far end, which the

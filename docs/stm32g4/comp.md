@@ -87,10 +87,12 @@ version's, `test_st_comp_v1`.
 
 ## The bench board
 
-On the WeAct STM32G474CEU6 paired with an STM32F411CE on a breadboard, PA5 to
-PA7 and other pads reach the other chip. The suite's program drives PA0, PA1,
-PA7, PB0, PB11, PB13 and PB14 from rail to rail: their wires are out, or the
-other board's pads are at their reset state. Letter `w` wants PA4 wired to PA1.
+On the WeAct STM32G474CEU6 paired with an STM32F411CE on a breadboard, PA4 to
+PA7 and other pads reach the other chip: those wires come off first. The suite's
+program drives the seven comparators' pads from rail to rail; each is bare in
+the board's table of wires (`test/st/nets_stm32g4.hpp`), or on a net whose other
+pads are released. Letter `w` wants PA4 wired to PA1, `plus input` in the table,
+put in for it alone.
 
 ## Not covered yet
 

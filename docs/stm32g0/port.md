@@ -401,8 +401,9 @@ Driver gaps (not built):
 
 Implemented but not bench-verified:
 
-- **The version's suite, on any STM32G0.** One jumper, PB1 to PB2, runs it on
-  the STM32G0B1CB.
+- **The version's suite, on any STM32G0.** One jumper, PB11 to PB6, runs it on
+  the STM32G0B1CB: the net `rx_tx` of the board's table
+  (`test/st/nets_stm32g0.hpp`).
 - **The pin verbs' release of a pad whose pull-down stands** (a pad
   that reads low under its own pull-up): `test_stm32_exti`'s letter `t`,
   part 1, judges it on the first run after a power-on only, and has not

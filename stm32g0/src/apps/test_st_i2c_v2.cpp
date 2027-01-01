@@ -6,11 +6,12 @@
 // pads, the two DMA channels and the vectors; the clock, the counter and the
 // console are the family's desk (test/st/desk_stm32g0.hpp).
 //
-// THE WIRES. I2C1 is the host and I2C2 the client, on two jumpers:
+// THE WIRES are the nets `scl` and `sda` of the board's table
+// (test/st/nets_stm32g0.hpp). I2C1 is the host and I2C2 the client:
 //
-//   signal   I2C1   I2C2
-//   SCL      PB6    PB13
-//   SDA      PB7    PB14
+//   signal   I2C1   I2C2, on the STM32G0B1   on the STM32G071
+//   SCL      PB8    PA9                      PB10
+//   SDA      PB9    PA10                     PB11
 //
 // The pads' own pull-ups, some 40 kOhm at each end, are enough, and slow: an
 // edge of a wire of 60 pF rises in a microsecond, one of 130 pF in two and a
@@ -32,6 +33,7 @@
 #include "../../../test/st/bdma_copies.hpp"
 #include "../../../test/st/desk_stm32g0.hpp"
 #include "../../../test/st/i2c_v2_suite.hpp"
+#include "../../../test/st/nets_stm32g0.hpp"
 #include "stm32g0/dma.hpp"
 #include "stm32g0/i2c.hpp"
 
@@ -48,8 +50,11 @@ struct Desk : Stm32g0Desk {
 
     static constexpr uint8_t host = 1;
     static constexpr uint8_t client = 2;
-    static constexpr I2cPins host_pins{.scl = {'B', 6, PinFunction::af6}, .sda = {'B', 7, PinFunction::af6}};
-    static constexpr I2cPins client_pins{.scl = {'B', 13, PinFunction::af6}, .sda = {'B', 14, PinFunction::af6}};
+    static constexpr I2cPins host_pins{.scl = Nets::near(Net::scl, PinFunction::af6),
+                                       .sda = Nets::near(Net::sda, PinFunction::af6)};
+    /// I2C2 is function 8 on port A and 6 on port B.
+    static constexpr PinFunction i2c2 = Nets::far(Net::scl).port == 'A' ? PinFunction::af8 : PinFunction::af6;
+    static constexpr I2cPins client_pins{.scl = Nets::far(Net::scl, i2c2), .sda = Nets::far(Net::sda, i2c2)};
     static constexpr I2cSetup setup{.kernel = I2cClock::hsi16,
                                     .internal_pull_up = true,
                                     .bus = StI2cBusTiming{3000, 300, 250, 0}};
@@ -84,6 +89,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_i2c_v2 - ST's I2C, version 2, on an STM32G0");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

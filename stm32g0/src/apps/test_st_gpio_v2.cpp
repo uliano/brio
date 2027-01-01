@@ -7,13 +7,13 @@
 // and the vectors; the clock, the counter and the console are the family's desk
 // (test/st/desk_stm32g0.hpp).
 //
-// THE WIRE. One jumper, PB1 to PB2, with nothing else on it.
+// THE WIRE is the net `rx_tx` of the board's table
+// (test/st/nets_stm32g0.hpp), PB11 to PB6. The other nets may stay: no letter
+// takes a pad of theirs.
 //
-// THE FREE PADS, with nothing connected: PA4 to PA7 (the set), PA0 and PB13 (a
-// pin of 0 to 7 and one of 8 to 15), PA1 (the one letter k freezes). The
-// console is USART2 on PA2 (TX) and PA3 (RX). None of these is a pad with a
-// wire to the board this one is paired with: PA8, PA9, PA10, PA15, PB3, PB4,
-// PB5, PB8 and PB9.
+// THE FREE PADS, bare by the same table: PB0 to PB2 (the set), PA5 and PA15 (a
+// pin of 0 to 7 and one of 8 to 15), PD3 (the one letter k freezes). The
+// console is USART2 on PA2 (TX) and PA3 (RX).
 //
 // Letter a judges what the registers held when the program started, so the
 // board is reset, not only restarted by a debugger, before it. Letter k
@@ -27,6 +27,7 @@
 
 #include "../../../test/st/desk_stm32g0.hpp"
 #include "../../../test/st/gpio_v2_suite.hpp"
+#include "../../../test/st/nets_stm32g0.hpp"
 
 namespace {
 
@@ -35,11 +36,11 @@ using namespace brio;
 struct Desk : Stm32g0Desk {
     using Chip = Stm32g0Gpio;
     using Sel = PinSel;
-    static constexpr Sel near{'B', 1}, far{'B', 2};
-    static constexpr Sel low{'A', 0}, high{'B', 13};
-    static constexpr char group_port = 'A';
-    static constexpr uint16_t group = 0x00F0;
-    static constexpr Sel lock{'A', 1};
+    static constexpr Sel near = Nets::near(Net::rx_tx), far = Nets::far(Net::rx_tx);
+    static constexpr Sel low = Nets::bare('A', 5), high = Nets::bare('A', 15);
+    static constexpr char group_port = 'B';
+    static constexpr uint16_t group = Nets::bare_set('B', 0, 1, 2);
+    static constexpr Sel lock = Nets::bare('D', 3);
 };
 
 using Suite = GpioV2Suite<Desk>;
@@ -52,6 +53,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 int main() {
     Suite::note_reset();
     Desk::begin("test_st_gpio_v2 - ST's GPIO, version 2, on an STM32G0");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

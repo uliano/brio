@@ -8,13 +8,14 @@
 // clock, the counter and the console are the family's desk
 // (test/st/desk_stm32g0.hpp).
 //
-// NOTHING TO WIRE for the letters a to h, AND FOUR PADS TO LEAVE FREE: they
-// drive PA1 (COMP1), PB4 (COMP2) and PB0 (COMP3) from rail to rail, and PA0
-// carries COMP1's output. A board whose pads of these reach another one has
-// those wires out. A pad something else holds is found, and its letters skip.
+// FOUR PADS: the letters drive PA1 (COMP1), PB4 (COMP2) and PB0 (COMP3) from
+// rail to rail, and PA0 carries COMP1's output. No two of them are on one net
+// of the board's table (test/st/nets_stm32g0.hpp), and the other pads of their
+// nets are released. A pad something else holds is found, and its letters
+// skip.
 //
-// ONE WIRE for letter w: PA4, the DAC's first output, to PA1. It may stay in
-// for all the others.
+// ONE WIRE, for letter w: the net `nss`, which joins PA4, the DAC's first
+// output, to PA1.
 //
 // build: boards = g0b1cb,g0b1re,g071rb
 // build: monitor_speed = 115200
@@ -22,6 +23,7 @@
 #include <stdint.h>
 
 #include "../../../test/st/desk_stm32g0.hpp"
+#include "../../../test/st/nets_stm32g0.hpp"
 #include "stm32g0/comp.hpp"
 #include "stm32g0/dac.hpp"
 #include "stm32g0/exti.hpp"
@@ -35,19 +37,19 @@ using namespace brio;
 
 struct Leg1 {
     using Chip = Stm32g0Comp<1>;
-    using Pad = Pin<'A', 1>;
+    using Pad = Nets::PinOf<Nets::third(Net::nss)>;
     static constexpr CompPositive input = CompPositive::input2;
     static constexpr const char* name = "COMP1";
 };
 struct Leg2 {
     using Chip = Stm32g0Comp<2>;
-    using Pad = Pin<'B', 4>;
+    using Pad = Nets::PinOf<Nets::near(Net::miso)>;
     static constexpr CompPositive input = CompPositive::input0;
     static constexpr const char* name = "COMP2";
 };
 struct Leg3 {
     using Chip = Stm32g0Comp<3>;
-    using Pad = Pin<'B', 0>;
+    using Pad = Nets::PinOf<Nets::bare('B', 0)>;
     static constexpr CompPositive input = CompPositive::input0;
     static constexpr const char* name = "COMP3";
 };
@@ -99,15 +101,16 @@ struct Desk : Stm32g0Desk {
         return {rising, falling};
     }
 
+    using Out = Nets::PinOf<Nets::alone('A', 0)>;
     static constexpr bool shows_output = true;
     static void output(bool on) {
         if (on) {
-            Pin<'A', 0>::function(PinFunction::af7);
+            Out::function(PinFunction::af7);
         } else {
-            Pin<'A', 0>::release();
+            Out::release();
         }
     }
-    static bool output() { return Pin<'A', 0>::read(); }
+    static bool output() { return Out::read(); }
 
     using Wire = CompDacChannel<Desk, Dac, 0, DacMode::pin_buffered, true>;
     using Inside = CompDacChannel<Desk, Dac, 1, DacMode::internal_unbuffered, false>;
@@ -151,8 +154,8 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_comp_v1 - ST's comparator, version 1, on an STM32G0\r\n"
-                "PA0, PA1, PB0 and PB4 are driven: take their wires to another board out.\r\n"
-                "Letter w wants one wire, PA4 to PA1");
+                "PA0, PA1, PB0 and PB4 are driven: nothing else may drive them");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

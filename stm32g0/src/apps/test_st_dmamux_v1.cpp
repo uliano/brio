@@ -8,7 +8,9 @@
 // are the family's desk (test/st/desk_stm32g0.hpp).
 //
 // NO WIRE. The requester is USART1 in single-wire mode on PB6 (DS13560 table
-// 14, AF0), which must reach nothing. The level on a trigger input is TIM14's
+// 14, AF0). Nothing else drives it: where the board's table
+// (test/st/nets_stm32g0.hpp) has it on a net, the net's other pad is released.
+// The level on a trigger input is TIM14's
 // output compare, input 22 (RM0444 table 56), forced high and low with no pad.
 // The console is USART2 on PA2 (TX) and PA3 (RX), 115200 baud.
 //
@@ -25,6 +27,7 @@
 
 #include "../../../test/st/desk_stm32g0.hpp"
 #include "../../../test/st/dmamux_v1_suite.hpp"
+#include "../../../test/st/nets_stm32g0.hpp"
 #include "../../../test/st/port_usart.hpp"
 #include "stm32g0/dma.hpp"
 #include "stm32g0/tim.hpp"
@@ -35,7 +38,7 @@ using namespace brio;
 
 struct Desk : Stm32g0Desk {
     using Chip = Stm32g0Dma;
-    using Port = UsartPort<Usart<1>, Pin<'B', 6>, PinFunction::af0>;
+    using Port = UsartPort<Usart<1>, Nets::PinOf<Nets::alone('B', 6)>, PinFunction::af0>;
     template <uint8_t n, uint8_t ch>
     static constexpr uint8_t mux_channel = DmaChannel<n, ch>::mux_channel;
     static constexpr IRQn_Type overrun_line = dmamux_irq();
@@ -67,6 +70,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_dmamux_v1 - ST's DMA multiplexer, version 1, on an STM32G0");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

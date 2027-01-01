@@ -211,5 +211,6 @@ Implemented but not bench-verified:
 - **PB4's pull-down, staged**: its arming pad PA10 is the far board's
   TX on the pair, which this board does not drive, so letter `t` stages
   PB6 alone; PB4's release is judged by the register.
-- **Every pad but PC6 and PB6, and the version's suite**: one jumper, PB5 to
-  PB15, runs it on the WeAct board.
+- **Every pad but PC6 and PB6, and the version's suite**: one jumper, PB11
+  to PB6, runs it on the WeAct board: the net `rx_tx` of the board's table
+  (`test/st/nets_stm32g4.hpp`).

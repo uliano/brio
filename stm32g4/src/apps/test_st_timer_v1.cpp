@@ -8,20 +8,25 @@
 // console are the family's desk (test/st/desk_stm32g4.hpp). DMA1's channel 1
 // plays the burst.
 //
-// THE WIRES, three jumpers, of two, three and four pads:
+// THE WIRES are one of the board's table for this suite alone, `wave`, and the
+// nets `mosi` and `tx_rx` (test/st/nets_stm32g4.hpp); what is not named here
+// is released:
 //
-//   PB11 - PB4               TIM2 channel 4 to TIM3 channel 1
-//   PB10 - PB14 - PB5        TIM2 channel 3 and TIM15 channel 1 to TIM3
-//                            channel 2
-//   PA1 - PA0 - PB3 - PA9    TIM2 channel 2 and TIM15 channel 1N to TIM3's
-//                            ETR, TIM2 channel 1 and TIM15's break
+//   PA6 - PA5          TIM3 channel 1 to TIM2 channel 1
+//   PB5 - PA1          TIM3 channel 2 and TIM17 channel 1, both PB5, to TIM2
+//                      channel 2
+//   PB7 - PA0 - PB4    TIM3 channel 4 and TIM17 channel 1N, both PB7, to
+//                      TIM2's ETR, TIM3 channel 1 and TIM17's break, both PB4
 //
-// PB0, TIM3's third input, goes nowhere: letter r holds it low by a pull-down.
+// The waves leave TIM3's first two channels: the wires the suites of this board
+// share bring out no others. So the modes that only channels 3 and 4
+// have, the direction and the pulse at the match, are skipped in letter n.
+//
+// PA9, TIM2's third input, goes nowhere: letter r holds it low by a pull-down.
 //
 // Letters a, b, g, h, o, p, q, t and u need none; r needs the first two, for
 // its second half. The pads are the data sheet's (DS12288 table 13). The
-// console is the board's (boards/g474ce/board.hpp). On a board whose pads
-// reach another one, that one is held in reset while the suite runs.
+// console is the board's (boards/g474ce/board.hpp).
 //
 // build: boards = g474ce
 // build: monitor_speed = 115200
@@ -29,6 +34,7 @@
 #include <stdint.h>
 
 #include "../../../test/st/desk_stm32g4.hpp"
+#include "../../../test/st/nets_stm32g4.hpp"
 #include "../../../test/st/timer_v1_suite.hpp"
 #include "stm32g4/dma.hpp"
 #include "stm32g4/tim.hpp"
@@ -40,10 +46,10 @@ using namespace brio;
 struct Desk : Stm32g4Desk {
     using Chip = Stm32g4Timer;
 
-    static constexpr uint8_t source = 2;
-    static constexpr uint8_t meter = 3;
-    static constexpr uint8_t counter = 3;
-    static constexpr uint8_t pair = 15;
+    static constexpr uint8_t source = 3;
+    static constexpr uint8_t meter = 2;
+    static constexpr uint8_t counter = 2;
+    static constexpr uint8_t pair = 17;
     static constexpr uint8_t advanced = 1;
     static constexpr uint8_t basic = 6;
     static constexpr uint8_t twin_a = 1;    // its update
@@ -51,22 +57,22 @@ struct Desk : Stm32g4Desk {
     static constexpr uint8_t watcher = 4;
     static constexpr uint8_t ruler = 0;
 
-    static constexpr uint8_t wave = 3;
-    static constexpr uint8_t gate = 1;
-    static constexpr PinSel source_wave{'B', 11, PinFunction::af1};
-    static constexpr PinSel source_wave2{'B', 10, PinFunction::af1};
-    static constexpr PinSel source_gate{'A', 1, PinFunction::af1};
-    static constexpr PinSel source_1{'A', 0, PinFunction::af1};
-    static constexpr PinSel meter_1{'B', 4, PinFunction::af2};
-    static constexpr PinSel meter_2{'B', 5, PinFunction::af2};
-    static constexpr PinSel meter_3{'B', 0, PinFunction::af2};
-    static constexpr PinSel counter_1{'B', 4, PinFunction::af2};
-    static constexpr PinSel counter_2{'B', 5, PinFunction::af2};
-    static constexpr PinSel counter_etr{'B', 3, PinFunction::af10};
-    static constexpr PinSel pair_out{'B', 14, PinFunction::af1};
-    static constexpr PinSel pair_out_n{'A', 1, PinFunction::af9};
-    static constexpr PinSel pair_break{'A', 9, PinFunction::af9};
-    static constexpr PinSel break_drive{'A', 1};
+    static constexpr uint8_t wave = 0;
+    static constexpr uint8_t gate = 3;
+    static constexpr PinSel source_wave = Nets::own("wave", WireEnd::near, PinFunction::af2);
+    static constexpr PinSel source_wave2 = Nets::near(Net::mosi, PinFunction::af2);
+    static constexpr PinSel source_gate = Nets::far(Net::tx_rx, PinFunction::af10);
+    static constexpr PinSel source_1 = Nets::third(Net::tx_rx, PinFunction::af2);
+    static constexpr PinSel meter_1 = Nets::own("wave", WireEnd::far, PinFunction::af1);
+    static constexpr PinSel meter_2 = Nets::third(Net::mosi, PinFunction::af1);
+    static constexpr PinSel meter_3 = Nets::bare('A', 9, PinFunction::af10);
+    static constexpr PinSel counter_1 = meter_1;
+    static constexpr PinSel counter_2 = meter_2;
+    static constexpr PinSel counter_etr = Nets::fourth(Net::tx_rx, PinFunction::af14);
+    static constexpr PinSel pair_out = Nets::near(Net::mosi, PinFunction::af10);
+    static constexpr PinSel pair_out_n = Nets::far(Net::tx_rx, PinFunction::af1);
+    static constexpr PinSel pair_break = Nets::third(Net::tx_rx, PinFunction::af10);
+    static constexpr PinSel break_drive = Nets::far(Net::tx_rx);
     static constexpr PinSpeed speed = PinSpeed::high;
 
     /// No timer of this family reads another's channel inside the chip.
@@ -75,7 +81,7 @@ struct Desk : Stm32g4Desk {
     static constexpr uint8_t inner_source = 0;
     static constexpr PinSel inner_pad = source_1;
 
-    using Burst = DmaTxEngine<1, 1, uint16_t>;
+    using Burst = DmaTxEngine<1, 1, uint32_t>;
     static constexpr uint8_t burst_request = Tim<meter>::dma_update_request();
     static constexpr bool may_write_reserved = true;
 
@@ -94,7 +100,7 @@ using Suite = TimerV1Suite<Desk>;
 
 } // namespace
 
-extern "C" void TIM2_IRQHandler() { Suite::isr(TIM2_IRQn); }
+extern "C" void TIM3_IRQHandler() { Suite::isr(TIM3_IRQn); }
 extern "C" void TIM1_UP_TIM16_IRQHandler() { Suite::isr(TIM1_UP_TIM16_IRQn); }
 extern "C" void TIM1_CC_IRQHandler() { Suite::isr(TIM1_CC_IRQn); }
 extern "C" void TIM1_TRG_COM_TIM17_IRQHandler() { Suite::isr(TIM1_TRG_COM_TIM17_IRQn); }
@@ -106,6 +112,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_timer_v1 - ST's timer, versions 1 to 3, on an STM32G4");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

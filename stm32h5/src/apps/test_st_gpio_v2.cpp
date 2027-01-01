@@ -7,10 +7,11 @@
 // and the vectors; the clock, the counter and the console are the family's desk
 // (test/st/desk_stm32h5.hpp).
 //
-// THE WIRE. One jumper, PC6 to PA3, with no pull-up on it and nothing else.
-// The board's other jumpers may stay: no letter takes a pad of theirs.
+// THE WIRE is the net `rx_tx` of the board's table (test/st/nets_stm32h5.hpp),
+// PC6 to PA3, which has no pull-up. The other nets may stay: no letter takes a
+// pad of theirs.
 //
-// THE FREE PADS, with nothing connected: PC1 to PC4 (the set), PB1 and PB8 (a
+// THE FREE PADS, bare by the same table: PC1 to PC4 (the set), PB1 and PB8 (a
 // pin of 0 to 7 and one of 8 to 15), PC5 (the one letter k freezes). Both
 // packages of the STM32H562 bond them (DS14258 figures 5 and 8). The LQFP48 of
 // the STM32H523 has no PC0 to PC12: a board of that part needs other pads. The
@@ -28,6 +29,7 @@
 
 #include "../../../test/st/desk_stm32h5.hpp"
 #include "../../../test/st/gpio_v2_suite.hpp"
+#include "../../../test/st/nets_stm32h5.hpp"
 
 namespace {
 
@@ -36,11 +38,11 @@ using namespace brio;
 struct Desk : Stm32h5Desk {
     using Chip = Stm32h5Gpio;
     using Sel = PinSel;
-    static constexpr Sel near{'C', 6}, far{'A', 3};
-    static constexpr Sel low{'B', 1}, high{'B', 8};
+    static constexpr Sel near = Nets::far(Net::rx_tx), far = Nets::near(Net::rx_tx);
+    static constexpr Sel low = Nets::bare('B', 1), high = Nets::bare('B', 8);
     static constexpr char group_port = 'C';
-    static constexpr uint16_t group = 0x001E;
-    static constexpr Sel lock{'C', 5};
+    static constexpr uint16_t group = Nets::bare_set('C', 1, 2, 3, 4);
+    static constexpr Sel lock = Nets::bare('C', 5);
 };
 
 using Suite = GpioV2Suite<Desk>;
@@ -53,6 +55,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 int main() {
     Suite::note_reset();
     Desk::begin("test_st_gpio_v2 - ST's GPIO, version 2, on an STM32H5");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

@@ -772,8 +772,9 @@ build-cmake/host/test_st_usart_v4
 **On a board** the suite is the application `test_st_usart_v4` of the family's
 project. It wants three jumpers - the first instance's TX to the second's RX,
 its RX to the second's TX, its CTS to its own RTS - and leaves the first
-instance's CK and the low-power UART's TX unconnected, both read back by the
-program. The application's source names the pads. `brio flash` writes it, and
+instance's CK and the low-power UART's TX to themselves, both read back by the
+program. The jumpers are the nets `tx_rx`, `rx_tx` and `cts_rts` of the board's
+table of wires (`test/st/nets_<family>.hpp`), which has their pads. `brio flash` writes it, and
 `brio run <board> z` runs every letter and counts the verdicts.
 
 **What it leaves out** is under "Not covered yet".

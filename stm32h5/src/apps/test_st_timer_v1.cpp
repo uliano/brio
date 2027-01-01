@@ -7,7 +7,8 @@
 // timers' roles, the pads and the vectors; the clock, the counter and the
 // console are the family's desk (test/st/desk_stm32h5.hpp).
 //
-// THE WIRES, three short jumpers:
+// THE WIRES are three nets of the board's table (test/st/nets_stm32h5.hpp),
+// `rx_tx`, `tx_rx` and `cts_rts`:
 //
 //   PA3 - PC6   TIM2 channel 4 to TIM3 and TIM8 channel 1
 //   PA2 - PC7   TIM2 channel 3 and TIM15 channel 1 to TIM3 and TIM8 channel 2
@@ -26,6 +27,7 @@
 #include <stdint.h>
 
 #include "../../../test/st/desk_stm32h5.hpp"
+#include "../../../test/st/nets_stm32h5.hpp"
 #include "../../../test/st/timer_v1_suite.hpp"
 #include "stm32h5/dma.hpp"
 #include "stm32h5/tim.hpp"
@@ -50,20 +52,20 @@ struct Desk : Stm32h5Desk {
 
     static constexpr uint8_t wave = 3;
     static constexpr uint8_t gate = 1;
-    static constexpr PinSel source_wave{'A', 3, PinFunction::af1};
-    static constexpr PinSel source_wave2{'A', 2, PinFunction::af1};
-    static constexpr PinSel source_gate{'A', 1, PinFunction::af1};
-    static constexpr PinSel source_1{'A', 0, PinFunction::af1};
-    static constexpr PinSel meter_1{'C', 6, PinFunction::af2};
-    static constexpr PinSel meter_2{'C', 7, PinFunction::af2};
-    static constexpr PinSel meter_3{'B', 0, PinFunction::af2};
-    static constexpr PinSel counter_1{'C', 6, PinFunction::af3};
-    static constexpr PinSel counter_2{'C', 7, PinFunction::af3};
-    static constexpr PinSel counter_etr{'A', 0, PinFunction::af3};
-    static constexpr PinSel pair_out{'A', 2, PinFunction::af4};
-    static constexpr PinSel pair_out_n{'A', 1, PinFunction::af4};
-    static constexpr PinSel pair_break{'A', 0, PinFunction::af4};
-    static constexpr PinSel break_drive{'A', 1};
+    static constexpr PinSel source_wave = Nets::near(Net::rx_tx, PinFunction::af1);
+    static constexpr PinSel source_wave2 = Nets::near(Net::tx_rx, PinFunction::af1);
+    static constexpr PinSel source_gate = Nets::far(Net::cts_rts, PinFunction::af1);
+    static constexpr PinSel source_1 = Nets::near(Net::cts_rts, PinFunction::af1);
+    static constexpr PinSel meter_1 = Nets::far(Net::rx_tx, PinFunction::af2);
+    static constexpr PinSel meter_2 = Nets::far(Net::tx_rx, PinFunction::af2);
+    static constexpr PinSel meter_3 = Nets::bare('B', 0, PinFunction::af2);
+    static constexpr PinSel counter_1 = Nets::far(Net::rx_tx, PinFunction::af3);
+    static constexpr PinSel counter_2 = Nets::far(Net::tx_rx, PinFunction::af3);
+    static constexpr PinSel counter_etr = Nets::near(Net::cts_rts, PinFunction::af3);
+    static constexpr PinSel pair_out = Nets::near(Net::tx_rx, PinFunction::af4);
+    static constexpr PinSel pair_out_n = Nets::far(Net::cts_rts, PinFunction::af4);
+    static constexpr PinSel pair_break = Nets::near(Net::cts_rts, PinFunction::af4);
+    static constexpr PinSel break_drive = Nets::far(Net::cts_rts);
     static constexpr PinSpeed speed = PinSpeed::high;
 
     /// TIM15's TI1 reads TIM2's channel 1 inside the chip.
@@ -103,6 +105,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_timer_v1 - ST's timer, versions 1 to 3, on an STM32H5");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }

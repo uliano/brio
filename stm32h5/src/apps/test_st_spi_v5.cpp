@@ -9,7 +9,8 @@
 // (test/st/desk_stm32h5.hpp).
 //
 // THE WIRES. SPI1 is the host and SPI2 the client, two instances of the
-// larger class (RM0481 table 645), at AF5 on short jumpers:
+// larger class (RM0481 table 645), at AF5, on the nets of the board's table
+// (test/st/nets_stm32h5.hpp):
 //
 //   signal   SPI1   SPI2
 //   SCK      PB3    PB13
@@ -25,8 +26,8 @@
 //
 // TWO RESISTORS MAY STAND ON THESE WIRES, each stronger than a pad's pull:
 //
-//  - PB12 is also an I2C data line, and where a jumper takes it to PB7 the bus
-//    has its pull-up there, 2.2 to 4.7 kOhm to 3.3 V: the select's wire is held
+//  - PB12 is also the far end of the net `sda`, and where the bus has its
+//    pull-up, 2.2 to 4.7 kOhm to 3.3 V, the select's wire is held
 //    high. Letters e and n therefore drive the wire from the client's end, and
 //    letter t skips the polarity whose pull cannot reach its level;
 //  - PA8 goes through 10 kOhm to the microSD socket's card-detect contacts,
@@ -34,7 +35,10 @@
 //    reads is the one PC0 drives.
 //
 // THE STM32H523CE has no SPI6, and its LQFP48 bonds no PC0: letter y is not
-// there, and letter q skips what wants the fifth wire.
+// there, and letter q runs on PA8 alone, which the table keeps bare, its level
+// the pad's own pull: the wait for a client that never says ready, the request
+// that goes when the pad does, and the two refusals are judged. The pair of
+// RDY pads and the client that sleeps want the fifth wire and are skipped.
 //
 // THE RATE. The kernel clock is the HSI's 32 MHz, and the fastest judged is an
 // eighth of it, 4 MHz: PB14 answers as a client at 6 MHz at most (DS14258
@@ -52,6 +56,7 @@
 #include <type_traits>
 
 #include "../../../test/st/desk_stm32h5.hpp"
+#include "../../../test/st/nets_stm32h5.hpp"
 #include "../../../test/st/spi_v5_suite.hpp"
 #include "copy_load_h5.hpp"
 #include "stm32h5/dma.hpp"
@@ -83,18 +88,19 @@ struct Desk : StDesk<Parts> {
 
     static constexpr uint8_t host = 1;
     static constexpr uint8_t client = 2;
-    static constexpr SpiPins host_pins{.sck = {'B', 3, PinFunction::af5},
-                                       .miso = {'B', 4, PinFunction::af5},
-                                       .mosi = {'B', 5, PinFunction::af5},
-                                       .nss = {'A', 15, PinFunction::af5}};
-    static constexpr SpiPins client_pins{.sck = {'B', 13, PinFunction::af5},
-                                         .miso = {'B', 14, PinFunction::af5},
-                                         .mosi = {'B', 15, PinFunction::af5},
-                                         .nss = {'B', 12, PinFunction::af5}};
-    static constexpr PinSel dc{'B', 0};
-    static constexpr bool ready_wired = pad_bonded('C', 0);
-    static constexpr PinSel host_ready{'A', 8, PinFunction::af5};
-    static constexpr PinSel client_ready = ready_wired ? PinSel{'C', 0, PinFunction::af7} : PinSel{};
+    static constexpr SpiPins host_pins{.sck = Nets::near(Net::sck, PinFunction::af5),
+                                       .miso = Nets::near(Net::miso, PinFunction::af5),
+                                       .mosi = Nets::near(Net::mosi, PinFunction::af5),
+                                       .nss = Nets::near(Net::nss, PinFunction::af5)};
+    static constexpr SpiPins client_pins{.sck = Nets::far(Net::sck, PinFunction::af5),
+                                         .miso = Nets::far(Net::miso, PinFunction::af5),
+                                         .mosi = Nets::far(Net::mosi, PinFunction::af5),
+                                         .nss = Nets::far(Net::nss, PinFunction::af5)};
+    static constexpr PinSel dc = Nets::bare('B', 0);
+    static constexpr bool ready_wired = Nets::has(Net::rdy);
+    static constexpr PinSel host_ready = ready_wired ? Nets::pad_or_none(Net::rdy, WireEnd::near, PinFunction::af5)
+                                                     : Nets::bare_or_none('A', 8, PinFunction::af5);
+    static constexpr PinSel client_ready = Nets::pad_or_none(Net::rdy, WireEnd::far, PinFunction::af7);
     static constexpr uint8_t spare = 3;
     static constexpr SpiClock fastest = SpiClock::div8;
     static constexpr SpiKernel second_kernel = SpiKernel::pll2_p;
@@ -150,10 +156,10 @@ using Suite = SpiV5Suite<Desk>;
 /// The same wires with SPI6 at the host's end.
 struct SmallerHost : Desk {
     static constexpr uint8_t host = 6;
-    static constexpr SpiPins host_pins{.sck = {'B', 3, PinFunction::af8},
-                                       .miso = {'B', 4, PinFunction::af8},
-                                       .mosi = {'B', 5, PinFunction::af8},
-                                       .nss = {'A', 15, PinFunction::af7}};
+    static constexpr SpiPins host_pins{.sck = Nets::near(Net::sck, PinFunction::af8),
+                                       .miso = Nets::near(Net::miso, PinFunction::af8),
+                                       .mosi = Nets::near(Net::mosi, PinFunction::af8),
+                                       .nss = Nets::near(Net::nss, PinFunction::af7)};
     static constexpr bool ready_wired = false;
     static constexpr PinSel host_ready{};
     static constexpr PinSel client_ready{};
@@ -204,6 +210,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_spi_v5 - ST's SPI, version 5, on an STM32H5");
+    Nets::rest();
     Suite::letters();
     if constexpr (has_smaller) {
         Desk::bench.letter('y', "the smaller class: SPI6 the host on the same wires, its widths and its depth", smaller_class);

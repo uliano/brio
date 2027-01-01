@@ -947,8 +947,10 @@ project. It wants four jumpers between two instances of the chip - SCK to SCK,
 MISO to MISO, MOSI to MOSI, NSS to NSS - and one pad left free, which the host
 drives as its D/C line and the suite reads back; letter `a` needs no wire. The
 I2S runs on the same jumpers: CK on SCK's, WS on NSS's, SD on MOSI's, and a
-full duplex's way back on MISO's. The application's source names the pads, the
-slew class and the fastest rate its wires are asked for: the class is the one
+full duplex's way back on MISO's. The jumpers are the nets `sck`, `miso`, `mosi`
+and `nss` of the board's table of wires (`test/st/nets_stm32f4.hpp`), which has
+their pads; the application names the slew class and the fastest rate its wires
+are asked for: the class is the one
 the family's page found its wires to bear, since a pad too fast for its wire
 reads as a driver's defect in most letters. `brio flash` writes
 it, and `brio run <board> z` runs every letter and counts the verdicts.

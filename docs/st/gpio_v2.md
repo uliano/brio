@@ -276,7 +276,9 @@ build-cmake/host/test_st_gpio_v2
 
 **On a board** it is the application `test_st_gpio_v2` of the family's project.
 It wants one jumper with no pull-up on it, PC6 to PA3 on an STM32H562, and a few
-pads with nothing connected, which the application's source names. Letter `a`
+pads that nothing holds. The jumper is a net of two pads in the board's table of
+wires (`test/st/nets_<family>.hpp`); the others are pads the table keeps bare, or
+on a net whose other pads are released. Letter `a`
 wants a reset before it. Letter `k` freezes one pad until the next reset; run
 again without one, it skips the key and judges the rest.
 

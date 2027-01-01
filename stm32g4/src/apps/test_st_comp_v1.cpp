@@ -7,14 +7,16 @@
 // pads, the blanking signals and the DACs; the clock, the counter and the
 // console are the family's desk (test/st/desk_stm32g4.hpp).
 //
-// NOTHING TO WIRE for the letters a to h, AND SEVEN PADS TO LEAVE FREE: they
-// drive PA1 (COMP1), PA7 (COMP2), PA0 (COMP3, and COMP1's output), PB0
-// (COMP4), PB13 (COMP5), PB11 (COMP6) and PB14 (COMP7) from rail to rail. A
-// board whose pads of these reach another one has those wires out. A pad
-// something else holds is found, and its letters skip.
+// SEVEN PADS: the letters drive PA1 (COMP1), PA7 (COMP2), PA0 (COMP3, and
+// COMP1's output), PB0 (COMP4), PB13 (COMP5), PB11 (COMP6) and PB14 (COMP7)
+// from rail to rail, one at a time. PA7 and PB0 are bare by the board's table
+// (test/st/nets_stm32g4.hpp) and the others on nets whose other pads are
+// released; PB13 and PB14 are on one. A pad something else holds is found, and
+// its letters skip.
 //
-// ONE WIRE for letter w: PA4, DAC1's first output, to PA1. It may stay in for
-// all the others.
+// ONE WIRE for letter w: PA4, DAC1's first output, to PA1, `own` in the same
+// table: it joins two nets, so it goes in for this suite alone. It may stay in
+// for all its letters.
 //
 // NOTHING COUNTS THE EDGES YET: the family has no driver for the EXTI, so
 // letter d skips. The place that waits for it is marked in the desk below.
@@ -25,6 +27,7 @@
 #include <stdint.h>
 
 #include "../../../test/st/desk_stm32g4.hpp"
+#include "../../../test/st/nets_stm32g4.hpp"
 #include "stm32g4/comp.hpp"
 #include "stm32g4/dac.hpp"
 #include "stm32g4/tim.hpp"
@@ -35,19 +38,20 @@ namespace {
 
 using namespace brio;
 
-template <uint8_t n, char port, uint8_t pin>
+template <uint8_t n, PinSel pad>
 struct Leg {
     using Chip = Stm32g4Comp<n>;
-    using Pad = Pin<port, pin>;
+    using Pad = Nets::PinOf<pad>;
     static constexpr CompPositive input = CompPositive::input0;
     static constexpr char text[] = {'C', 'O', 'M', 'P', static_cast<char>('0' + n), '\0'};
     static constexpr const char* name = text;
-    static_assert(Chip::positive_pin(input).port == port && Chip::positive_pin(input).pin == pin);
+    static_assert(Chip::positive_pin(input).port == pad.port && Chip::positive_pin(input).pin == pad.pin);
 };
 
 struct Desk : Stm32g4Desk {
-    using Legs = CompLegs<Leg<1, 'A', 1>, Leg<2, 'A', 7>, Leg<3, 'A', 0>, Leg<4, 'B', 0>, Leg<5, 'B', 13>,
-                          Leg<6, 'B', 11>, Leg<7, 'B', 14>>;
+    using Legs = CompLegs<Leg<1, Nets::third(Net::mosi)>, Leg<2, Nets::bare('A', 7)>, Leg<3, Nets::fourth(Net::tx_rx)>,
+                          Leg<4, Nets::bare('B', 0)>, Leg<5, Nets::near(Net::cts_rts)>, Leg<6, Nets::near(Net::rx_tx)>,
+                          Leg<7, Nets::far(Net::cts_rts)>>;
     using Pull = PinPull;
 
     /// Those COMP1 can take, whose output alone reaches a pad here.
@@ -68,15 +72,16 @@ struct Desk : Stm32g4Desk {
     // program.
     static constexpr bool counts_edges = false;
 
+    using Out = Nets::PinOf<Nets::fourth(Net::tx_rx)>;   // PA0
     static constexpr bool shows_output = true;
     static void output(bool on) {
         if (on) {
-            Pin<'A', 0>::function(PinFunction::af8);
+            Out::function(PinFunction::af8);
         } else {
-            Pin<'A', 0>::release();
+            Out::release();
         }
     }
-    static bool output() { return Pin<'A', 0>::read(); }
+    static bool output() { return Out::read(); }
 
     /// COMP1's two channels (RM0440 table 200): DAC3's first, and DAC1's
     /// first, which feeds the wire as well.
@@ -110,8 +115,9 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
     Desk::begin("test_st_comp_v1 - ST's comparator, version 2, on an STM32G4\r\n"
-                "PA0, PA1, PA7, PB0, PB11, PB13 and PB14 are driven: take their wires to another board out.\r\n"
-                "Letter w wants one wire, PA4 to PA1");
+                "PA0, PA1, PA7, PB0, PB11, PB13 and PB14 are driven: nothing else may drive them.\r\n"
+                "Letter w wants one wire of its own, PA4 to PA1: out again for the next suite");
+    Nets::rest();
     Suite::letters();
     Desk::serve();
 }
