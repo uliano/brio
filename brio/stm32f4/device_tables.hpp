@@ -242,9 +242,20 @@ constexpr bool usart_present(uint8_t n) { return usart_base(n) != 0u; }
 constexpr bool usart_on_apb2(uint8_t n) { return n == 1 || n == 6 || n == 9 || n == 10; }
 
 /// A FULL instance has synchronous mode, smartcard and hardware flow
-/// control; the UARTs (4, 5, 7, 8, 9, 10) have not (RM0090 table 148,
-/// RM0390 table 130, RM0383 table 91 - the same rows on every manual).
+/// control; the UARTs (4, 5, 7, 8, 9, 10) have not the first two
+/// (RM0090 table 148, RM0390 table 148).
 constexpr bool usart_is_full(uint8_t n) { return n == 1 || n == 2 || n == 3 || n == 6; }
+
+/// RTS and CTS: a FULL instance's, and on the STM32F446 UART4's and UART5's
+/// too (RM0390 table 148; the header's IS_UART_HWFLOW_INSTANCE, which names
+/// those two on that part alone).
+constexpr bool usart_has_flow_control(uint8_t n) {
+#if defined(STM32F446xx)
+    return usart_is_full(n) || n == 4 || n == 5;
+#else
+    return usart_is_full(n);
+#endif
+}
 
 /// The instance's enable bit in its bus's ENR (RCC_APB1ENR or
 /// RCC_APB2ENR by usart_on_apb2); 0 when absent. The same position

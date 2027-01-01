@@ -258,6 +258,9 @@ constexpr uint32_t usart_kernel_hz(uint32_t ker_hz, UsartPrescaler p) {
 /// OVER8 = 1 - and the register is NOT the divisor:
 /// USARTDIV = 2 x hz / baud (still >= 16), BRR[15:4] = USARTDIV[15:4],
 /// BRR[2:0] = USARTDIV[3:0] >> 1, BRR[3] kept clear (33.5.7).
+/// USARTDIV's last bit is not written, so the divisor is the nearest EVEN
+/// number: a quotient that rounds to an odd one goes to the even neighbour
+/// on its own side.
 ///
 /// A verb of its own rather than an argument of usart_brr(): the two
 /// return different encodings, and a value of one is a wrong rate in the
@@ -266,9 +269,12 @@ constexpr std::optional<uint16_t> usart_brr_over8(uint32_t hz, uint32_t baud) {
     if (hz == 0u || baud == 0u) {
         return std::nullopt;
     }
-    const uint32_t div = ((hz << 1) + baud / 2u) / baud;
+    uint32_t div = ((hz << 1) + baud / 2u) / baud;
     if (div < 16u || div > 0xFFFFu) {
         return std::nullopt;
+    }
+    if ((div & 1u) != 0u && div != 0xFFFFu && (hz << 1) > div * baud) {
+        ++div;   // the quotient lies above the odd number; below it, the shift drops the bit
     }
     return static_cast<uint16_t>((div & 0xFFF0u) | ((div & 0x000Fu) >> 1));
 }
@@ -1064,9 +1070,10 @@ struct UsartV4 {
     }
 
     /// CR2.RTOEN + RTOR.RTO (33.5.16): RTOF after `bits` bit times of
-    /// silence on the receive line. RTOR is 24 bits and, 33.8.7 says,
-    /// may be written on the fly - so the ENABLE is enable-protected and
-    /// the VALUE is not, and they are two verbs for that reason.
+    /// silence on the receive line. Two verbs: RTOR may be written on the
+    /// fly (33.8.7), and its verb takes a value at any time; the enable is
+    /// this driver's to refuse while UE is set, a setup verb like the
+    /// others of CR2 - 33.8.3 asks no such thing of RTOEN.
     static bool receiver_timeout_enable(bool on) {
         if (enabled() || !has_receiver_timeout) {
             return false;
@@ -1210,16 +1217,20 @@ struct UsartV4 {
             (regs().CR3 & (Cr3::hdsel | Cr3::iren)) != 0u) {
             return false;
         }
-        uint32_t v = (cr2 & ~Cr2::stop) |
-                     Cr2::stop.of(static_cast<uint32_t>(c.receive_half_stop ? UartStop::half : UartStop::one_and_half));
-        v = c.clock_output ? (v | Cr2::clken) : (v & ~Cr2::clken);
+        // 33.8.3's order, which it asks for so that the card's clock is
+        // provided correctly: SCEN, then GTPR, then CLKEN, then UE.
+        const uint32_t v = (cr2 & ~(Cr2::stop | Cr2::clken)) |
+                           Cr2::stop.of(static_cast<uint32_t>(c.receive_half_stop ? UartStop::half : UartStop::one_and_half));
         regs().CR2 = v;
-        regs().GTPR = Gtpr::gt.of(static_cast<uint32_t>(c.guard_time)) |
-                      static_cast<uint32_t>(c.clock_prescaler);
         uint32_t cr3 = (regs().CR3 & ~Cr3::scarcnt) | Cr3::scen |
                        Cr3::scarcnt.of(static_cast<uint32_t>(c.retries));
         cr3 = c.nack ? (cr3 | Cr3::nack) : (cr3 & ~Cr3::nack);
         regs().CR3 = cr3;
+        regs().GTPR = Gtpr::gt.of(static_cast<uint32_t>(c.guard_time)) |
+                      static_cast<uint32_t>(c.clock_prescaler);
+        if (c.clock_output) {
+            regs().CR2 = v | Cr2::clken;
+        }
         (void)block_length(c.block_length);
         return true;
     }
@@ -1628,6 +1639,13 @@ struct UsartV4Options {
 
     /// RS-232 flow control (33.5.20). RTS and CTS are separate pads and
     /// separate enables; naming a pad without its enable claims nothing.
+    ///
+    /// RTS speaks for the RECEIVER and not for the receive ring: it rises
+    /// when RDR, or the FIFO, is full, which covers a handler or a channel
+    /// that comes late. The handler empties the receiver whatever the ring
+    /// holds, and a circular channel writes on, so a consumer that stops
+    /// reading loses characters with RTS inviting more (rx_overruns()
+    /// counts them): `rx_size`, or the protocol, has to cover the consumer.
     bool rts = false;
     bool cts = false;
     typename C::PinSel rts_pin{};
@@ -1935,6 +1953,11 @@ class UsartV4Uart {
     // never cleared: rx_skips() is the ring's skips plus this.
     static inline volatile uint32_t m_rx_lost = 0;
     static inline uint32_t m_baud = 0;                  // for prepare() and commit()
+    // The interrupt line, which several instances share on some chips (on
+    // an STM32G0B1 USART3 to USART6 with LPUART1, USART2 with LPUART2):
+    // enabled while any port on it is up (st/chip.hpp's StLine).
+    using Line = StLine<typename Chip::Chip, S::irq()>;
+    static inline bool m_line_held = false;
     // The format's data bits (uart_data_mask()): written by init() with
     // the line disabled, read by the interrupt receiver on every byte.
     static inline uint8_t m_data_mask = 0xFFu;
@@ -1978,6 +2001,14 @@ class UsartV4Uart {
     /// only be reported twice - an RxActivity the drain finds nothing
     /// for - and never not at all. Engined only.
     static inline volatile bool m_rx_drained = true;
+
+    /// The line fell idle with a character still in the receiver: the
+    /// channel is behind, and will put it in the ring with no flag of the
+    /// line's left to tell of it. Set and cleared by the vector; while it
+    /// stands, a consumer's look raises RXNEIE, so that the vector comes
+    /// back at once over a character still waiting, and tells the consumer
+    /// again (isr_entry()). Engined only.
+    static inline volatile bool m_rx_behind = false;
 
 public:
     constexpr UsartV4Uart() = default;
@@ -2113,15 +2144,18 @@ public:
             }
         }
 
-        Chip::Interrupts::disable(S::irq());
+        // The reset before the rings' clear: another port on this line may
+        // keep it enabled (m_line_held), and an entry for it that comes in
+        // between finds nothing raised here to move.
+        Line::give(m_line_held);
+        S::bus_clock(true);
+        S::reset();
         m_rx.clear();
         m_tx.clear();
         m_tx_drained = false;
         clear_errors();
         m_baud = baud;
 
-        S::bus_clock(true);
-        S::reset();
         if (!S::kernel_clock(opts.kernel_clock)) {
             return false;
         }
@@ -2201,8 +2235,9 @@ public:
                                                        {.pull = Chip::PinPull::up});
         }
 
-        // The receiver time-out's ENABLE is UE-protected (33.8.3); its
-        // value is not, and goes in with it.
+        // The receiver time-out, its enable and its value, set up with the
+        // rest: neither asks for UE = 0 (33.8.3, 33.8.7), and the
+        // resource's enable does.
         if constexpr (rx_paced && rx_tail == UsartFlag::rtof) {
             (void)S::receiver_timeout_enable(true);
             (void)S::receiver_timeout(opts.rx_timeout);
@@ -2229,6 +2264,7 @@ public:
             RxEngine::arm(S::rx_data_address(), S::dma_rx_request(), RxRing::storage,
                           opts.rx_priority);
             m_rx_drained = true;
+            m_rx_behind = false;
             (void)RxEngine::start();
             // The vector serves the line's IDLE edge and every receive
             // error as it happens: EIE raises FE, NE and ORE while DMAR is
@@ -2266,7 +2302,7 @@ public:
         }
         // TXE is armed on demand by write_byte() when there is no engine.
 
-        Chip::Interrupts::enable(S::irq());
+        Line::take(m_line_held);
         return true;
     }
 
@@ -2515,6 +2551,7 @@ public:
             if (!reg) {
                 return;
             }
+            // UE falls with a receive engine's channel armed (write_baud()).
             S::enable(false);
             S::regs().BRR = *reg;
             S::enable(true);
@@ -2644,7 +2681,10 @@ public:
     /// transition, read across the whole entry; the consumer only empties
     /// the ring by draining it, so no wakeup is ever lost. With a receive
     /// engine no received byte passes through here: the entry is the
-    /// line's IDLE or a receive error, and the edge is harvest()'s.
+    /// line's IDLE or a receive error, and the edge is harvest()'s - or is
+    /// told ahead of a character the channel has not moved yet when the
+    /// line falls idle, for which a drain may find nothing and is then told
+    /// again (m_rx_behind).
     /// Through the task's placement (the class comment).
     [[gnu::always_inline]] static bool isr() {
         return Hot<Placement>::run([] { return isr_entry(); });
@@ -2674,6 +2714,15 @@ private:
             // here would take a byte from under the channel. IDLE is
             // cleared through ICR; the errors are harvest()'s, through ICR
             // too.
+            constexpr uint32_t told = UsartFlag::idle | UsartFlag::receive_errors;
+            // Whether the channel has left a character in the receiver: a
+            // fresh read, before harvest() looks at the ring, so that a
+            // character gone from here is one the ring has.
+            const bool behind = m_rx_behind;
+            bool holds = false;
+            if ((st & (rx_kick ? told | UsartFlag::rxft : told)) != 0u || behind) {
+                holds = (r.ISR & UsartFlag::rxne) != 0u;
+            }
             bool watch_down = false;
             if constexpr (rx_kick) {
                 // THE KICK, before harvest() clears the errors: an entry for
@@ -2688,8 +2737,7 @@ private:
                 // watch came up takes it down, whatever the channel did:
                 // below. IDLE needs a new silence to rise again and is not
                 // counted.
-                if ((st & (UsartFlag::idle | UsartFlag::receive_errors | UsartFlag::rxft)) != 0u &&
-                    (r.ISR & UsartFlag::rxne) != 0u) {
+                if ((st & (told | UsartFlag::rxft)) != 0u && holds) {
                     if ((st & UsartFlag::idle) == 0u) {
                         watch_down = m_rx_watch_entries != 0u;
                         m_rx_watch_entries = 1u;
@@ -2698,9 +2746,24 @@ private:
                     bump(m_rx_kicks);
                 }
             }
-            if ((st & (UsartFlag::idle | UsartFlag::receive_errors)) != 0u) {
+            if ((st & told) != 0u || behind) {
                 r.ICR = UsartClear::idle;
                 edge = harvest();
+            }
+            if ((st & UsartFlag::idle) != 0u || behind) {
+                // A channel held off past the line's IDLE: what it has not
+                // moved yet will reach the ring with no flag to say so. The
+                // consumer is told of it now, and its look brings this entry
+                // back while the character waits (look_brings_watch()): one
+                // entry a look, none for a consumer that does not look.
+                if (behind) {
+                    S::rxne_interrupt(false);
+                }
+                m_rx_behind = holds;
+                if (holds && m_rx_drained) {
+                    m_rx_drained = false;
+                    edge = true;
+                }
             }
             if constexpr (rx_kick) {
                 if (watch_down) {   // behind harvest(), whose way back it undoes
@@ -3144,7 +3207,10 @@ public:
         }
     }
 
-    /// Put everything back: interrupts off, instance disabled, pads to
+    /// Put everything back: the interrupt line let go (disabled, unless
+    /// another port that is up shares it: the program's vector then still
+    /// calls this port's isr(), which reads a block behind a closed clock
+    /// gate and finds no flag), instance disabled, pads to
     /// analog, bus clock off - no reset pulse: init() starts from one
     /// (docs/design/dma.md, the release contract), which withdraws a DMA
     /// request this release left behind, its enable still set, before a
@@ -3159,7 +3225,7 @@ public:
     /// and 10.4.5 stops a circular channel by stopping the peripheral's
     /// requests first and disabling the channel after.
     static void release() {
-        Chip::Interrupts::disable(S::irq());
+        Line::give(m_line_held);
         S::enable(false);
         if constexpr (has_tx_engine) {
             TxEngine::stop();
@@ -3189,6 +3255,7 @@ public:
             // head, so the tail goes to it: clear()'s two zeros would show the
             // bytes of the last lap as unread.
             (void)m_rx.consume(RxRing::type::size);
+            m_rx_behind = false;   // a shared vector's entry finds a closed port
         } else {
             m_rx.clear();
         }
@@ -3204,6 +3271,14 @@ private:
 
     /// set_baud()'s tail, the instance known running: the refusals that
     /// write nothing, then BRR with the instance stopped around it.
+    ///
+    /// 33.8.1 asks for the DMA channel to be disabled before UE falls, for
+    /// UE resets the requests with the flags. The receive engine's channel
+    /// stays armed all the same: a channel stopped can only begin its ring
+    /// anew (10.4.5 has no suspend and resume), and the characters unread
+    /// in it would be gone. What the rule guards against is a request taken
+    /// back under the channel, and none stands here: RXNE is down, the
+    /// refusal above.
     static BaudChange write_baud(const Divisor& reg, uint32_t baud) {
         if (!reg) {
             return BaudChange::unreachable;
@@ -3378,13 +3453,31 @@ private:
 
     /// A look at the receive ring: the watch comes back first if it is down
     /// (the class comment), its entry counting an overrun that stood
-    /// meanwhile. One load, and nothing at all without a receive engine and
-    /// the FIFO. The caller has set m_rx_drained.
+    /// meanwhile; and a channel left behind at the line's IDLE has the
+    /// vector come back while a character waits (m_rx_behind). A load for
+    /// each, and nothing at all without a receive engine. The caller has set
+    /// m_rx_drained.
     [[gnu::always_inline]] static void look_brings_watch() {
         if constexpr (rx_kick) {
             if (m_rx_parked) {
                 unpark_rx();
             }
+        }
+        if constexpr (has_rx_engine) {
+            if (m_rx_behind) {
+                recall_rx();
+            }
+        }
+    }
+
+    /// RXNEIE up for a channel left behind. Masked for the decision: an
+    /// entry between the test and the store clears the flag, and RXNEIE
+    /// raised after it would have nobody to lower it. Out of line: a starved
+    /// channel's path, not every look's.
+    [[gnu::noinline]] static void recall_rx() {
+        typename Chip::Guard guard;
+        if (m_rx_behind) {
+            S::rxne_interrupt(true);
         }
     }
 
@@ -3492,9 +3585,8 @@ private:
  * are all here and are all observable on the CK pad with no peer at all.
  * The data path is declined: a synchronous link needs something at the
  * other end to clock, and no such link has been run. The
- * slave half (CR2.SLVEN, DIS_NSS and the underrun flag UDR) is the same
- * story one step further - the register verbs exist on the resource, the
- * task does not, and neither is claimed to work.
+ * slave half (CR2.SLVEN, DIS_NSS and the underrun flag UDR) is not
+ * built: neither this task nor the resource has a verb for it.
  */
 template <UsartV4Chip C, uint8_t n, UsartV4Pins<typename C::PinSel> pins, typename C::PinSel ck>
 struct UsartV4SyncHost {
@@ -3688,11 +3780,10 @@ struct UsartV4IrdaLink {
             return std::nullopt;
         }
         flags = st & UsartFlag::receive_errors;
-        const uint8_t b = static_cast<uint8_t>(S::read_data() & data_mask_);
         if (flags != 0u) {
-            S::clear_flags(flags);
+            S::clear_flags(flags);   // BEFORE the read that frees RDR: the next character's are its own
         }
-        return b;
+        return static_cast<uint8_t>(S::read_data() & data_mask_);
     }
 
     static void release() {
@@ -3867,11 +3958,10 @@ struct UsartV4Smartcard {
             return std::nullopt;
         }
         flags = st & UsartFlag::receive_errors;
-        const uint8_t b = S::read_data();
         if (flags != 0u) {
-            S::clear_flags(flags);
+            S::clear_flags(flags);   // BEFORE the read that frees RDR: the next character's are its own
         }
-        return b;
+        return S::read_data();
     }
     /// RTOR.BLEN's end-of-block flag (T = 1).
     static bool end_of_block() { return (S::status() & UsartFlag::eobf) != 0u; }

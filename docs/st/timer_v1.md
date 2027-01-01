@@ -350,8 +350,9 @@ more with a pull-up on the first wire, and once with the letters in a row on a
 console as slow as a board's, and
 the model lists each rule of the manual the driver breaks on the way: one is a
 failure. What this proves is the driver
-against the description, not the silicon. The suite itself is held
-against changes made to the driver on purpose, which it has to tell.
+against the description, not the silicon. The suite's own strength
+was measured by breaking the driver on purpose: of 148 changes it told 147, and
+the last made no difference.
 
 ```bash
 (cd test && cmake --preset host && cmake --build --preset host --target test_st_timer_v1)

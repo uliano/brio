@@ -197,6 +197,9 @@ a fraction of a bit after its own TC.
 - `UartOptions` - what a transport may be told, one trailing template
   argument: `over8`, `one_bit`, `half_duplex`, `single_wire_push_pull`, `rts`
   and `cts` with `rts_pin` and `cts_pin`, `tx_speed`, `rx_priority`, `parity`.
+  RTS speaks for DR and not for the receive ring: the handler empties DR, and an
+  engine writes on, whatever the ring holds, so a consumer that stops reading
+  loses characters while RTS invites more, and `rx_overruns()` counts them.
 - `Uart<n, pins, rx_size = 64, tx_size = 256, TxEngine, RxEngine, opts>`
   (`UsartV2Uart`) - the transport:
   - `init(clock, baud, format)`: false, and nothing touched, for a rate out of
@@ -343,7 +346,8 @@ overrun left standing with no character to take is cleared by the vector.
 **A transfer error** stops the channel. The vector counts it in `dma_faults()`
 and tells the consumer, whose next look - `harvest()` or any read verb - starts
 the ring again, empty, `rx_skips()` moved by one. A transmit block that fails
-stays in the ring and goes out again, from its start, with the next write.
+stays in the ring and goes out again, from its start, with the next write; until
+then the count alone tells of it, for a failed block raises no transmit edge.
 
 **A released port and its DMA requests.** `release()` stops both engines and
 leaves DMAT and DMAR as they stand, with the block's clock gated. A request that

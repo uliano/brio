@@ -152,7 +152,8 @@ resolution**: with USARTDIV's last bit dropped, the rate is
 2 x kernel / (an EVEN USARTDIV) - kernel / n for a whole n, as at
 OVER16 - so the two encodings make the same lattice of rates, OVER8
 alone reaching n = 8..15 (33.5.7's first example writes 1667 and the
-generator divides by 1666). A rate between two rungs of kernel / n is
+generator divides by 1666). The divisor is the nearest even number to the
+quotient: 460800 baud from 16 MHz asks for 69.44 and gets 70, 457142 baud. A rate between two rungs of kernel / n is
 not reachable by choosing the oversampling: at a 64 MHz kernel clock,
 7.5 Mbaud is n = 8.53, 5 % from either neighbour. And what the divisor divides
 is `usart_ker_ck_pres`: the KERNEL clock the CCIPR multiplexer chose,
@@ -267,9 +268,10 @@ its start bit comes when DEDT and DEAT are both over (33.8.1).
   `msb_first`, `half_duplex`, `one_bit_sampling`, `overrun_disable`,
   `flow_control(rts, cts)`, `driver_enable(DriverEnableConfig)`,
   `mute_mode(MuteConfig)`, `character_match(ch)`,
-  `receiver_timeout_enable` + `receiver_timeout(bits)` (the ENABLE is
-  enable-protected and the VALUE is not - 33.8.7 lets RTOR move on the
-  fly, so they are two verbs), `block_length(blen)`,
+  `receiver_timeout_enable` + `receiver_timeout(bits)` (two verbs: the
+  value is taken at any time, as 33.8.7 lets RTOR move on the fly, and the
+  enable is refused under UE by the driver's own choice, 33.8.3 asking
+  nothing of RTOEN), `block_length(blen)`,
   `lin(LinConfig)`, `synchronous(SyncConfig)`,
   `smartcard(SmartcardConfig)`, `irda(IrdaConfig)`,
   `auto_baud(AutoBaudMode)`, `wake_from_stop(UsartWakeSource)` +
@@ -448,6 +450,13 @@ constexpr brio::PinSel de{'B', 3, brio::PinFunction::af4};  // USART1_RTS_DE_CK
 using Link = brio::Rs485<1, u1_pins, de, /*DEAT*/ 16, /*DEDT*/ 16>;
 ```
 
+RTS (`rts` and its pad) speaks for the receiver and not for the receive ring:
+it rises when RDR, or the FIFO, is full (33.5.20), which covers a handler or a
+channel that comes late. The handler empties the receiver whatever the ring
+holds, and a circular channel writes on, so a consumer that stops reading loses
+characters while RTS invites more, and `rx_overruns()` counts them: the ring's
+size, or the protocol, has to cover the consumer.
+
 A port that wakes the core out of Stop. The kernel clock must be one
 that survives Stop and the task refuses PCLK and SYSCLK at compile time;
 the obligations it CANNOT enforce are 33.5.21's and the caller's - no
@@ -577,6 +586,13 @@ if (Link::set_baud(clock, 1'000'000) == brio::BaudChange::busy) {
 }
 ```
 
+33.8.1 asks for the DMA channel to be disabled before UE falls, because UE
+takes the DMA requests back with the flags. `set_baud()` and `commit()` leave a
+receive engine's channel armed instead: a channel stopped can only begin its
+ring anew (10.4.5 has no suspend and resume), which would lose the characters
+unread in it. With RXNE down no request stands for UE to take back, and that is
+what the answer `busy` has made sure of; `commit()` has it from `prepare()`.
+
 Two verbs do not ask. `commit()` follows a `prepare()` that answered `ready`,
 and loses a character only if one came between the two. `fail_over()`, called
 after a crystal's failure, loses what the receiver held, up to nine
@@ -645,7 +661,9 @@ DMA driver.
   edge `dma_isr()` returns - a stream with no silence is told twice a
   lap (200 bytes at 1 Mbaud across a
   64-byte ring read on the edges alone, none lost). A transmit
-  completion is no edge.
+  completion is no edge, and neither is a transmit error: the block stays in
+  the ring and goes out again, from its start, with the next write, and until
+  then `dma_faults()` alone tells of it.
 - **THE RECEIVE ENGINE RUNS A RING, NOT RUNS.** `init()` arms it in its
   circular shape over the whole receive ring's storage
   ([dma.md](../stm32g0/dma.md), "The circular receive: a ring the channel writes"): the channel writes the
@@ -671,6 +689,16 @@ DMA driver.
   step cannot give by itself ("The receive side" above). It stays a
   public verb and is idempotent. It costs 71 cycles with the consumer
   told and still reading and 106 on a drained ring (letter `o`).
+- **A channel behind at the line's IDLE is asked after.** The edge is told at
+  IDLE, and a channel ranked below busier ones may not have moved the burst's
+  last characters by then: they would reach the ring with no flag to say so,
+  and wait for the next burst. An entry for IDLE that finds RXNE standing
+  therefore tells the consumer ahead of them, and each look of the consumer
+  raises RXNEIE, so that the vector comes back while a character waits and
+  tells again: one entry a look, none for a consumer that does not look. A
+  drain on such an edge may find nothing. On a channel that keeps up it costs
+  a load of ISR a burst (none where the kick reads it already), a store of one
+  byte of RAM at IDLE, and a load and a test of that byte an entry and a look.
 - **The errors are counted one by one**: EIE and PEIE enter `isr()` on
   each, the character it belongs to is not transferred (DDRE clear), and
   no clear reads RDR - measured: 64 slots with 4 breaks, 60 bytes
@@ -700,6 +728,13 @@ DMA driver.
   channel"), left out on the STM32H5 - and `rx_kicks()` counts it; over a channel starved
   rather than wedged the watch goes down at its second entry, the same finding. Without the FIFO
   (`.fifo = false`) there is nothing to wedge and nothing to watch.
+- **The interrupt line is shared where the chip shares it** - on an STM32G0B1
+  USART3 to USART6 with LPUART1, USART2 with LPUART2. A port holds its line
+  from `init()` to `release()` through `StLine` (`brio/st/chip.hpp`), a count
+  per line: it is enabled while any port on it is up, and a port that comes up,
+  comes up again or is released leaves the others' interrupts alone. The
+  program's vector calls the `isr()` of each port on the line; that of a port
+  released reads a block whose clock gate is closed, and finds no flag.
 - **`release()` stops the instance before its channels**: 10.4.5 stops a
   circular transfer by stopping the peripheral's requests first, a ring
   having no idle moment of its own. The channel's count outlives its stop, so
@@ -765,7 +800,8 @@ line and no kick, once with the pads held low while UE is down, as an
 STM32G0B1 was measured to do, and forward, back and each letter twice with no
 power-on between. Beside the letters the program stages what no board
 can: noise inside a bit, a DMA channel that fails or is starved, a receive
-ring whose vectors are held off for 0 to 200 characters, a kernel
+ring whose vectors are held off for 0 to 200 characters, a channel that moves
+a burst after the line fell idle, two ports on one interrupt line, a kernel
 clock that is off, a byte written at every instant of the frame before it, the
 instances that lack a mode. What this proves is the driver against the
 description, not the silicon.
@@ -1000,7 +1036,8 @@ Driver gaps, each with its reason:
 - **DMAR and UE fall in the other order at `release()`.** 33.8.1 asks for the
   DMA channel to be disabled before UE is cleared; `release()` clears UE
   first, and so do `set_baud()` and a dynamic clock's `commit()` with a
-  receive engine running, which leave the channel armed. Letters `t` and `u`
+  receive engine running, which leave the channel armed ("A change of rate"
+  says why). Letters `t` and `u`
   judge both on the engines, with characters unread and with a block under
   way.
 - **A crystal's failure loses what the receiver held.** `fail_over()` cannot

@@ -91,6 +91,17 @@ constexpr UartOptions flow{.rts = true, .cts = true,
                            .rts_pin = {'A', 12, PinFunction::af7}, .cts_pin = {'A', 11, PinFunction::af7}};
 using Modem = Uart<1, pins1, 64, 256, NoDmaEngine, NoDmaEngine, flow>;
 
+// RTS and CTS are the USARTs', and on the STM32F446 UART4's and UART5's too
+// (RM0390 table 148), which have no other mode of a USART there either.
+#if defined(STM32F446xx)
+constexpr UartPins pins4{.tx = {'A', 0, PinFunction::af8}, .rx = {'A', 1, PinFunction::af8}};
+constexpr UartOptions flow4{.rts = true, .cts = true,
+                            .rts_pin = {'A', 15, PinFunction::af8}, .cts_pin = {'B', 0, PinFunction::af8}};
+using Modem4 = Uart<4, pins4, 64, 256, NoDmaEngine, NoDmaEngine, flow4>;
+bool modem4_init() { return Modem4::init(SysClock{}, 115'200); }
+static_assert(Usart<5>::has.flow_control && !Usart<5>::has.synchronous && !Usart<5>::has.smartcard && !Usart<5>::is_full);
+#endif
+
 static_assert(ByteTransport<Serial1> && ByteTransport<Serial6> && ByteTransport<OneWire>);
 static_assert(BulkSink<Serial1> && EdgeSink<Serial1> && SpanSource<Serial1>);
 uint32_t edge_verbs_Serial1() { return Serial1::tx_room() + (Serial1::tx_drained() ? 1u : 0u); }
@@ -237,7 +248,12 @@ static_assert(Usart<1>::accepts({.stop = UartStop::half}) && Usart<1>::accepts({
 #if defined(UART4_BASE)
 using U4 = Usart<4>;
 static_assert(!U4::is_full && U4::has.over8 && U4::has.one_bit);
-static_assert(!DrivesACard<U4> && !GivesAClock<U4> && !HoldsTheLine<U4> && !TellsOfCts<U4>);
+static_assert(!DrivesACard<U4> && !GivesAClock<U4>);
+#if defined(STM32F446xx)
+static_assert(HoldsTheLine<U4> && TellsOfCts<U4>);
+#else
+static_assert(!HoldsTheLine<U4> && !TellsOfCts<U4>);
+#endif
 static_assert(!U4::accepts({.stop = UartStop::half}) && !U4::accepts({.stop = UartStop::one_and_half}) &&
               U4::accepts({.stop = UartStop::two}));
 void basic_instance() {

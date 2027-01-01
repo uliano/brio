@@ -691,6 +691,226 @@ TEST_CASE("a starved receive channel where the table has no kick: it empties the
     no_breach();
 }
 
+namespace {
+
+/// Instances 1 and 4 on one interrupt line, as USART3 to USART6 and LPUART1 are
+/// on an STM32G0B1.
+struct SharedLine : SimUsart {
+    static constexpr uint8_t line = 60;
+    template <uint8_t n>
+    static constexpr uint8_t irq() { return line; }
+};
+/// The ports the line's vector calls: those that are up.
+bool near_up = false, far_up = false;
+
+} // namespace
+
+TEST_CASE("two ports on one interrupt line: neither's bring-up nor release silences the other") {
+    using N = UsartV4<SharedLine, SimDesk::near>;
+    using F = UsartV4<SharedLine, SimDesk::far>;
+    using A = UsartV4Uart<N, SimDesk::near_pins, 64, 32, SimNoEngine, SimNoEngine, Options{}>;
+    using B = UsartV4Uart<F, SimDesk::far_pins, 64, 32, SimNoEngine, SimNoEngine, Options{}>;
+    using Line = StLine<SharedLine::Chip, SharedLine::line>;
+    SimDesk::power(a_core, {.beat = 2});
+    const auto level = [](const void* m) { return static_cast<const SimUsartV4*>(m)->raised(); };
+    SimBus::wire(SharedLine::line, level, &SimUsart::model<SimDesk::near>());
+    SimBus::wire(SharedLine::line, level, &SimUsart::model<SimDesk::far>());
+    near_up = far_up = false;
+    SimBus::handler(SharedLine::line, [] {
+        if (near_up) {
+            (void)A::isr();
+        }
+        if (far_up) {
+            (void)B::isr();
+        }
+    });
+    near_up = A::init(clk, baud);
+    far_up = B::init(clk, baud);
+    REQUIRE(near_up);
+    REQUIRE(far_up);
+    CHECK(Line::users() == 2u);
+    frames_pass(4);
+    uint8_t b = 0;
+    while (A::read_byte(b) || B::read_byte(b)) {
+    }
+    const auto carries = [&](uint8_t byte) {
+        return A::write_byte(byte) && within_frames([&] { return B::read_byte(b); }, 4) && b == byte;
+    };
+    CHECK(carries(0x31));
+    CHECK(within_frames([] { return A::tx_idle(); }, 2));
+    // One brought up again: it holds the line once still.
+    CHECK(B::init(clk, baud));
+    CHECK(Line::users() == 2u);
+    frames_pass(4);
+    while (A::read_byte(b) || B::read_byte(b)) {
+    }
+    CHECK(carries(0x32));
+    // One let go with the other's ring full: the ring goes out.
+    const std::array<uint8_t, 20> run{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
+    CHECK(A::write_bulk(run) == run.size());
+    frames_pass(1);
+    far_up = false;
+    B::release();
+    CHECK(SimBus::enabled(SharedLine::line));
+    CHECK(Line::users() == 1u);
+    CHECK(within_frames([] { return A::tx_idle(); }, 24));
+    CHECK(A::tx_room() == A::tx_capacity());
+    near_up = false;
+    A::release();
+    CHECK(Line::users() == 0u);
+    CHECK_FALSE(SimBus::enabled(SharedLine::line));
+    no_breach();
+}
+
+namespace {
+
+/// Bursts of one character to `most` behind a receive channel that takes each
+/// `beat` cycles after it asks, so that the line falls idle before the channel
+/// has moved them, or with a part of them moved. The consumer reads when an edge
+/// tells it to and at no other time.
+template <typename A, typename B>
+void told_of_every_burst(uint32_t most) {
+    for (const uint32_t beat : {2u, 11u * bit, 14u * bit, 20u * bit, 50u * bit, 100u * bit}) {
+        for (uint32_t n = 1; n <= most; ++n) {
+            CAPTURE(beat);
+            CAPTURE(n);
+            ports<A, B>();
+            REQUIRE(A::init(clk, baud));
+            REQUIRE(B::init(clk, baud));
+            frames_pass(4);
+            uint8_t b = 0;
+            while (A::read_byte(b)) {
+            }
+            A::clear_errors();
+            near_edges = 0;
+            SimDma::pace({.beat = beat});
+            unsigned served = 0;
+            uint32_t got = 0, wrong = 0;
+            for (uint32_t burst = 0; burst < 2u; ++burst) {
+                for (uint32_t i = 0; i < n; ++i) {
+                    (void)B::write_byte(static_cast<uint8_t>(0x40u + got + i));
+                }
+                const uint32_t whole = got + n;
+                const bool came = within_frames([&] {
+                    if (near_edges != served) {
+                        served = near_edges;
+                        while (A::read_byte(b)) {
+                            wrong += b != static_cast<uint8_t>(0x40u + got);
+                            ++got;
+                        }
+                    }
+                    return got == whole;
+                }, 80);
+                CHECK(came);
+                got = whole;
+            }
+            CHECK(wrong == 0u);
+            CHECK(A::hw_overruns() == 0u);
+            SimDma::pace({.beat = 2});
+            frames_pass(3);
+            A::release();
+            B::release();
+            no_breach();
+        }
+    }
+}
+
+} // namespace
+
+TEST_CASE("a burst the channel moves after the line fell idle is told to its consumer") {
+    told_of_every_burst<NearPort<Options{}, SimDesk::NearTx, SimDesk::NearRx>, FarPort<>>(6);
+    using N = UsartV4<NoWakeUsart, SimDesk::near>;
+    told_of_every_burst<UsartV4Uart<N, SimDesk::near_pins, 64, 32, SimDesk::NearTx, SimDesk::NearRx, NoWakeUsart::Options{}>, FarPort<>>(6);
+    told_of_every_burst<NearPort<Options{.fifo = false}, SimDesk::NearTx, SimDesk::NearRx>, FarPort<>>(1);   // RDR alone holds it
+}
+
+TEST_CASE("a polled link's receive() keeps the next character's errors its own") {
+    // Two characters back to back, each with the wrong parity, and the first read
+    // at every instant around the second one's arrival: the one that comes second
+    // is given with its PE wherever the first read fell.
+    using Irda = UsartV4IrdaLink<SimUsart, SimDesk::near, SimDesk::near_pins>;
+    using Light = UsartV4IrdaLink<SimUsart, SimDesk::far, SimDesk::far_pins>;
+    constexpr IrdaInversion through{.tx = true};
+    constexpr IrdaConfig light{.prescaler = 20};
+    unsigned seconds = 0, bare = 0;
+    for (uint32_t at = 0; at < 2u * bit; at += 40u) {
+        SimDesk::power({.access = 200}, {});
+        REQUIRE(Irda::init(clk, baud, light, UartParity::even, through));
+        REQUIRE(Light::init(clk, baud, light, UartParity::odd, through));
+        frames_pass(2);
+        uint32_t flags = 0;
+        while (Irda::receive(flags)) {
+        }
+        CHECK(Light::send(0x15));
+        CHECK(Light::send(0x26));
+        CHECK(within_frames([] { return Near::flag(UsartFlag::rxne); }, 3));
+        // The second arrives a frame behind the first.
+        SimBus::advance(9u * bit + at);
+        CHECK(Irda::receive(flags) == uint8_t{0x15});
+        CHECK((flags & UsartFlag::pe) != 0u);
+        frames_pass(2);
+        if (const auto second = Irda::receive(flags)) {
+            ++seconds;
+            bare += (flags & UsartFlag::pe) == 0u;
+        }
+        Irda::release();
+        Light::release();
+    }
+    CHECK(seconds != 0u);
+    CHECK(bare == 0u);
+}
+
+TEST_CASE("a card reader's receive() keeps the next character's errors its own") {
+    using Reader = UsartV4Smartcard<SimUsart, SimDesk::near, SimDesk::near_pins.tx>;
+    unsigned seconds = 0, bare = 0;
+    for (uint32_t at = 0; at < 3u * bit; at += 40u) {
+        SimDesk::power({.access = 200}, {});
+        REQUIRE(Reader::init(clk, baud, {.nack = false}));
+        Far::bus_clock(true);
+        Far::reset();
+        REQUIRE(Far::configure({.bits = UartBits::nine, .parity = UartParity::odd, .stop_bits = 2}, static_cast<uint16_t>(bit)));
+        REQUIRE(Far::swap(true));
+        SimUsart::Pad<SimDesk::far_pins.rx>::function(SimDesk::far_pins.rx.function, {.pull = SimPull::up, .open_drain = true});
+        Far::enable(true);
+        frames_pass(3);
+        uint32_t flags = 0;
+        while (Reader::receive(flags)) {
+        }
+        Far::write_data(0x15);
+        CHECK(within_frames([] { return Far::flag(UsartFlag::txe); }, 2));
+        Far::write_data(0x26);
+        CHECK(within_frames([] { return Near::flag(UsartFlag::rxne); }, 3));
+        // The second arrives a frame of twelve bits behind the first.
+        SimBus::advance(10u * bit + at);
+        CHECK(Reader::receive(flags) == uint8_t{0x15});
+        CHECK((flags & UsartFlag::pe) != 0u);
+        frames_pass(3);
+        if (const auto second = Reader::receive(flags)) {
+            ++seconds;
+            bare += (flags & UsartFlag::pe) == 0u;
+        }
+        Reader::release();
+    }
+    CHECK(seconds != 0u);
+    CHECK(bare == 0u);
+}
+
+TEST_CASE("a smartcard's clock output is set up in the manual's order, again over itself too") {
+    SimDesk::power(a_core, {});
+    Near::bus_clock(true);
+    Near::reset();
+    for (const uint8_t psc : {uint8_t{5}, uint8_t{9}}) {
+        CHECK(Near::configure({.bits = UartBits::nine, .parity = UartParity::even}, 512));
+        CHECK(Near::smartcard({.guard_time = 3, .clock_prescaler = psc, .clock_output = true}));
+        CHECK((Near::regs().CR2 & UsartV4Regs::Cr2::clken) != 0u);
+        CHECK(Near::regs().GTPR == (UsartV4Regs::Gtpr::gt.of(3) | psc));
+        Near::enable(true);
+        frames_pass(1);
+        Near::enable(false);
+    }
+    no_breach();
+}
+
 TEST_CASE("a receive ring whose vectors are late by up to three laps tells every gap") {
     // The channel writes on while both vectors are held off, for 0 to 200
     // characters, from six places of the ring's lap of 64; the reader reads on

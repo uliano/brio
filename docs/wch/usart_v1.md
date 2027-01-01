@@ -230,7 +230,10 @@ its section forbids - false, and nothing written.
   `ctlr4_present()`, `mark_space()`, `short_word()` and their kin, which ask the
   die ([its page](../ch32vx03/usart.md)).
 - `UartOptions`: `half_duplex`, `rts`, `cts`, `rx_priority`, and on the CH32V00x
-  the `format`.
+  the `format`. RTS speaks for DATAR and not for the receive ring: the handler
+  empties DATAR, and a channel writes on, whatever the ring holds, so a consumer
+  that stops reading loses characters while RTS invites more, and
+  `rx_overruns()` counts them.
 - `Uart<n, P, rx_size = 64, tx_size = 64, ...>`, the transport. After the two
   ring sizes the parameters are the family's: `TxEngine, RxEngine, remap,
   options, Placement` on the CH32V00x; `format` ahead of these on the others,
@@ -238,8 +241,9 @@ its section forbids - false, and nothing written.
   - `init(clock, baud)`: false, and no register of the port written, for a rate
     out of reach or a column whose pads the debug port holds; false with the
     port left disabled for a receive ring the engine cannot run. `release()`:
-    the engines stopped, the pads let go, the block disabled, its gate closed;
-    bytes still queued are not sent.
+    the engines stopped, the pads let go, the block disabled, its gate closed,
+    both rings emptied; bytes still queued are not sent, and a read verb finds
+    nothing and starts no channel.
   - `isr()`, and with engines `dma_isr()`: the interrupt bodies. True is the
     receive edge, the moment to tell the consumer.
   - `write_byte()`, `write_bulk()`, `tx_room()`, `tx_capacity()`; `tx_idle()`,
@@ -248,7 +252,9 @@ its section forbids - false, and nothing written.
     with a transmit engine too, and read by the program right after it;
     `tx_tail_frames`, the two frames still to go at that moment.
   - `read_byte()`; `read_span()` with `consume()`, the received run in place;
-    `rx_pending()`; `harvest()`, the edge asked for from the main context.
+    `rx_pending()`; `harvest()`, the edge asked for from the main context - the
+    vectors' own gate, so a program posts on their answer and need not ask, and
+    one that drops their answer and asks here alone can miss a burst.
   - `rx_overruns()`, `hw_overruns()`, `frame_errors()`, `parity_errors()`,
     `noise_errors()`, `dma_faults()`: sixteen bits each, stopping at 65535;
     `clear_errors()` clears them all. `rx_skips()`: the gaps in what the receive
@@ -341,7 +347,8 @@ the channel's read clears, nobody counts:
   and on the CH32X035, whose idle flag outlives one read more, the first two;
 - every other read of STATR arms the same clear for the next character: a
   program's `status()` or `flag()`, the transport's `tx_idle()` with nothing
-  queued, which `set_baud()` and `prepare()` ask too, and the transmitter's own
+  queued, which `set_baud()` and `prepare()` ask too, `write_byte()` and
+  `write_bulk()` where they start a block, and the transmitter's own
   entries. A program that wants the counts whole does not poll while it
   receives;
 - where the channel reads between the vector's look at its count and the
@@ -465,7 +472,7 @@ and on a board one command key of the console:
 | `t` | the transport on the DMA engines |
 | `u` | errors, a break and an overrun under the receive engine, and vectors held off for a lap and a half |
 | `v` | `set_baud()` and a change of clock |
-| `w` | `release()`: the registers, the pads and the clock it leaves; `init()` over a request left standing |
+| `w` | `release()`: the registers, the pads, the rings and the clock it leaves; `init()` over a request left standing |
 | `x` | a receive engine stopped by a transfer error, and started again by the consumer's look |
 
 A letter that needs what a chip or a board has not got says so and judges

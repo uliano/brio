@@ -511,6 +511,10 @@ private:
                 usart_brr(8'000'000, 9600) == 0x341u && usart_brr_over8(8'000'000, 9600) == 0x681u + 0u);
         verdict("921600 from 48 MHz is 0x34, and 0x64 under OVER8",
                 usart_brr(48'000'000, 921'600) == 0x34u && usart_brr_over8(48'000'000, 921'600) == 0x64u);
+        // 2 x 16 MHz / 460800 is 69.44 and / 465116 is 68.80: the nearest whole
+        // number of the two is 69, which OVER8 does not hold (BRR[3] is clear).
+        verdict("under OVER8 the divisor is the nearest even one, above and below an odd",
+                usart_brr_over8(16'000'000, 460'800) == 0x43u && usart_brr_over8(16'000'000, 465'116) == 0x42u);
         verdict("USARTDIV runs from 16 to 65535 and no further",
                 usart_brr(16'000'000, 1'000'000) == 16u && !usart_brr(15'000'000, 1'000'000) &&
                     usart_brr(65'535'000, 1000) == 65'535u && !usart_brr(65'536'000, 1000) &&

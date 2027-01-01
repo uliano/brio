@@ -130,8 +130,9 @@
  * other one, and errors a clean frame apart count each. So does the first frame
  * of a burst after an idle the vector saw, unless the vector runs before the
  * channel. And a status read that falls behind the channel's read arms the clear
- * for the next frame: one from anywhere else - tx_idle(), the transmitter's
- * entry, a program polling a flag - or the vector's own, where the channel's read
+ * for the next frame: one from anywhere else - tx_idle(), write_byte() and
+ * write_bulk() where they start a block (pump_tx()), the transmitter's entry, a
+ * program polling a flag - or the vector's own, where the channel's read
  * comes between its look at the count and its status read. An overrun is hidden
  * the same way, the one flag here that stands for a character lost: only a
  * channel AND a vector both kept away for more than a frame lead there.
@@ -870,7 +871,10 @@ struct WchUsartV1Options {
     /// One wire: the TX pad both ways, the RX pad released (18.5).
     bool half_duplex = false;
     /// The column's RTS pad says whether the receiver can take a character, its
-    /// CTS pad holds the transmitter back (18.10.6).
+    /// CTS pad holds the transmitter back (18.10.6). RTS rises while DATAR is
+    /// full, which covers a handler or a channel that comes late and not a
+    /// consumer that stops reading: the handler empties DATAR whatever the ring
+    /// holds, and the channel writes on. The ring is sized for the consumer.
     bool rts = false;
     bool cts = false;
     /// The receive engine's rank among its controller's channels: DATAR holds
@@ -1168,9 +1172,15 @@ public:
         return Hot<Placement>::run([] { return dma_entry(); });
     }
 
-    /// The consumer's poll under a receive engine, for a program that would
-    /// rather ask than be told: true once when bytes wait and no edge stands
-    /// untaken. False without an engine. Main context.
+    /// Ask the receive ring whether its consumer has something to do. NOBODY
+    /// NEEDS TO ASK: isr() and dma_isr() report the edge, and a program posts on
+    /// their answer. This is the same gate seen from the main context, shared
+    /// with the vectors: true when bytes wait and the consumer has found the ring
+    /// empty since the last true, from a vector or from here. So a program that
+    /// drops the vectors' answer and asks here alone can miss a burst: the edge a
+    /// vector took is not told a second time. It also starts again a channel a
+    /// fault stopped, as every read verb does. False without an engine. Main
+    /// context.
     static bool harvest() {
         if constexpr (!has_rx_engine) {
             return false;
@@ -1189,6 +1199,7 @@ public:
     static uint16_t dma_faults() { return dma_faults_; }
 
     // --- the rate ---
+    /// The baud asked for last; 0 on a closed port.
     static uint32_t baud() { return baud_; }
     static constexpr uint32_t divisor_for(uint32_t bus_hz, uint32_t baud) { return wch_usart_v1_divisor(bus_hz, baud); }
     static constexpr uint32_t min_hz_for(uint32_t baud) { return wch_usart_v1_min_hz(baud); }
@@ -1445,8 +1456,9 @@ public:
     /// stopped, the pads released, the block disabled and its gate closed. The
     /// pads go before the enable does, so that the wire is not left to a stopped
     /// block. No reset pulse: a request DMAT or DMAR raised stays held until the
-    /// next init() (the file's header). Bytes still queued are not sent: a
-    /// program that wants them out waits for tx_idle() first. Main context.
+    /// next init() (the file's header). Both rings are emptied, and bytes still
+    /// queued are not sent: a program that wants them out waits for tx_idle()
+    /// first. Main context.
     static void release() {
         Chip::Interrupts::disable(S::irq);
         if constexpr (has_tx_engine) {
@@ -1467,6 +1479,16 @@ public:
         }
         regs().CTLR1 = 0;
         S::bus_clock(false);
+        if constexpr (has_rx_engine) {
+            // The stopped channel's count stays where it was and is the ring's
+            // head, so the tail goes to it: clear()'s two zeros would show the
+            // bytes of the last lap as unread.
+            (void)rx_.consume(RxStore::type::size);
+        } else {
+            rx_.clear();
+        }
+        tx_.clear();
+        baud_ = 0;   // no rate: a look starts no channel (restart_if_stopped())
     }
 
 private:
@@ -1690,9 +1712,10 @@ private:
 
     /// Start a ring a transfer error stopped, or a channel the vector gave up,
     /// from its first element: the unread bytes are gone, which rx_skips() says.
+    /// A closed port's channel is stopped too and stays so: baud_ is 0 there.
     static void restart_if_stopped() {
         if constexpr (has_rx_engine) {
-            if (RxEngine::idle() || rx_given_up_) {
+            if ((RxEngine::idle() || rx_given_up_) && baud_ != 0u) {
                 rx_given_up_ = false;
                 (void)RxEngine::template arm_ring<RxOwner>(S::data_address(), RxStore::storage, opts.rx_priority);
                 rx_.clear();

@@ -85,10 +85,11 @@ UART8 on the F42x/F43x, F413 and F469 classes; UART9 and UART10 on the F413
 alone. Naming one a part has not got does not compile.
 
 **The name says what an instance has.** A USART has every mode. A UART - UART4,
-UART5 and UART7 to UART10 - has no synchronous mode, no smartcard, no flow
-control (RM0090 30.5, table 148) and none of the half stop bits (30.6.5), and
-the verbs and options that need one do not compile on it. Oversampling by 8 and
-the one-sample method are every instance's.
+UART5 and UART7 to UART10 - has no synchronous mode, no smartcard (RM0090 30.5,
+table 148) and none of the half stop bits (30.6.5), and no flow control either,
+but on the STM32F446, whose UART4 and UART5 have RTS and CTS (RM0390 25.3,
+table 148). The verbs and options that need what an instance has not got do not
+compile on it. Oversampling by 8 and the one-sample method are every instance's.
 
 **Two buses.** USART1, USART6 and the F413's UART9 and UART10 divide PCLK2,
 every other instance PCLK1. The two differ from HCLK at every rate above their

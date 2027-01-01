@@ -71,10 +71,11 @@ LPUART1 shares `USART3_4_LPUART1_IRQn`; where there is no USART3 at all
 (the G03x/G04x/G05x/G06x) it has a line of its own. The rule the reserve
 derives it from is the presence of USART3 and of LPUART2. An
 application writes ONE handler per line and calls each `isr()` body
-from it. The x0 value line has NO LPUART: `Lpuart<n>` and `LpUart` do
-not exist there (the driver compiles its register half only where the
-header declares `LPUART1_BASE`), while the baud arithmetic is every
-part's.
+from it. The line stays enabled while either port on it is up: releasing one,
+or bringing it up again, leaves the other's interrupts alone. The x0 value line has NO LPUART:
+`Lpuart<n>` and `LpUart` do not exist there (the driver compiles its
+register half only where the header declares `LPUART1_BASE`), while the
+baud arithmetic is every part's.
 
 **The wake lines are EXTI 28 (LPUART1) and 35 (LPUART2)**, both DIRECT:
 no trigger to choose, no pending bit of the EXTI's own - the

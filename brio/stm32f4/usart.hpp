@@ -127,7 +127,7 @@ struct Stm32f4Usart : Stm32f4Chip {
             .half_stops = full,
             .synchronous = full,
             .smartcard = full,
-            .flow_control = full,
+            .flow_control = usart_has_flow_control(n),
         };
     }
 

@@ -2490,6 +2490,15 @@ private:
         }
     }
 
+    /// Nothing received left to read, all the room to write, and the asking moves
+    /// nothing: a read verb of a closed port tells no gap.
+    template <typename A>
+    static bool emptied() {
+        const uint32_t skips = A::rx_skips();
+        uint8_t b = 0;
+        return A::rx_pending() == 0u && !A::read_byte(b) && A::tx_room() == A::tx_capacity() && A::rx_skips() == skips;
+    }
+
     static void releases() {
         using A = Plain;
         for (uint32_t round = 0; round < 2u; ++round) {
@@ -2500,6 +2509,7 @@ private:
             (void)all_out<A>(10, streamed);
             pause(streamed);
             A::release();
+            verdict("release() empties both rings", emptied<A>());
             Rx::input(Pull::down);
             settle();
             const bool down = !Rx::read();
@@ -2542,6 +2552,7 @@ private:
         on_purpose([] { A::release(); });
         verdict("released under a block and a stream, its engines stopped",
                 ok && busy && Desk::RxEngine::idle() && !Desk::TxEngine::busy() && !R::bus_clock());
+        verdict("its rings empty, and a read starts no channel over a closed port", emptied<A>() && Desk::RxEngine::idle());
         ok = start<A>(streamed);
         verdict("and the stream of the next bring-up is whole", ok && stream<A>(100, 41, streamed));
         finish<A>();

@@ -1,6 +1,6 @@
-// UART4 has no CTS/RTS (RM0090 table 148): a Uart on it with flow
-// control is refused where the part has the instance at all.
-// mcu: stm32f429xx stm32f446xx
+// UART4 has no CTS/RTS (RM0090 table 148, RM0386 table 187), but on the
+// STM32F446 (RM0390 table 148): a Uart on it with flow control is refused.
+// mcu: stm32f429xx stm32f469xx
 #include "stm32f4/usart.hpp"
 using namespace brio;
 constexpr UartPins pins{.tx = {'A', 0, PinFunction::af8}, .rx = {'A', 1, PinFunction::af8}};

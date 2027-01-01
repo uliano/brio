@@ -243,6 +243,7 @@ public:
         }
         const uint32_t cr1 = regs_.get(Cr1::reg);
         const uint32_t rtor = regs_.get(Regs::Rtor::reg);
+        const bool was_card = card();
         regs_.software_write(offset, value & ~absent(offset, value), bytes);
         wedged_ = wedged_ && regs_.has(Cr3::reg, Cr3::dmar);
         if (offset == Cr1::reg.offset) {
@@ -253,6 +254,11 @@ public:
             request(value);
         } else if (offset == Icr::reg.offset) {
             clear(value);
+        }
+        // 33.8.3, CLKEN's steps for a smartcard: UE = 0, SCEN = 1, GTPR, CLKEN = 1, UE = 1.
+        if (!enabled() && card() && regs_.has(Cr2::reg, Cr2::clken) &&
+            (!was_card || offset == Regs::Gtpr::reg.offset)) {
+            regs_.breach("CLKEN set before SCEN and GTPR in smartcard mode (33.8.3)");
         }
         outputs();
         kick();

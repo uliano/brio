@@ -893,7 +893,10 @@ struct UsartV2Options {
     /// pad is left alone.
     bool half_duplex = false;
     /// The flow-control pair, each on the pad the data sheet gives it. An
-    /// instance's whose table has it.
+    /// instance's whose table has it. RTS rises while DR is full (25.4.14),
+    /// which covers a handler or an engine that comes late and not a consumer
+    /// that stops reading: the handler empties DR whatever the ring holds, and
+    /// the engine writes on. The ring is sized for the consumer.
     bool rts = false;
     bool cts = false;
     typename C::PinSel rts_pin{};
@@ -1247,8 +1250,10 @@ public:
     /// so is the transmit edge. On the receive engine the marks have been
     /// counted as laps (the chip's service_ring()), half of the receive ring's
     /// producer index; they are also the edge of a stream that does not fall
-    /// silent. A transfer error stops the engine, and the consumer's next look
-    /// binds it again.
+    /// silent. A transfer error stops the engine: the receive one is bound again
+    /// by the consumer's next look, and the transmit one's block stays in the
+    /// ring for the next write to start again, with no edge until then
+    /// (dma_faults() counts it).
     ///
     /// Returns true when the receive ring holds bytes its consumer has not
     /// been told of: the edge, as isr()'s.
