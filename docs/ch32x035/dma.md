@@ -225,14 +225,13 @@ paces enabled on the channel and its count read 300 us later:
 | the gate closed with DMAT set | 1 |
 | the reset line, then the gate | 0 |
 
-The other requesters, by the same block (I2C1's is
-`test_x035_i2c` letter p):
+The other requesters, by the same block:
 
 | requester (the channel) | left live | the gate closed | the enable cleared, then the gate | the clean way out |
 |---|---|---|---|---|
 | TIM1's channels 1 and 3, TIM2's channel 2 compare, raised by a match (2, 6, 7) | - | 1 | - | the reset line, then the gate: none, the next block whole |
 | SPI1's TXE under TXDMAEN, SPE up as a host (3) | 4 | 1 | 0 (SPE) | `release()`, which clears SPE and closes the gate with no reset: 0 |
-| I2C1's RxNE under DMAEN, a read stalled (7) | 4 | 0 | 0 (PE) | `release()`, which clears PE and closes the gate with no reset: 0 |
+| I2C1's RxNE under DMAEN, a read stalled (7) | 4 | 0 | 0 (PE) | PE cleared and the gate closed with no reset: 0. `release()` pulses the reset besides |
 
 After its one stray item a timer's or a USART's channel serves nothing. The
 software compare event (SWEVGR's CCxG) raised no request.

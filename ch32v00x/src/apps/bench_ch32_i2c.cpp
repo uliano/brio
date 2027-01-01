@@ -222,8 +222,7 @@ void i2c_bring_up(I2cMode mode) {
 /// One tenure through `Host`, waited out on the idle path; false when it
 /// never answered (the host then recover()ed). THE BOUND: the longest tenure
 /// here, a write or a read of 255 bytes at 100 kHz, is 256 x 9 + 1 = 2305 SCL
-/// periods, 30.7 ms at the slowest rate test_ch32_i2c letter f passes (13.3
-/// us); 40 ms of ticks is over it. The wait stays on the tick and the idle
+/// periods, 30.7 ms at 13.3 us a period, a third over the rate asked; 40 ms of ticks is over it. The wait stays on the tick and the idle
 /// path, not on util/test_wait.hpp's spin: it sleeps in Plat::idle() under the
 /// platform's mask, which is what the bench line's busy column counts.
 template <typename Host>
@@ -258,7 +257,7 @@ uint8_t link_tenure(uint8_t addr, const uint8_t* tx, uint8_t tx_len, uint8_t* rx
     return i2c_run<I2cPump>(r) ? I2cPump::status() : uint8_t{200};
 }
 
-/// One command to the peer (test_ch32_i2c's channel, compact): the frame
+/// One command to the peer (twi_link.hpp's channel, compact): the frame
 /// written, then the ack read back; three attempts.
 bool peer_command(twilink::Op op, const uint8_t* p, uint8_t len) {
     uint8_t frame[twilink::max_payload + 4];

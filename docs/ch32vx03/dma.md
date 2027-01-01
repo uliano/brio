@@ -469,11 +469,12 @@ one channel, which the ownership rule refuses, so that no suite repeats it:
 
 So every transport's `init()` - and `Adc`'s, `Dac`'s and `Tim`'s - opens the
 gate and pulses the block's reset before it writes a register or arms a channel,
-and no `release()` pulses one: each closes its gate
+and a `release()` closes its gate; the I2C host's alone
+pulses the reset there too
 ([../design/dma.md](../design/dma.md), "The release contract").
 
-**A request another peripheral holds is answered** (`test_vx03_i2c` letter q,
-`test_vx03_dma_serial` letter p, both parts), staged by register: an I2C1 write
+**A request another peripheral holds is answered** (the serial half `test_vx03_dma_serial`
+letter p, both halves on both parts), staged by register: an I2C1 write
 or read whose channel stalled ended by the caller's bound and `recover()`, and
 USART2's ring gave its channel up within its bound, one fault and no storm; with
 the holder's reset pulsed the same write, read and burst landed whole.
@@ -482,8 +483,7 @@ the holder's reset pulsed the same write, read and burst landed whole.
 
 With one owner a channel, the one that can meet a held request is the same owner
 initialized again, and the reset at its `init()` answers it
-(`test_vx03_dma_serial` letter s, `test_vx03_i2c` letter s, both parts, ten runs
-each): each released with its DMA enable set and its gate closed.
+(the serial row `test_vx03_dma_serial` letter s; both parts, ten runs each): each released with its DMA enable set and its gate closed.
 
 | the owner, its request held | initialized again | the control, the reset taken out of `init()` |
 |---|---|---|

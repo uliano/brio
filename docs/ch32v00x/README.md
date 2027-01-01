@@ -183,8 +183,9 @@ CH32V006's own groups (`// build: groups.v006k8 = rtmpdes,uw`) because
 its whole image comes within a few per cent of that part's 40 KB or
 8 KB, which the benchmark skeleton does. `brio flash <board>
 test_ch32_adc-2` names an image, and the bare name is refused there
-with the list. Four images stay under 5 % of that flash, each holding one letter, so
-regrouping has nothing left to do: the I2C suite's letters r (1.8 %) and g (4.1 %), the SPI suite's letters b (4.1 %) and d (4.9 %). The rule and its reasons are
+with the list. Three images stay under 5 % of that flash: the bounded
+waits' letters b and c (1.1 %), the benchmark skeleton's letter m (1.8 %),
+and letters h and u of the DMA's suite (4.8 %). The rule and its reasons are
 [../design/overview.md](../design/overview.md), "A suite's image fits
 the family's smallest chip"; the mechanism is `util/testbench.hpp` and
 `ch32v00x/CMakeLists.txt`'s discovery.
@@ -414,17 +415,14 @@ Driver gaps, each with its reason:
   LDO modes), the flash constants and the reset/watchdog block; each
   document says where the part differs, and every suite but the serial
   one runs green on the board, the larger ones as group
-  images; of the I2C one, the letters that need no peer (the suite's `a` and
-  `i`), its wire letters declining on a board whose pads reach no peer; of the
+  images; the I2C's suite, which wants two wires between pads of the same chip
+  and no peer ([../wch/i2c_v1.md](../wch/i2c_v1.md)), has run on no board yet; of the
   SPI suite's twenty-three group images, the letters that need no peer, the
   others declining with the reason until a CH32V003 sits on the CH32X035's
   wires ([spi.md](spi.md)). The USART's synchronous mode, which the
   CH32V003 has and the CH32V006 has not, is measured there with no wire
   ([usart.md](usart.md)); what stays declared, each with its reason: the
-  smartcard (no card on the desk), the I2C's kernel, two-host and
-  standing-BUSY letters, each image alone over the part's 15 KB and carried by no
-  group of that build (the CH32V006's runs of them stand for the block
-  both parts share, [i2c.md](i2c.md)), and the serial suite's other
+  smartcard (no card on the desk), and the serial suite's other
   letters, whose instrument is USART2.
 - The part's SVD for a register viewer, and the editor debug entry
   driven for real: the entry is written, the SVD is not fetched (the
@@ -436,9 +434,8 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- The CH32V003's group images of the I2C suite that need a peer: `brio
-  check ch32v00x` links each; one run of each on a CH32V003 wired to a peer
-  measures it.
+- The I2C's driver on either part: `test_wch_i2c_v1` on a board with its two
+  wires would measure it ([../wch/i2c_v1.md](../wch/i2c_v1.md), "The suite").
 - The idle path's power, and Standby's: both are proven to sleep and
   wake (`test_ch32_platform` letter b, `test_ch32_sleep` letter d) but
   not to sleep cheaply; a current measurement on a bench meter, with the
@@ -465,7 +462,7 @@ in the document.
 | [nvm.md](nvm.md) | FLASH: the engine (fast page program as the only way to write, the two locks, three erase grains), the constant partition (the linker's 40 KB, the heap's 16 KB, the journal's 6 KB attic) and the two media with the page as the cell; measured on a microsecond stopwatch: a page erase 2.9 ms, a program 1.9 ms and a sector erase 3.1 ms with the core stalled, the kernel's tick counting one across a stall of three periods, a journal save 2 ms and a collecting one 76 to 78 ms, and a page that accepts a second program between erases, the finding a smaller cell could rest on, not yet taken |
 | [dma.md](dma.md) | DMA: ST's basic DMA version 1 ([../st/bdma_v1.md](../st/bdma_v1.md), the driver, the engines and the suite `test_st_bdma_v1`) with seven channels where the channel is the request (table 8-2, no multiplexer); what is this family's own: one owner a channel, checked when the program is compiled wherever a request is named, and what the request map forces; a request left standing across `release()` withdrawn by the reset `init()` starts from, measured with its control; measured with the one-shot verbs: three widths exact at about six HCLK cycles an item, the nine unequal pairs as table 8-1 spells them, the level outranking the channel number, EN staying set after a completed block, and no hole in the map, read or written, nor a write into the flash, raising the transfer error the chapter promises, and a block past the end of the SRAM or the flash raising it; the costs in time, 6.0 and 8.0 cycles an item, a block's fixed cost 498 to 509 cycles, the SPI host's 913 cycles above the wire in 8-bit frames and 931 in 16-bit ones, the bench's instrument inside |
 | [spi.md](spi.md) | SPI: this family's facts for version 1 of WCH's block, whose driver and document are [../wch/spi_v1.md](../wch/spi_v1.md): the pads by column, the DMA channels, a client that answers with CPOL = 1 alone, the compact form of the code, what each engine costs the core at every rate, the client's runs and their ceilings, and what the CH32V006K8U6, the CH32V006F8U6 and the CH32V003F4P6 were measured to do |
-| [i2c.md](i2c.md) | I2C: the F1's event machine on two vectors, the receive procedures by count, no rise-time register on either part (the prose names one, the register lists do not), `I2cHost` with i2c_bus.hpp's outcomes (the mechanism named by the request: the event vector's pump by default, or every data half on channels 6 and 7 at any length, one completion interrupt a DMA block, the one-byte read included; `dma` answered `i2c_rejected` on a host with none), `I2cClient` polled or on its vectors with `flush()`, the unstick; measured on remap code 011 (PB5, PB6) against a CH32X035: every tenure shape byte-exact, the two speeds, the arbiter with a held SDA answered ARLO by the silicon and a held clock by the per-bus timeout, a STOPF the slave half raises on a STOP it was not addressed in, arbitration both ways against a second controller, a START into its live tenure held until the STOP at 100, 50 and 20 kHz, the client written to and read from by it, BTF under a requested STOP and the withdrawal's race measured raw; OADDR1's bit 14 reserved, the timing registers writable under PE; `twi_peer`, this part as the bench's I2C instrument, its polled target's habits measured from the CH32X035's host (the byte asked one more, the stretch one byte late, the refusal held until its window closes); the event pump takes no placement: a program that wants it in SRAM places its vector; a timer's compare request held on channel 6 or 7 staging a dead channel (a write or a read over it answered only by a bound outside the host, with no storm) and the peripheral's own request not outliving its gate; the client from its vectors, one entry an event; the peer's counted serve ended on the wire at rest, this peripheral raising no Stop flag after a read; the entry that clears ADDR loading a write's first two bytes, three entries for a write of one or two, its flags measured raw and a committed byte behind a refused one judged; a BUSY left standing over an idle wire, what makes it, the client holding the clock and the far board's reset that bring it with no hand on the wire, and `start()`'s SWRST behind a watch of both lines through the whole bound (no reset in 960 requests posted into a live tenure, the request behind a standing BUSY on the wire in 224 us); the two bounds of `start()` on the STK against their names of 100 us and 5 ms at 48 MHz (108 to 110 us and 5005 or 5006 us on the ruler), 0.8 and 26.3 ms with the counter stopped; a request behind a STOP held past its bound answered `i2c_timeout` by `start()` at about 5 ms, with or without a per-bus timeout; which mechanism to name, a write-then-read's included |
+| [i2c.md](i2c.md) | I2C: this family's facts for version 1 of the I2C of WCH's CH32, whose driver, suite and document are [../wch/i2c_v1.md](../wch/i2c_v1.md) - no rise-time register and no SMBus bits, FREQ's window of 8 to 48 MHz, the columns of pads and which package has them, channels 6 and 7, and what was measured against a CH32X035 |
 | [usart.md](usart.md) | USART: this family's facts for version 1 of the USART of WCH's CH32, whose driver, suite and document are [../wch/usart_v1.md](../wch/usart_v1.md) - which instances and columns a part has, the CH32V006's USART2 gated on PB2 while its registers answer on PB1, the modes the CH32V006 lacks, the engines' channels, and what was measured |
 | [tim.md](tim.md) | TIM1 and TIM2, version 1 of ST's timer ([../st/timer_v1.md](../st/timer_v1.md)), with what is WCH's own: three bits of CTLR1, the captured level in CHxCVR, TIM2's dead-time pairs through DTCR; and the CH32V006's TIM3, a block of WCH's with no pad, whose DMA request serves once and is re-armed by the RCC pulse alone |
 | [adc.md](adc.md) | ADC: the F1's converter, 12 bits with a third control register (low power, three watchdogs that can reset the chip) on the CH32V006, 10 bits with the F1's calibration, Vcal on channel 9 and a trigger delay register on the CH32V003; the pads deriving their channel, VREFINT as the supply's ruler judged against the PVD's bracket, both groups, the timer triggers a group, the DMA, util's AnalogSampler over it unchanged; measured on both: tCONV to the cycle at four settings (1.47 Msps at the top of the first, 836 ksps of the second), six timer triggers and a seventh pacing the injection group (TIM3's CC1, or TIM2's CC3 where there is no TIM3), the signed injected offsets, the calibration and Vcal at 2/4 and 3/4 of AVDD, the watchdog scan (one watchdog per rank), the watchdog reset judged at the next boot, and the stall: a triggered, DMA-served run that occasionally stops converting until ADON is cycled, seen on both parts |

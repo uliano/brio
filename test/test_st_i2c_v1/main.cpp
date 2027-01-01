@@ -26,7 +26,7 @@
 #include <string>
 #include <vector>
 
-#include "host/sim_i2c_v1.hpp"
+#include "host/sim_i2c_v1_chip.hpp"
 #include "../st/i2c_v1_suite.hpp"
 #include "../st/sim_bench.hpp"
 

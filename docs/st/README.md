@@ -97,7 +97,9 @@ over tables in `brio/ch32v00x/`, `brio/ch32vx03/` and `brio/ch32x035/`:
 | WWDG v1 | all | [wwdg_v1.md](wwdg_v1.md) |
 
 The versions that WCH's parts alone carry have their own drivers and their own
-table: [../wch/README.md](../wch/README.md).
+table: [../wch/README.md](../wch/README.md). The I2C is among them, although its
+registers are those of ST's v1: behind a DMA channel and behind a repeated START
+its BTF behaves otherwise ([../wch/i2c_v1.md](../wch/i2c_v1.md)).
 
 RCC, PWR, FLASH, SYSCFG, DBGMCU and EXTI are not in the table: they
 describe the chip itself, hardly two families have them alike, and each

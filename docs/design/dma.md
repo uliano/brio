@@ -309,7 +309,8 @@ RP families' PWM slices and PIO state machines share theirs, so a stopped
 slice pulses nothing and a state machine's FIFOs are drained by the next
 `init()`.
 
-`release()` gates the block's clock and pulses no reset; a transport also
+`release()` gates the block's clock and pulses no reset (the I2C of the CH32
+pulses it too); a transport also
 gives its pads back and closes any interrupt line it opened. (The RP
 families' transports stop a block by holding it in reset, and their
 `init()` completes the pulse by letting it go: the same contract, the reset

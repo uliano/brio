@@ -94,12 +94,12 @@ using PllBoot = std::conditional_t<board::has_crystal, Clock<ClockSource::pll, 4
 using HseBoot = Clock<ClockSource::crystal, 24'000'000, 24'000'000>;
 using Boot = std::conditional_t<hse_image, HseBoot, PllBoot>;
 /// Letter o's subject, on the CH32V006 alone (the CH32V003's 16 KB keep
-/// the suite without it): I2C1's host a user of the clock, its client not
-/// one (the client writes FREQ once, at its init()).
+/// the suite without it): I2C1's host and its client, both users of the
+/// clock, one of them holding the block at a time.
 constexpr bool i2c_round_letter = device::part == Ch32Part::v006;
 using RoundHost = I2cHost<1>;
 using RoundClient = I2cClient<1>;
-using SysClock = std::conditional_t<i2c_round_letter, DynamicClock<Boot, Ticker, Serial, RoundHost>,
+using SysClock = std::conditional_t<i2c_round_letter, DynamicClock<Boot, Ticker, Serial, RoundHost, RoundClient>,
                                     DynamicClock<Boot, Ticker, Serial>>;
 using SysClockRounds = brio::RateRound<brio::Managed<brio::Ch32v00xPlatform<>, SysClock>>;   // its one switch: a clock round
 constexpr SysClock clock;
@@ -251,8 +251,9 @@ void td_ladder() {
 // only a block it holds - its gate open and no target configured in it
 // (RM 15.10.3, 15.10.4, 15.10.1: OADDR1, OADDR2's ENDUAL and CTLR1's ENGC,
 // all zero from the RCC reset a host's init() starts from) - so at 24 MHz
-// the client's CTLR1, CTLR2, CKCFGR and OADDR1 read as its init() wrote
-// them. A host that re-timed any enabled block would have written its own
+// the client's CTLR1, CKCFGR and OADDR1 read as its init() wrote them; the
+// client's own commit() moves FREQ, which times a target's data, and nothing
+// else. A host that re-timed any enabled block would have written its own
 // row for 24 MHz with PE cleared over the client's: FREQ 24 and the
 // standard-mode CKCFGR for 24 MHz in place of the client's for 48 (the
 // static_assert below: the two words differ), every run. Then the control:
@@ -274,7 +275,8 @@ struct I2cWords {
 };
 I2cWords i2c_words() {
     auto& r = I2c<1>::regs();
-    return {r.CTLR1, r.CTLR2, r.CKCFGR, r.OADDR1};
+    return {static_cast<uint16_t>(r.CTLR1), static_cast<uint16_t>(r.CTLR2), static_cast<uint16_t>(r.CKCFGR),
+            static_cast<uint16_t>(r.OADDR1)};
 }
 void print_words(const char* what, const I2cWords& w) {
     print(serial, "  ", what, ": CTLR1 ", hex(w.ctlr1), ", FREQ ", w.ctlr2 & i2c_freq_mask, ", CKCFGR ",
@@ -300,10 +302,12 @@ void to_i2c_round() {
                           (before.ctlr2 & i2c_freq_mask) == 48u && before.ckcfgr == row48->ckcfgr &&
                           before.oaddr1 == static_cast<uint16_t>(own_addr << 1));
         bench.verdict("A HOST THAT DOES NOT HOLD THE BLOCK RE-TIMES NOTHING: at 24 MHz and back, the client's "
-                      "CTLR1, CTLR2, CKCFGR and OADDR1 as its init() wrote them",
-                      down && up && at24.ctlr1 == before.ctlr1 && at24.ctlr2 == before.ctlr2 &&
+                      "CTLR1, CKCFGR and OADDR1 as its init() wrote them, FREQ alone moved, by the client",
+                      down && up && at24.ctlr1 == before.ctlr1 &&
+                          at24.ctlr2 == ((before.ctlr2 & ~i2c_freq_mask) | 24u) &&
                           at24.ckcfgr == before.ckcfgr && at24.oaddr1 == before.oaddr1 &&
-                          back.ctlr1 == before.ctlr1 && back.ckcfgr == before.ckcfgr);
+                          back.ctlr1 == before.ctlr1 && back.ctlr2 == before.ctlr2 &&
+                          back.ckcfgr == before.ckcfgr);
 
         // The control: the host's own block follows the round.
         const bool host_up = RoundHost::init(clock);

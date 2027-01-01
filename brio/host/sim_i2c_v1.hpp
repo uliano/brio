@@ -4,9 +4,8 @@
  * ST's I2C, version 1, made of RAM: the peripheral that brio/st/i2c_v1.hpp
  * drives, clocking real bytes bit by bit over the simulated pads
  * (brio/host/sim_pads.hpp), so that two instances on two wires talk to each
- * other on a PC as two do on a bench. Beside it SimI2cV1Chip, the chip's
- * table that puts the driver on three such instances and on the streams of
- * brio/host/sim_dma_v2.hpp.
+ * other on a PC as two do on a bench. The chip's table that puts the driver on
+ * three such instances is brio/host/sim_i2c_v1_chip.hpp.
  *
  *     using Clock = brio::SimClock<64'000'000>;
  *     using Chip = brio::SimI2cV1Chip<>;
@@ -78,8 +77,7 @@
  * the violated times of ES0206 2.10.4 and 2.10.5, and how slowly a line rises,
  * which is the wires' affair (SimPads::slow()).
  *
- * The static state of SimI2cV1Chip is one machine; reset() first in every
- * test.
+ * Another maker's copy of the block is this one with a Kind of its own.
  */
 
 #pragma once
@@ -88,17 +86,12 @@
 #include <stdint.h>
 
 #include <algorithm>
-#include <array>
-#include <span>
+#include <string>
 
 #include "host/sim_bus.hpp"
-#include "host/sim_chip.hpp"
-#include "host/sim_dma.hpp"
-#include "host/sim_dma_v2.hpp"
 #include "host/sim_i2c_input.hpp"
 #include "host/sim_pads.hpp"
 #include "host/sim_registers.hpp"
-#include "st/i2c_v1.hpp"
 #include "st/regs/i2c_v1.hpp"
 
 namespace brio {
@@ -117,8 +110,22 @@ public:
     using Trise = R::Trise;
     using Fltr = R::Fltr;
 
+    /// What another maker's copy of the block does otherwise than the STM32F4's.
+    struct Kind {
+        const RegisterBlock* map = &R::block;   ///< its registers, at the same places
+        uint32_t min_mhz = 2;                   ///< what FREQ may say at a START
+        uint32_t max_mhz = 50;
+        bool wants_bit14 = true;                ///< OAR1's, at one
+        bool btf_by_sequence = false;           ///< BTF falls by DR only behind a read of SR1 that saw it
+        bool start_quiets_btf = false;          ///< and does not rise behind a repeated START asked for
+        bool pe_at_once = false;                ///< PE low is seen however short
+        bool tells_bare_stop = false;           ///< STOPF at a START and a STOP with no clock between them
+    };
+
     /// `analog` is the analog filter's delay in cycles of the core.
-    SimI2cV1(const char* name, uint32_t analog) : regs_(R::block, name), analog_(analog) {
+    SimI2cV1(const char* name, uint32_t analog) : SimI2cV1(name, analog, Kind{}) {}
+    SimI2cV1(const char* name, uint32_t analog, const Kind& kind)
+        : kind_(kind), regs_(*kind.map, name), analog_(analog) {
         scl.name = "SCL";
         sda.name = "SDA";
         smba.name = "SMBA";
@@ -138,6 +145,7 @@ public:
     /// The switches of the opening comment.
     struct Choices {
         bool moves_late = true;
+        uint32_t moving = 4;   ///< how many bus clocks that is
         bool header_stands = true;
         bool empty_stands = true;
         bool deaf_matches = false;
@@ -258,7 +266,7 @@ public:
             }
             regs_.software_write(offset, value, bytes);
         } else if (offset == Oar1::reg.offset) {
-            if ((value & Oar1::bit14) == 0u) {
+            if (kind_.wants_bit14 && (value & Oar1::bit14) == 0u) {
                 regs_.breach("OAR1 written without its bit 14");
             }
             regs_.software_write(offset, value, bytes);
@@ -325,8 +333,6 @@ private:
     static constexpr uint32_t requests = Cr1::start | Cr1::stop | Cr1::pec;
     static constexpr uint32_t tenure_facts =
         Sr2::tra | Sr2::gencall | Sr2::smbdefault | Sr2::smbhost | Sr2::dualf;
-    /// How long a byte is on its way between DR and the shifter, in bus clocks.
-    static constexpr uint32_t moving = 4;
 
     // ---- the registers' words ---------------------------------------------------
 
@@ -353,8 +359,10 @@ private:
     uint64_t high_time() const { return uint64_t{ccr()} * (sixteen_nine() ? 9u : 1u) * tick_; }
     uint64_t low_time() const { return uint64_t{ccr()} * (sixteen_nine() ? 16u : fast() ? 2u : 1u) * tick_; }
     uint64_t rise_time() const { return uint64_t{regs_.get(Trise::reg, Trise::trise)} * tick_; }
-    uint32_t dnf() const { return regs_.get(Fltr::reg, Fltr::dnf); }
-    uint32_t filter() const { return (regs_.has(Fltr::reg, Fltr::anoff) ? 0u : analog_) + dnf() * tick_; }
+    uint32_t dnf() const { return has_filter_ ? regs_.get(Fltr::reg, Fltr::dnf) : 0u; }
+    uint32_t filter() const {
+        return (has_filter_ && regs_.has(Fltr::reg, Fltr::anoff) ? 0u : analog_) + dnf() * tick_;
+    }
     uint64_t setup_time() const { return uint64_t{freq() / 4u + 1u} * tick_; }
     /// 27.3.5: the digital filter adds DNF + 1.
     uint64_t hold_time() const { return setup_time() + (dnf() != 0u ? uint64_t{dnf() + 1u} * tick_ : 0u); }
@@ -406,8 +414,11 @@ private:
                     regs_.breach("PE cleared in controller mode");
                 }
                 // A level the block has to see: two accesses, or as long.
-                cut_at_ = SimBus::now() + moving * tick_;
+                cut_at_ = SimBus::now() + choices.moving * tick_;
                 low_accesses_ = 0;
+                if (kind_.pe_at_once) {
+                    cut();
+                }
             } else if (!running_) {
                 regs_.put(Cr1::reg, cr1() & ~with_pe);
             }
@@ -426,8 +437,9 @@ private:
         const uint32_t asked = cr1() & ~before;
         if ((asked & Cr1::start) != 0u) {
             const uint32_t mhz = freq();
-            if (mhz < 2u || mhz > 50u) {
-                regs_.breach("START with CR2.FREQ outside 2 to 50");
+            if (mhz < kind_.min_mhz || mhz > kind_.max_mhz) {
+                regs_.breach("START with CR2.FREQ outside " + std::to_string(kind_.min_mhz) + " to " +
+                             std::to_string(kind_.max_mhz));
             }
             if (regs_.get(Ccr::reg, Ccr::ccr) < (sixteen_nine() ? 1u : 4u)) {
                 regs_.breach("START with CCR under its floor");
@@ -528,12 +540,20 @@ private:
         master_ ? address_served() : target_begins();
     }
 
-    void read_dr() {
-        if (wait_ == Wait::full && flag(Sr1::btf)) {
+    /// DR read or written: the second half of BTF's sequence.
+    void lower_btf() {
+        if (!kind_.btf_by_sequence || (seen_ & Sr1::btf) != 0u) {
             set(Sr1::btf, false);
+        }
+        seen_ &= ~uint32_t{Sr1::btf};
+    }
+
+    void read_dr() {
+        if (wait_ == Wait::full) {
+            lower_btf();
             if (choices.moves_late) {
                 set(Sr1::rxne, false);
-                move_at_ = SimBus::now() + moving * tick_;
+                move_at_ = SimBus::now() + choices.moving * tick_;
             } else {
                 moved();
             }
@@ -541,6 +561,9 @@ private:
         }
         if (!flag(Sr1::rxne)) {
             ++counts_.empty_reads;
+        }
+        if (kind_.btf_by_sequence) {
+            lower_btf();   // one a DMA channel's reads left standing
         }
         set(Sr1::rxne, false);
     }
@@ -592,7 +615,7 @@ private:
         regs_.put(Dr::reg, value);
         if (wait_ == Wait::byte) {
             // Both registers empty: straight into the shifter.
-            set(Sr1::btf, false);
+            lower_btf();
             wait_ = Wait::none;
             out_ = value;
             add_checksum(out_);
@@ -606,7 +629,7 @@ private:
             put_bit();
             return;
         }
-        set(Sr1::btf, false);
+        lower_btf();
         set(Sr1::txe, false);
         dr_full_ = true;
     }
@@ -621,7 +644,7 @@ private:
     void empties() {
         if (choices.moves_late) {
             set(Sr1::txe, false);
-            move_at_ = SimBus::now() + moving * tick_;
+            move_at_ = SimBus::now() + choices.moving * tick_;
         } else {
             set(Sr1::txe, true);
         }
@@ -934,7 +957,8 @@ private:
                 set(Sr1::add10, false);
             }
         }
-        if (target_ && (acked_last_ || choices.stop_after_refusal)) {
+        if ((target_ && (acked_last_ || choices.stop_after_refusal)) ||
+            (kind_.tells_bare_stop && !master_ && phase_ == Phase::address && bit_ == 0u)) {
             set(Sr1::stopf, true);
         }
         condition(mine);
@@ -1043,7 +1067,7 @@ private:
                 return;
             }
             if (master_ && (on(Cr1::stop) || on(Cr1::start))) {
-                if (!dr_full_) {
+                if (!dr_full_ && !(kind_.start_quiets_btf && !on(Cr1::stop))) {
                     set(Sr1::btf, true);   // up until the condition is out
                 }
                 turn(on(Cr1::stop) ? Plan::stop : Plan::restart);
@@ -1163,7 +1187,7 @@ private:
             turn(on(Cr1::stop) ? Plan::stop : Plan::restart);
         } else if (sends_) {
             dr_full_ = false;
-            move_at_ = SimBus::now() + (choices.moves_late ? moving : 1u) * tick_;
+            move_at_ = SimBus::now() + (choices.moves_late ? choices.moving : 1u) * tick_;
             hold(Wait::byte);
         } else {
             release_sda();
@@ -1259,7 +1283,7 @@ private:
             next_byte();   // what an earlier read left inside
         } else {
             set(Sr1::txe, false);
-            move_at_ = SimBus::now() + (choices.moves_late ? moving : 1u) * tick_;
+            move_at_ = SimBus::now() + (choices.moves_late ? choices.moving : 1u) * tick_;
             hold(Wait::byte);
         }
     }
@@ -1289,6 +1313,7 @@ private:
         }
     }
 
+    const Kind kind_;
     SimRegisters regs_;
     uint32_t analog_;
     uint32_t tick_ = 1;
@@ -1355,130 +1380,5 @@ private:
 
     Counts counts_{};
 };
-
-/**
- * The simulated chip's table for the block (I2cV1Chip): three instances on a
- * bus clock `divider` times slower than the core, an event line and an error
- * line each, the noise filters there or not. Every signal is on alternate
- * function 4 of the pads route() names; the DMA requests are wired to the
- * cells of cell(), as a controller of version 2 has them.
- */
-template <uint32_t divider = 4, bool with_filter = true>
-struct SimI2cV1Chip : SimDmaV2Chip {
-    using Regs = I2cV1Regs;
-    using PinPull = SimPull;
-
-    static constexpr uint8_t instances = 3;
-    static constexpr bool has_filter = with_filter;
-
-    template <uint8_t n>
-    static SimI2cV1& model() {
-        static_assert(n >= 1u && n <= instances);
-        return models_[n - 1u];
-    }
-    template <uint8_t n>
-    static constexpr bool present() {
-        return n >= 1u && n <= instances;
-    }
-    template <uint8_t n>
-    static Regs::Block<SimWord>& regs() {
-        return model<n>().block;
-    }
-    template <uint8_t n>
-    static constexpr uint8_t event_irq() {
-        return n == 3u ? uint8_t{72} : static_cast<uint8_t>(29u + 2u * n);
-    }
-    template <uint8_t n>
-    static constexpr uint8_t error_irq() {
-        return static_cast<uint8_t>(event_irq<n>() + 1u);
-    }
-    template <uint8_t n>
-    static void bus_clock(bool on) {
-        SimBus::idle();
-        model<n>().bus_clock(on);
-    }
-    template <uint8_t n>
-    static bool bus_clock() {
-        SimBus::idle();
-        return model<n>().bus_clock();
-    }
-    template <uint8_t n>
-    static void reset() {
-        SimBus::idle();
-        model<n>().reset();
-    }
-    static constexpr uint32_t bus_hz(uint32_t hz) { return hz / divider; }
-
-    static constexpr bool pad_carries(uint8_t, I2cV1Signal, const SimPinSel& p) { return p.valid(); }
-
-    // ---- the DMA: a request is a wire to one stream and channel ------------------
-
-    struct Cell {
-        uint8_t stream;
-        uint8_t channel;
-    };
-    /// On controller 1, one cell a direction.
-    static constexpr Cell cell(uint8_t n, bool transmit) {
-        constexpr Cell tx[]{{6, 1}, {7, 7}, {4, 3}};
-        constexpr Cell rx[]{{0, 1}, {2, 7}, {1, 1}};
-        return transmit ? tx[n - 1u] : rx[n - 1u];
-    }
-    template <uint8_t>
-    static constexpr uint8_t dma_rx_request() {
-        return 0;
-    }
-    template <uint8_t>
-    static constexpr uint8_t dma_tx_request() {
-        return 0;
-    }
-    template <uint8_t n, typename Engine, bool transmit>
-    static constexpr bool engine_carries() {
-        constexpr Cell at = cell(n, transmit);
-        return sizeof(typename Engine::element) == 1u && Engine::controller == 1u && Engine::stream == at.stream &&
-               Engine::channel == at.channel;
-    }
-    template <typename Tx>
-    static void engine_start(std::span<const uint8_t> run) {
-        Tx::mark_busy();
-        (void)Tx::start_claimed(run);
-    }
-
-    /// The machine at time zero, the three instances on its bus, its pads,
-    /// its interrupt lines and its DMA.
-    static void reset(const SimPace& pace = {}, const SimDmaPace& dma = {}) {
-        SimDmaV2Chip::reset(pace, dma);
-        join<1>({'B', 6}, {'B', 7}, {'B', 5});
-        join<2>({'B', 10}, {'B', 12}, {'B', 11});
-        join<3>({'A', 8}, {'C', 9}, {'A', 9});
-    }
-
-private:
-    template <uint8_t n>
-    static void join(SimPadName scl, SimPadName sda, SimPadName smba) {
-        SimI2cV1& m = model<n>();
-        SimPads::route(scl, 4, m.scl);
-        SimPads::route(sda, 4, m.sda);
-        SimPads::route(smba, 4, m.smba);
-        m.power_on(divider, with_filter);
-        SimBus::attach(m, &m.block, sizeof m.block);
-        SimBus::wire(event_irq<n>(), [](const void* self) { return static_cast<const SimI2cV1*>(self)->events(); }, &m);
-        SimBus::wire(error_irq<n>(), [](const void* self) { return static_cast<const SimI2cV1*>(self)->errors(); }, &m);
-        constexpr Cell tx = cell(n, true);
-        constexpr Cell rx = cell(n, false);
-        SimDmaV2Chip::model<1>().request(
-            tx.stream, tx.channel, {[](const void* self) { return static_cast<const SimI2cV1*>(self)->dma_tx(); }, nullptr, &m});
-        SimDmaV2Chip::model<1>().request(
-            rx.stream, rx.channel,
-            {[](const void* self) { return static_cast<const SimI2cV1*>(self)->dma_rx(); },
-             [](void* self) {
-                 static_cast<SimI2cV1*>(self)->dma_took(SimDmaV2Chip::model<1>().left(cell(n, false).stream));
-             },
-             &m});
-    }
-
-    static inline std::array<SimI2cV1, instances> models_{{{"I2C1", 5}, {"I2C2", 13}, {"I2C3", 9}}};
-};
-
-static_assert(I2cV1Chip<SimI2cV1Chip<>> && I2cV1Chip<SimI2cV1Chip<1, false>>);
 
 } // namespace brio

@@ -15,6 +15,7 @@ own has its driver here, even where ST's registers have the same names.
 | Peripheral | CH32V003, CH32V00x | CH32V203, CH32V303 | CH32X035 |
 |---|---|---|---|
 | SPI, and the I2S | [v1](spi_v1.md), no I2S | [v1](spi_v1.md), the I2S on the CH32V303RC and VC | [v1](spi_v1.md), no I2S |
+| I2C | [v1](i2c_v1.md), no rise time, no SMBus | [v1](i2c_v1.md) | [v1](i2c_v1.md), no rise time, of SMBus ENARP alone |
 | USART | [v1](usart_v1.md) | [v1](usart_v1.md) | [v1](usart_v1.md) |
 
 - **The version numbers are brio's own**: no outside catalogue sorts WCH's

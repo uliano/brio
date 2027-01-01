@@ -295,6 +295,8 @@ void client() {
     (void)Client::flags();
     (void)Client::flush();
     (void)Client::host_reads();
+    (void)Client::prepare(24'000'000);
+    Client::commit(24'000'000);
     const I2cClientEvent e = Client::service();
     const I2cClientEvent f = Client::error_service();
     (void)(e == I2cClientEvent::addressed || f == I2cClientEvent::nacked);

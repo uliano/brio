@@ -96,9 +96,9 @@ pads on this side are stated once, in
 
 The pull-ups hang from the CH32X035's PB3, never from the rail: a high
 level on that chip's PC17 at power-up starts WCH's boot loader there.
-With no I2C image on the CH32X035, PB3 floats and both lines read low,
-which is how this board's I2C suite finds no peer and declines its wire
-letters. The SPI suite declines its peer letters the same way when no
+With no I2C image on the CH32X035, PB3 floats and both lines read low.
+The I2C suite, `test_wch_i2c_v1`, uses PC1 and PC2 with two free pads of
+its own chip, and wants the two wires to the CH32X035 off. The SPI suite declines its peer letters the same way when no
 ping of the boot is answered.
 
 **Neither board has a crystal**, so every timed leg across the serial

@@ -76,6 +76,11 @@ foreach(_main IN LISTS SUITE_MAINS)
     if(_suite MATCHES "^test_(st_|wch_|sim_pio|partner)")
         target_compile_options(${_suite} PRIVATE -O1)
     endif()
+    # Inlining makes this one's object some 90 MB and its compilation minutes
+    # long; without it the program compiles in seconds and runs in a minute.
+    if(_suite STREQUAL "test_wch_i2c_v1")
+        target_compile_options(${_suite} PRIVATE -fno-inline)
+    endif()
     target_link_options(${_suite} PRIVATE
         -fsanitize=${BRIO_UBSAN_CHECKS_CSV}
     )

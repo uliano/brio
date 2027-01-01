@@ -225,7 +225,7 @@ interrupt each.
 line.** Measured on the CH32V006K8U6: raised with no channel enabled and then
 let go, it stays on the channel, and the channel's next enable takes one stray
 item and stalls behind it. So it is for TIM1's channel 3 compare and TIM2's
-channel 2 compare, on channels 6 and 7 ([i2c.md](i2c.md), letter p), and for
+channel 2 compare, on channels 6 and 7 ([i2c.md](i2c.md)), and for
 USART2's transmit and receive requests on the same two, after the request bit,
 UE, TE and RE or the gate alone is let go ([usart.md](usart.md), letter m).
 I2C1's own, raised by a stalled read, falls with its gate.
@@ -262,7 +262,8 @@ Implemented but not bench-verified:
   `test_st_bdma_v1` on each, PC6 joined to PC7, would measure them.
 - **a USART on its engines on the CH32V003F4P6**: no suite that runs there puts
   a `Uart` on the DMA. On the CH32V006K8U6 `test_wch_usart_v1` judges USART2's.
-- **the I2C host's engines on the CH32V003F4P6**: `test_ch32_i2c` letter g
-  against a peer. On the CH32V006K8U6 they are measured ([i2c.md](i2c.md)).
+- **the I2C host's engines on the CH32V003F4P6**: `test_wch_i2c_v1`, on two
+  wires of the same chip, would run them. On the CH32V006K8U6 they are measured
+  ([i2c.md](i2c.md)).
 
 Measured, and repeated by no test: a write into the flash, locked and open.

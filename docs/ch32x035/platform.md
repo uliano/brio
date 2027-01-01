@@ -169,8 +169,8 @@ The headers are
 `test_x035_platform`; the preemptive kernel's are `test_x035_rubato`
 (the scheduler path in SRAM) and `test_x035_rubato_flash` (the same
 letters with the path in the flash); the table of "A handler in SRAM"
-reads `test_x035_i2c` and the DMA's
-([dma.md](dma.md)), whose documents name the peers they run against. A
+reads the DMA's ([dma.md](dma.md)) and the I2C's ([i2c.md](i2c.md)), whose
+documents name the peers they were measured against. A
 suite's letter is one command key of its console and the group of
 verdicts it runs, `z` the key that runs every letter of the suite.
 

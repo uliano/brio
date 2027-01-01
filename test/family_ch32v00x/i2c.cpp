@@ -124,6 +124,8 @@ void client_verbs() {
     (void)Client::service();
     (void)Client::error_service();
     (void)Client::host_reads();
+    (void)Client::prepare(24'000'000);
+    Client::commit(24'000'000);
     Client::release();
 }
 

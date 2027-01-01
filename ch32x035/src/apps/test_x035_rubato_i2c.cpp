@@ -4,9 +4,8 @@
 // the desk's CH32V006F8U6 and its unchanged instrument
 // (ch32v00x/src/apps/twi_peer.cpp) while an object of the highest priority
 // preempts it at moments the traffic does not choose. Every verdict is the
-// traffic judged byte-exact and every status the one the wire produced, as
-// the Tenuto suite's peer letters (test_x035_i2c) judge them; nothing here
-// changes a driver or a service.
+// traffic judged byte-exact and every status the one the wire produced;
+// nothing here changes a driver or a service.
 //
 // A test_<target>_<subject> suite in the bench grammar (util/testbench.hpp)
 // that runs inside the kernel it tests: the program is one Rubato pack of
@@ -101,7 +100,7 @@
 // habit, docs/ch32x035/i2c.md): I2cTraits::refusal_holds_address below.
 // Speeds: 100 and 400 kHz, the two of RM 15.1.
 //
-// THE WIRES, fixed on the desk (test_x035_i2c's pair, docs/boards/
+// THE WIRES, fixed on the desk (docs/boards/
 // weact-ch32x035f8.md, docs/boards/weact-ch32v006f8.md): this board's PC16
 // (SCL) to the CH32V006's PC2, PC17 (SDA) to its PC1, a 1.5 kOhm resistor
 // from each line to this board's PB3 - NEVER to 3.3 V: PC17 high at
@@ -293,7 +292,7 @@ static_assert(i2c1_default_pins.remap == 2u && i2c1_default_pins.scl == SclPin::
               "the CH32X035F8's one column off the debug port is I2C1_RM 010, PC16/PC17");
 
 constexpr uint8_t peer_kind = twilink::peer_ch32v00x;
-/// RM 15.1's two speeds, what test_x035_i2c judges against this peer.
+/// RM 15.1's two speeds, judged against this peer.
 constexpr I2cSpeed speeds[] = {I2cSpeed::standard_100k, I2cSpeed::fast_400k};
 constexpr uint32_t speed_hz(I2cSpeed s) { return i2c_speed_hz(s); }
 
@@ -353,7 +352,7 @@ struct I2cTraits {
     /// the take of byte k overlaps byte k + 1 entering its shifter; the
     /// tenure ends once byte 8 is acknowledged, which needs DATAR emptied
     /// of byte 6, the take after the seventh hold: the address and six,
-    /// seven holds (test_x035_i2c's letter e measures seven at 2 ms). The
+    /// seven holds (seven measured at 2 ms). The
     /// holds are timed on the peer's clock and the tenure on this end's, and
     /// the wire adds at least the address byte before the first hold, 90 us
     /// at 100 kHz: against a crystal peer more than this end's HSI, some

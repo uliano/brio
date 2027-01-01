@@ -211,9 +211,9 @@ not bench-verified.
 | stm32f4 | `I2cHost<n, pins, TxEngine, RxEngine>` over `I2c<n>` (`stm32f4/i2c.hpp`, over `st/i2c_v1.hpp`: the F1's event machine with the rise-time register the CH32V00x's has not) | `start()` waits for the last STOP; two speeds; a bus error never ends a tenure |
 | stm32f4 (2) | `FmpI2cHost<n, pins, TxEngine, RxEngine>` over `FmpI2c<n>` (`stm32f4/fmpi2c.hpp`, over `st/i2c_v2.hpp`: the second I2C design of this family, the STM32G0's block under the name FMPI2C1, on the F410, F412, F413/F423 and F446) | three speeds under `FmpI2cSpeed`; `start()` does not wait for the last STOP |
 | stm32h5 | `I2cHost<n, pins, TxEngine, RxEngine>` over `I2c<n>` (`stm32h5/i2c.hpp`, over `st/i2c_v2.hpp`: the STM32G0's block plus STOPFACLR, ADDRACLR and FMP in I2C_CR1) | an event line and an error line an instance; a byte counter and AUTOEND, no FIFO; two optional engines on any GPDMA channels |
-| ch32v00x | `I2cHost<1, pins, TxEngine, RxEngine>` over `I2c<1>` (`ch32v00x/i2c.hpp`, the F1's event machine with no rise-time register) | `start()` waits for the last STOP; two speeds; the channels fixed |
-| ch32vx03 | `I2cHost<n, pins, TxEngine, RxEngine>` over `I2c<n>` (`ch32vx03/i2c.hpp`, the F1's event machine with a rise-time register, two instances on PB1) | `start()` waits for the last STOP; the bus clock refused outside 4..60 MHz; the channels fixed per instance |
-| ch32x035 | `I2cHost<1, pins, TxEngine, RxEngine, Placement>` over `I2c<1>` (`ch32x035/i2c.hpp`, the F1's event machine with no rise-time register, one instance, every bus at HCLK) | `start()` waits for the last STOP; the peripheral asked for at `init()`, some lots having none; no open-drain GPIO |
+| ch32v00x | `I2cHost<1, pins, TxEngine, RxEngine>` over `I2c<1>` (`ch32v00x/i2c.hpp`, over `wch/i2c_v1.hpp`: the F1's event machine with no rise-time register) | `start()` waits for the last STOP; two speeds; the channels fixed |
+| ch32vx03 | `I2cHost<n, pins, TxEngine, RxEngine>` over `I2c<n>` (`ch32vx03/i2c.hpp`, over `wch/i2c_v1.hpp`: the F1's event machine with a rise-time register, two instances on PB1) | `start()` waits for the last STOP; the bus clock refused outside 4..60 MHz; the channels fixed per instance |
+| ch32x035 | `I2cHost<1, pins, TxEngine, RxEngine, Placement>` over `I2c<1>` (`ch32x035/i2c.hpp`, over `wch/i2c_v1.hpp`: the F1's event machine with no rise-time register, one instance, every bus at HCLK) | `start()` waits for the last STOP; the peripheral asked for at `init()`, some lots having none; no open-drain GPIO |
 | rp2040 | `I2cHost<n, pins, TxEngine, RxEngine, Placement>` over `DwApbI2c<n>` (`rp2040/i2c.hpp`, the family's aliases of the IP stratum's templates in `dw_apb_i2c/i2c.hpp`) | a command FIFO, one interrupt per eight bytes; `dma` carries the read phase alone |
 | rp2350 | `I2cHost<n, pins, TxEngine, RxEngine, Placement>` over `DwApbI2c<n>` (`rp2350/i2c.hpp`, the same IP stratum's templates) | as the RP2040, and `dma` also carries a pure write of three bytes or more |
 | host | none | `I2cBus` = `BusMaster`, host-tested through the SPI alias (`test_spi_bus`, `test_bus_master`, the same class); the IP stratum's own driver against a DW_apb_i2c made of RAM (`test_dw_apb_i2c`, `host/sim_dw_apb_i2c.hpp`) |
@@ -369,10 +369,9 @@ correct program reaches it and none may rely on what follows: the STM32G0
 and the FMPI2C1 write 0xFF or drain what they read, and the SAM C21 drains
 a read but writes from address 0.
 
-One host asks a channel's start whether it took: `ch32vx03`'s, one source
-for the CH32V203 and the CH32V303, because that is how the CH32V303's
-64 KB boundary is found, a refusal leaving the half to the event vector.
-Every other host starts the channel
+The WCH hosts ask a channel's start whether it took, one source for the
+three families, because that is how the CH32V303's 64 KB boundary is
+found, a refusal leaving the half to the event vector. Every other host starts the channel
 without asking: it is the host's alone (the ownership rule, [dma.md](dma.md)).
 
 **`dma` on a host with no engines bound is refused**, a request that
@@ -459,8 +458,9 @@ request that names it does not compile
 - Bus error: the flag is cleared, the tenure ends and `i2c_bus_error` is
   reported. What goes to the wire differs: the AVR forces its bus state
   to idle, the SAM C21 sends nothing, and the three WCH hosts request a
-  STOP. On the DesignWare peripheral the same code is any TX_ABRT reason
-  other than a NACK or a lost arbitration. On the STM32G0, the STM32H5 and the STM32F4's
+  STOP, in a read with the acknowledge withdrawn first. On the DesignWare
+  peripheral the same code is any TX_ABRT reason other than a NACK or a lost
+  arbitration. On the STM32G0, the STM32H5 and the STM32F4's
   two peripherals a controller's bus error flag proves no fault on the wire
   (an erratum's spurious flag): it is counted in `spurious_bus_errors()`
   and the tenure goes on.
@@ -862,6 +862,10 @@ what it does about a BUSY left standing after the second.
   across three reads of the register, interrupts masked across that
   window, and runs whatever TxE says, its TxE not seeing the shifter; on
   the WCH blocks it runs when TxE is down.
+- The three WCH clients take `I2cClientOptions`: a client is on its vectors,
+  or polled with its three enables down. Under a `DynamicClock` such a client
+  is one of the clock's users, for the block's frequency field times a
+  target's set-up and hold as well.
 
 **STM32F4's classic host (`stm32f4`).** `reference_hz()` is the instance's
 own APB1 clock. An `I2cHostConfig` at init holds fast mode's duty shape, the
@@ -917,9 +921,7 @@ engine slots are fixed to the instance's own channels (I2C1 on DMA1's 6 and
 with no read finding a line low takes 19.12.1's SWRST, counted (`unwedges()`)
 ([the CH32V203/CH32V303 I2C page](../ch32vx03/i2c.md)). `busy()` is
 for a sleep site. On the pump the first two data bytes load in the ADDR
-entry. The client half takes `I2cClientOptions` (a polled client with its
-three enables down) and has `flush()`, the PE cycle for a byte the
-controller never clocked.
+entry.
 
 **CH32X035 (`ch32x035`).** `reference_hz()` is HCLK, with a `duty` at init.
 The peripheral is asked for first: the datasheet withdraws the I2C from some
@@ -931,8 +933,7 @@ pads while USB_IOEN does. The engine slots are fixed to DMA channels 6 and 7
 entry. After the wait for the STOP, a BUSY that stood through the whole of `bus_free_us`
 with no read finding a line low takes 15.9.1's SWRST, counted (`unwedges()`)
 ([the CH32X035 I2C page](../ch32x035/i2c.md)). `unstick()` drives a line low push-pull and
-releases it as an input, this series having no open-drain GPIO. The client is
-polled (`I2cClientOptions`) or on its vectors, with `flush()`. `Placement`,
+releases it as an input, this series having no open-drain GPIO. `Placement`,
 the last template argument (`util/placement.hpp`), can put the hot path in
 SRAM.
 

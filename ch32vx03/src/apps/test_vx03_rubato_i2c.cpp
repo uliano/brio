@@ -5,10 +5,9 @@
 // unchanged instrument (ch32vx03/src/apps/twi_peer.cpp) while an object of
 // the highest priority preempts it at moments the traffic does not choose.
 // ONE SOURCE, ONE IMAGE PER END of the desk pair - the CH32V203C8T6 and the
-// CH32V303 board -, each board the other's peer, as test_vx03_i2c's peer
-// letters are. Every verdict is the traffic judged byte-exact and every
-// status the one the wire produced, as those Tenuto letters judge them;
-// nothing here changes a driver or a service.
+// CH32V303 board -, each board the other's peer. Every verdict
+// is the traffic judged byte-exact and every status the one the wire
+// produced; nothing here changes a driver or a service.
 //
 // A test_<target>_<subject> suite in the bench grammar (util/testbench.hpp)
 // that runs inside the kernel it tests: the program is one Rubato pack of
@@ -24,8 +23,7 @@
 //   states PB1 in whole megahertz and RM 19.12.2 confines it to 4..60 MHz,
 //   so the 72 MHz PB1 of the family's 144 MHz has no legal timing: the
 //   image runs HCLK at 96 MHz from the 8 MHz crystal (the far twi_peer's
-//   clock too), PB1 at 48 MHz, CCR 240 and 40 - exactly 100 and 400 kHz
-//   (test_vx03_i2c's clock, the crystal instead of the HSI).
+//   clock too), PB1 at 48 MHz, CCR 240 and 40 - exactly 100 and 400 kHz.
 //   THE HOST. I2C1 on its default column, PB6 (SCL) and PB7 (SDA), with the
 //   DMA engines on its own two channels, DMA1's 6 (transmit) and 7
 //   (receive): on this family the channel is the request (table 11-5).
@@ -106,7 +104,7 @@
 // does not rise for a Stop after a refused byte, so the deadline's re-init
 // is what puts ACK back) - I2cTraits::refusal_holds_address below.
 //
-// THE WIRES, fixed on the desk (docs/boards/; test_vx03_i2c's pair): PB6
+// THE WIRES, fixed on the desk (docs/boards/): PB6
 // to PB6 (SCL), PB7 to PB7 (SDA), I2C1's default column at both ends,
 // 2.2 kOhm from each line to the CH32V203C8T6 board's 3.3 V, the grounds.
 // THE PULL-UPS ARE ONE BOARD'S: a run on the CH32V303 end needs the
@@ -274,7 +272,7 @@ static_assert(H::dma_tx_slot.controller == 1u && H::dma_tx_slot.channel == 6u &&
 
 constexpr uint8_t peer_kind = twilink::peer_ch32vx03;
 /// The F1 event machine has Sm and Fm and no Fm+ (19.2): the two speeds
-/// test_vx03_i2c's letter f judges against this peer.
+/// judged against this peer.
 constexpr I2cSpeed speeds[] = {I2cSpeed::standard_100k, I2cSpeed::fast_400k};
 constexpr uint32_t speed_hz(I2cSpeed s) { return i2c_speed_hz(s); }
 

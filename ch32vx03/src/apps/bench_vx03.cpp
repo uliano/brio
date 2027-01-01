@@ -2426,7 +2426,7 @@ struct I2cLetter {
 
     /// The SCL period on the wire: TIM4's channel 1 is PB6, SCL's own pad,
     /// and in external clock mode 1 the counter IS the number of SCL
-    /// rising edges (test_vx03_i2c's instrument). Read twice inside a
+    /// rising edges. Read twice inside a
     /// 255-byte read through the engines, after the address and two data
     /// bytes and 240 bytes later: every clock of those bytes, the
     /// acknowledges and whatever the target stretched included.

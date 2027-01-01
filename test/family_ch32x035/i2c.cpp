@@ -23,8 +23,9 @@ using Slow = Clock<ClockSource::internal, 8'000'000>;
 // ---- the map (table 15-1) ---------------------------------------------------
 static_assert(i2c_base_for(1) == 0x40005400 && i2c_base_for(2) == 0);
 static_assert(offsetof(I2cRegs, CTLR2) == 0x04 && offsetof(I2cRegs, DATAR) == 0x10 &&
-              offsetof(I2cRegs, STAR2) == 0x18 && offsetof(I2cRegs, CKCFGR) == 0x1c &&
-              sizeof(I2cRegs) == 0x20, "the block ends at CKCFGR: no rise-time register");
+              offsetof(I2cRegs, STAR2) == 0x18 && offsetof(I2cRegs, CKCFGR) == 0x1c);
+static_assert(!Ch32x035I2c::limits.rise_time && Ch32x035I2c::has_arp && !Ch32x035I2c::has_smbus,
+              "the block ends at CKCFGR: no rise-time register, and ENARP alone of the SMBus bits");
 static_assert(I2c<1>::dma_tx_channel == 6 && I2c<1>::dma_rx_channel == 7);
 static_assert(static_cast<uint8_t>(I2c<1>::event_irq()) == 30 &&
               static_cast<uint8_t>(I2c<1>::error_irq()) == 31);
@@ -156,6 +157,8 @@ void client_verbs() {
     (void)Client::service();
     (void)Client::error_service();
     (void)Client::host_reads();
+    (void)Client::prepare(24'000'000);
+    Client::commit(24'000'000);
     Client::release();
 }
 

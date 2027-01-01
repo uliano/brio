@@ -182,10 +182,12 @@ struct SimWchDmaChip : SimChip, BdmaV1Book {
             SimBus::attach(extend_, &extend_.block, sizeof extend_.block);
         }
     }
-    /// What asks on channel `ch` of the first controller.
-    static void wire(uint8_t ch, SimBdmaV1::Level level, void* self) {
+    /// What asks on channel `ch` of the first controller, and what is told that
+    /// one of its transfers was served.
+    static void wire(uint8_t ch, SimBdmaV1::Level level, void* self, SimBdmaV1::Served served = nullptr) {
         Wire& w = wires_[at(1, ch)];
         w.level = level;
+        w.served = served;
         w.self = self;
     }
 
@@ -200,10 +202,17 @@ private:
         void* self = nullptr;
         const SimBdmaV1* dma = nullptr;
         uint8_t channel = 0;
+        SimBdmaV1::Served served = nullptr;
 
         static bool asks(const void* p) {
             const Wire& w = *static_cast<const Wire*>(p);
             return w.level != nullptr && w.level(w.self);
+        }
+        static void taken(void* p) {
+            const Wire& w = *static_cast<const Wire*>(p);
+            if (w.served != nullptr) {
+                w.served(w.self);
+            }
         }
         static bool raised(const void* p) {
             const Wire& w = *static_cast<const Wire*>(p);
@@ -224,7 +233,7 @@ private:
         for (uint8_t ch = 1; ch <= m.channels(); ++ch) {
             Wire& w = wires_[at(n, ch)];
             w = {nullptr, nullptr, &m, ch};
-            m.request(ch, &Wire::asks, nullptr, &w, &Wire::active);
+            m.request(ch, &Wire::asks, &Wire::taken, &w, &Wire::active);
             SimBus::wire(dma_irq<n>(ch), &Wire::raised, &w);
         }
     }

@@ -238,8 +238,9 @@ loop at its first interrupt; `brio check` looks for it in every image.
   channel that waits only stops the clock. A frame lost that way would leave
   the receive count short for ever; it raises OVR, and the block's error
   interrupt ends the request.
-- **The core stays awake while a block runs**: in Sleep the DMA of these chips
-  moves nothing, and the kernel's `idle()` knows it.
+- **The core stays awake while a block runs** wherever Sleep stops or
+  slows the DMA, which is every part but the CH32V006: the kernel's `idle()`
+  knows it.
 
 ### What is refused
 

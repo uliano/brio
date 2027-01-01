@@ -211,6 +211,11 @@ public:
 
     /// Single transfers of a channel since power_on() or reset().
     uint64_t beats(uint8_t ch) const { return channel_[ch - 1u].beats; }
+    /// The transfers a channel has still to make, the one under way included.
+    uint32_t left(uint8_t ch) const { return channel_[ch - 1u].left; }
+    /// The transfer of a channel that comes after `good` more meets a bus error at its
+    /// store, whatever the address: its item has been read, and CNDTR keeps it.
+    void fail_after(uint8_t ch, uint32_t good) { channel_[ch - 1u].fails_in = good + 1u; }
     bool running(uint8_t ch) const { return regs_.has(Ccr::reg, Ccr::en, static_cast<uint8_t>(ch - 1u)); }
 
     // ---- the bus's side --------------------------------------------------------
@@ -288,6 +293,7 @@ private:
         uint32_t flags = 0;      ///< tcif, htif, teif as they stand
         bool stale = false;      ///< stopped in mid-block, no count written since
         uint64_t beats = 0;
+        uint32_t fails_in = 0;   ///< fail_after(): transfers to the bad one, 0 for none
     };
 
     static bool is(uint32_t offset, const Register& r) {
@@ -483,7 +489,9 @@ private:
         const uint8_t wide = from_memory ? msize : psize;
         const bool last = c.left == 1u;
         uint32_t value = 0;
-        if (!load(source, wide, last, value) || !store(target, from_memory ? psize : msize, last, value)) {
+        const bool read = load(source, wide, last, value);
+        const bool fails = c.fails_in != 0u && --c.fails_in == 0u;
+        if (!read || fails || !store(target, from_memory ? psize : msize, last, value)) {
             raise(i, R::Isr::teif);
             stop(i);
             return;

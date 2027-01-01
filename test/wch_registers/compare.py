@@ -176,6 +176,25 @@ def rng_v1(h):
                  ("DR", "DR", {}))
 
 
+def i2c_v1(h):
+    """The registers every chip has whole; those with fields of some parts
+    alone, whole where the header has the SMBus; and RTR, where it has the
+    member. WCH cuts the address in three and names DATAR's field its own way."""
+    def like(registers):
+        return [(r, r, named(h, f"I2C_{r}_")) for r in registers]
+    smbus = "I2C_CTLR1_SMBUS" in h.macros
+    yield from block(h, "I2C_TypeDef", *like(["CTLR2", "CKCFGR"]), ("DATAR", "DATAR", {"DR": "I2C_DR_DATAR"}),
+                     ("OADDR2", "OADDR2", {"ENDUAL": "I2C_OADDR2_ENDUAL", "ADD2": "I2C_OADDR2_ADD2"}))
+    yield from block(h, "I2C_TypeDef", *like(["CTLR1", "STAR2"]),
+                     ("STAR1", "STAR1", named(h, "I2C_STAR1_") | {"ADD10": "I2C_STAR1_ADD10"}), whole=smbus)
+    if "I2C_TypeDef" in h.structs:
+        address = sum(h.value(f"I2C_OADDR1_{part}") for part in ("ADD0", "ADD1_7", "ADD8_9"))
+        yield Place("OADDR1", h.structs["I2C_TypeDef"]["OADDR1"],
+                    {"ADD": address, "ADDMODE": h.value("I2C_OADDR1_ADDMODE")})
+    if "RTR" in h.structs.get("I2C_TypeDef", {}):
+        yield from block(h, "I2C_TypeDef", *like(["RTR"]))
+
+
 def spi_v1(h):
     """The registers every chip has whole; those with fields of some parts
     alone; and the I2S's, where the header has the members."""
@@ -249,7 +268,7 @@ def usart_v1(h):
 
 
 VERSIONS = {"bdma_v1": bdma_v1, "bdma_v1_extend": bdma_v1_extend, "iwdg_v1": iwdg_v1, "wwdg_v1": wwdg_v1,
-            "crc_v1": crc_v1, "rng_v1": rng_v1, "spi_v1": spi_v1,
+            "crc_v1": crc_v1, "rng_v1": rng_v1, "i2c_v1": i2c_v1, "spi_v1": spi_v1,
             "timer_v1": timer_v1, "usart_v1": usart_v1}
 
 
