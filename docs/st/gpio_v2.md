@@ -120,8 +120,11 @@ kind of board on which it must not happen are on each family's page.
 
 **The configuration lock** (13.3.5, 13.4.8). LCKR freezes the mode, type,
 speed, pull and function of chosen pads until the next reset, after a key of
-three word writes and a read. The driver has no verb for it ("Not covered
-yet"); the suite turns the key by hand and proves what it freezes.
+three word writes and a read. That read is the key's last step and answers 0;
+LCKK reads 1 from the second read on. The RM0440, RM0444 and RM0090 list both
+reads, the RM0481 the second alone, as optional: a program that leaves the reads
+out has locked nothing ("Bench findings"). The driver has no verb for it ("Not
+covered yet"); the suite turns the key by hand and proves what it freezes.
 
 ## Types and verbs
 
@@ -236,8 +239,8 @@ it is one call to those same instructions. Cycles have not been measured.
 
 One suite judges the driver for every chip that carries the block,
 `test/st/gpio_v2_suite.hpp`. It is written against the block's description, and
-no verdict depends on the core that runs it. **No board has run it: it has run
-on the block's model only.** A letter is one group of verdicts, and on a board
+no verdict depends on the core that runs it. **It passes on
+the block's model and on an STM32H562.** A letter is one group of verdicts, and on a board
 one command key of the console:
 
 | Letter | What it judges |
@@ -304,6 +307,12 @@ Measured on the chips named, with other suites than this one.
 - **`output(level)` on a port nothing had opened** (STM32G031K8): the pad comes
   up at the level asked for, which it can do only because the clock is opened
   before the level is stored.
+- **The configuration lock takes hold at the first read of LCKR**
+  (STM32H562RG, a pad's pull changed after each step). After the three writes
+  alone the pull still moves, a millisecond later too, and a read of another
+  register of the port changes nothing. The first read of LCKR answers LCKK 0
+  and the pull is frozen from there; the second answers 1. Four wrong keys, each
+  read twice, answer 0 and freeze nothing.
 - **Two bits of the reset state on which ST's documents disagree** wait for
   letter `a` on a chip: GPIOB's OSPEEDR on the STM32G4, 0 in RM0440 9.4.3 and
   0xC0 in the SVD file, and GPIOA's on the STM32F411, STM32F429 and STM32F469,
@@ -324,7 +333,7 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
-- **The driver in this form, on any chip.** The suite has run on the model
-  alone.
+- **The three families but the STM32H5, with this driver**: the suite has run
+  for them on the model alone.
 - **The slew classes**: a class changes an edge's slope, which no letter can
   see.

@@ -203,7 +203,8 @@ a fraction of a bit after its own TC.
     reach, a frame the instance does not accept, nine data bits (the rings
     carry bytes), or parity on a port without the option. `release()`: the
     engines stopped, the pads let go, the block disabled, its clock gated, the
-    rings dropped.
+    rings dropped: `rx_pending()` is 0 on a released port, with a receive engine
+    too, whose count outlives its stop.
   - `isr()`, and with engines `dma_isr()`: the interrupt bodies. True is the
     receive edge, the moment to tell the consumer.
   - `write_byte()`, `write_bulk()`, `tx_room()`, `tx_capacity()`; `tx_idle()`,

@@ -626,6 +626,9 @@ private:
                 lckr = first;
                 lckr = second;
                 lckr = third;
+                // Two reads (RM0440, RM0444): the first is the key's last step,
+                // and the STM32H562 answers 0 to it; the second confirms.
+                (void)static_cast<uint32_t>(lckr);
                 return (static_cast<uint32_t>(lckr) & key) != 0u;
             };
             if ((static_cast<uint32_t>(lckr) & key) == 0u) {
@@ -638,7 +641,7 @@ private:
                 b.verdict("a wrong key locks nothing", !wrong && !L::is_output() &&
                                                            Regs::Pupdr::pad.in(L::pin_number, L::port().PUPDR) == 2u);
                 L::output(false, {.pull = PinPull::down, .speed = PinSpeed::medium});
-                b.verdict("the key: LCKK reads 1", turn(key | L::mask, L::mask, key | L::mask));
+                b.verdict("the key: LCKK reads 1 at the second read", turn(key | L::mask, L::mask, key | L::mask));
             } else {
                 b.skip("the lock stands since an earlier run: its key is judged after a reset");
             }

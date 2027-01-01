@@ -1831,7 +1831,14 @@ public:
         S::error_interrupt(false);
         S::enable(false);
         S::bus_clock(false);
-        rx_.clear();
+        if constexpr (has_rx_engine) {
+            // The stopped engine's count stays where it was and is the ring's
+            // head, so the tail goes to it: clear()'s two zeros would show the
+            // bytes of the last lap as unread.
+            (void)rx_.consume(RxRing::size);
+        } else {
+            rx_.clear();
+        }
         tx_.clear();
     }
 

@@ -85,7 +85,7 @@ two tables of facts and the names, over `stm32h5/device_tables.hpp`,
 which reads what each part has off its device header. Family fixture:
 `test/family_stm32h5/usart.cpp` and the units that must not compile,
 under `brio check stm32h5`. Test suite: the version's,
-`test_st_usart_v4`, which no board has run ([../st/usart_v4.md](../st/usart_v4.md),
+`test_st_usart_v4`, which passes on the STM32H562RGT6 ([../st/usart_v4.md](../st/usart_v4.md),
 "The suite"); it joins USART2 (PA2, PA3, with PA0 and PA1) to USART6
 (PC6, PC7). `test_stm32h5_platform` measures what the console costs
 (letter s).
@@ -430,9 +430,6 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
-- **This driver's present form**: what "Bench findings" says was measured
-  on the driver before its registers were described and its suite written;
-  no board has run it since.
 - **A character of fewer than eight data bits, without its parity bit.**
   M counts the parity bit and the parity bit takes the word's most
   significant position (the chapter's parity control and its table of

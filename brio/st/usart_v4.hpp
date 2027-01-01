@@ -337,6 +337,9 @@ struct MuteConfig {
 /// CR3.DEM/DEP + CR1.DEAT/DEDT (33.5.20). THE UNITS ARE SAMPLE TIMES -
 /// 1/16 of a bit with OVER8 = 0 and 1/8 with OVER8 = 1 - and not bit
 /// times, which is the trap in that section's one sentence about them.
+/// The LPUART counts otherwise (34.4.15): 1 + DEAT x BRR[20:11] periods of
+/// its prescaled clock, an eighth of a bit a count. TC rises after the
+/// deassertion time, as DE falls, and not at the end of the stop bit.
 /// The DE signal comes out on the RTS pad.
 struct DriverEnableConfig {
     uint8_t assertion = 0;      ///< DEAT, 0..31 sample times before the start bit
@@ -2455,7 +2458,8 @@ public:
     /// the shift register (TC rises when the last frame has left the
     /// shift register AND, in FIFO mode, the TXFIFO is empty, 33.5.5 step
     /// 8). util/stream.hpp's tx_tail_us() turns it into the time between
-    /// the transmit edge (tx_drained()) and tx_idle().
+    /// the transmit edge (tx_drained()) and tx_idle(); `driver_enable` adds
+    /// its two times, 31 sample times each at most.
     static constexpr uint8_t tx_tail_frames =
         fifo_mode ? static_cast<uint8_t>(S::fifo_depth + 1u) : uint8_t{2};
 
@@ -3023,7 +3027,9 @@ public:
     /// current one: the handler's TDR store clears it (33.8.10), and a
     /// transmit block clears it through ICR when it starts (pump_tx(),
     /// 33.5.19's step 6), so a TC standing from the previous block is
-    /// gone before the block's first frame.
+    /// gone before the block's first frame. With `driver_enable` TC rises as
+    /// DE falls, the deassertion time over: a port found idle has let the
+    /// bus go.
     static bool tx_idle() {
         if constexpr (has_tx_engine) {
             return m_tx.empty() && !TxEngine::busy() && (S::status() & UsartFlag::tc) != 0u;
@@ -3178,7 +3184,14 @@ public:
             (void)S::wake_line(false);
         }
         S::bus_clock(false);
-        m_rx.clear();
+        if constexpr (has_rx_engine) {
+            // The stopped channel's count stays where it was and is the ring's
+            // head, so the tail goes to it: clear()'s two zeros would show the
+            // bytes of the last lap as unread.
+            (void)m_rx.consume(RxRing::type::size);
+        } else {
+            m_rx.clear();
+        }
         m_tx.clear();
     }
 

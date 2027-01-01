@@ -239,6 +239,15 @@ shares DE with RTS and keeps CK apart. RTS and DE are one driver either
 way: an instance does one of them, never both - which is a compile-time
 refusal in the task.
 
+**The driver enable holds the bus for the whole message, and TC waits for
+it** (33.5.20). DE rises DEAT sample times before the start bit and falls DEDT
+sample times after the last stop bit, a sample being 1/16 of a bit, or 1/8 under
+OVER8. TC rises as DE falls and not at the end of the stop bit, which the manual
+does not say ("Bench findings"): a program that waits for TC, or for
+`tx_idle()`, before it stops the port or changes its rate does not cut the
+deassertion time. A word written during that time keeps DE up and TC down, and
+its start bit comes when DEDT and DEAT are both over (33.8.1).
+
 ## Types and verbs
 
 - `Usart<n>` (`UsartV4<Chip, n>`) - the instance. `regs()`,
@@ -522,7 +531,8 @@ at 115200 and 1.40 at 1 Mbaud.
 **`tx_idle()` is the wire's**: the ring empty, no transmit block in
 flight, and TC - which the handler's TDR stores clear and a transmit
 block clears through ICR when it starts (33.5.19's step 6), so a TC
-left by the previous block never answers for this one.
+left by the previous block never answers for this one. With `driver_enable`
+TC waits for the deassertion time, so a port that is idle has let the bus go.
 
 **THE COPY INTO THE RING.** `write_bulk()` copies a run of 24 bytes or
 more with the runtime's `memcpy` whatever the alignment of its two ends,
@@ -692,7 +702,9 @@ DMA driver.
   (`.fifo = false`) there is nothing to wedge and nothing to watch.
 - **`release()` stops the instance before its channels**: 10.4.5 stops a
   circular transfer by stopping the peripheral's requests first, a ring
-  having no idle moment of its own.
+  having no idle moment of its own. The channel's count outlives its stop, so
+  `release()` empties the receive ring by moving the reader to that count:
+  `rx_pending()` is 0 and `read_byte()` false on a released port.
 
 ## The suite
 
@@ -702,8 +714,8 @@ One suite judges the driver for every chip that carries the block:
 the manual's and the registers', and it asks nothing of the core that runs it:
 a frame is sent when the one before has been read, a time is known between two
 looks at a counter and judged only where the looks are close enough, and what
-the core costs is printed and fails nothing. **No board has run it: it has run
-on the block's model only.**
+the core costs is printed and fails nothing. **It passes on
+the block's model and on an STM32H562.**
 
 Its link is two instances of one chip, both of the full class, crossed: TX on
 RX each way, and the first one's CTS on its own RTS. A letter is one group of
@@ -722,7 +734,7 @@ verdicts, and on a board one command key of the console:
 | `i` | mute mode, left by an idle line and by an address of 4 or 7 bits |
 | `j` | auto-baud, its four patterns, and one it cannot measure |
 | `k` | LIN: the break sent, and detected at both lengths |
-| `l` | RTS and CTS; the driver enable with its two times |
+| `l` | RTS and CTS; the driver enable with its two times, TC at the end of the second, a word written during it |
 | `m` | the synchronous master: its clock's pulses, polarity, phase and last bit, read on the pad |
 | `n` | IrDA both ways, the pulse's width in normal and low-power mode |
 | `o` | a smartcard on one wire: the guard time, a NACK, its retries and their end |
@@ -835,13 +847,36 @@ bytes in an image that never passes it, although the folded code for
 
 ## Bench findings
 
-No figure here comes from the suite above, which no board has run. The
+The figures were taken apart from the suite above, but where they say so. The
 STM32G0's measurements, the widest, are on [its page](../stm32g0/usart.md),
 the STM32H5's on [its own](../stm32h5/usart.md) with a second board at the far
 end, and the STM32G4's, a console and its cost, on [its
 own](../stm32g4/usart.md). Two of the STM32G0's are the reason for a line of
 code: the error flags cleared before the RDR read that pops their entry, and
 WUF's re-entry when nobody clears it ("What the silicon does").
+
+### TC under the driver enable
+
+On the STM32H562RG, USART2 at 4096 cycles a bit with its kernel clock at
+250 MHz: TX, DE and TC read in one loop, a look every 30 to 50 cycles, each time
+counted from the write into TDR.
+
+| DEAT, DEDT | the start bit begins | DE falls and TC rises | 10 bits and DEDT after the start bit |
+|---|---|---|---|
+| 0, 0 | 42 | 41 014 | 41 002 |
+| 31, 0 | 7994 | 48 930 | 48 954 |
+| 0, 31 | 40 | 48 961 | 48 936 |
+| 31, 31 | 7994 | 56 890 | 56 890 |
+
+DE is up at the first look after the write, so the start bit comes DEAT sample
+times of 256 cycles after it, and nothing is added. DE and TC move in the same
+look or in two that follow each other, at every pair tried and under OVER8 too.
+A word written during DEDT, 31 sample times each way: DE stays up, TC stays down,
+and the second start bit begins at 64 820, the 62 sample times after the first
+frame's end.
+
+LPUART1 of the same chip does the same with TC, in its own unit
+([lpuart_v4.md](lpuart_v4.md)).
 
 ### The receiver's deferred report
 

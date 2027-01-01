@@ -453,6 +453,8 @@ TEST_CASE("the model's lock: its key, step by step, and the reset that ends it")
         for (const uint32_t w : words) {
             C::regs().LCKR = w;
         }
+        // The read that ends the key answers 0, whatever the words were.
+        CHECK((static_cast<uint32_t>(C::regs().LCKR) & key) == 0u);
         const bool stands = (static_cast<uint32_t>(C::regs().LCKR) & key) != 0u;
         CHECK(SimBus::take_breaches().empty());
         return stands;
@@ -464,6 +466,15 @@ TEST_CASE("the model's lock: its key, step by step, and the reset that ends it")
     CHECK(!locked({key | pads, key | pads, key | pads}));
     CHECK(!locked({key | pads, pads | 2u, key | pads}));
     CHECK(!locked({key | pads, pads, key | pads | 2u}));
+
+    // The three words and no read: nothing is frozen yet.
+    Analog::power({});
+    C::clock(true);
+    for (const uint32_t w : {key | pads, pads, key | pads}) {
+        C::regs().LCKR = w;
+    }
+    C::regs().PUPDR = 2u;
+    CHECK(C::regs().PUPDR == 2u);
 
     // What it freezes: the two pads, in the registers of 13.3.5, and no level.
     CHECK(locked({key | pads, pads, key | pads}));

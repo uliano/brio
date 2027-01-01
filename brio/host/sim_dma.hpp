@@ -289,10 +289,12 @@ private:
         channel_[n].armed = flag_half | flag_complete | flag_error;
         start(n, storage, length, width, true);
     }
+    /// The count stays where the channel left it, as the registers a ring's
+    /// position is read from do (the STM32H562's CxDAR after a channel's reset,
+    /// measured): a stopped engine still shows one.
     static void stop(uint8_t n) {
         SimBus::idle();
         channel_[n].on = false;
-        channel_[n].left = 0;
         channel_[n].flags = 0;
     }
     static uint8_t service(uint8_t n) {

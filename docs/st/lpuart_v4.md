@@ -64,6 +64,15 @@ no OVER8. The receiver takes one sample a bit (34.4.6), so there is no ONEBIT
 and no noise flag. It has the FIFOs, the prescaler, half duplex, mute mode,
 the character match, flow control, the driver enable, the wake from Stop.
 
+**The driver enable's two times have another unit** (34.4.15):
+1 + DEAT x BRR[20:11] periods of the prescaled kernel clock, and 1 + DEAT of them
+where those ten bits are 0. BRR being 256 times the periods of a bit, a count is
+an eighth of a bit, rounded down. TC rises at the end of the deassertion time, as
+on the USART ([usart_v4.md](usart_v4.md), "TC under the driver enable"): on the
+STM32H562RG at 2048 cycles a bit, both counts 31, the start bit began 7961 cycles
+after the write's first look and TC rose 28 402 after it, where the formula gives
+7937 and 28 417. The DE pad was not read there.
+
 **Every LPUART has a kernel clock of its own to choose**, which is what the
 wake from Stop needs: one that a Stop leaves running.
 

@@ -1167,6 +1167,76 @@ private:
     // l - flow control and the driver enable
     // =============================================================================
 
+    /// A word under the driver enable: when DE rose and fell, when the start bit
+    /// began and when TC rose, all of one loop, so that none hides behind another.
+    struct DriverWatch {
+        Instant on{}, start{}, complete{}, off{};
+    };
+    template <typename De>
+    static bool watch_driver(DriverWatch& w) {
+        bool on = false, start = false, complete = false, off = false;
+        const uint32_t t0 = Desk::cycles();
+        uint32_t before = t0;
+        N::write_data(0x5A);
+        while (!complete || !off) {
+            const uint32_t look = Desk::cycles();
+            const bool de = De::read(), low = !NearTxPad::read(), tc = N::flag(UsartFlag::tc);
+            const Instant now{before, Desk::cycles()};
+            if (de && !on) {
+                on = true;
+                w.on = now;
+            }
+            if (low && !start) {
+                start = true;
+                w.start = now;
+            }
+            if (start && tc && !complete) {
+                complete = true;
+                w.complete = now;
+            }
+            if (on && !de && !off) {
+                off = true;
+                w.off = now;
+            }
+            before = look;
+            if (look - t0 > frame_limit) {
+                return false;
+            }
+        }
+        return on && start;
+    }
+
+    /// A word written during the deassertion time: "transmitted only when the
+    /// DEDT and DEAT times have both elapsed" (33.8.1). DE does not fall between
+    /// the two and TC does not rise.
+    template <typename De>
+    static void word_under_deassertion() {
+        constexpr uint32_t bit = watched, sample = bit / 16u;
+        const bool ok = open_both({.brr = bit}, [] { return N::driver_enable({.assertion = 31, .deassertion = 31}); },
+                                  [] { return true; });
+        Instant first{}, second{};
+        N::write_data(0xFF);         // one low bit, the start
+        bool seen = rise([] { return !NearTxPad::read(); }, first, frame_limit);
+        (void)wait([&first] { return Desk::cycles() - first.before >= 10u * bit + 8u * sample; }, frame_limit);
+        const bool quiet = De::read() && !N::flag(UsartFlag::tc);
+        N::write_data(0xFF);
+        const bool in_time = Desk::cycles() - first.before < 10u * bit + 31u * sample;
+        bool held = true;
+        seen = rise([&held] {
+            held = De::read() && !N::flag(UsartFlag::tc) && held;
+            return !NearTxPad::read();
+        }, second, frame_limit) && seen;
+        if (in_time) {
+            verdict("a word written during DEDT: DE stays up and TC down", ok && seen && quiet && held);
+            timed("and it starts when DEDT and DEAT are both over", lapse(first, second), 10u * bit + 62u * sample - sample / 2u,
+                  10u * bit + 62u * sample + sample / 2u);
+        } else {
+            say("this core wrote after DEDT: nothing to judge");
+        }
+        (void)sent_all<N>();
+        close_both();
+    }
+
     static void flow_control() {
         if constexpr (!flow_pads) {
             Desk::bench.skip("no pads for RTS and CTS");
@@ -1199,30 +1269,33 @@ private:
                 constexpr uint32_t bit = watched;
                 const uint32_t b = eighths ? bit / 2u : bit;
                 const uint32_t sample = b / (eighths ? 8u : 16u);
-                Lapse from_start[2], from_stop[2];
+                // The two times count in samples. Half a sample either way, 128
+                // cycles, tells a count from its neighbours; both edges leave the
+                // chip on pads of one class.
+                const auto about = [sample](const char* name, const Lapse& t, uint32_t cycles) {
+                    timed(name, t, cycles - sample / 2u, cycles + sample / 2u);
+                };
+                DriverWatch none{}, both{};
                 bool all = true;
-                for (const uint8_t samples : {uint8_t{0}, uint8_t{31}}) {
-                    ok = open_both({.brr = bit, .over8 = eighths}, [samples] {
-                        return N::driver_enable({.assertion = samples, .deassertion = samples});
+                for (const bool with : {false, true}) {
+                    ok = open_both({.brr = bit, .over8 = eighths}, [with] {
+                        return N::driver_enable({.assertion = static_cast<uint8_t>(with ? 31u : 0u),
+                                                 .deassertion = static_cast<uint8_t>(with ? 12u : 0u)});
                     }, [] { return true; });
                     const bool rests = !Cts::read();
-                    Instant on{}, sent{}, off{};
-                    (void)brings([] { N::write_data(0x5A); }, [] { return Cts::read(); }, on, frame_limit);
-                    const bool driving = Cts::read();
-                    all = Tools::template rise<N>(UsartFlag::tc, sent, frame_limit) && ok && rests && driving && all;
-                    if (!rise([] { return !Cts::read(); }, off, frame_limit)) {
-                        off = sent;
-                    }
-                    all = all && !Cts::read();
-                    from_start[samples != 0u] = lapse(on, sent);
-                    from_stop[samples != 0u] = lapse(sent, off);
+                    all = watch_driver<Cts>(with ? both : none) && ok && rests && !Cts::read() && all;
                     close_both();
                 }
                 verdict(eighths ? "OVER8: " : "", "DE is up from before the start bit to after the stop bit, and down at rest", all);
-                timed("DE before the start bit, for a DEAT of 31 samples", from_start[1], 10u * b + 31u * sample, 11u * b + 32u * sample);
-                timed("DE after the stop bit, for a DEDT of 31", from_stop[1], 31u * sample - 8u, 32u * sample + 8u);
-                Desk::bench.verdict("and none of it for 0", from_start[0].least <= 11u * b + sample && from_stop[0].least <= sample + 8u);
+                about("DE before the start bit, for a DEAT of 31 samples", lapse(both.on, both.start), 31u * sample);
+                Desk::bench.verdict("and none of it for 0", lapse(none.on, none.start).least <= sample / 2u);
+                about("DE after the start bit's edge, a frame and a DEDT of 12", lapse(both.start, both.off), 10u * b + 12u * sample);
+                about("the frame alone for 0", lapse(none.start, none.off), 10u * b);
+                // TC waits for DEDT too: the two instants are one.
+                about("TC rises as DE falls, a DEDT of 12 after the frame", lapse(both.start, both.complete), 10u * b + 12u * sample);
+                about("at the frame's end for 0", lapse(none.start, none.complete), 10u * b);
             }
+            word_under_deassertion<Cts>();
             Cts::input(C::PinPull::up);
             ok = open_both({.brr = stepped}, [] { return N::driver_enable({.active_low = true}); }, [] { return true; });
             const bool rests = Cts::read();

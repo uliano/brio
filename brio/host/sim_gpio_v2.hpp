@@ -139,8 +139,10 @@ public:
             return inputs();
         }
         if (offset == Regs::Lckr::reg.offset && key_ != 0u) {
+            const uint32_t before = regs_.software_read(offset);   // the key's own read still says 0
             regs_.set(Regs::Lckr::reg, Regs::Lckr::lckk, key_ == 3u ? 1u : 0u);
             key_ = 0;
+            return before;
         }
         return offset == Regs::Seccfgr::reg.offset ? 0u : regs_.software_read(offset);
     }
@@ -236,10 +238,10 @@ private:
 
     /// LCKR (13.4.8): the key is three word writes, LCKK 1, 0, 1, with one
     /// value of the LCKy bits, and a read; anything else aborts it, a read in
-    /// the middle too, of which the manual says nothing. The last read is
-    /// a step of the key in the RM0440, RM0444 and RM0090 and a confirmation in
-    /// the RM0481: here it is a step, so a lock taken for granted without it
-    /// shows.
+    /// the middle too, of which the manual says nothing. That read is a step:
+    /// the RM0440, RM0444 and RM0090 list it before the one that confirms, the
+    /// RM0481 the second alone. An STM32H562 was measured to lock at the first
+    /// read, which answers LCKK 0, and to answer 1 from the second on.
     void turn_key(uint32_t value, uint8_t bytes) {
         if (regs_.has(Regs::Lckr::reg, Regs::Lckr::lckk)) {
             return;   // "locked until the next MCU reset or peripheral reset"

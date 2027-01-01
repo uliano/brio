@@ -284,6 +284,7 @@ another chip: the table of that chip is checked on a PC.
 | CRS v1 | STM32H562RG | - |
 | DAC v6 | STM32H562RG | the sawtooth, which is version 7's |
 | FDCAN v1 | STM32H562RG, in loop-back | a second node |
+| GPIO v2 | STM32H562RG | - |
 | GPDMA v1 | STM32H562RG | - |
 | IWDG v3 | STM32H562RG | - |
 | LPTIM v2a | STM32H562RG | - |
@@ -291,6 +292,7 @@ another chip: the table of that chip is checked on a PC.
 | RTC v3, TAMP of the STM32H5 | STM32H562RG | the tamper inputs |
 | SPI v5 | STM32H562RG, SPI1 and SPI6 the host, SPI2 the client | the smaller class at both ends |
 | timers v2 | STM32H562RG | two timers on one interrupt line, which the part has not |
+| USART v4 | STM32H562RG, USART2 with USART6 | the low-power UART |
 | VREFBUF v2a2 | STM32H562RG | the buffer on: the board ties VREF+ |
 | WWDG v2 | STM32H562RG | - |
 

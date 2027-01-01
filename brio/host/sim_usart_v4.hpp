@@ -430,7 +430,7 @@ private:
             }
             segments_.clear();
             tx_due_ = SimBus::never;
-            driver_on_ = false;
+            driver_on_ = tc_waits_ = false;
             sticky_ |= Isr::tc;
         }
         if (regs_.has(Cr1::reg, Cr1::te) && (rose || (now_set & Cr1::te) != 0u) && !card()) {
@@ -495,7 +495,7 @@ private:
         tx_.clear();
         rx_.clear();
         segments_.clear();
-        preamble_ = break_ = driver_on_ = halted_ = nacked_ = false;
+        preamble_ = break_ = driver_on_ = tc_waits_ = halted_ = nacked_ = false;
         tries_ = 0;
         free_at_ = 0.0;
         tx_level_ = !regs_.has(Cr3::reg, Cr3::iren);
@@ -685,8 +685,10 @@ private:
         if (!lpuart) {
             return n * sample_time();
         }
-        // 34.4.15: 1 + DEAT x P periods of the kernel clock, P the prescaler.
-        return (kernel_ + n * tick()) / bit_;
+        // 34.4.15: 1 + DEAT x P periods of the prescaled clock, P BRR[20:11], or
+        // 1 + DEAT of them where P is 0.
+        const uint32_t p = regs_.get(Regs::Brr::reg) >> 11;
+        return (1.0 + n * (p != 0u ? p : 1u)) * tick() / bit_;
     }
     void push_low(uint32_t bits, Part part) {
         for (uint32_t i = 0; i < bits; ++i) {
@@ -793,13 +795,21 @@ private:
         } else if (done == Part::turn && driver_ends_) {
             driver_ends_ = driver_on_ = false;
             free_at_ = 0.0;
+            if (tc_waits_ && tx_.empty()) {
+                sticky_ |= Isr::tc;
+            }
+            tc_waits_ = false;
         }
         begin(tx_at_);
         outputs();
     }
-    /// TC: a data frame over, and nothing behind it (33.5.5).
+    /// TC: a data frame over, and nothing behind it (33.5.5). Under DEM it
+    /// waits for the end of DEDT and rises as DE falls, which the manual does
+    /// not say: measured on an STM32H562's USART2 and LPUART1. A word written
+    /// during DEDT keeps DE up and TC down (the same USART2).
     void all_sent() {
-        if (tx_.empty()) {
+        tc_waits_ = tx_.empty() && driver_on_;
+        if (tx_.empty() && !driver_on_) {
             sticky_ |= Isr::tc;
         }
     }
@@ -1289,6 +1299,7 @@ private:
     bool break_ = false;
     bool driver_on_ = false;
     bool driver_ends_ = false;
+    bool tc_waits_ = false;           ///< TC owed at the end of DEDT
     bool halted_ = false;             ///< a card refused the character for good
     bool nacked_ = false;
     bool tx_level_ = true;
