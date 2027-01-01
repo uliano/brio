@@ -6,7 +6,9 @@
  * has with its two lines joined. It is a stand-in and no model of a USART:
  * a data register and a shift register to send with, a data register and an
  * overrun flag to receive in, and the two DMA requests, each a LEVEL its flag
- * holds. A program joins asks_tx() and asks_rx() to its model's request lines
+ * holds - but with the overrun flag up nothing received asks, as a USART of
+ * the STM32H562RG does (docs/st/gpdma_v1.md): a letter that starts a receive
+ * run on a receiver left overrun fails here too. A program joins asks_tx() and asks_rx() to its model's request lines
  * (sim_echo.hpp does it for the chip with a request multiplexer).
  */
 
@@ -85,7 +87,7 @@ public:
     }
     static bool asks_rx(const void* p) {
         const SimEcho& e = *static_cast<const SimEcho*>(p);
-        return (e.control_ & dmar) != 0u && e.waiting_;
+        return (e.control_ & dmar) != 0u && e.waiting_ && !e.overrun_;
     }
 
 private:

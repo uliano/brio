@@ -134,6 +134,26 @@ not reported (16.8.11's caution). With DREQ set - the peripheral is the
 destination - "the first memory read of a ... block ... is gated by the
 occurrence of the corresponding and selected hardware request" (16.4.11).
 
+A request is an event the channel takes, not a level it may take again.
+Two things follow for a channel on a USART's requests, both measured on
+the STM32H562RG with the USART's FIFO off:
+
+- **A USART asks for a byte once each time its data register TDR
+  empties.** A channel that answers the request and writes something other
+  than TDR moves one beat, and waits for ever for the next: TDR was not
+  filled, so it does not empty again. The transmit engine and the player
+  write the register they are bound to, so bind them to the register of the
+  peripheral whose request they name. A raw block that only borrows a
+  USART's request as a pace needs somebody else to write TDR whenever it is
+  empty.
+- **A USART with its overrun flag ORE up asks for no received byte.** A
+  receiver left running with no run of the receive engine standing overruns
+  at its second byte, and a run started then gets what was asked for before
+  and nothing after. Clear ORE and empty the data register RDR right before
+  such a run starts, or keep a run or a ring standing for as long as the
+  receiver is enabled. At the line's highest rates the time between two
+  one-shot runs can be enough for an overrun; a ring has no such gap.
+
 The register file is written with EN clear. EN clears itself when a
 block completes, when a transfer error or a setting error stops the
 channel, and at a reset; writing 0 to it is ignored (16.8.9). A running
@@ -521,8 +541,8 @@ One suite judges the driver for every chip that carries the block,
 `test/st/gpdma_v1_suite.hpp`. It is written against the block's description,
 the manual's and the registers', and it asks nothing of the core that runs
 it: a verdict rests on bytes, on register bits, on the order and the number
-of events, and on time in the controller's own clock. **No board has run it:
-it has run on the block's model only.**
+of events, and on time in the controller's own clock. **It passes on
+the block's model and on an STM32H562.**
 
 It needs no wire. The peripheral it serves is one that hears itself: what
 the transmit engine pours into it comes back to the receive engine. A letter
@@ -539,8 +559,8 @@ is one group of verdicts, and on a board one command key of the console:
 | `g` | the transmit engine: blocks of 1 to 200 bytes, one interrupt each, a block in the time of its frames; one cell sent again and again; `claim()` and `launch()`; `DmaIrq`, and the line an engine armed with no interrupt closes |
 | `h` | the receive engine's run: what `take()` counts is in memory; `start_discard()`; `abandon()` in the middle |
 | `i` | the ring: seven laps with nobody re-arming it, two marks a lap, the counter while it runs, a run and the ring again, its handler held for two laps |
-| `j` | the player: laps joined with no frame empty between them, another table over a running one, `stop()`, `abandon()` |
-| `k` | both transport engines and the player with beats of two and four bytes |
+| `j` | the player: laps joined with no frame empty between them, another table over a running one - one receive run, started on a receiver just emptied, in which the new table follows what was left of the first - `stop()`, `abandon()` |
+| `k` | both transport engines and the player with beats of two and four bytes; where the beats go to memory, the program keeps the peripheral's data register filled, so that its request comes again |
 | `l` | a block suspended at 24 moments: it stands still, what is left, held and landed adds up to it, and it ends whole when resumed |
 | `m` | a copy given up at 200 moments and a transmit block stopped at 48, from start to past the end; a copy that never ends; a requester that is not there |
 | `n` | what the end stands on: the last element and the flag in the very next access after EN reads clear, alone and among seven channels that never stop |
@@ -550,7 +570,9 @@ is one group of verdicts, and on a board one command key of the console:
 **On a PC** the controllers are a model (`brio/host/sim_gpdma_v1.hpp`),
 written from the manual, whose channels move the PC's own memory: the FIFO
 and its bursts, the arbiter, the requests, the linked list, the suspension
-and the errors. The suite runs on it at six core speeds, from a register
+and the errors. Its peripheral asks as a USART was
+measured to: once each time its data register empties, and for no received
+byte while its overrun flag is up. The suite runs on it at six core speeds, from a register
 access a cycle to one every two hundred, and at three of them once more letter
 after letter without a reset, as a board runs it; the model lists each rule of
 the manual the driver breaks on the way: one is a failure. Beside the letters
@@ -582,7 +604,7 @@ the controller does while the core sleeps.
 
 Measured on the STM32H562 (RGT6 and VGT6, revision X) at 250 MHz, ten runs
 or more on each of two boards; the figures were the same on both unless a
-range is given. None comes from the suite above, which no board has run.
+range is given. They were taken apart from the suite above.
 CPU cycles and cycles of the controllers' clock are the same there.
 
 - **The reset values and a channel's reset**. After the RCC's pulse every
@@ -695,6 +717,12 @@ CPU cycles and cycles of the controllers' clock are the same there.
   levels). In single beats: equal levels 612 and 624; level 0 against
   level 1, 308 and 928 (3.01); against level 2, 208 and 1032 (4.96);
   against level 3, 8 and 1232.
+- **A USART's requests**, on the STM32H562RG, the USART's FIFO off. A block
+  of thirteen one-byte beats on the transmit request, a word in memory for
+  its destination and nobody writing TDR: one beat moved and the block stood
+  there, CxSAR four bytes on, which is what the FIFO had taken in; with the core writing TDR whenever it was empty the block
+  ended, 3 runs of 3. A receive run started on a receiver whose overrun flag
+  was up: one byte, and nothing more.
 - **The player and a converter's ring at 500 ksps**, whole under fourteen
   copies: measured by the analog peripherals' own suite, on the STM32H5's
   page ([../stm32h5/dma.md](../stm32h5/dma.md)).
@@ -737,12 +765,6 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
-- **The suite, on any board** ("The suite" above): its letters have run on
-  the model of the block alone. On a chip they would also judge what no
-  measurement above does: a setting error's other causes and a link error,
-  the FIFO level of a suspended channel against BNDT and CxDAR (16.8.8's
-  note), a block resumed, bursts longer than the FIFO, and a player over a
-  running one.
 - **How full a source burst may find the FIFO.** 16.4.10 prints the
   condition with half the FIFO's size, which leaves the two bursts it calls
   pipelined little overlap; the model runs the suite both ways, and no

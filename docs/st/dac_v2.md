@@ -111,6 +111,14 @@ one (a triangle, a period of twice the amplitude). The amplitude is
 2^(code+1) - 1, 4095 from code 11 on. Without a trigger the generators do
 nothing.
 
+**Keep the level plus the amplitude at or under 4095.** The manuals say that
+the sum is made "without overflow" (22.4.9, 30.4.10). On an STM32H562RG the
+noise's sum wraps: it keeps its twelve low bits, so a level of 4000 under the
+full noise gives codes from 42 up. The driver does not check it, for the level
+changes at every `write()` and the amplitude with the configuration. The
+triangle's sum has the same sentence in the manuals and has not been measured
+past the top.
+
 **The sawtooth of version 7** takes the holding register's place (22.4.11).
 One trigger puts the output at a start value, a second one, chosen from a list
 of its own, moves it by a slope in sixteenths of a code, up or down, until it
@@ -319,7 +327,8 @@ One suite judges the driver for every chip that carries the block:
 `test/st/dac_v2_suite.hpp`. A letter is one group of verdicts, and on a board
 one command key of the console. It is written against the block's description
 and asks nothing of the core that runs it: what a verdict reads is the output
-register. **No board has run it: it has run on the block's model only.**
+register. **It passes on the block's model and, for version 6, on an
+STM32H562.**
 
 | Letter | What it judges |
 |---|---|
@@ -327,7 +336,7 @@ register. **No board has run it: it has run on the block's model only.**
 | `b` | a full setting written, read back, replaced, and set on a running channel; a wave changed under the other channel's; what the rules refuse, nothing written |
 | `c` | every data format into the output register, one channel and both; the ends of the scale; a code too large |
 | `d` | the software trigger: a write held, then converted; each channel alone, both at once |
-| `e` | 200 steps of the noise against the manual's shift register, its restart, its mask; the sum never wrapping |
+| `e` | 200 steps of the noise against the manual's shift register, its restart, its mask; the sum past the top of the scale, modulo 4096 |
 | `f` | the triangle step by step at three amplitudes, its restart, the level moved under it |
 | `g` | every hardware trigger the desk can make, one edge each, the other channel still |
 | `h` | a table played by the DMA one edge at a time, in order; the streams refused |
@@ -356,7 +365,8 @@ Printed and not judged, for no manual decides them:
   again;
 - in `p`, where the sawtooth begins, for RM0440 fills the counter from the
   start value in one sentence as its upper bits and in another as its lower
-  ones; and in `e`, where the noise's sum stops at the top of the scale.
+  ones;
+- in `e`, what the triangle gives after 4095.
 
 **No wire is needed.** The converters drive PA4 and PA5, which nothing else may
 drive meanwhile. Where a board has a net on one of them, the net's other pads are
@@ -408,6 +418,9 @@ sequences.
 - **The noise begins as the manual's figure says**: 0xAAA, then 0xD55
   (STM32F446RE, STM32H562RG and VG), and again 0xAAA after the wave is taken
   away and given back.
+- **The noise wraps at the top of the scale** (STM32H562RG, both channels):
+  on a level of 4000, 40 steps of the whole shift register are each the sum
+  modulo 4096, the least 42 and the greatest 3978.
 - **The triangle turns at its peak**: 63 steps up at amplitude code 5 and the
   first fall at the 64th (STM32G0B1RE); 0 to 255 and 0 to 1023 at codes 7 and
   9 (STM32F446RE); 0 to 31 by single steps, both ways (STM32H562).
@@ -442,6 +455,14 @@ sequences.
   knows whether the clock runs. Without a capacitor on the pad the level does
   not hold (STM32H562, code 2500 read back between 1820 and 1864).
 
+- **Clearing DMAEN withdraws a request already raised** (STM32H562RG, both
+  channels): with the engine bound again, the first sample was taken at the
+  first edge and not before. The manuals do not say.
+- **The ready flag falls late** (STM32H562RG, 250 MHz): `configure()` on a
+  running channel took 118 cycles, and the flag was seen down 19 to 26 cycles
+  after it returned. An `enable()` in that time sees the old flag and returns
+  at once; the output is ready 66 cycles after an enable.
+
 ## Not covered yet
 
 Driver gaps, each with its reason:
@@ -453,17 +474,16 @@ Driver gaps, each with its reason:
 
 Implemented, not bench-verified:
 
-- **Everything, in this form.** The driver, the suite and the four tables have
-  run on the models alone. On a chip the suite's own letters judge them.
+- **Versions 2, 4 and 7, in this form**: they have run on the models alone. On a
+  chip the suite's own letters judge them.
 - **Version 7 whole**: no figure on this page is an STM32G4's. The sawtooth
   has run on no chip.
-- **Versions 4, 6 and 7: whether clearing DMAEN withdraws a request already
+- **Versions 4 and 7: whether clearing DMAEN withdraws a request already
   raised.** The manuals do not say. Letter `i` prints which of the two a chip
   does; the way back is judged right in both.
-- **`enable()` straight after a `configure()` on a running channel**, versions
-  6 and 7: the manuals give the fall of the ready flag no time, so `enable()`
-  may see the old one and return before the output is awake. Letter `o` prints
-  how long it takes to fall.
+- **`enable()` straight after a `configure()` on a running channel**, version
+  7: the manuals give the fall of the ready flag no time. Letter `o` prints how
+  long it takes to fall; version 6's is among the findings.
 - **The interface's rate** (HFSEL): a trigger every 7 cycles at 250 MHz, read
   at the output register, would show it.
 - **Sample-and-hold holding a level**: a capacitor of 100 nF on the pad and

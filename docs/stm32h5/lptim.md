@@ -197,8 +197,6 @@ the version's page.
 
 ## Not covered yet
 
-- The version's suite on an STM32H5: its program `test_st_lptim_v2a` is
-  built for the STM32H562 and the STM32H523 and has not run.
 - per_ck as a kernel clock: no letter.
 - The internal triggers (the RTC's alarms, TAMP, the GPDMA's transfer
   complete): no letter.

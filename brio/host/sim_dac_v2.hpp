@@ -638,8 +638,10 @@ private:
                 // preloaded value at the first trigger and 0xD55 at the
                 // second, so the register steps after it is used. Figure 160
                 // is the feedback: bits 0, 1, 4 and 6, and "if LFSR is 0x0000,
-                // a 1 is injected into it".
-                code = held + (c.lfsr & mask);
+                // a 1 is injected into it". "Without overflow" is not what an
+                // STM32H562RG does: its sum keeps twelve bits and wraps, 4000
+                // plus 0xAAA being 2634.
+                code = (held + (c.lfsr & mask)) & 0xFFFu;
                 const uint32_t in = ((c.lfsr ^ c.lfsr >> 1 ^ c.lfsr >> 4 ^ c.lfsr >> 6) & 1u) ^
                                     (c.lfsr == 0u ? 1u : 0u);
                 c.lfsr = c.lfsr >> 1 | in << 11;
@@ -649,7 +651,9 @@ private:
                 // 22.4.10: "The triangle counter is incremented as long as it
                 // is less than the maximum amplitude ... Once the configured
                 // amplitude is reached, the counter is decremented down to 0,
-                // then incremented again and so on."
+                // then incremented again and so on." Its sum is "without
+                // overflow" too: held at the top below, which no chip has
+                // been asked.
                 code = held + c.counter;
                 if (c.counter >= mask) {
                     c.falling = true;

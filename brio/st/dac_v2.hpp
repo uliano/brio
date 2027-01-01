@@ -119,6 +119,8 @@ enum class DacV7Wave : uint8_t { none = 0, noise = 1, triangle = 2, sawtooth = 3
 /// The largest value of a wave: 2^(code + 1) - 1. For the noise it is the
 /// mask of the shift register, for the triangle its peak. Codes 11 to 15
 /// all mean 4095.
+/// Keep the level plus this at or under 4095: past it the sum wraps
+/// (docs/st/dac_v2.md).
 constexpr uint16_t dac_wave_amplitude(uint8_t code) {
     return static_cast<uint16_t>((1u << ((code > 11u ? 11u : code) + 1u)) - 1u);
 }

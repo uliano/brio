@@ -333,8 +333,6 @@ The driver's own gaps are on the version's page
 
 **Implemented but not bench-verified:**
 
-- **The version's suite, on any STM32H5**: it has run on the block's model
-  alone.
 - **The engines on every serial instance but USART1 (its transmit engine),
   USART2 (its receive engine, [usart.md](usart.md)) and USART3 (both)**: each
   instance's transmit request is measured on a raw channel, and the family

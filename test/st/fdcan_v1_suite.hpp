@@ -924,7 +924,11 @@ private:
         ok = loop(remote) && ok;
         bench.verdict("a remote frame of each kind, with no data", ok);
 
-        // The words the block writes, against 44.3.8 and 44.3.10.
+        // The words the block writes, against 44.3.8 and 44.3.10. Under a
+        // standard identifier the eighteen low bits of R0 mean nothing, and
+        // an STM32H562RG leaves something in them; the event's are the
+        // transmit buffer's, which the driver wrote as zero. With ANMF set
+        // FIDX means nothing either, and reads 0x3F there.
         const FdcanFrame f = make(0x2C3, 6, 7);
         const uint8_t at = Can::rx_get_index(0);
         const uint8_t event_at = Can::event_get_index();
@@ -938,7 +942,7 @@ private:
         const uint32_t d0 = Can::ram_word(static_cast<uint16_t>(element + 2u));
         const uint32_t d1 = Can::ram_word(static_cast<uint16_t>(element + 3u));
         say("R0 ", hex(r0), " R1 ", hex(r1), " E0 ", hex(e0), " E1 ", hex(e1));
-        ok = ok && r0 == 0x2C3u << 18 && (r1 >> 16) == 0x8006u && e0 == r0 &&
+        ok = ok && r0 >> 18 == 0x2C3u && r1 >> 31 == 1u && ((r1 >> 16) & 0xFFu) == 0x06u && e0 == 0x2C3u << 18 &&
              e1 >> 16 == ((static_cast<uint32_t>(f.marker) << 8) | 0x46u) && (e1 & 0xFFFFu) == (r1 & 0xFFFFu) &&
              d0 == (f.data[0] | static_cast<uint32_t>(f.data[1]) << 8 | static_cast<uint32_t>(f.data[2]) << 16 |
                     static_cast<uint32_t>(f.data[3]) << 24) &&
@@ -947,7 +951,7 @@ private:
         FdcanFrame got{};
         FdcanTxEvent told{};
         ok = Can::rx_available(0) == 1u && Can::events_available() == 1u && Can::rx_read(0, got) &&
-             Can::event_read(told) && got.non_matching && got.timestamp == (r1 & 0xFFFFu) &&
+             Can::event_read(told) && got.id == f.id && !got.extended && got.non_matching && got.timestamp == (r1 & 0xFFFFu) &&
              told.timestamp == got.timestamp && told.marker == f.marker && told.id == f.id && told.length == 6u &&
              told.event_type == 1u && !told.extended && !told.remote && !told.fd && !told.bit_rate_switch;
         bench.verdict("and the driver reads them so: the marker, one start of frame for both, event type 1", ok);
@@ -1046,8 +1050,13 @@ private:
         bench.verdict("and with a filter window", ok);
         bench.within("which the secondary sample point does not come before", Can::status().tdcv, window, window + 4u,
                      "kernel clocks");
-        ok = Can::stop() && Can::status().tdcv == 0u;
-        bench.verdict("INIT clears it", ok);
+        // The manual has INIT clear it (44.3.4). An STM32H562RG clears it after
+        // some stops and keeps it after others, so it is printed, not judged:
+        // nothing uses it once INIT is set.
+        ok = Can::stop();
+        const bool cleared = wait([] { return Can::status().tdcv == 0u; }, cycles_of(64));
+        say("after INIT the secondary sample point ", cleared ? "is cleared" : "still shows");
+        bench.verdict("stopped", ok);
         quiet();
     }
 
@@ -1081,13 +1090,16 @@ private:
         }
         // Data that needs no stuff bit, some, and the most: words, 0x55, zeros.
         bool ok = true;
+        // An FD frame's acknowledge slot may be two bits long (ISO 11898-1),
+        // and in loop-back, where nobody's dominant bit ends it, it is.
+        constexpr uint32_t long_slot = 1;
         const auto check = [&](FdcanFrame f, uint8_t fill) {
             if (fill != 1u) {
                 for (uint8_t i = 0; i < f.length; ++i) {
                     f.data[i] = fill;
                 }
             }
-            const uint32_t expected = length_of(f).slow + 3u;
+            const uint32_t expected = length_of(f).slow + (f.fd ? long_slot : 0u) + 3u;
             const uint32_t measured = apart(f, make(1, 0));
             if (measured != expected) {
                 say(f.fd ? "FD " : "classic ", f.extended ? "extended " : "standard ", hex(f.id), ", ", f.length,
@@ -1113,7 +1125,7 @@ private:
                 check(make_fd(0x0F0F'0F0F, length, false, length, true), fill);
             }
         }
-        bench.verdict("and so has an FD frame at one rate, its longer checksums and its fixed stuff bits", ok);
+        bench.verdict("an FD frame at one rate, its longer checksums and its fixed stuff bits, has one bit more, always", ok);
 
         c.transmit_pause = true;
         ok = up(c);
@@ -1125,7 +1137,7 @@ private:
         for (const bool brs : {false, true}) {
             const FdcanFrame big = make_fd(0x2AA, 64, brs, 5);
             const Length n = length_of(big);
-            const uint32_t clocks = n.slow * nominal.clocks_per_bit() + n.fast * data.clocks_per_bit();
+            const uint32_t clocks = (n.slow + long_slot) * nominal.clocks_per_bit() + n.fast * data.clocks_per_bit();
             const uint32_t whole = clocks / nominal.clocks_per_bit();
             c = base_fd();
             ok = up(c) && Can::tx_put_buffer(0, big);
@@ -1786,9 +1798,14 @@ private:
         ok = up(c) && idle_bus() && Can::tx_cancel_interrupts(7) && Can::tx_put(make(1, 2)).has_value() &&
              wait([] { return Can::tx_cancelled() == 1u; }, bits(200));
         (void)wait([] { return false; }, bits(200));
-        ok = ok && Can::tx_pending() == 0u && Can::tx_occurred() == 0u &&
-             (Can::flags() & FdcanFlag::cancellation_finished) != 0u;
+        ok = ok && Can::tx_pending() == 0u && Can::tx_occurred() == 0u;
         bench.verdict("with no retransmission a frame that failed is cancelled", ok);
+        // TCF is for a cancellation the program asked for: this one it learns
+        // from TXBCF and from the error.
+        const uint32_t told = Can::flags();
+        bench.verdict("the protocol error says so, and the cancellation's flag, armed, does not",
+                      (told & FdcanFlag::protocol_error_arbitration) != 0u &&
+                          (told & FdcanFlag::cancellation_finished) == 0u);
         e = Can::error_counters();
         bench.within("one attempt costs sixteen errors, or one more", e.transmit, 128u, 136u);
         ok = e.logging == e.transmit / 8u && !Can::status().bus_off;

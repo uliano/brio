@@ -588,16 +588,17 @@ protected:
             (void)on_lse<L1>();
             ok = V::template bring_up<L1>({.waveform = w}, 0u, 29, 9, true);
             const bool low = !Out::pin::read();
-            uint32_t t0 = 0, t1 = 0;
+            uint32_t t0 = 0, t1 = 0, t2 = 0;
             ok = L1::start_single() && ok;
             ok = edge(true, lse(60), t0) && ok;
             const bool fell = edge(false, lse(60), t1);
+            const bool more = !once && edge(true, lse(90), t2);
             if (once) {
                 bench.verdict("set-once: low before the start, and the level kept after the pulse",
                               ok && low && !fell && Out::pin::read());
             } else {
                 bench.equals("one pulse: high for", ok && low && fell ? periods(t1 - t0) : 0u, 20u, "counts");
-                bench.verdict("and no other", !edge(true, lse(90), t0));
+                bench.verdict("and no other", !more);
             }
             bench.verdict("the counter stopped at zero", L1::count() == uint16_t{0});
         }
@@ -637,8 +638,16 @@ protected:
         bench.equals("SNGSTRT again: periods run", laps_in(90), 1u);
         (void)L1::start_continuous();
         bench.within("CNTSTRT after a one-shot has stopped: periods in 90 counts", laps_in(90), 4u, 5u);
+        // The counter has run on while the line above was printed: the match
+        // that stands is an old one, and the next may be about to come. So
+        // the command goes in right after a fresh match, with 19 counts of
+        // the period ahead and some three to cross in: that period ends, and
+        // no other.
+        uint32_t at = 0;
+        (void)L1::clear_flags(Flag::arrm);
+        const bool fresh = seen<L1>(Flag::arrm, lse(60), at);
         (void)L1::start_single();
-        bench.within("SNGSTRT under way: the period ends", laps_in(90), 1u, 1u);
+        bench.equals("SNGSTRT under way: the periods that end", fresh ? laps_in(90) : 0u, 1u);
         bench.verdict("and the counter stops", L1::count() == uint16_t{0});
         (void)L1::start_single();
         pause(lse(10));
@@ -1060,8 +1069,9 @@ protected:
                 const uint32_t counted = (n.value_or(0) - first.value_or(0)) * 32u;
                 follows = follows && n && counted + 32u >= b0 - a1 && counted <= b1 - a0 + 32u;
             }
+            const uint32_t carried = Counter::laps();   // half a period is left, and a line may take it
             bench.verdict("the 32-bit count follows the core's through three periods", ok && follows);
-            bench.equals("periods carried", Counter::laps(), 3u);
+            bench.equals("periods carried", carried, 3u);
 
             // A period that ends while the vector cannot run.
             const uint32_t laps = Counter::laps();

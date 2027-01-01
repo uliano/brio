@@ -28,7 +28,12 @@
  *                        cycles a byte takes; `lead`, the frames at most
  *                        between begin() and the first byte's own; overrun(),
  *                        whether a byte came over one not read. It holds two
- *                        bytes: one waiting in out(), one on its way.
+ *                        bytes: one waiting in out(), one on its way. It asks
+ *                        once for each time out() empties: feed(), a byte
+ *                        written by the core where out() is empty, makes it
+ *                        ask again. After an overrun it asks for no byte
+ *                        received: clear_input() empties in() and takes the
+ *                        overrun back.
  *   tx_n, tx_ch, rx_n, rx_ch, play_n, play_ch
  *                        three channels whose vectors the program binds to
  *                        tx_isr(), rx_isr() and play_isr(). For its copies the
@@ -1303,10 +1308,22 @@ private:
         // What the peripheral held of the first table goes out before it.
         pause(4u * Loop::frame);
         blank_all();
-        ok = ok && Rx::start(std::span<uint8_t>(to_, 1)) &&
-             wait([] { return Rx::idle(); }, 4u * Loop::frame + long_enough(1));
+        // Nobody has read the input all this while: it is overrun, holds a
+        // byte of the first table, and asks for none that comes. Cleared
+        // right before the run, and cleared again if the run was not there
+        // within the two frames a byte then has: what that can cost is the
+        // run's first byte, which may be the old one. One run and not two,
+        // for between two the input would be overrun again.
+        Loop::clear_input();
         ok = ok && Rx::start(std::span<uint8_t>(to_, 30)) &&
-             wait([] { return Rx::idle(); }, 40u * Loop::frame + long_enough(30));
+             wait(
+                 [] {
+                     if (Loop::overrun()) {
+                         Loop::clear_input();
+                     }
+                     return Rx::idle();
+                 },
+                 40u * Loop::frame + long_enough(30));
         uint32_t phase = 3;
         for (uint32_t p = 0; p < 3u; ++p) {
             phase = to_[4] == second[p] && to_[5] == second[(p + 1u) % 3u] ? p : phase;
@@ -1334,8 +1351,25 @@ private:
     }
 
     // =============================================================================
-    // k - wider beats, over a request that stands
+    // k - wider beats, paced by a request whose register they do not touch
     // =============================================================================
+
+    /// Wait for the end of `beats` beats that go past the peripheral's output.
+    /// It asks once for each time the output empties, so the core keeps
+    /// filling it: a frame a beat, and two bytes ahead at the start.
+    template <typename Cond>
+    static bool paced(Cond cond, uint32_t beats) {
+        return wait(
+            [cond] {
+                Loop::feed();
+                return cond();
+            },
+            (beats + 2u + Loop::lead) * Loop::frame + long_enough(beats));
+    }
+    template <typename Ch>
+    static bool paced_end(uint32_t beats) {
+        return paced([] { return !Ch::enabled(); }, beats);
+    }
 
     template <typename T>
     static bool wide_out() {
@@ -1344,13 +1378,13 @@ private:
         cell = 0x7777'7777u;
         E::arm(&cell, Loop::out_request, Level::high, Irq::none);
         const auto* const run = reinterpret_cast<const T*>(from_);
-        if (!E::start(std::span<const T>(run, 13)) || !ended<TxChannel>(13) || E::complete() != 13u) {
+        if (!E::start(std::span<const T>(run, 13)) || !paced_end<TxChannel>(13) || E::complete() != 13u) {
             return false;
         }
         const uint32_t kept = 0x7777'7777u & ~(sizeof(T) == 4u ? ~0u : (1u << (8u * (sizeof(T) & 3u))) - 1u);
         const bool last = cell == (kept | run[12]) && TxChannel::source() == at(run + 13) &&
                           TxChannel::destination() == at(&cell) && (TxChannel::flags() & DmaFlag::error) == 0u;
-        const bool fixed = E::start_fixed(run + 3, 5) && ended<TxChannel>(5) && E::complete() == 5u &&
+        const bool fixed = E::start_fixed(run + 3, 5) && paced_end<TxChannel>(5) && E::complete() == 5u &&
                            cell == (kept | run[3]) && TxChannel::source() == at(run + 3);
         // Off its beat: refused, the engine free.
         const bool refused = sizeof(T) == 1u || (!E::start(std::span<const T>(reinterpret_cast<const T*>(from_ + 1), 4)) && !E::busy());
@@ -1367,12 +1401,12 @@ private:
         E::arm(&cell, Loop::out_request, Level::high, Irq::none);
         C::Interrupts::disable(RxChannel::irq());
         auto* const run = reinterpret_cast<T*>(to_ + 64);
-        bool ok = E::start(std::span<T>(run, 11)) && ended<RxChannel>(11) && E::take() == 11u && E::full();
+        bool ok = E::start(std::span<T>(run, 11)) && paced_end<RxChannel>(11) && E::take() == 11u && E::full();
         for (uint32_t i = 0; i < 11u; ++i) {
             ok = ok && run[i] == value;
         }
         ok = ok && blank_between(0, 64) && blank_between(64u + 11u * sizeof(T), 200);
-        ok = ok && E::start_discard(run + 20, 7) && ended<RxChannel>(7) && run[20] == value &&
+        ok = ok && E::start_discard(run + 20, 7) && paced_end<RxChannel>(7) && run[20] == value &&
              blank_between(64u + 21u * sizeof(T), 300) && E::take() == 0u;
         // A run held on its way, or over if the core was slow to hold it:
         // take() counts the elements that landed, whatever their size.
@@ -1386,7 +1420,7 @@ private:
         static T ring[8];
         E::arm(&cell, Loop::out_request, ring);
         C::Interrupts::disable(RxChannel::irq());
-        ok = ok && E::start() && wait([] { return (RxChannel::flags() & DmaFlag::complete) != 0u; }, long_enough(8));
+        ok = ok && E::start() && paced([] { return (RxChannel::flags() & DmaFlag::complete) != 0u; }, 8);
         const uint32_t left = E::remaining();
         ok = ok && left <= 8u && E::complete() == 8u;
         E::stop();
@@ -1403,7 +1437,7 @@ private:
         E::arm(&cell, Loop::out_request, Level::low_weight_high, Irq::none);
         const auto* const table = reinterpret_cast<const T*>(from_);
         bool ok = E::start(std::span<const T>(table, 5)) && E::length() == 5u &&
-                  wait([] { return (PlayChannel::flags() & DmaFlag::complete) != 0u; }, long_enough(5));
+                  paced([] { return (PlayChannel::flags() & DmaFlag::complete) != 0u; }, 5);
         ok = ok && E::running() && E::remaining() <= 20u / sizeof(uint32_t);
         E::stop();
         bool one_of = false;
@@ -1415,8 +1449,7 @@ private:
     static void tk_widths() {
         fresh();
         prepare(70);
-        // The peripheral's output is empty and nobody writes it: its request
-        // stands, and paces beats between memory and a cell.
+        // The peripheral's output paces beats between memory and a cell.
         Loop::begin(true, false);
         bench().verdict("a transmit engine of words: runs of bytes, of half-words, of words, and one cell of each",
                         wide_out<uint8_t>() && wide_out<uint16_t>() && wide_out<uint32_t>());

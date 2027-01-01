@@ -124,9 +124,6 @@ the other channels it lost nothing in 40 runs at its default level,
 
 ## Not covered yet
 
-- **Nothing of the driver in its version's form has run on an STM32H5.** The
-  figures of this page and those of the version's page that name one were
-  measured over the same sequences.
 - **The STM32H503 and the STM32H5Ex and H5Fx**: their manuals were not read.
 - **The player's vector under contention moving with the image's layout** is
   not explained; the instruction cache's miss counter, image against image,

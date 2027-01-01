@@ -56,7 +56,22 @@ struct SimDesk {
         }
         static volatile void* out() { return &loop.block.out; }
         static volatile void* in() { return &loop.block.in; }
-        static bool overrun() { return loop.overruns() != 0u; }
+        static bool overrun() {
+            SimBus::idle();
+            return loop.overrun();
+        }
+        static void clear_input() {
+            SimBus::idle();
+            loop.flush();
+            SimBus::idle();
+            loop.forgive();
+        }
+        static void feed() {
+            SimBus::idle();
+            if (loop.out_empty()) {
+                loop.block.out = 0xFF;
+            }
+        }
     };
 
     static constexpr uint32_t far_bytes = sizeof other_slave;
@@ -87,7 +102,8 @@ void SimDesk::power(const SimPace& pace, const SimGpdmaPace& dma) {
     SimGpdmaMap::peripheral(&loop.block, sizeof loop.block);
     SimGpdmaMap::nothing(hole, sizeof hole);
     SimGpdmaMap::far(other_slave, sizeof other_slave);
-    SimGpdma::request(Loop::out_request, [](const void* l) { return static_cast<const SimDmaLoop*>(l)->out_request(); }, &loop);
+    SimGpdma::request(Loop::out_request, [](const void* l) { return static_cast<const SimDmaLoop*>(l)->out_request(); }, &loop,
+                      [](void* l) { static_cast<SimDmaLoop*>(l)->out_served(); });
     SimGpdma::request(Loop::in_request, [](const void* l) { return static_cast<const SimDmaLoop*>(l)->in_request(); }, &loop);
     SimBus::handler(SimGpdma::line(tx_n, tx_ch), &Suite::tx_isr);
     SimBus::handler(SimGpdma::line(rx_n, rx_ch), &Suite::rx_isr);

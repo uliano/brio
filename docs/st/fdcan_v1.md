@@ -25,9 +25,8 @@ no chip and is there on a part that has no module too
 ([design/can.md](../design/can.md) is the vocabulary shared with the other CAN
 controllers).
 
-**This driver has not run on silicon in this form.** The findings below were
-measured on an STM32G0B1 with the same verbs over the same registers; the
-suite has run on the block's model.
+The suite below passes on an STM32H562. The findings that name an STM32G0B1
+were measured there with the same verbs over the same registers.
 
 The smallest use, one module in internal loop-back, accepting every standard
 identifier and sending a frame to itself (the clock is the STM32G0B1's):
@@ -157,7 +156,32 @@ A point past that end is compared with the next bit, which is a bit error in
 every frame, and the frame is sent again for ever. A filter window, which
 keeps a glitch in FDF from ending the measure early, moves the point as well
 and has the same end. The manual asks for a sum of the delay and the offset
-below six data bits, and holds it at 127 periods.
+below six data bits, and holds it at 127 periods. INIT clears `status().tdcv`,
+says 44.3.4; on an STM32H562RG it did after eight stops of sixteen, at the
+second read, and after the others the old point was still there half a
+millisecond later. It means something after an FD frame sent, and nothing
+after `stop()`.
+
+**A received element says less than its words hold.** Under a standard
+identifier the eighteen low bits of the first word are leftovers, and with
+ANMF set, no filter having matched, FIDX reads 0x3F (STM32H562RG). The driver
+takes the identifier from its own bits, and `filter_index` means nothing when
+`non_matching` is true.
+
+**An FD frame is one bit longer in loop-back than the sum of its fields.** ISO
+11898-1 lets the acknowledge slot of an FD frame be two bits long, and an
+STM32H562RG takes both in the two loop-back modes, where no other node's
+dominant bit is there to end it. What the slot lasts where another node answers
+has not been measured. A classic frame has exactly its sum.
+
+**With `disable_auto_retransmit` a frame that failed raises no cancellation
+interrupt.** The block gives the request up after the one attempt: TXBCF has
+its bit, nothing is pending, and a protocol error is flagged. `IR.TCF` stays
+down even with the buffer's bit set by `tx_cancel_interrupts()` (STM32H562RG);
+it rises for a cancellation asked with `tx_cancel()`. So a program learns of
+the failure from `FdcanFlag::protocol_error_arbitration` or, in the data phase
+of a frame with the rate switched, `FdcanFlag::protocol_error_data`, and then
+from `tx_cancelled()`.
 
 **The interrupt line is chosen by group, not by flag.** `FDCAN_ILS` has seven
 bits, each naming a group of flags (44.4.17), so `interrupt_line()` speaks
@@ -298,8 +322,10 @@ One suite judges the driver for every chip that carries the block,
 the manual's and the registers', and asks nothing of the core that runs it: at
 most three frames are requested together and three wait in a FIFO until they
 are read. A frame's length is judged by the block's own timestamps, exactly,
-against the number of bits the standard's stuffing rule gives it.
-**No board has run it: it has run on the block's model only.**
+against the number of bits the standard's stuffing rule gives it, and one
+more for an FD frame's acknowledge slot.
+**It passes on the block's model and, one module in loop-back, on an
+STM32H562.**
 
 A letter is one group of verdicts, and on a board one command key of the
 console:
@@ -312,13 +338,13 @@ console:
 | `d` | the bit timing: every rate the search finds against NBTP and DBTP, and the bit's length on the timestamp counter |
 | `e` | classic frames: lengths 0 to 8, every bit of both identifiers, remote frames, the words of the elements, the event and its marker |
 | `f` | CAN FD: every length to 64 bytes with the rate switched and not, the flags, the format of Bosch's V1.0, the delay compensation with its point inside the bit |
-| `g` | how long a frame is, bit by bit, classic and FD, with its stuffing; the two bits of the transmit pause |
+| `g` | how long a frame is, bit by bit, classic and FD, with its stuffing; the one bit more of an FD frame in loop-back; the two bits of the transmit pause |
 | `h` | the filters: range, two identifiers, mask, reject, the first match, the lists' lengths, the frames nothing matches, remote frames, the extended mask, a priority match |
 | `i` | the receive FIFOs: full, lost, overwritten, read out of turn |
 | `j` | the transmit buffers as a FIFO and as a queue, cancellation before and on the wire, the event FIFO, the completion flag; it prints TXBAR after each of three requests, and the time from TXBTO to TXEFS |
 | `k` | the timestamp counter, its prescaler and its wrap; the timeout counter in its four modes; it prints whether the continuous one starts again |
 | `l` | fifteen flags on the two lines, group by group, each cleared alone |
-| `m` | errors on a line that answers nothing: stuck dominant, bus off and the way back, one attempt, the error log |
+| `m` | errors on a line that answers nothing: stuck dominant, bus off and the way back, one attempt and the flags it raises, the error log |
 | `n` | the test register's two modes, the pads' levels, external loop-back on the pad, the modes that send nothing |
 | `o` | power-down, idle and with three frames pending; `release()` |
 | `p` | what the modules share: the divider, the reset, two in loop-back at once |
@@ -374,8 +400,7 @@ operation costs the core.
 
 Measured on an STM32G0B1 at 64 MHz, the kernel clock its PCLK, with nothing
 attached: PC4 the receive pad and PC5 the transmit pad. The rest of this
-section is that chip's word; none of it has been repeated on an STM32G4 or an
-STM32H5. Three instruments read it: the transmit pad under `TEST.TX = 01`
+section is that chip's word, unless a line names another. Three instruments read it: the transmit pad under `TEST.TX = 01`
 counted by a timer with no core in the loop, the core polling the pad, and the
 internal timestamp counter, which counts once a bit time whether or not
 anything is on the bus.
@@ -455,6 +480,16 @@ The data bit had 16 quanta too, and the frame came back whole, so a point a
 whole bit past the delay counted still meets its own bit. The filter window was
 0.
 
+**An FD frame at one rate lasts one bit more than its fields** (STM32H562RG,
+both loop-backs): 20 frames of 0 to 64 bytes with either identifier, 64 bit
+times from one start of frame to the next for 63 at the shortest and 702 for
+701 at the longest. Classic frames last exactly their sum.
+
+**The words of an element** (STM32H562RG): a standard frame 0x2C3 of six bytes
+that no filter matched left R0 at 0x0B0C0586, which is 0x2C3 in bits 28 to 18
+and leftovers below, and 0xBF06 in the upper half of R1. The event's first word
+was 0x0B0C0000.
+
 ### Filters and FIFOs
 
 **A filter changed while the node is on the bus acts on the next frame**: the
@@ -513,7 +548,9 @@ request stays pending for ever and no counter moves.
 
 **With no retransmission there is one attempt**, cancelled in TXBCF, and it
 costs 136 of the transmit counter, because the node's own active error flag
-fails too until it is passive at 128.
+fails too until it is passive at 128. On an STM32H562RG, with the three bits of
+TXBCIE set, IR then reads 0x260200: a protocol error in the arbitration phase,
+error warning, error passive and the FIFO empty, and no TCF.
 
 **A restricted node sends nothing.** 44.3.4 says so and 44.4.6's words for ASM
 say the opposite; not one edge left the pad and the request stayed pending.
@@ -554,7 +591,6 @@ nothing.
 
 **Implemented but not bench-verified:**
 
-- **The driver in this form, on any chip**, and the suite: the model alone.
 - **Everything that needs a second node**: arbitration, a real acknowledge, a
   foreign frame through the filters, the frame of an error passive sender, the
   two FD formats that disagree. The model has them (letters `q` and `r`).

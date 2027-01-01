@@ -579,12 +579,23 @@ struct SimGpdma : SimChip {
     // ---- the requests -----------------------------------------------------------------
 
     using Level = bool (*)(const void*);
+    using Served = void (*)(void*);
 
-    /// The peripheral behind a request number of table 142.
-    static void request(uint8_t id, Level level, const void* self) { requests_[id] = {level, self}; }
+    /// The peripheral behind a request number of table 142: whether it asks,
+    /// and, where it asks once for each occasion, what it is told when a
+    /// channel takes the request.
+    static void request(uint8_t id, Level level, void* self, Served served = nullptr) {
+        requests_[id] = {level, served, self};
+    }
     static bool asked(uint8_t id, bool last) {
         const auto r = requests_.find(id);
         return r != requests_.end() && SimBus::asked(r->second.level, r->second.self, last);
+    }
+    static void served(uint8_t id) {
+        const auto r = requests_.find(id);
+        if (r != requests_.end() && r->second.served != nullptr) {
+            r->second.served(r->second.self);
+        }
     }
     /// How many enabled channels of either controller are paced by it.
     static uint8_t selected(uint8_t id) {
@@ -624,7 +635,12 @@ private:
     };
     static inline std::array<SimGpdmaV1, controllers> models_{{SimGpdmaV1{"GPDMA1"}, SimGpdmaV1{"GPDMA2"}}};
     static inline std::array<Output, controllers * SimGpdmaV1::channels> outputs_{};
-    static inline std::map<uint8_t, sim_detail::Source> requests_{};
+    struct Requester {
+        Level level = nullptr;
+        Served served = nullptr;
+        void* self = nullptr;
+    };
+    static inline std::map<uint8_t, Requester> requests_{};
 };
 
 static_assert(GpdmaV1Chip<SimGpdma>);
@@ -635,9 +651,19 @@ static_assert(GpdmaV1Chip<SimGpdma>);
  * SimDmaLoop: a peripheral with two data registers and two requests, whose
  * output is its input. What is written to `out` waits there until the
  * shifter is free, takes `frame` cycles, and arrives in `in`: a serial port
- * whose two pads are one wire. `out` asks while it is empty, `in` while it is
- * full, each when its request is enabled; a frame that arrives over one not
- * read yet is lost and counted. A register takes accesses of one, two or
+ * whose two pads are one wire. Each asks when its request is enabled, as an
+ * STM32H562RG's USART was measured to:
+ *
+ *   - `out` ONCE for each time it empties, and once at the start. A channel
+ *     that takes the request and writes elsewhere gets no second one until
+ *     somebody writes `out` and it empties again.
+ *   - `in` once for each byte that lands in it. A frame that arrives over one
+ *     not read yet is lost and leaves the OVERRUN up, and while that stands
+ *     no byte asks: one that had asked before is still taken, what lands
+ *     after it waits for ever. forgive() takes the overrun back, flush()
+ *     empties `in`.
+ *
+ * A register takes accesses of one, two or
  * four bytes and passes on what it was given.
  */
 class SimDmaLoop {
@@ -653,13 +679,22 @@ public:
         s_.frame = frame;
         s_.out_asks = out_asks;
         s_.in_asks = in_asks;
+        s_.out_asked = true;
         s_.on = true;
     }
     void off() { *this_state() = State{}; }
 
-    bool out_request() const { return s_.on && s_.out_asks && !s_.out_full; }
-    bool in_request() const { return s_.on && s_.in_asks && s_.in_full; }
-    uint32_t overruns() const { return s_.overruns; }
+    bool out_request() const { return s_.on && s_.out_asks && s_.out_asked; }
+    bool in_request() const { return s_.on && s_.in_asks && s_.in_asked; }
+    /// A channel has taken the output's request.
+    void out_served() { s_.out_asked = false; }
+    bool out_empty() const { return s_.on && !s_.out_full; }
+    bool overrun() const { return s_.overrun; }
+    void forgive() { s_.overrun = false; }
+    void flush() {
+        s_.in_full = false;
+        s_.in_asked = false;
+    }
     /// Beats told "this is the block's last" (sim_bus.hpp's last_beat()).
     uint32_t lasts() const { return s_.lasts; }
 
@@ -670,7 +705,7 @@ public:
         if (!s_.in_full) {
             SimBus::breach("SimDmaLoop: its input read with nothing in it");
         }
-        s_.in_full = false;
+        flush();
         s_.lasts += SimBus::last_beat() ? 1u : 0u;
         return s_.in;
     }
@@ -685,16 +720,18 @@ public:
         s_.lasts += SimBus::last_beat() ? 1u : 0u;
         s_.out = value;
         s_.out_full = true;
+        s_.out_asked = false;
         shift();
     }
     uint64_t next() const { return s_.shifting ? s_.at : SimBus::never; }
     void run() {
         s_.shifting = false;
         if (s_.in_full) {
-            ++s_.overruns;
+            s_.overrun = true;
         } else {
             s_.in = s_.shifter;
             s_.in_full = true;
+            s_.in_asked = !s_.overrun;
         }
         shift();
     }
@@ -706,12 +743,14 @@ private:
         bool in_asks = false;
         bool out_full = false;
         bool in_full = false;
+        bool out_asked = false;
+        bool in_asked = false;
+        bool overrun = false;
         bool shifting = false;
         uint32_t frame = 1;
         uint32_t out = 0;
         uint32_t shifter = 0;
         uint32_t in = 0;
-        uint32_t overruns = 0;
         uint32_t lasts = 0;
         uint64_t at = 0;
     };
@@ -720,6 +759,7 @@ private:
         if (s_.out_full && !s_.shifting) {
             s_.shifter = s_.out;
             s_.out_full = false;
+            s_.out_asked = true;
             s_.shifting = true;
             s_.at = SimBus::now() + s_.frame;
         }
@@ -986,12 +1026,21 @@ inline void SimGpdmaV1::grant(uint8_t p, uint8_t x, Kind kind, uint8_t queue) {
     port.queue = queue == 3u ? port.queue : queue;
     Burst b{x, kind, p, 4, 1, c.link_at};
     const uint32_t t2 = get(tr2, x);
+    const bool paced = (t2 & Ctr2::swreq.mask) == 0u;
+    const uint8_t request = static_cast<uint8_t>(Ctr2::reqsel.in(t2));
     if (kind == Kind::read) {
         b.width = static_cast<uint8_t>(source_width(x));
         b.beats = static_cast<uint8_t>(source_beats(x));
         b.address = get(sar, x);
-        if (c.read_left == 0u) {
+        const bool first = c.read_left == 0u;
+        if (first) {
             c.read_left = std::min(Ctr1::sbl_1.in(get(tr1, x)) + 1u, bndt(x) / b.width);
+        }
+        // A request at the source is taken by the burst it starts, one that
+        // stands for a block by the block's first read.
+        const bool a_block = (t2 & Ctr2::breq.mask) != 0u;
+        if (paced && (a_block ? !c.asked : first && (t2 & Ctr2::dreq.mask) == 0u)) {
+            SimGpdma::served(request);
         }
         c.asked = c.asked || (t2 & (Ctr2::dreq.mask | Ctr2::breq.mask)) != 0u;
     } else if (kind == Kind::write) {
@@ -1000,6 +1049,9 @@ inline void SimGpdmaV1::grant(uint8_t p, uint8_t x, Kind kind, uint8_t queue) {
         b.address = get(dar, x);
         if (c.write_left == 0u) {
             c.write_left = std::min(Ctr1::dbl_1.in(get(tr1, x)) + 1u, c.to_write);
+            if (paced && (t2 & Ctr2::breq.mask) == 0u && (t2 & Ctr2::dreq.mask) != 0u) {
+                SimGpdma::served(request);   // one at the destination, by the burst that answers it
+            }
         }
     }
     port.busy = true;

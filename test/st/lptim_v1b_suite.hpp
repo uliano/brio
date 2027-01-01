@@ -359,7 +359,7 @@ private:
                       ok && twice && swept && up(Flag::cmpm) && served_ == Flag::arrm);
         bench.verdict("what would wake the chip: an enabled flag, not another", L1::pending_wake() == 0u);
         C::Interrupts::disable(L1::irq());
-        pause(lse(30));
+        pause(lse(45));   // a whole period of 40: where in one the lines above have left it is not known
         bench.verdict("and the enabled one, once it stands", L1::pending_wake() == Flag::arrm);
 
         // The tick's period rewritten under way, from 40 periods of the crystal

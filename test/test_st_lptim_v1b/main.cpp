@@ -120,11 +120,39 @@ void run_all() {
     }
 }
 
+/// As a board is given the letters: one after another, again, and backwards,
+/// no power cycle between, and a console that takes a board's time. A letter
+/// that prints between an event's source under way and what it counts of it
+/// fails here.
+template <typename Desk>
+void run_in_a_row() {
+    Desk::Chip::reset(cores[1]);
+    SimBus::handler(LptimV1b<typename Desk::Chip, 1>::irq(), &LptimV1bSuite<Desk>::timer_isr);
+    SimConsole::take_time(Desk::Clock::hz);
+    const auto& all = Desk::bench.letters();
+    std::vector<SimLetter> order(all.begin(), all.end());
+    order.insert(order.end(), all.begin(), all.end());
+    order.insert(order.end(), all.rbegin(), all.rend());
+    for (const SimLetter& l : order) {
+        CAPTURE(l.key);
+        const SimScore s = Desk::bench.run(l);
+        CHECK_MESSAGE(s.fail == 0, s.text);
+    }
+    SimConsole::take_no_time();
+    const auto broken = SimBus::take_breaches();
+    CHECK_MESSAGE(broken.empty(), joined(broken));
+}
+
 } // namespace
 
 TEST_CASE("the suite passes on every core, the inputs' source in CFGR2 and two instances") { run_all<TwoDesk>(); }
 
 TEST_CASE("and with the source in OR and one instance") { run_all<OneDesk>(); }
+
+TEST_CASE("the letters in a row, a line costing what it costs on a board") {
+    run_in_a_row<TwoDesk>();
+    run_in_a_row<OneDesk>();
+}
 
 // ---- what no board stages ------------------------------------------------------------
 

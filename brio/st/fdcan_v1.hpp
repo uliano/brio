@@ -583,7 +583,7 @@ struct FdcanFrame {
     uint8_t marker = 0;              ///< T1.MM, copied into the Tx event element
     // Rx only, ignored on the way out.
     bool non_matching = false;       ///< R1.ANMF - no filter matched this frame
-    uint8_t filter_index = 0;        ///< R1.FIDX - which element did match
+    uint8_t filter_index = 0;        ///< R1.FIDX - which element did match; means nothing with non_matching
     uint16_t timestamp = 0;          ///< R1.RXTS - the counter at start of frame
     uint8_t data[64] = {};
 };
@@ -616,7 +616,7 @@ struct FdcanStatus {
     bool received_brs = false;    ///< RBRS
     bool received_fd = false;     ///< REDL
     bool protocol_exception = false;  ///< PXE
-    uint8_t tdcv = 0;             ///< the secondary sample point, in mtq
+    uint8_t tdcv = 0;             ///< the secondary sample point, in mtq; means nothing after stop()
 };
 
 /// FDCAN_ECR in one read - and CEL is cleared BY that read (44.4.12).
@@ -1691,7 +1691,10 @@ struct FdcanV1 {
     }
 
     /// TXBTIE / TXBCIE: which buffers raise IR.TC and IR.TCF. Not
-    /// protected - a program may arm a buffer at any time.
+    /// protected - a program may arm a buffer at any time. TCF is for a
+    /// cancellation asked with `tx_cancel()`: a frame given up because
+    /// `disable_auto_retransmit` forbids a second attempt shows in
+    /// `tx_cancelled()` and as a protocol error, and raises no TCF.
     static bool tx_buffer_interrupts(uint8_t mask) {
         if (mask >= (1u << tx_buffers)) {
             return false;

@@ -86,6 +86,16 @@ struct Desk : Stm32h5Desk {
         static volatile void* out() { return &USART3->TDR; }
         static volatile void* in() { return &USART3->RDR; }
         static bool overrun() { return (USART3->ISR & USART_ISR_ORE) != 0u; }
+        /// In this order: with ORE up nothing else reads RDR.
+        static void clear_input() {
+            USART3->RQR = USART_RQR_RXFRQ;
+            USART3->ICR = USART_ICR_ORECF;
+        }
+        static void feed() {
+            if ((USART3->ISR & USART_ISR_TXE_TXFNF) != 0u) {
+                USART3->TDR = 0xFFu;
+            }
+        }
 
     private:
         using Pad = Nets::PinOf<Nets::far(Net::scl)>;

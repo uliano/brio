@@ -253,9 +253,14 @@ private:
     /// `events` of them, and time for the last one's batch.
     template <uint8_t ch = pacer>
     static bool pace(uint16_t events) {
+        return frames<ch>(static_cast<uint16_t>(2u * events));
+    }
+    /// `n` frames sent on channel `ch`, the last one through.
+    template <uint8_t ch = pacer>
+    static bool frames(uint16_t n) {
         const bool ok = Channel<ch>::load({.peripheral = Port::tx(),
                                            .memory = source_.data(),
-                                           .count = static_cast<uint16_t>(2u * events),
+                                           .count = n,
                                            .config = {.direction = DmaDirection::memory_to_peripheral,
                                                       .memory_increment = false,
                                                       .priority = static_cast<Priority>(3)}});
@@ -481,7 +486,12 @@ private:
             ok &= pace(1);   // the event's own frames ask; the level's edge has none
         }
         b.verdict("an edge before the request is discarded", ok && Under::count() == most);
-        ok = gates(1) && Under::count() == most - 1u;
+        // The second of those two frames found the first in the register, and a
+        // receiver left overrun asks for nothing (docs/st/gpdma_v1.md). So the
+        // register emptied and one frame more, alone: its request stands.
+        Port::drain();
+        ok = frames(1) && !Port::overrun() && Under::count() == most;
+        ok &= gates(1) && Under::count() == most - 1u;
         b.verdict("and the next one lets it through", ok);
         gate_close();
         quiet();

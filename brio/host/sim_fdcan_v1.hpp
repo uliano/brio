@@ -30,7 +30,8 @@
  * there is no resynchronization.
  *
  * INIT crosses into the kernel clock's domain: a write is read back some
- * kernel clocks later, and only then does it act.
+ * kernel clocks later, and only then does it act. TDCV falls up to three
+ * kernel clocks after that.
  *
  * A frame sent shows first in TXBTO. Its event is in the message RAM a few
  * kernel clocks later, and TXEFS and the event's flags tell of it a few
@@ -241,6 +242,7 @@ public:
         bus_off_ = passive_ = warning_ = false;
         lec_ = dlec_ = 7;
         tdcv_ = 0;
+        tdcv_due_ = SimBus::never;
         resi_ = rbrs_ = redl_ = pxe_ = false;
         acknowledged_ = false;
         stamp_ = 0;
@@ -320,13 +322,16 @@ public:
         }
     }
     uint64_t next() const {
-        return gate_ && !kernel_dead ? std::min({due_, init_due_, event_due_, scan_due_}) : SimBus::never;
+        return gate_ && !kernel_dead ? std::min({due_, init_due_, event_due_, scan_due_, tdcv_due_}) : SimBus::never;
     }
     void run() {
         const uint64_t at = next();
         if (init_due_ == at) {
             init_due_ = SimBus::never;
             cross();
+        } else if (tdcv_due_ == at) {
+            tdcv_due_ = SimBus::never;
+            tdcv_ = 0;
         } else if (event_due_ == at) {
             tell_event();
         } else if (scan_due_ == at) {
@@ -465,7 +470,9 @@ private:
         fast_ = false;
         due_ = SimBus::never;
         sampling_ = false;
-        tdcv_ = 0;
+        if (tdcv_ != 0u) {
+            tdcv_due_ = SimBus::now() + kernel_ * (1u + SimBus::draw(3));
+        }
         level_ = true;
         rest();
         show();
@@ -835,8 +842,13 @@ private:
             fixed(sum ^ (wrong == SimCanSpoil::checksum ? 1u : 0u), longer ? 21 : 17, false);
         }
         out_.push_back(wrong != SimCanSpoil::delimiter);
-        out_.insert(out_.end(), 1u + 1u + 7u, true);
+        out_.insert(out_.end(), (long_acknowledge(f) ? 2u : 1u) + 1u + 7u, true);
     }
+    /// An FD frame's acknowledge slot may be two bits long (ISO 11898-1). In
+    /// either loop-back, where no dominant bit comes to end it, an
+    /// STM32H562RG spends both (measured). What it does where another node
+    /// answers has not been measured: one bit here.
+    bool long_acknowledge(const Frame& f) const { return f.fd && looped(); }
     /// The transmission is over and valid.
     void sent() {
         const uint32_t bit = 1u << buffer_;
@@ -888,12 +900,17 @@ private:
         }
     }
     /// The transmission failed or lost its turn: again, unless told not to.
+    /// TCF is a cancellation's that software asked for: where DAR alone ends
+    /// the request TXBCF says so and TCF stays down (measured).
     void unsent() {
         const uint32_t bit = 1u << buffer_;
-        if ((cancelling_ & bit) != 0u || has(Cccr::dar)) {
+        const bool asked = (cancelling_ & bit) != 0u;
+        if (asked || has(Cccr::dar)) {
             drop(buffer_);
             cancelled_ |= bit;
-            raise_cancelled(bit);
+            if (asked) {
+                raise_cancelled(bit);
+            }
         }
     }
 
@@ -985,10 +1002,14 @@ private:
             --f.fill;
         }
         uint32_t* e = &store_[(which == 0u ? Ram::f0sa : Ram::f1sa) + f.put * Ram::element_words];
-        e[0] = (in_.extended ? Ram::Head::id.of(in_.id) | Ram::Head::xtd : Ram::Head::standard_id.of(in_.id)) |
+        // Under a standard identifier the eighteen low bits keep what the
+        // receiver shifted in: 0x586 was measured under 0x2C3, the identifier
+        // and the bit after it.
+        e[0] = (in_.extended ? Ram::Head::id.of(in_.id) | Ram::Head::xtd
+                             : Ram::Head::standard_id.of(in_.id) | in_.id << 1 | (in_.remote ? 1u : 0u)) |
                (in_.remote ? Ram::Head::rtr : 0u) | (in_.esi ? Ram::Head::esi : 0u);
         e[1] = Ram::Received::rxts.of(started_) | Ram::Format::dlc.of(in_.dlc) | (in_.brs ? Ram::Format::brs : 0u) |
-               (in_.fd ? Ram::Format::fdf : 0u) | Ram::Received::fidx.of(filter) |
+               (in_.fd ? Ram::Format::fdf : 0u) | Ram::Received::fidx.of(unmatched ? 0x3Fu : filter) |
                (unmatched ? Ram::Received::anmf : 0u);
         const uint8_t length = in_.length();
         for (uint8_t i = 0; i < length; i = static_cast<uint8_t>(i + 4u)) {
@@ -1356,8 +1377,15 @@ private:
                     return CanError::form;
                 }
                 stage_ = Stage::ack;
+                second_ack_ = false;
                 break;
-            case Stage::ack: stage_ = Stage::ack_delimiter; break;
+            case Stage::ack:
+                if (long_acknowledge(in_) && !second_ack_) {
+                    second_ack_ = true;
+                    break;
+                }
+                stage_ = Stage::ack_delimiter;
+                break;
             case Stage::ack_delimiter:
                 if (!good_) {
                     return CanError::crc;   // known since the checksum, whatever this bit says
@@ -1658,6 +1686,7 @@ private:
     uint8_t place_ = 0;
     bool counted_right_ = false;
     bool good_ = false;         ///< the checksum was right
+    bool second_ack_ = false;   ///< the acknowledge slot's first bit is past
     bool switched_ = false;     ///< the frame passed a recessive BRS
     uint16_t started_ = 0;      ///< the timestamp at the start of frame
 
@@ -1671,6 +1700,7 @@ private:
     uint8_t lec_ = 7;
     uint8_t dlec_ = 7;
     uint32_t tdcv_ = 0;
+    uint64_t tdcv_due_ = SimBus::never;   ///< INIT has crossed, and TDCV does not say so yet
     bool resi_ = false;
     bool rbrs_ = false;
     bool redl_ = false;

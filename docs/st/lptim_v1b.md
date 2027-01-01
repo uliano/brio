@@ -277,8 +277,10 @@ A family adds a letter `t` for the connections its table names.
 **On a PC** the suite runs on the block's model
 (`brio/host/sim_lptim_v1b.hpp`), in both of the version's forms, at six
 core speeds; the model lists each rule of the manual the driver breaks on
-the way, and one is a failure. Beside the letters the program stages what
-no board can: an oscillator that stops, a comparator's edge on an input or
+the way, and one is a failure. It runs there once more letter after letter
+with a console that takes a serial line's time, so that a verdict that rests
+on how soon the one before it was printed fails. Beside the letters the
+program stages what no board can: an oscillator that stops, a comparator's edge on an input or
 a trigger, a pulse counter with every clock stopped, a read begun at every
 distance from a wrap.
 

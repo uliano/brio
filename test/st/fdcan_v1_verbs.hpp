@@ -167,6 +167,11 @@ static_assert(fdcan_decode_rx(rx_words).timestamp == 0x1234);
 static_assert(fdcan_decode_rx(rx_words).filter_index == 5);
 static_assert(fdcan_decode_rx(rx_words).non_matching,
               "ANMF: no filter matched, so FIDX means nothing");
+// As an STM32H562RG writes an element: leftovers under a standard
+// identifier, ones in FIDX when no filter matched.
+static_assert(fdcan_decode_rx({{0x0B0C'0586u, 0xBF06'3E57u}, 2}).id == 0x2C3u &&
+                  fdcan_decode_rx({{0x0B0C'0586u, 0xBF06'3E57u}, 2}).non_matching,
+              "the eighteen bits below a standard identifier are not part of it");
 
 // The Tx event element (44.3.10).
 static_assert(fdcan_decode_event((0x123u << 18), (0x0102u | (3u << 16) |

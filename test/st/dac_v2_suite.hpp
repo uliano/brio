@@ -538,19 +538,32 @@ private:
                 bench().equals("steps off 1000 plus the masked register, of 40", wrong, 0u);
             }
 
-            // "added up to the DAC_DHRx contents without overflow": the sum
-            // never wraps to a small code. Where it stops the manual does not
-            // say, so that is printed.
+            // Over the top. The manual's "without overflow" is not so on an
+            // STM32H562RG: the sum keeps its twelve low bits. On 4000 every
+            // one of the 40 first values of the register is past 4095.
             (void)start(ch, waving(Wave::noise, 11));
             (void)converted(ch, 4000);
+            v = dac_lfsr_preload;
+            wrong = 0;
             uint16_t least = 0xFFFF, most = 0;
-            for (uint32_t i = 0; i < 40u; ++i) {
+            for (uint32_t i = 0; i < 40u; ++i, v = lfsr(v)) {
                 const uint16_t got = fired(ch);
+                wrong += got == ((4000u + v) & 0xFFFu) ? 0u : 1u;
                 least = got < least ? got : least;
                 most = got > most ? got : most;
             }
-            bench().at_least("over the top: the least of 40 sums on 4000", least, 4000u);
-            say("  and the greatest is ", most);
+            bench().equals("steps off 4000 plus the register, modulo 4096, of 40", wrong, 0u);
+            say("  the least ", least, ", the greatest ", most);
+
+            // The triangle's sum has the same words in the manual and no
+            // measure: it is printed. Counter 95 is the top, 96 is past it.
+            (void)start(ch, waving(Wave::triangle, 7));
+            (void)converted(ch, 4000);
+            for (uint32_t i = 0; i < 95u; ++i) {
+                (void)fired(ch);
+            }
+            const uint16_t top = fired(ch);
+            say("  a triangle on 4000, not judged: after ", top, " comes ", fired(ch));
             (void)Dac::stop_dma(ch);
         }
         down();

@@ -200,8 +200,8 @@ const bool ok = Lse::setup(brio::LptimPrescaler::div16, brio::LptimCapture2Sourc
 
 One suite judges the driver for every chip that carries the block:
 `test/st/lptim_v2a_suite.hpp`, over the letters it shares with version 1b
-(`test/st/lptim_suite_parts.hpp`). **No board has run it: it has run on the
-block's model only.** It needs no wire. Every input is walked by its own
+(`test/st/lptim_suite_parts.hpp`). **It passes on the block's model and on
+an STM32H562.** It needs no wire. Every input is walked by its own
 pad's pull, the output is read back on its own pad, and the captures reach
 the two slow oscillators inside the chip. Most letters time the counter on
 the crystal, in whole periods, against the desk's cycle counter.
@@ -230,8 +230,10 @@ A family adds a letter `t` for the connections its table names.
 **On a PC** the suite runs on the block's model
 (`brio/host/sim_lptim_v2a.hpp`), on two arrangements of the pads, at six
 core speeds; the model lists each rule of the manual the driver breaks on
-the way, and one is a failure. Beside the letters the program stages what
-no board can: an oscillator that stops, an edge on a trigger inside the
+the way, and one is a failure. It runs there once more letter after letter
+with a console that takes a serial line's time, so that a verdict that rests
+on how soon the one before it was printed fails. Beside the letters the
+program stages what no board can: an oscillator that stops, an edge on a trigger inside the
 chip, a counter on Input1 with every clock stopped, a read begun at every
 distance from a wrap.
 
@@ -249,8 +251,8 @@ build-cmake/host/test_st_lptim_v2a
 
 ## Bench findings
 
-Measured on two STM32H562 boards at 250 MHz, with an earlier form of this
-driver whose register sequences are these.
+Measured on two STM32H562 boards at 250 MHz with the register sequences of this
+driver, which the suite's own run on one of them confirms.
 
 - **The handshakes on the LSE**: ARROK, CMP1OK and REPOK come 22874 to
   22900 cycles after their stores, three periods of the crystal (22888) and
@@ -280,10 +282,6 @@ driver whose register sequences are these.
 
 ## Not covered yet
 
-- **On silicon, this form of the driver**: no board has run the suite. Of
-  the block, the triggers, the time-out, one-shot, set-once, the
-  repetition counter's update, Input1 as the clock and the encoder's other
-  two sub-modes have never run on a chip.
 - The DMA requests of the update and the two captures: no task streams
   them.
 - What set-once does with a second trigger: 48.4.8 says it is discarded;

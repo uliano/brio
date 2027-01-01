@@ -10,9 +10,8 @@ them, interrupt lines and pads - and `brio/stm32h5/fdcan.hpp` gives the
 driver's types the names a program uses: `Fdcan<n>` the module,
 `FdcanPad<sel>` a pad handed to it.
 
-**Nothing of this page has run on silicon.** The driver is compiled over this
-family's table on every device header (`brio check stm32h5`); no frame has been
-sent by an STM32H5 under brio.
+The version's suite passes on an STM32H562RGT6, FDCAN1 in loop-back. No frame
+of an STM32H5 has been on a bus under brio.
 
 FDCAN1 up on a bus at 500 kbit/s from the board's crystal:
 
@@ -144,9 +143,9 @@ The driver's own gaps are on the version's page
 
 **Implemented but not bench-verified:**
 
-- **Everything**: every verb is compiled on every device header
-  (`test/family_stm32h5/fdcan.cpp`), and none has run. The version's suite,
-  `test_st_fdcan_v1`, judges it on one board with no wire: it takes FDCAN1 on
-  PB8 and PB7 with the crystal as its clock, and wants PB8 left free.
+- **A bus**: the version's suite, `test_st_fdcan_v1`, runs on one board with no
+  wire: it takes FDCAN1 on PB8 and PB7 with the crystal as its clock, and wants
+  PB8 left free.
+- **FDCAN2**, which the STM32H562 has not: compiled alone.
 - **The STM32H562's own documents**: its errata sheet, ES0565, has not been
   read for this block, and the pads were read from the STM32H523's data sheet.
