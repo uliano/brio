@@ -55,6 +55,12 @@ checked over the debug port before it is trusted to be the same (an
   which has the wiring from the probe's connector), whose own virtual
   COM port is the console at 115200. NRST is wired, so the probe
   connects with the chip held in reset.
+- **PB10 is on a pin with no name beside it.** In the 2-row header on the edge
+  of the supply pins, next to the column of B2 and B1, one column has a white
+  square for a label. The same square is printed again near the chip, with
+  B11 and B10 beside it: PB10 is the pin on the chip's side. The other one,
+  B11, goes to no pad of the STM32H562. The next column on that side is 3V3
+  and ground.
 - **LED**: blue, on PB2 through 5.1 kOhm to ground, lit by a high pad;
   PB2 has a further 10 kOhm to ground. No app lights it by itself but
   the teaching example `blink`; the others leave it dark unless told
